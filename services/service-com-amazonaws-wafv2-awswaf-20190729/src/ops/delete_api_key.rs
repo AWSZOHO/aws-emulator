@@ -2,10 +2,10 @@
 
 //! @op DeleteAPIKey
 //! Deletes the API key `(Scope, APIKey)` names, so `ListAPIKeys` and
-//! `GetDecryptedAPIKey` no longer report it. A value that does not decode to a key
-//! this service minted is `WAFInvalidParameterException`, and a well-formed key the
-//! scope does not hold `WAFNonexistentItemException` (both HTTP 400). This is the
-//! ONLY file to touch for this operation.
+//! `GetDecryptedAPIKey` no longer report it. A value that does not DECRYPT to a key
+//! this service minted is `WAFInvalidParameterException`, and a key that decrypts
+//! cleanly yet the scope does not hold `WAFNonexistentItemException` (both HTTP 400).
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -166,15 +166,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DeleteAPIKeyErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
-        // A value that does not decode to a key this service minted is not a key WAF
-        // could delete at all, whatever any scope holds: it is refused as the invalid
-        // parameter it is, naming the value WAF could not decode, and the store is
-        // neither read nor written for it — so a malformed value and a well-formed
-        // one naming nothing stored stay two different failures, exactly as they are
-        // on the read path (`GetDecryptedAPIKey`).
-        if !crate::state::is_api_key_shaped(&input.api_key) {
+        // A value this service cannot OPEN as a key it sealed is not a key WAF could
+        // delete at all, whatever any scope holds: the authentication over the sealed
+        // record is what says a value is one this service minted, so a value of
+        // another form and a well-rendered value whose sealed bytes were altered fail
+        // it alike and are refused alike — as the invalid parameter naming the
+        // rejected value and the step it failed at, with the store neither read nor
+        // written for it. So a value that is no key and a key naming nothing stored
+        // stay two different failures, exactly as they are on the read path
+        // (`GetDecryptedAPIKey`).
+        if crate::state::decrypt_api_key(&input.api_key).is_none() {
             return Err(DeleteAPIKeyErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_key_format_exception(&input.api_key),
+                crate::state::invalid_api_key_exception(&input.api_key),
             )
             .into());
         }
@@ -189,9 +192,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut state = state.lock();
 
-        // A well-formed key the scope does not hold names nothing stored, which is
-        // the nonexistent item — a key minted in the other scope included, because a
-        // scope is a namespace. Nothing is removed for it.
+        // A key that opens cleanly and that the scope does not hold names nothing
+        // stored, which is the nonexistent item — a key minted in the other scope and
+        // a key already deleted included, because a scope is a namespace and a
+        // deleted key is one nothing holds any more. Nothing is removed for it.
         let Some(entry) = state.remove_api_key(&input.scope, &input.api_key) else {
             crate::state::audit(
                 Self::NAME,

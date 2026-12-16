@@ -409,11 +409,11 @@ const LAST_GROUP_WITH_ONE_CHARACTER: usize = 1;
 /// URL-safe-base64 envelope of a width a sealed definition can take, as
 /// [`new_api_key`] renders it.
 ///
-/// A key is "the generated, encrypted API key", so a value that does not even
-/// decode to an envelope is not a key WAF could decrypt, whatever any scope holds —
-/// which is the difference between a value that is not a key and a well-formed key
-/// naming nothing stored. This judges the FORM only: a well-formed envelope this
-/// service did not seal is a key the scope does not hold, not a malformed one.
+/// The FORM only, which is the first thing a value must have to be an envelope at
+/// all: whether the envelope is one this service actually sealed is
+/// [`decrypt_api_key`]'s answer, and that is what an operation taking a key judges a
+/// value by, because a well-rendered envelope nothing sealed is no key WAF holds
+/// anything for either.
 pub fn is_api_key_shaped(value: &str) -> bool {
     api_key_envelope(value).is_some()
 }

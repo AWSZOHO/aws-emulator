@@ -10,10 +10,10 @@
 //! A key value is the key's identity within its scope, and a scope is a namespace, so
 //! the three ways a request can name no key of this service are reported apart: a
 //! scope that is not one the model declares is an invalid parameter, a value that does
-//! not decode to a key this service minted is the invalid PARAMETER WAF refuses a
-//! malformed key with — naming the rejected value and no field
-//! ([`crate::state::invalid_key_format_exception`]) — and a well-formed key the scope
-//! does not hold is the nonexistent item.
+//! not DECRYPT to a key this service minted is the invalid PARAMETER WAF refuses a
+//! key it cannot open with — naming the rejected value, no field and the step the
+//! value failed at ([`crate::state::invalid_api_key_exception`]) — and a value that
+//! decrypts cleanly yet names no key the scope holds is the nonexistent item.
 //!
 //! A decryption REPORTS: nothing here writes to the store.
 //!
@@ -183,17 +183,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A value that does not decode to a key this service minted is not a key WAF
-        // could decrypt at all, whatever any scope holds: WAF refuses it as the
-        // invalid parameter it is, naming the value it could not decode, and the
-        // store is never read for it — so a malformed value and a well-formed one
-        // naming nothing stored stay two different failures.
-        if !crate::state::is_api_key_shaped(&input.api_key) {
+        // A value this service cannot OPEN is not a key WAF could decrypt at all,
+        // whatever any scope holds: the key value IS the key's record sealed, so the
+        // authentication over that record is what says a value is one this service
+        // minted, and a value of another form and one whose sealed bytes were altered
+        // fail it alike. WAF refuses both as the invalid parameter they are, naming
+        // the rejected value and the step it failed at
+        // ([`crate::state::invalid_api_key_exception`]), and the store is never read
+        // for it — so a value that is no key and a key naming nothing stored stay two
+        // different failures.
+        let Some(decrypted) = crate::state::decrypt_api_key(&input.api_key) else {
             return Err(GetDecryptedAPIKeyErrorModeled::WAFInvalidParameterException(
-                crate::state::invalid_key_format_exception(&input.api_key),
+                crate::state::invalid_api_key_exception(&input.api_key),
             )
             .into());
-        }
+        };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetDecryptedAPIKeyErrorModeled::WAFInternalErrorException(
@@ -205,9 +209,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let state = state.lock();
 
-        // A well-formed key the scope does not hold names nothing stored, which is
-        // the nonexistent item — a key minted in the other scope included, because a
-        // scope is a namespace.
+        // A key that opens cleanly and that the scope does not hold names nothing
+        // stored, which is the nonexistent item — a key minted in the other scope and
+        // a key already deleted included, because a scope is a namespace and a
+        // deleted key is one nothing holds any more.
         let Some(entry) = state.api_key(&input.scope, &input.api_key) else {
             return Err(GetDecryptedAPIKeyErrorModeled::WAFNonexistentItemException(
                 crate::state::nonexistent_item_exception(),
@@ -215,23 +220,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The DECRYPTED key: the token is opened, and what it reports is what the
-        // token itself carries — the record the key was minted with — because the
-        // key value IS that record sealed, and "in decrypted form" is what the
-        // value decrypts to. Only a token this service sealed, in THIS scope and at
-        // the version the record it names was written with, is a key it can report
-        // anything for. A key the scope holds whose token this service cannot open is
-        // a system problem, not a bad parameter.
-        let Some(decrypted) = crate::state::decrypt_api_key(&entry.api_key).filter(|decrypted| {
-            decrypted.scope == entry.scope && decrypted.version == entry.version
-        }) else {
+        // The DECRYPTED key is what the token itself carries — the record the key was
+        // minted with — because the key value IS that record sealed, and "in
+        // decrypted form" is what the value decrypts to. What the scope holds under
+        // that value has to be that same key: a stored entry whose scope or whose
+        // version disagrees with the record the value opened to is a system problem,
+        // not a bad parameter.
+        if decrypted.scope != entry.scope || decrypted.version != entry.version {
             return Err(GetDecryptedAPIKeyErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {
                     message: Some("the API key could not be decrypted".to_string()),
                 },
             )
             .into());
-        };
+        }
 
         Ok(GetDecryptedAPIKeyOutput {
             token_domains: Some(decrypted.token_domains),

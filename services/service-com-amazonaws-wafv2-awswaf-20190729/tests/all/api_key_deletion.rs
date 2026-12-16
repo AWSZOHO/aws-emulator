@@ -5,26 +5,28 @@
 //! The operation "deletes the specified API key", so the RULE asserted here is: the
 //! key a request names is removed from the scope it names, and every later read —
 //! its decrypted form and the scope's listing — no longer reports it, while every
-//! other stored key is untouched. A value that does not decode to a key this
+//! other stored key is untouched. A value that does not DECRYPT to a key this
 //! service minted is refused as the invalid parameter naming the submitted value,
-//! and a well-formed key the scope does not hold is the nonexistent item — the same
-//! two failures, told apart the same way, as on the read path
+//! and a key that decrypts cleanly yet the scope does not hold is the nonexistent
+//! item — the same two failures, told apart the same way, as on the read path
 //! (`GetDecryptedAPIKey`). A refused delete removes nothing.
 //!
 //! Each suite asserts that over a TABLE spanning the class rather than over one
 //! request: both scopes, one to the documented maximum of token domains, several
 //! stored keys with only one of them deleted, every key of a scope deleted in turn,
-//! a re-mint after a delete, and each refusal — a malformed token, a well-formed
-//! token no mint answered, a key addressed in the other scope, and a key deleted
-//! twice.
+//! a re-mint after a delete, and each refusal — a value no mint could have answered,
+//! an envelope of the minted form that nothing sealed, a key addressed in the other
+//! scope, and a key deleted twice.
 //!
 //! Every call goes through the router's front door, the same door an SDK uses; the
-//! only direct call into the crate is [`is_api_key_shaped`], used to assert that a
-//! case meant to be a WELL-FORMED unknown key really is one.
+//! only direct calls into the crate are [`is_api_key_shaped`] and [`decrypt_api_key`],
+//! used to assert which STEP a case meant to be a value the service cannot OPEN fails
+//! at.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    is_api_key_shaped, MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
+    decrypt_api_key, is_api_key_shaped, MAX_TOKEN_DOMAINS_PER_API_KEY, SCOPE_CLOUDFRONT,
+    SCOPE_REGIONAL,
 };
 
 use crate::web_acl_lifecycle::Waf;
@@ -42,10 +44,15 @@ const LIST: &str = "ListAPIKeys";
 /// (`smithy_query(query="shape",shape="APIKey")` → `length 1..2048`).
 const MAX_API_KEY_LENGTH: usize = 2048;
 
-/// The `ErrorReason` WAF carries for a value it cannot decode as an API key.
-/// Written out here rather than imported, so the table does not restate the code
-/// under test.
+/// The `ErrorReason` WAF carries for a value it cannot read in the form an API key
+/// takes, as the recorded WAF responses word it. Written out here rather than
+/// imported, so the table does not restate the code under test.
 const KEY_FORMAT_REASON: &str = "The parameter contains formatting that is not valid.";
+
+/// The `ErrorReason` WAF carries for an envelope it reads whose sealed record does not
+/// authenticate, as the recorded WAF responses word it — WAF's own wording,
+/// grammatical slip included. See [`KEY_FORMAT_REASON`].
+const KEY_NOT_VALID_REASON: &str = "Your request in not valid.";
 
 /// The error code of a refusal, as its `__type` carries it.
 fn error_code(body: &Value) -> &str {
@@ -259,10 +266,9 @@ async fn deleting_every_key_empties_the_scope_and_a_later_mint_still_works() {
     );
 }
 
-/// A value this service did not mint names no key to delete: one that does not
-/// decode to a key is the invalid parameter, echoing the submitted token, and a
-/// well-formed one the scope does not hold is the nonexistent item. Neither removes
-/// anything.
+/// A value this service did not mint names no key to delete: one it cannot OPEN is
+/// the invalid parameter, echoing the submitted token, and one that opens cleanly yet
+/// the scope does not hold is the nonexistent item. Neither removes anything.
 #[tokio::test]
 async fn deleting_a_key_the_service_did_not_mint_is_refused() {
     let waf = Waf::new();
@@ -275,26 +281,44 @@ async fn deleting_a_key_the_service_did_not_mint_is_refused() {
     .await;
     let before = listed_keys(&waf, SCOPE_REGIONAL).await;
 
-    // Not the form a minted key takes — the wrong alphabet, a length no envelope is
-    // rendered at, an envelope too small to carry a key, a rendering over the padded
-    // standard alphabet rather than the URL-safe one a key is handed out in, or such a
-    // value as long as the model allows a key to be — so no key WAF could decode.
-    for value in [
-        "sim2real-never-issued-api-key-token-000000000000",
-        "not-a-key",
-        "k",
-        "ABCDEF0123456789",
-        "key_with_underscores",
-        &"0".repeat(63),
-        &"0".repeat(65),
-        &crate::api_key_minting::standard_base64_rendered_value(),
-        &"k".repeat(MAX_API_KEY_LENGTH - 3),
+    // No key this service can OPEN, told apart by the STEP the value fails at: a value
+    // that is not a rendering of an envelope at all — the wrong alphabet, a length no
+    // envelope is rendered at, an envelope too small to carry a key, a rendering over
+    // the padded standard alphabet rather than the URL-safe one a key is handed out
+    // in, or such a value as long as the model allows a key to be — is the parameter
+    // WAF cannot read in the form a key takes, while an envelope WAF reads and whose
+    // sealed record does not authenticate is a value it read and did not accept.
+    let zeros = "0".repeat(63);
+    let past_a_group = "0".repeat(65);
+    let standard = crate::api_key_minting::standard_base64_rendered_value();
+    let as_long_as_a_key = "k".repeat(MAX_API_KEY_LENGTH - 3);
+    let unsealed = crate::api_key_minting::unsealed_envelope_value();
+    for (value, reason) in [
+        (
+            "sim2real-never-issued-api-key-token-000000000000",
+            KEY_FORMAT_REASON,
+        ),
+        ("not-a-key", KEY_FORMAT_REASON),
+        ("k", KEY_FORMAT_REASON),
+        ("ABCDEF0123456789", KEY_FORMAT_REASON),
+        ("key_with_underscores", KEY_FORMAT_REASON),
+        (zeros.as_str(), KEY_FORMAT_REASON),
+        (past_a_group.as_str(), KEY_FORMAT_REASON),
+        (standard.as_str(), KEY_FORMAT_REASON),
+        (as_long_as_a_key.as_str(), KEY_FORMAT_REASON),
+        (unsealed.as_str(), KEY_NOT_VALID_REASON),
     ] {
         let case = format!("APIKey={value:.32?}");
+        assert_eq!(
+            is_api_key_shaped(value),
+            reason == KEY_NOT_VALID_REASON,
+            "case {case:?}: the authentication sentence belongs to the row WAF reads \
+             as an envelope and the format sentence to the rows it does not"
+        );
         assert!(
-            !is_api_key_shaped(value),
-            "case {case:?}: this case must be a MALFORMED key, got one with the \
-             minted form"
+            decrypt_api_key(value).is_none(),
+            "case {case:?}: this case must be a value the service cannot OPEN, got \
+             one it decrypts"
         );
         for scope in [SCOPE_REGIONAL, SCOPE_CLOUDFRONT] {
             let body = waf
@@ -311,35 +335,16 @@ async fn deleting_a_key_the_service_did_not_mint_is_refused() {
                     body["Field"].as_str(),
                     body["Reason"].as_str()
                 ),
-                (Some(value), None, Some(KEY_FORMAT_REASON)),
-                "case {case:?}: the refusal must name the value it could not decode \
+                (Some(value), None, Some(reason)),
+                "case {case:?}: the refusal must name the value it could not open \
                  and no field, got {body}"
             );
             assert_eq!(
                 body["message"].as_str().unwrap_or_default(),
-                format!(
-                    "Error reason: {KEY_FORMAT_REASON}, field: null, parameter: {value}"
-                ),
+                format!("Error reason: {reason}, field: null, parameter: {value}"),
                 "case {case:?}: the refusal must read the way WAF words it, got {body}"
             );
         }
-    }
-
-    // Well formed, and no key: the store holds nothing under it, in either scope.
-    let unknown = crate::api_key_minting::well_formed_unknown_key();
-    assert!(
-        is_api_key_shaped(&unknown),
-        "the unknown-key case must be WELL FORMED, got {unknown:?}"
-    );
-    for scope in [SCOPE_REGIONAL, SCOPE_CLOUDFRONT] {
-        let case = format!("a well-formed unknown key in {scope}");
-        waf.refused(
-            DELETE,
-            json!({ "Scope": scope, "APIKey": &unknown }),
-            "WAFNonexistentItemException",
-            &case,
-        )
-        .await;
     }
 
     // A key of the other scope, which is a namespace of its own, and the same key

@@ -22,12 +22,13 @@
 //! key can serve.
 //!
 //! Every call goes through the router's front door, the same door an SDK uses; the
-//! only direct call into the crate is [`is_api_key_shaped`], used to assert that a
-//! case meant to be a WELL-FORMED unknown key really is one.
+//! only direct calls into the crate are [`is_api_key_shaped`] and [`decrypt_api_key`],
+//! used to assert which STEP a case meant to be a value the service cannot OPEN fails
+//! at.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    is_api_key_shaped, named_limit_exceeded_message, MAX_API_KEYS_PER_SCOPE,
+    decrypt_api_key, is_api_key_shaped, named_limit_exceeded_message, MAX_API_KEYS_PER_SCOPE,
     MAX_TOKEN_DOMAINS_PER_API_KEY, MIN_API_KEY_ENVELOPE_LEN, NUM_TOKEN_DOMAINS_IN_API_KEY_QUOTA,
     SCOPE_CLOUDFRONT, SCOPE_REGIONAL,
 };
@@ -50,12 +51,22 @@ const MAX_API_KEY_LENGTH: usize = 2048;
 /// `^[\w\.\-/]+$`).
 const MAX_TOKEN_DOMAIN_LENGTH: usize = 253;
 
-/// A value carrying the form a minted key takes, so it is well formed, but that no
-/// mint ever answered: an envelope of the narrowest width a key can be rendered at,
-/// with every byte of it zero, so nothing this service sealed can be behind it.
-/// Checked against [`is_api_key_shaped`] wherever it is used, so the case cannot
-/// silently become a malformed one.
-pub(crate) fn well_formed_unknown_key() -> String {
+/// The `ErrorReason` WAF carries for a value it cannot read in the form an API key
+/// takes, as the recorded WAF responses word it.
+const KEY_FORMAT_REASON: &str = "The parameter contains formatting that is not valid.";
+
+/// The `ErrorReason` WAF carries for an envelope it reads whose sealed record does not
+/// authenticate, as the recorded WAF responses word it — WAF's own wording,
+/// grammatical slip included.
+const KEY_NOT_VALID_REASON: &str = "Your request in not valid.";
+
+/// A value carrying the form a minted key takes, so it RENDERS as an envelope, but
+/// that no mint ever answered: an envelope of the narrowest width a key can be
+/// rendered at, with every byte of it zero, so nothing this service sealed is behind
+/// it and its authentication cannot hold. Checked against [`is_api_key_shaped`] and
+/// [`decrypt_api_key`] wherever it is used, so the case keeps carrying the minted form
+/// and keeps being one the service cannot open.
+pub(crate) fn unsealed_envelope_value() -> String {
     use base64::Engine as _;
 
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vec![0_u8; MIN_API_KEY_ENVELOPE_LEN])
@@ -498,8 +509,8 @@ async fn a_mint_refuses_a_domain_list_the_model_refuses() {
     );
 }
 
-/// A value this service did not mint names no key: one that does not decode to a key
-/// is the invalid parameter, and a well-formed one the scope does not hold is the
+/// A value this service did not mint names no key: one it cannot OPEN is the invalid
+/// parameter, and one that opens cleanly yet the scope does not hold is the
 /// nonexistent item.
 #[tokio::test]
 async fn decrypting_a_key_the_service_did_not_mint_is_refused() {
@@ -514,25 +525,39 @@ async fn decrypting_a_key_the_service_did_not_mint_is_refused() {
     )
     .await;
 
-    // Not the form a minted key takes — the wrong alphabet, a length no envelope is
-    // rendered at, an envelope too small to carry a key, a rendering over the padded
-    // standard alphabet rather than the URL-safe one a key is handed out in, or such a
-    // value as long as the model allows a key to be — so no key WAF could decode.
-    for value in [
-        "not-a-key",
-        "k",
-        "AAAA",
-        "abcdef0123456789",
-        "key_with_underscores",
-        &"0".repeat(63),
-        &standard_base64_rendered_value(),
-        &"k".repeat(MAX_API_KEY_LENGTH - 3),
+    // No key this service can OPEN, told apart by the STEP the value fails at: a value
+    // that is not a rendering of an envelope at all — the wrong alphabet, a length no
+    // envelope is rendered at, an envelope too small to carry a key, a rendering over
+    // the padded standard alphabet rather than the URL-safe one a key is handed out
+    // in, or such a value as long as the model allows a key to be — is the parameter
+    // WAF cannot read in the form a key takes, while an envelope WAF reads and whose
+    // sealed record does not authenticate is a value it read and did not accept.
+    let zeros = "0".repeat(63);
+    let standard = standard_base64_rendered_value();
+    let as_long_as_a_key = "k".repeat(MAX_API_KEY_LENGTH - 3);
+    let unsealed = unsealed_envelope_value();
+    for (value, reason) in [
+        ("not-a-key", KEY_FORMAT_REASON),
+        ("k", KEY_FORMAT_REASON),
+        ("AAAA", KEY_FORMAT_REASON),
+        ("abcdef0123456789", KEY_FORMAT_REASON),
+        ("key_with_underscores", KEY_FORMAT_REASON),
+        (zeros.as_str(), KEY_FORMAT_REASON),
+        (standard.as_str(), KEY_FORMAT_REASON),
+        (as_long_as_a_key.as_str(), KEY_FORMAT_REASON),
+        (unsealed.as_str(), KEY_NOT_VALID_REASON),
     ] {
         let case = format!("APIKey={value:.32?}");
+        assert_eq!(
+            is_api_key_shaped(value),
+            reason == KEY_NOT_VALID_REASON,
+            "case {case:?}: the authentication sentence belongs to the row WAF reads \
+             as an envelope and the format sentence to the rows it does not"
+        );
         assert!(
-            !is_api_key_shaped(value),
-            "case {case:?}: this case must be a MALFORMED key, got one with the \
-             minted form"
+            decrypt_api_key(value).is_none(),
+            "case {case:?}: this case must be a value the service cannot OPEN, got \
+             one it decrypts"
         );
         let body = waf
             .refused(
@@ -548,20 +573,13 @@ async fn decrypting_a_key_the_service_did_not_mint_is_refused() {
                 body["Field"].as_str(),
                 body["Reason"].as_str()
             ),
-            (
-                Some(value),
-                None,
-                Some("The parameter contains formatting that is not valid.")
-            ),
-            "case {case:?}: the refusal must name the value it could not decode and \
+            (Some(value), None, Some(reason)),
+            "case {case:?}: the refusal must name the value it could not open and \
              no field, got {body}"
         );
         assert_eq!(
             error_message(&body),
-            format!(
-                "Error reason: The parameter contains formatting that is not valid., \
-                 field: null, parameter: {value}"
-            ),
+            format!("Error reason: {reason}, field: null, parameter: {value}"),
             "case {case:?}: the refusal must read the way WAF words it, got {body}"
         );
         assert!(
@@ -570,27 +588,21 @@ async fn decrypting_a_key_the_service_did_not_mint_is_refused() {
         );
     }
 
-    // Well formed, and no key: the store holds nothing under it, in either scope.
-    let unknown = well_formed_unknown_key();
+    // A key that OPENS cleanly and that the scope does not hold: the stored key
+    // addressed in the other scope, which is a namespace of its own.
+    let case = format!("a key of {SCOPE_REGIONAL} read in {SCOPE_CLOUDFRONT}");
+    let body = waf
+        .refused(
+            DECRYPT,
+            json!({ "Scope": SCOPE_CLOUDFRONT, "APIKey": &stored }),
+            "WAFNonexistentItemException",
+            &case,
+        )
+        .await;
     assert!(
-        is_api_key_shaped(&unknown),
-        "the unknown-key case must be WELL FORMED, got {unknown:?}"
+        body["TokenDomains"].is_null(),
+        "case {case:?}: a refusal must carry no decrypted key, got {body}"
     );
-    for scope in [SCOPE_REGIONAL, SCOPE_CLOUDFRONT] {
-        let case = format!("a well-formed unknown key in {scope}");
-        let body = waf
-            .refused(
-                DECRYPT,
-                json!({ "Scope": scope, "APIKey": unknown }),
-                "WAFNonexistentItemException",
-                &case,
-            )
-            .await;
-        assert!(
-            body["TokenDomains"].is_null(),
-            "case {case:?}: a refusal must carry no decrypted key, got {body}"
-        );
-    }
 
     // The stored key still decrypts: no refusal above touched it.
     let decrypted = decrypt(&waf, SCOPE_REGIONAL, &stored).await;

@@ -4173,17 +4173,32 @@ pub fn capacity_limit_exceeded_exception(required_capacity: i64) -> WAFInvalidPa
 pub const FORMAT_NOT_VALID_REASON: &str = "The parameter contains formatting \
      that is not valid.";
 
-/// [`invalid_parameter_exception`] for an API key value WAF cannot decode: the
-/// rejected value as `Parameter`, [`FORMAT_NOT_VALID_REASON`] as `Reason` and NO
-/// `Field` — `ParameterExceptionField` declares no value naming an API key
+/// [`invalid_parameter_exception`] for an API key value WAF cannot open as a key it
+/// sealed: the rejected value as `Parameter`, NO `Field` — `ParameterExceptionField`
+/// declares no value naming an API key
 /// (`smithy_query(query="shape",shape="ParameterExceptionField")`), so WAF leaves the
-/// member out, which its message renders as `field: null`.
+/// member out, which its message renders as `field: null` — and as `Reason` the
+/// sentence of the STEP the value failed at, as the recorded WAF responses word each:
 ///
-/// A value that does not decode to a key ([`is_api_key_shaped`]) is refused this way
-/// by every operation that takes one, and is a different failure from a well-formed
-/// key naming nothing stored, which is [`nonexistent_item_exception`].
-pub fn invalid_key_format_exception(api_key: &str) -> WAFInvalidParameterException {
-    invalid_parameter_exception_without_field(api_key, FORMAT_NOT_VALID_REASON)
+/// * a value that is not a rendering of a key envelope at all ([`is_api_key_shaped`])
+///   is a parameter whose text WAF cannot read in the form that parameter takes, which
+///   is [`FORMAT_NOT_VALID_REASON`];
+/// * an envelope WAF reads but whose sealed record does not authenticate
+///   ([`decrypt_api_key`]) is a value WAF read and did not accept, which is
+///   [`PARAMETER_NOT_VALID_REASON`].
+///
+/// One refusal for both, because a value that does not DECRYPT to a key this service
+/// minted is no key WAF holds anything for however far it got — and that is a
+/// different failure from a value that opens cleanly yet names no key the scope holds,
+/// which is [`nonexistent_item_exception`]. Every operation that takes a key refuses
+/// through here, so the two sentences cannot diverge between them.
+pub fn invalid_api_key_exception(api_key: &str) -> WAFInvalidParameterException {
+    let reason = if is_api_key_shaped(api_key) {
+        PARAMETER_NOT_VALID_REASON
+    } else {
+        FORMAT_NOT_VALID_REASON
+    };
+    invalid_parameter_exception_without_field(api_key, reason)
 }
 
 /// [`invalid_parameter_exception`] for a `NextMarker` that is not a continuation
