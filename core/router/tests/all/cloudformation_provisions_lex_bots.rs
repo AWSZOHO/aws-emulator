@@ -28,6 +28,15 @@
 //! owning service minted it (`BotId|BotVersion` for a version, `BotAliasId|BotId` for an
 //! alias). Those halves are what `DescribeBotVersion` and `DescribeBotAlias` are then addressed
 //! with, so the read-backs are part of the same row.
+//!
+//! The third rule, over the ALIAS alone: **an `AWS::Lex::BotAlias` declaration is created by
+//! that service's own `CreateBotAlias`, with every property value the declaration states
+//! resolved first** — so the resource reaches `CREATE_COMPLETE` rather than failing the stack
+//! however the declaration states the version the alias points at (read off the sibling version
+//! resource, stated as the number that service assigns a bot's first version, or not stated at
+//! all, in which case the alias points at the bot's working copy), and the alias that service
+//! then resolves carries the name, the version, the description and the sentiment setting the
+//! declaration stated.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1153,6 +1162,251 @@ async fn a_completed_lex_stack_publishes_every_output_with_its_resolved_value() 
                 Some(row.alias_name),
                 Some(version.as_str()),
                 Some(row.detect_sentiment),
+            ),
+            "case {case:?}: expected the alias the declaration states, got {alias}"
+        );
+    }
+}
+
+/// The `BotAliasStatus` an alias is opened in and the one it rests in once that service has
+/// finished creating it: `CreateBotAlias` documents that "the alias is first put into the
+/// Creating state. When the alias is ready to be used, it is put into the Available state."
+const ALIAS_CREATING: &str = "Creating";
+const ALIAS_AVAILABLE: &str = "Available";
+
+/// The logical id every template of the alias table below declares its alias under, which is
+/// what the recorded `PhysicalResourceId` of the alias is read back by.
+const ALIAS_LOGICAL_ID: &str = "Alias";
+
+/// One row of the ALIAS table: how the declaration states the version its alias points at and
+/// what else it carries, and what the owning service must then report for the alias the stack
+/// created.
+struct AliasRow {
+    case: &'static str,
+    stack_name: &'static str,
+    /// The expression the `BotVersion` property states, or `None` where the declaration states
+    /// none at all — the member is optional.
+    version_property: Option<Value>,
+    /// Whether the declaration orders the alias after the version with `DependsOn` rather than
+    /// by referring to it, which is what a template that names no value of that resource has to
+    /// do.
+    depends_on_version: bool,
+    /// The `BotAliasName`, the `Description` and the `SentimentAnalysisSettings`
+    /// `DetectSentiment` the declaration states, each `None` where it states none.
+    alias_name: &'static str,
+    description: Option<&'static str>,
+    detect_sentiment: Option<bool>,
+    /// The version the created alias must then point at.
+    points_at: &'static str,
+}
+
+/// The rows differ along what the rule generalises over: whether the version the alias points at
+/// is read off the sibling version resource with `Fn::GetAtt`, stated as the number Amazon Lex
+/// assigns the first version of a bot ("When you create the first version of a bot, Amazon Lex
+/// sets the version number to 1") with the dependency stated as `DependsOn` instead, or not
+/// stated at all — in which case the alias points at the bot's working copy, the version every
+/// bot has — and whether the declaration carries a description and a sentiment setting beside it.
+fn alias_rows() -> Vec<AliasRow> {
+    vec![
+        AliasRow {
+            case: "the version read off the sibling version resource, sentiment on",
+            stack_name: "lex-alias-version-by-getatt",
+            version_property: Some(json!({ "Fn::GetAtt": ["Version", VERSION_ATTRIBUTE] })),
+            depends_on_version: false,
+            alias_name: "live",
+            description: None,
+            detect_sentiment: Some(true),
+            points_at: "1",
+        },
+        AliasRow {
+            case: "the first version stated as a number, ordered by DependsOn, described",
+            stack_name: "lex-alias-version-by-number",
+            version_property: Some(json!("1")),
+            depends_on_version: true,
+            alias_name: "prod_1-blue",
+            description: Some("the alias the stack publishes"),
+            detect_sentiment: None,
+            points_at: "1",
+        },
+        AliasRow {
+            case: "no version stated: the alias points at the bot's working copy, sentiment off",
+            stack_name: "lex-alias-without-a-version",
+            version_property: None,
+            depends_on_version: false,
+            alias_name: "Beta",
+            description: Some("the alias on the working copy"),
+            detect_sentiment: Some(false),
+            points_at: DRAFT,
+        },
+    ]
+}
+
+/// The stack one alias row declares: the role, the bot with one locale, the version cut from
+/// that locale, and the alias the row states — reading the bot by `Ref` and publishing the
+/// alias's own identity and ARN.
+fn alias_template(row: &AliasRow) -> String {
+    let mut properties = json!({
+        "BotId": { "Ref": "Bot" },
+        "BotAliasName": row.alias_name,
+    });
+    if let Some(version) = row.version_property.clone() {
+        properties["BotVersion"] = version;
+    }
+    if let Some(description) = row.description {
+        properties["Description"] = json!(description);
+    }
+    if let Some(detect_sentiment) = row.detect_sentiment {
+        properties["SentimentAnalysisSettings"] = json!({ "DetectSentiment": detect_sentiment });
+    }
+    let mut alias = json!({ "Type": BOT_ALIAS, "Properties": properties });
+    if row.depends_on_version {
+        alias["DependsOn"] = json!(["Version"]);
+    }
+    let mut template = json!({
+        "Resources": {
+            "BotRole": role_declaration(),
+            "Bot": {
+                "Type": BOT,
+                "Properties": {
+                    "Name": row.stack_name.replace('-', ""),
+                    "RoleArn": { "Fn::GetAtt": ["BotRole", "Arn"] },
+                    "DataPrivacy": { "ChildDirected": false },
+                    "IdleSessionTTLInSeconds": 300,
+                    "AutoBuildBotLocales": true,
+                    "BotLocales": [locale_declaration("en_US", false)],
+                },
+            },
+            "Version": {
+                "Type": BOT_VERSION,
+                "Properties": {
+                    "BotId": { "Ref": "Bot" },
+                    "BotVersionLocaleSpecification": [{
+                        "LocaleId": "en_US",
+                        "BotVersionLocaleDetails": { "SourceBotVersion": DRAFT },
+                    }],
+                },
+            },
+        },
+        "Outputs": {
+            "BotId": { "Value": { "Ref": "Bot" } },
+            "AliasRef": { "Value": { "Ref": ALIAS_LOGICAL_ID } },
+            "AliasArn": { "Value": { "Fn::GetAtt": [ALIAS_LOGICAL_ID, "Arn"] } },
+        },
+    });
+    template["Resources"][ALIAS_LOGICAL_ID] = alias;
+    template.to_string()
+}
+
+/// The alias read again until that service reports it out of the status it opens an alias in —
+/// or the generous deadline passes. Waits for the CONDITION, not for a fixed time.
+async fn settled_alias(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    bot_alias_id: &str,
+) -> (u16, Value) {
+    let path = format!("/bots/{bot_id}/botaliases/{bot_alias_id}");
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, alias) = lex(router, "GET", &path, None).await;
+        let settled = status != 200
+            || alias.get("botAliasStatus").and_then(Value::as_str) != Some(ALIAS_CREATING);
+        if settled || Instant::now() >= deadline {
+            return (status, alias);
+        }
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// The alias an `AWS::Lex::BotAlias` declares is CREATED, through the Amazon Lex V2
+/// model-building plane's own `CreateBotAlias`, with every property value the declaration states
+/// resolved first — whichever way the declaration states the version the alias points at, and
+/// whether or not it states one at all. So the resource reaches `CREATE_COMPLETE` rather than
+/// failing the stack, it is published under the composite identity its schema declares
+/// (`<botAliasId>|<botId>`, with the ARN around the same two ids), and the alias the stack
+/// published is the alias that service resolves: carrying the name, the version, the description
+/// and the sentiment setting the declaration stated, and reaching the status that service opens
+/// an alias toward.
+#[tokio::test]
+async fn an_alias_declaration_is_created_however_its_version_is_stated() {
+    for row in alias_rows() {
+        let router = build_router();
+        let case = row.case;
+        let body = create_and_settle(&router, case, row.stack_name, &alias_template(&row)).await;
+        assert_eq!(
+            opt_element(&body, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the declared alias to be created and the stack to complete, \
+             got {:?} with reasons {:?}",
+            opt_element(&body, "StackStatusReason"),
+            failure_reasons(&router, row.stack_name).await
+        );
+        let outputs = outputs_of(&body);
+        let bot_id = output(&outputs, case, "BotId", &body);
+
+        // `Ref` on the alias: the `(BotAliasId, BotId)` pair its schema declares as its primary
+        // identifier, whose first half Amazon Lex minted as it created the alias.
+        let alias_ref = output(&outputs, case, "AliasRef", &body);
+        let (alias_id, alias_bot_id) = identity_parts(&alias_ref).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected Ref on the alias to publish <botAliasId>|<botId>, got \
+                 {alias_ref:?}"
+            )
+        });
+        assert!(
+            is_a_minted_lex_id(&alias_id) && alias_bot_id == bot_id,
+            "case {case:?}: expected the alias identity to pair a minted botAliasId with the bot \
+             {bot_id:?}, got {alias_ref:?}"
+        );
+        assert_eq!(
+            output(&outputs, case, "AliasArn", &body),
+            format!("arn:aws:lex:{REGION}:000000000000:bot-alias/{bot_id}/{alias_id}"),
+            "case {case:?}: expected the alias ARN around the minted ids, got {body}"
+        );
+
+        // The identity the output publishes is the identity the stack RECORDS for the resource.
+        let (status, resources) = cloudformation(
+            &router,
+            "DescribeStackResources",
+            &[("StackName", row.stack_name)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStackResources, got {status} with \
+             {resources}"
+        );
+        let physical = physical_ids_of(&resources);
+        assert_eq!(
+            physical.get(ALIAS_LOGICAL_ID).map(String::as_str),
+            Some(alias_ref.as_str()),
+            "case {case:?}: expected the recorded identity to be the one the output publishes, \
+             got {physical:?}"
+        );
+
+        // And the alias that identity addresses is the one the declaration described.
+        let (status, alias) = settled_alias(&router, &bot_id, &alias_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected Amazon Lex to resolve the published alias {alias_id:?}, got \
+             {status} with {alias}"
+        );
+        assert_eq!(
+            (
+                alias.get("botAliasName").and_then(Value::as_str),
+                alias.get("botVersion").and_then(Value::as_str),
+                alias.get("description").and_then(Value::as_str),
+                alias
+                    .get("sentimentAnalysisSettings")
+                    .and_then(|settings| settings.get("detectSentiment"))
+                    .and_then(Value::as_bool),
+                alias.get("botAliasStatus").and_then(Value::as_str),
+            ),
+            (
+                Some(row.alias_name),
+                Some(row.points_at),
+                row.description,
+                row.detect_sentiment,
+                Some(ALIAS_AVAILABLE),
             ),
             "case {case:?}: expected the alias the declaration states, got {alias}"
         );
