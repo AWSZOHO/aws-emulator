@@ -34,9 +34,23 @@
 use serde_json::json;
 
 use crate::quota_workflow::{
-    call_count, client, codes_publishing, default_quotas_by_code, emulator, pinned_sentence,
-    published_row, resource_count, served_facts, PublishedRow, DESCRIPTION_MAX_LENGTH,
+    call_count, classed_resource_count, client, codes_publishing, default_quotas_by_code, emulator,
+    pinned_sentence, published_row, resource_count, served_facts, PublishedRow,
+    DESCRIPTION_MAX_LENGTH,
 };
+
+/// The `AWS/Usage` series one Fargate CAPACITY CLASS's vCPU count is published in: the count
+/// is of the vCPUs themselves, with the capacity model carried by the usage `Class` beside
+/// them, so a client reading vCPU headroom queries that dimension pair.
+///
+/// SOURCE: AWS's published usage-metric query for the Fargate vCPU quotas and the
+/// `MetricDimensions` the recorded listing of `fargate` carries on those two rows.
+const fn capacity_vcpu_count(
+    usage_service: &'static str,
+    capacity_class: &'static str,
+) -> crate::quota_workflow::Metric {
+    classed_resource_count(usage_service, capacity_class, "vCPU")
+}
 
 /// The ten catalogs this suite reads.
 const SERVICE_CODES: &[&str] = &[
@@ -52,11 +66,12 @@ const SERVICE_CODES: &[&str] = &[
     "frauddetector",
 ];
 
-/// The `AWS/Usage` display names these two services publish their usage under, which are the
-/// `Service` dimension of every metered row below. They are the dimension VALUE a client puts
-/// in the query that reads the usage, never the `ServiceCode`.
+/// The `AWS/Usage` display names these three services publish their usage under, which are
+/// the `Service` dimension of every metered row below. They are the dimension VALUE a client
+/// puts in the query that reads the usage, never the `ServiceCode`.
 const EMR_CONTAINERS_USAGE: &str = "EMR Containers";
 const FARGATE_USAGE: &str = "Fargate";
+const EVS_USAGE: &str = "Amazon Elastic VMware Service";
 
 /// The rows this suite pins: the quota each of these codes publishes.
 fn rows() -> Vec<PublishedRow> {
@@ -126,9 +141,11 @@ fn rows() -> Vec<PublishedRow> {
         )
         .fixed()
         .unit("Count"),
-        // emr-containers — three SUSTAINED rates of this service's API-throttle class, each
+        // emr-containers — two SUSTAINED rates of this service's API-throttle class, each
         // metered by that operation's own `AWS/Usage` call count and published over no window
-        // of its own: the managed-endpoint read and the two job-run operations.
+        // of its own: the managed-endpoint read and the job-run cancellation. The BURST
+        // allowance of the job submission is pinned by `catalog_group_b_row_members.rs`,
+        // which owns that row, so it is not pinned twice.
         published_row(
             "emr-containers",
             "L-BA261527",
@@ -146,13 +163,6 @@ fn rows() -> Vec<PublishedRow> {
             1.0,
         )
         .metered(call_count(EMR_CONTAINERS_USAGE, "CancelJobRun")),
-        published_row(
-            "emr-containers",
-            "L-7A243F80",
-            "StartJobRun API throttle rate quota",
-            1.0,
-        )
-        .metered(call_count(EMR_CONTAINERS_USAGE, "StartJobRun")),
         // entityresolution — two of the account's resource planes, published as adjustable
         // counts with no window and no usage series.
         published_row("entityresolution", "L-60DAF647", "Matching workflows", 10.0),
@@ -173,8 +183,19 @@ fn rows() -> Vec<PublishedRow> {
         ),
         // evs — the hosts ONE environment may hold, and the environments the account may
         // hold.
-        published_row("evs", "L-96A49955", "Host count per EVS environment", 5.0),
-        published_row("evs", "L-27E780D9", "Environment count per AWS account", 3.0),
+        published_row("evs", "L-96A49955", "Host count per EVS environment", 5.0)
+            .describe(
+                "Maximum number of Hosts that can be provisioned within a single EVS environment",
+            )
+            .period(5, "MINUTE")
+            .metered(resource_count(EVS_USAGE, "Host")),
+        published_row("evs", "L-27E780D9", "Environment count per AWS account", 3.0)
+            .describe(
+                "The maximum number of EVS environments that can be created in this account in \
+                 the current Region.",
+            )
+            .period(5, "MINUTE")
+            .metered(resource_count(EVS_USAGE, "Environment")),
         // fargate — the vCPU planes of the two capacity models, each metered by the
         // `AWS/Usage` resource count CloudWatch publishes that model's vCPUs under and
         // published over no window of its own.
@@ -184,14 +205,14 @@ fn rows() -> Vec<PublishedRow> {
             "Fargate On-Demand vCPU resource count",
             6.0,
         )
-        .metered(resource_count(FARGATE_USAGE, "OnDemand")),
+        .metered(capacity_vcpu_count(FARGATE_USAGE, "Standard/OnDemand")),
         published_row(
             "fargate",
             "L-36FBB829",
             "Fargate Spot vCPU resource count",
             6.0,
         )
-        .metered(resource_count(FARGATE_USAGE, "Spot")),
+        .metered(capacity_vcpu_count(FARGATE_USAGE, "Standard/Spot")),
         // frauddetector — the account's MODEL plane beside the two planes this service
         // publishes as a SIZE, each in the unit it is measured in: all three hard limits.
         published_row("frauddetector", "L-A499790A", "Models per account", 50.0).fixed(),

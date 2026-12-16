@@ -337,6 +337,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     // default-quota listing of `emr-containers` carries on its throttle rows.
     ("emr-containers", "EMR Containers"),
     ("events", "EventBridge"),
+    // `AWS/Usage` publishes Amazon Elastic VMware Service's resource counts under the
+    // service's full display name, which is the dimension value the recorded default-quota
+    // listing of `evs` carries on both of its metered planes.
+    ("evs", "Amazon Elastic VMware Service"),
     // `AWS/Usage` publishes the vCPU counts of the two AWS Fargate capacity models under
     // the service's own one-word display name, which is the dimension value AWS's published
     // usage-metric query for those quotas names.

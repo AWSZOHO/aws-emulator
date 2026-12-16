@@ -14,65 +14,99 @@ use super::*;
 /// name the integrated-service inventory reports for the code.
 const EMR_CONTAINERS_USAGE_SERVICE: &str = "EMR Containers";
 
+/// The SUSTAINED plane of an API throttle: the calls of one operation this service processes
+/// per second.
+const RATE_PLANE: &str = "rate";
+
+/// The BURST plane of an API throttle: the calls of one operation it processes at once.
+const BURST_PLANE: &str = "burst";
+
+/// The sentence this service publishes for one plane of an API throttle, with the operation
+/// it throttles named in it.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which words the burst
+/// plane of its job-submission operation as exactly this sentence and the sustained plane of
+/// its operations as the per-second form of it. The two sentences differ only in the plane
+/// they name, so one constructor fills both and two rows of a plane cannot drift apart.
+fn api_throttle_description(api_name: &str, plane: &str) -> String {
+    let bound = if plane == BURST_PLANE {
+        "allowed to be processed in one burst"
+    } else {
+        "that can be processed per second"
+    };
+    format!(
+        "The maximum number of {api_name} API requests {bound} in this account in the current \
+         Region."
+    )
+}
+
 /// One API-THROTTLE plane of this service: how many calls of ONE operation it serves —
 /// the rate a caller may keep up (`API throttle rate quota`), or the calls that may arrive
 /// at once beside it (`API throttle burst quota`).
 ///
 /// Every member of such a row but the operation's own name, the limit and which of the two
-/// planes it is, is the same across the class — counted, published as adjustable and
-/// metered by that operation's `AWS/Usage` `CallCount` under this service's display name,
-/// with no window of its own — so one constructor fills them and two rows of the class
-/// cannot drift apart.
+/// planes it is, is the same across the class — counted, published as adjustable, described
+/// by the sentence that plane is published with and metered by that operation's `AWS/Usage`
+/// `CallCount` under this service's display name, with no window of its own — so one
+/// constructor fills them and two rows of the class cannot drift apart.
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which publishes the
 /// burst plane of its job-run and security-configuration operations with exactly that
-/// metric and those names. The sentence AWS publishes for the class is not among the data
-/// available here, so a row of it carries none rather than one worded here.
+/// metric, those names and that sentence.
 fn api_throttle(code: &str, api_name: &str, plane: &str, calls: f64) -> QuotaRow {
     quota(format!("{api_name} API throttle {plane} quota"), calls)
         .code(code)
         .metric_without_period(call_count_metric(EMR_CONTAINERS_USAGE_SERVICE, api_name))
+        .describe(&api_throttle_description(api_name, plane))
 }
 
 /// Amazon EMR on EKS's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `emr-containers` service code, which
 /// states the `QuotaCode` each quota is published under, the name AWS words it with, its
-/// limit and the `AWS/Usage` series its usage is read from, in the order that listing
-/// publishes them.
+/// limit, the sentence it is published with and the `AWS/Usage` series its usage is read
+/// from, in the order that listing publishes them.
 ///
 /// Every row is published under the `L-` code AWS mints for it. The other quotas that
 /// listing carries — the ones under a code whose published name and limit no source
 /// available here states — are left to the default-quota-set gap rather than published
 /// under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the rest of that
 /// service's catalog: a code identifies ONE quota, so a row whose own published facts this
-/// catalog cannot cite is not published at all.
+/// catalog cannot cite is not published at all. That is also why the SUSTAINED plane of the
+/// job submission is published under no row: the listing binds `L-7A243F80` to that
+/// operation's BURST plane, and the code its sustained rate is published under is not among
+/// the data available here.
 pub(in crate::state) fn emr_containers_quotas() -> Vec<QuotaRow> {
     vec![
         // The SUSTAINED rate of one control-plane operation, and the BURST allowance of
         // two others: this service publishes both planes of every operation it throttles,
         // each metered by that operation's own call count.
-        api_throttle("L-A95AA2BC", "DeleteVirtualCluster", "rate", 1.0),
-        api_throttle("L-752AC3ED", "CancelJobRun", "burst", 25.0),
-        api_throttle("L-6DDC2BC3", "DescribeSecurityConfiguration", "burst", 25.0),
+        api_throttle("L-A95AA2BC", "DeleteVirtualCluster", RATE_PLANE, 1.0),
+        api_throttle("L-752AC3ED", "CancelJobRun", BURST_PLANE, BURST_CALLS),
+        api_throttle(
+            "L-6DDC2BC3",
+            "DescribeSecurityConfiguration",
+            BURST_PLANE,
+            BURST_CALLS,
+        ),
         // Three more SUSTAINED rates of the same class, each published under the code that
-        // listing states its operation and (for two of the three) its rate for: the
-        // managed-endpoint read, and the two JOB-RUN operations.
-        api_throttle("L-BA261527", "DescribeManagedEndpoint", "rate", 5.0),
-        api_throttle("L-64915D20", "CancelJobRun", "rate", JOB_RUN_RATE),
-        // The job-SUBMISSION rate. Its own published figure is not among the data available
-        // here, so the row carries the rate this service publishes the sustained plane of
-        // its SIBLING job-run operation at ([`JOB_RUN_RATE`], the sourced figure of the
-        // job-run cancellation beside it) rather than a number chosen here, and it is
-        // replaced the moment its own figure can be sourced (see the module header).
-        api_throttle("L-7A243F80", "StartJobRun", "rate", JOB_RUN_RATE),
+        // listing states its operation and its rate for: the managed-endpoint read and
+        // creation, and the job-run cancellation. The sentence published under the
+        // managed-endpoint CREATION's code is not among the data available here, so that row
+        // carries the class's own per-second form and is replaced the moment its sentence can
+        // be sourced (see the module header).
+        api_throttle("L-BA261527", "DescribeManagedEndpoint", RATE_PLANE, 5.0),
+        api_throttle("L-0E144DD3", "CreateManagedEndpoint", RATE_PLANE, 1.0),
+        api_throttle("L-64915D20", "CancelJobRun", RATE_PLANE, 1.0),
+        // The BURST allowance of the job SUBMISSION, which the recorded listing publishes
+        // under this code at the figure the burst class carries.
+        api_throttle("L-7A243F80", "StartJobRun", BURST_PLANE, BURST_CALLS),
     ]
 }
 
-/// The calls of one JOB-RUN operation this service serves per second on the sustained plane.
+/// The calls of one operation this service processes in a burst.
 ///
 /// SOURCE: the recorded default-quota listing of this service code, which states this same
-/// figure for the sustained rate of the job-run CANCELLATION, and for the sustained rate of
-/// the virtual-cluster deletion beside it — so it is the figure the class is published at
-/// rather than one row's own limit.
-const JOB_RUN_RATE: f64 = 1.0;
+/// figure for the burst plane of the job-run cancellation, of the security-configuration
+/// read and of the job submission — so it is the figure the burst class is published at.
+const BURST_CALLS: f64 = 25.0;

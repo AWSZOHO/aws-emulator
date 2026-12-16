@@ -369,17 +369,32 @@ impl Metric {
     }
 }
 
-/// The count of a RESOURCE in use: the largest count over the window is the one that
-/// matters, so `Maximum` is the statistic recommended for it.
+/// The count of a RESOURCE in use, under the `None` usage class most services publish a
+/// count under: the largest count over the window is the one that matters, so `Maximum` is
+/// the statistic recommended for it.
 pub(crate) const fn resource_count(
     usage_service: &'static str,
+    resource: &'static str,
+) -> Metric {
+    classed_resource_count(usage_service, "None", resource)
+}
+
+/// The count of a resource in use within ONE usage CLASS: the same series as
+/// [`resource_count`], for a service that publishes its counts per capacity class rather than
+/// under the `None` class.
+///
+/// `pub(crate)` beside [`resource_count`], which is this constructor at the `None` class, so
+/// the suites that pin such a row share ONE construction of the series.
+pub(crate) const fn classed_resource_count(
+    usage_service: &'static str,
+    class: &'static str,
     resource: &'static str,
 ) -> Metric {
     Metric {
         metric_name: "ResourceCount",
         statistic: "Maximum",
         usage_service,
-        class: "None",
+        class,
         resource,
         usage_type: "Resource",
     }

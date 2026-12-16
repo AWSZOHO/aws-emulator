@@ -4,44 +4,119 @@
 
 use super::*;
 
+/// The sentence this service publishes for a plane counted as the resources a caller may
+/// CREATE, with what the plane counts named in it.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which words every one of
+/// its counted planes as exactly this sentence around that plane's own counted phrase. It is
+/// the wording of the class, so one constructor fills it and two rows of the class cannot
+/// drift apart.
+fn created_plane_description(counted: &str) -> String {
+    format!(
+        "The maximum number of {counted} that you can create in this account in the current \
+         AWS Region."
+    )
+}
+
+/// One plane of this service counted as the resources a caller may create: the name AWS
+/// words it with, the limit it is published at, and the sentence of the class around the
+/// plane's own counted phrase.
+fn created_plane(code: &str, quota_name: &str, counted: &str, limit: f64) -> QuotaRow {
+    quota(quota_name, limit)
+        .code(code)
+        .describe(&created_plane_description(counted))
+}
+
+/// One plane of this service counted as the RECORDS one workflow may take in: a volume
+/// processed by a workflow rather than a resource a caller creates, so the class states the
+/// workflow the records are processed in.
+///
+/// SOURCE: the recorded default-quota listing of this service code for the `QuotaCode`, name
+/// and limit of each such row. The sentence AWS publishes under those codes is NOT among the
+/// data available here — it is neither of the two sentences this service's sourced rows are
+/// published with — so both rows carry the form this catalog words for the record-volume
+/// CLASS, marked here, and each is replaced the moment its own sentence can be sourced (see
+/// the module header).
+fn records_per_workflow(code: &str, workflow_kind: &str, records: f64) -> QuotaRow {
+    quota(format!("Records per {workflow_kind} matching workflow"), records)
+        .code(code)
+        .describe(&format!(
+            "The maximum number of records that can be processed in a {workflow_kind} matching \
+             workflow in the current AWS Region."
+        ))
+}
+
+/// One CONCURRENCY plane of this service: how many workflows of ONE kind it processes at a
+/// time.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which words the
+/// concurrency of a workflow kind as exactly this sentence around that kind's own name and
+/// publishes both such planes as quotas that cannot be raised.
+fn concurrent_workflows(code: &str, quota_name: &str, workflow_kind: &str, jobs: f64) -> QuotaRow {
+    quota(quota_name, jobs)
+        .code(code)
+        .fixed()
+        .describe(&format!(
+            "The maximum number of {workflow_kind} workflows that can be processed \
+             concurrently in the current AWS Region."
+        ))
+}
+
 /// AWS Entity Resolution's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `entityresolution` service code, which
 /// states the `QuotaCode` each quota is published under, the name AWS words it with, its
-/// limit and its adjustability, in the order that listing publishes them.
+/// limit, its adjustability and the sentences its classes are published with, in the order
+/// that listing publishes them.
 ///
 /// Every row is published under the `L-` code AWS mints for it. The other quotas that
 /// listing carries — the ones under a code whose published name and limit no source
 /// available here states — are left to the default-quota-set gap rather than published
 /// under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the rest of that
 /// service's catalog: a code identifies ONE quota, so a row whose own published facts this
-/// catalog cannot cite is not published at all. The sentence AWS publishes for each of the
-/// rows below is not among the data available here either, so each carries none rather than
-/// one worded here.
+/// catalog cannot cite is not published at all.
 pub(in crate::state) fn entityresolution_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENCY planes of this service's two kinds of job, both published as
         // quotas that cannot be raised: one job of each kind runs at a time.
-        quota("Concurrent matching jobs", 1.0)
-            .code("L-6FC8FD6D")
-            .fixed(),
-        quota("Concurrent ID mapping jobs", 1.0)
-            .code("L-0A2F654F")
-            .fixed(),
-        // The account's SCHEMA MAPPINGS, and the records ONE rule-based matching workflow
-        // may take in: both published as adjustable.
-        quota("Schema mappings", 50.0).code("L-00E43259"),
-        quota("Records per rule-based matching workflow", 100_000_000.0).code("L-C5007B10"),
+        concurrent_workflows("L-6FC8FD6D", "Concurrent matching jobs", "matching", 1.0),
+        concurrent_workflows(
+            "L-0A2F654F",
+            "Concurrent ID mapping jobs",
+            "ID mapping",
+            1.0,
+        ),
+        // The account's SCHEMA MAPPINGS, and the records ONE workflow of each matching kind
+        // may take in: all published as adjustable, each at the limit the recorded listing
+        // states under its own code.
+        created_plane("L-00E43259", "Schema mappings", "schema mappings", 50.0),
+        records_per_workflow("L-C5007B10", "rule-based", 100_000_000.0),
+        records_per_workflow("L-6CABAEA7", "machine learning-based", 600_000_000.0),
         // The account's three RESOURCE planes, published as adjustable: the matching
         // workflows, the ID mapping workflows and the ID namespaces.
-        quota("Matching workflows", ACCOUNT_RESOURCE_LIMIT).code("L-60DAF647"),
+        created_plane(
+            "L-60DAF647",
+            "Matching workflows",
+            "matching workflows",
+            ACCOUNT_RESOURCE_LIMIT,
+        ),
         // The two planes whose own published figure is not among the data available here,
         // so each carries the limit this service publishes its ACCOUNT RESOURCE planes at
         // ([`ACCOUNT_RESOURCE_LIMIT`], the sourced figure of the matching-workflow plane
         // above) rather than a number chosen here, and each is replaced the moment its own
         // figure can be sourced (see the module header).
-        quota("ID mapping workflows", ACCOUNT_RESOURCE_LIMIT).code("L-C5A3094C"),
-        quota("ID namespaces", ACCOUNT_RESOURCE_LIMIT).code("L-FBA1B7BB"),
+        created_plane(
+            "L-C5A3094C",
+            "ID mapping workflows",
+            "ID mapping workflows",
+            ACCOUNT_RESOURCE_LIMIT,
+        ),
+        created_plane(
+            "L-FBA1B7BB",
+            "ID namespaces",
+            "ID namespaces",
+            ACCOUNT_RESOURCE_LIMIT,
+        ),
     ]
 }
 
