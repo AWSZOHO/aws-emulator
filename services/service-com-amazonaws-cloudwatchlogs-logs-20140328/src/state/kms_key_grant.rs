@@ -184,17 +184,25 @@ fn policy_permits(policy: &str, region: &str, kms_key_id: &str, resource_arn: &s
 }
 
 /// The key policy KMS holds for `kms_key_id`, or `None` when KMS did not answer with one.
+///
+/// A key policy belongs to a KEY, and a read of one is answered for a key identifier only
+/// ("Specify the key ID or key ARN of the KMS key", `GetKeyPolicyRequest$KeyId`), so an
+/// identifier that addresses the key through an alias is resolved to the key it stands for
+/// first ([`super::kms_key_reference::resolved_key_identifier`]) — the policy judged is the
+/// policy of the key the association would actually encrypt with.
 async fn key_policy(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kms_key_id: &str,
 ) -> Option<String> {
+    let key_identifier =
+        super::kms_key_reference::resolved_key_identifier(ctx, region, kms_key_id).await;
     let region =
         ::service_common::arn::region_label(region).unwrap_or(crate::state::DEFAULT_REGION);
     let client = callback_client!(aws_sdk_kms, ctx.callback(), "kms", region);
     match client
         .get_key_policy()
-        .key_id(kms_key_id)
+        .key_id(&key_identifier)
         .send()
         .await
     {

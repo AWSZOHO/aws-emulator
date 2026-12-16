@@ -3,19 +3,21 @@
 //! End-to-end tests for RESOLVING the customer managed key a CloudWatch Logs request names,
 //! before any association with it is recorded.
 //!
-//! The rule under test: **a `kmsKeyId` names a KMS key only as that KEY's own ARN, and the key
-//! it names is usable only when KMS itself reports a key in its enabled state — and nothing is
-//! recorded when it does not.** How the refusal is worded follows WHICH of those failed:
+//! The rule under test: **a `kmsKeyId` names a KMS key by an ARN that ADDRESSES that key — the
+//! key's own ARN, or the ARN of an ALIAS KMS resolves to it — and the key it names is usable
+//! only when KMS itself reports a key in its enabled state; the identifier is recorded exactly
+//! as the request supplied it, and nothing is recorded when the key is not usable.** How the
+//! refusal is worded follows WHICH of those failed:
 //!
-//! * an identifier that is not a key's own ARN names no key the member takes, which is the
-//!   identifier being wrong: `InvalidParameterException` and `The specified KMS Key Id could
-//!   not be found.`;
+//! * an identifier that is no ARN addressing a key — a bare key id, a bare `alias/<name>` path,
+//!   another vendor's ARN — names no key the member takes, which is the identifier being wrong:
+//!   `InvalidParameterException` and `The specified KMS Key Id could not be found.`;
 //! * a key KMS reports in a state it cannot encrypt in is the VALUE being wrong, under the
 //!   class `AssociateKmsKey` states for it — "If you attempt to associate a KMS key with a log
 //!   group but the KMS key does not exist or the KMS key is disabled, you receive an
 //!   InvalidParameterException error" — with `The specified KMS key is marked as disabled.`;
-//! * a well-formed key ARN KMS holds NO key under is a key the service cannot use for the
-//!   resource the request names, which the ASSOCIATION reports as an authorization refusal
+//! * a well-formed key or alias ARN KMS resolves to NO key is a key the service cannot use for
+//!   the resource the request names, which the ASSOCIATION reports as an authorization refusal
 //!   naming that resource (`AccessDeniedException`, `The specified KMS key does not exist or is
 //!   not allowed to be used with Arn '<resource>'`) — the same answer as a key whose own policy
 //!   does not cover the resource (`tests/all/cmk_key_policy_scope.rs`), because from the
@@ -23,7 +25,9 @@
 //!   documentation states for a key that does not exist.
 //!
 //! The member is documented as "The Amazon Resource Name (ARN) of the KMS key to use when
-//! encrypting log data".
+//! encrypting log data", and an alias ARN is an ARN that addresses the key the alias targets —
+//! which key that is, is KMS's own answer, so it is resolved through KMS before the key is
+//! judged. A bare identifier is no ARN at all, so it stays outside what the member takes.
 //!
 //! CloudWatch Logs and KMS are mounted on ONE shared engine — the same assembly `core/router`
 //! performs — so every key a row names is a key KMS itself holds, in the state KMS itself
@@ -32,11 +36,12 @@
 //! every key created here carries a policy that lets CloudWatch Logs use it.
 //!
 //! The rows span what the rule generalises over: the FORM of the identifier (a key ARN, an
-//! alias ARN of the very same key, an alias name, a bare key id, a value that is no ARN), and
-//! what KMS reports for a well-formed key ARN (a key it does not hold, a disabled key, a key
-//! pending deletion, and the same key once it is enabled again). Each row is driven through
-//! both operations that take a `kmsKeyId` for a log group — `CreateLogGroup` and
-//! `AssociateKmsKey`.
+//! alias ARN of the very same key, a second alias of that key, an alias ARN padded to the
+//! longest identifier the member takes, an alias ARN of another Region, an alias ARN no alias
+//! answers, a bare alias name, a bare key id, a value that is no ARN), and what KMS reports for
+//! a well-formed key ARN (a key it does not hold, a disabled key, a key pending deletion, and
+//! the same key once it is enabled again). Each row is driven through both operations that take
+//! a `kmsKeyId` for a log group — `CreateLogGroup` and `AssociateKmsKey`.
 
 use std::sync::Arc;
 
@@ -270,6 +275,34 @@ const KEY_NOT_FOUND: &str = "The specified KMS Key Id could not be found.";
 /// The whole message a key KMS reports in an unusable state is refused with. Fixed text too.
 const KEY_DISABLED: &str = "The specified KMS key is marked as disabled.";
 
+/// The longest `kmsKeyId` the member takes: `KmsKeyId` is `@length(0, 256)`
+/// (`smithy_query(query="shape",shape="KmsKeyId")`), so an alias ARN of exactly this length is
+/// the longest identifier a caller encrypting by alias can legitimately supply.
+const LONGEST_KMS_KEY_ID: usize = 256;
+
+/// An alias of `target_key` whose ARN is exactly `length` characters long, created through KMS
+/// itself: the alias name is padded until the ARN KMS answers for it reaches that length.
+async fn alias_arn_of_length(emulator: &Emulator, length: usize, target_key: &str) -> String {
+    let stem = "alias/padded-";
+    let padding = length.saturating_sub(engine::emulator_arn("kms", REGION, stem).len());
+    let alias_name = format!("{stem}{}", "a".repeat(padding));
+    emulator
+        .kms_ok(
+            "setup",
+            "CreateAlias",
+            &json!({"AliasName": alias_name, "TargetKeyId": target_key}),
+        )
+        .await;
+    let arn = engine::emulator_arn("kms", REGION, &alias_name);
+    assert_eq!(
+        arn.len(),
+        length,
+        "case \"setup\": the padded alias ARN must be {length} characters, got {} ({arn})",
+        arn.len()
+    );
+    arn
+}
+
 impl Expected {
     /// The code and message `CreateLogGroup` refuses this outcome with, or `None` when it
     /// creates the group: the create states ONE class for a key that is not there and a key
@@ -323,17 +356,29 @@ async fn rows(emulator: &Emulator) -> Vec<Row> {
             &json!({"KeyId": pending_deletion, "PendingWindowInDays": 7}),
         )
         .await;
-    // An ALIAS of the very same usable key: the alias resolves to that key in KMS, and is still
-    // not the key's own ARN.
+    // ALIASES of the very same usable key: an alias ARN addresses the key KMS resolves the alias
+    // to, so each of these names that one key.
     const ALIAS_NAME: &str = "alias/cloudwatch-logs";
-    emulator
-        .kms_ok(
-            "setup",
-            "CreateAlias",
-            &json!({"AliasName": ALIAS_NAME, "TargetKeyId": usable}),
-        )
-        .await;
+    const SECOND_ALIAS_NAME: &str = "alias/cloudwatch-logs-rotation";
+    for alias_name in [ALIAS_NAME, SECOND_ALIAS_NAME] {
+        emulator
+            .kms_ok(
+                "setup",
+                "CreateAlias",
+                &json!({"AliasName": alias_name, "TargetKeyId": usable}),
+            )
+            .await;
+    }
     let alias_arn = engine::emulator_arn("kms", REGION, ALIAS_NAME);
+    let second_alias_arn = engine::emulator_arn("kms", REGION, SECOND_ALIAS_NAME);
+    // A third alias of that key whose name is padded until its ARN is exactly as long as the
+    // longest `kmsKeyId` the member takes (`@length(0, 256)`), which is the identifier a caller
+    // encrypting by alias may legitimately end up with.
+    let padded_alias_arn = alias_arn_of_length(emulator, LONGEST_KMS_KEY_ID, &usable).await;
+    // An alias ARN of this Region that no alias answers, and one of ANOTHER Region: the first is
+    // KMS reporting no key, the second names no alias findable through this endpoint at all.
+    let absent_alias_arn = engine::emulator_arn("kms", REGION, "alias/never-created");
+    let other_region_alias_arn = engine::emulator_arn("kms", "us-east-1", ALIAS_NAME);
     // The key id of the usable key, which is the ARN's own resource id without the ARN around
     // it.
     let bare_key_id = usable
@@ -352,6 +397,31 @@ async fn rows(emulator: &Emulator) -> Vec<Row> {
         Row {
             case: "an alias ARN of that same key".to_string(),
             kms_key_id: alias_arn,
+            expected: Expected::Accepted,
+        },
+        Row {
+            case: "a second alias ARN of that same key".to_string(),
+            kms_key_id: second_alias_arn,
+            expected: Expected::Accepted,
+        },
+        Row {
+            case: format!("an alias ARN padded to {LONGEST_KMS_KEY_ID} characters"),
+            kms_key_id: padded_alias_arn,
+            expected: Expected::Accepted,
+        },
+        Row {
+            case: "an alias ARN no alias of this Region answers".to_string(),
+            kms_key_id: absent_alias_arn,
+            expected: Expected::NoSuchKey,
+        },
+        Row {
+            case: "an alias ARN of another Region".to_string(),
+            kms_key_id: other_region_alias_arn,
+            expected: Expected::NotAKeyReference,
+        },
+        Row {
+            case: "an alias ARN naming no alias at all".to_string(),
+            kms_key_id: engine::emulator_arn("kms", REGION, "alias/"),
             expected: Expected::NotAKeyReference,
         },
         Row {
@@ -547,5 +617,118 @@ async fn a_disabled_key_is_refused_until_kms_reports_it_enabled_again() {
         emulator.reported_key(case, group).await.as_deref(),
         Some(key.as_str()),
         "case {case:?}: the key the same request named is recorded once KMS reports it enabled"
+    );
+}
+
+/// An ALIAS ARN addresses the key the alias targets: the association is recorded as the
+/// identifier the request SUPPLIED, and every judgement about the key — including the TARGET
+/// key's own key policy — is made about the key the alias resolves to, so the same alias is
+/// refused for a resource that key's policy does not cover.
+///
+/// The group encrypted by alias then stores and serves its events, which is what the
+/// association is for.
+#[tokio::test]
+async fn an_alias_arn_names_the_key_it_targets_and_is_recorded_as_supplied() {
+    let emulator = Emulator::new();
+    let case = "a key reached through an alias of it";
+    // The group whose ARN the key's policy names, and one it does not name.
+    let covered = "resolution/alias-covered";
+    let uncovered = "resolution/alias-uncovered";
+    // A key whose policy lets CloudWatch Logs use it for ONE log group only, scoped by the
+    // encryption-context key the service passes that group's ARN in — the pattern a caller
+    // encrypting one group with a dedicated key writes.
+    let scoped_policy = crate::cmk_key_policy_scope::key_policy(
+        "logs.amazonaws.com",
+        Some(json!({
+            "ArnEquals": {"kms:EncryptionContext:aws:logs:arn": log_group_arn(covered)}
+        })),
+    );
+    let key = emulator
+        .created_key(case, json!({"Policy": scoped_policy}))
+        .await;
+    // The alias ARN is padded to the longest identifier the member takes, so the association is
+    // judged on an identifier of the maximum length as well as on its form.
+    let alias_arn = alias_arn_of_length(&emulator, LONGEST_KMS_KEY_ID, &key).await;
+    for group in [covered, uncovered] {
+        emulator
+            .logs_ok(case, "CreateLogGroup", &json!({"logGroupName": group}))
+            .await;
+    }
+
+    emulator
+        .logs_ok(
+            case,
+            "AssociateKmsKey",
+            &json!({"logGroupName": covered, "kmsKeyId": alias_arn}),
+        )
+        .await;
+    assert_eq!(
+        emulator.reported_key(case, covered).await.as_deref(),
+        Some(alias_arn.as_str()),
+        "case {case:?}: the group reports the alias ARN the request supplied, not the key ARN it \
+         resolves to"
+    );
+
+    // The same alias, for a resource the TARGET key's policy does not cover: resolving the
+    // alias is what makes that policy the one that decides.
+    let (status, parsed) = emulator
+        .logs(
+            "AssociateKmsKey",
+            &json!({"logGroupName": uncovered, "kmsKeyId": alias_arn}),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: the alias targets a key whose policy does not cover {uncovered:?}, so \
+         the association must be refused, got {status} {parsed}"
+    );
+    assert_eq!(
+        crate::harness::error_code(&parsed),
+        ACCESS_DENIED,
+        "case {case:?}: expected {ACCESS_DENIED}, got {parsed}"
+    );
+    let expected = key_not_usable(&log_group_arn(uncovered));
+    assert_eq!(
+        refusal_message(&parsed, ACCESS_DENIED),
+        Some(expected.as_str()),
+        "case {case:?}: expected {expected:?}, got {parsed}"
+    );
+    assert_eq!(
+        emulator.reported_key(case, uncovered).await,
+        None,
+        "case {case:?}: the refused association records no key"
+    );
+
+    // The group encrypted through the alias stores and serves its events.
+    emulator
+        .logs_ok(
+            case,
+            "CreateLogStream",
+            &json!({"logGroupName": covered, "logStreamName": "stream"}),
+        )
+        .await;
+    let timestamp = crate::harness::now_ms() - 60 * 1_000;
+    emulator
+        .logs_ok(
+            case,
+            "PutLogEvents",
+            &json!({
+                "logGroupName": covered,
+                "logStreamName": "stream",
+                "logEvents": [{"timestamp": timestamp, "message": "encrypted through the alias"}],
+            }),
+        )
+        .await;
+    let page = emulator
+        .logs_ok(
+            case,
+            "GetLogEvents",
+            &json!({"logGroupName": covered, "logStreamName": "stream"}),
+        )
+        .await;
+    assert_eq!(
+        page["events"][0]["message"].as_str(),
+        Some("encrypted through the alias"),
+        "case {case:?}: the group encrypted through the alias serves its events, got {page}"
     );
 }

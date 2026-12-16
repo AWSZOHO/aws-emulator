@@ -2,13 +2,15 @@
 
 //! @op AssociateKmsKey
 //! Implemented: records the KMS key on the target the request names — one log group, or the
-//! account's query results — once the key itself is resolved in KMS
-//! ([`crate::state::kms_key_reference`]) and the KEY's own key policy lets CloudWatch Logs
+//! account's query results — once the key the identifier ADDRESSES is resolved in KMS
+//! ([`crate::state::kms_key_reference`], which resolves an alias ARN to the key it targets) and
+//! the KEY's own key policy lets CloudWatch Logs
 //! encrypt that resource's data with it ([`crate::state::kms_key_grant`]); an identifier that
-//! is not a key's ARN, a key ARN naming another Region than this one, a key KMS reports no
-//! usable key for — absent, disabled, or performing other cryptography than symmetric
+//! is no ARN addressing a key, a KMS ARN naming another Region than this one, a key KMS reports
+//! no usable key for — absent, disabled, or performing other cryptography than symmetric
 //! encryption — and an association the key policy does not cover are each refused and
-//! nothing is recorded. The association lives in the
+//! nothing is recorded. The association is recorded as the request SUPPLIED it, so a group
+//! encrypted by alias reports that alias. It lives in the
 //! shared store, where `DescribeLogGroups` projects a log group's as `LogGroup$kmsKeyId`. This
 //! is the ONLY file to touch for this operation.
 //!
@@ -228,12 +230,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The Amazon Resource Name (ARN) of the KMS key to use when encrypting log data":
-        // a value that is not a key's ARN names no key this member takes, and a key ARN naming
-        // another Region than the one this request resolves keys in names no key findable here
-        // — both are the identifier itself being wrong, and both are judged FIRST, because
-        // they need neither the store nor KMS ([`crate::state::kms_key_reference::is_key_arn`],
+        // the identifier is an ARN that ADDRESSES a key — the key's own ARN, or the ARN of an
+        // alias KMS resolves to one — so a value that is no such ARN names no key this member
+        // takes, and a KMS ARN naming another Region than the one this request resolves keys in
+        // names no key findable here — both are the identifier itself being wrong, and both are
+        // judged FIRST, because they need neither the store nor KMS
+        // ([`crate::state::kms_key_reference::names_a_key`],
         // [`crate::state::kms_key_reference::names_another_region`]).
-        if !crate::state::kms_key_reference::is_key_arn(&input.kms_key_id)
+        if !crate::state::kms_key_reference::names_a_key(&input.kms_key_id)
             || crate::state::kms_key_reference::names_another_region(&input.kms_key_id, &region)
         {
             return Err(invalid(
