@@ -4,22 +4,20 @@
 //! confirmation endpoint can give the challenge this service sends it.
 //!
 //! RULE: `TopicRuleDestination$statusReason` ("Additional details or reason why the topic
-//! rule destination is in the current status") explains what the destination's CURRENT status
-//! covers, from the record alone. `IN_PROGRESS` is "a topic rule destination was created but
-//! has not been confirmed" and entering it "causes a new confirmation challenge to be sent to
-//! your confirmation endpoint" (`smithy_query(query="shape",shape="TopicRuleDestinationStatus")`),
-//! so an unconfirmed destination passes through two phases and the reason states the one it is
-//! in: the call that asks for a challenge answers while the message is still to go out, and
-//! once this service has sent it the record states that it went out and that the confirmation
-//! is awaited — never that the message was not sent, which would send a reader to delete and
-//! re-create the destination instead of handing back the token its endpoint already received.
-//! Each phase has ONE fixed sentence: the reason explains the phase, so it carries nothing of
-//! the request, of the record or of the clock, and two reads of a destination nothing happened
-//! to report the same value. Neither phase reports a FAILURE of the challenge: a confirmation
-//! that cannot be completed is the `ERROR` status ("Confirmation could not be completed, for
-//! example if the confirmation timed out"). A destination whose token has come back has
-//! nothing left to explain and reports no reason at all, and a fresh challenge walks the two
-//! phases again.
+//! rule destination is in the current status") explains the destination's CURRENT STATUS, so
+//! it is written by the calls that put the destination in a status and by nothing else.
+//! `IN_PROGRESS` is "a topic rule destination was created but has not been confirmed" and
+//! entering it "causes a new confirmation challenge to be sent to your confirmation endpoint"
+//! (`smithy_query(query="shape",shape="TopicRuleDestinationStatus")`), so that whole
+//! unconfirmed status has ONE fixed sentence: it carries nothing of the request, of the record
+//! or of the clock, the create and every later reader of an unchanged destination state it
+//! alike, and sending the challenge — this service's own internal work, which no caller asked
+//! for and which moves no status — leaves it exactly where the asking call put it. The reason
+//! reports no FAILURE of the challenge either: a confirmation that cannot be completed is the
+//! `ERROR` status ("Confirmation could not be completed, for example if the confirmation timed
+//! out"). A destination whose token has come back has nothing left to explain and reports no
+//! reason at all, and a fresh challenge puts it back in the unconfirmed status with that
+//! status's one reason.
 //!
 //! The tables span the class rather than one recorded case:
 //!
@@ -54,30 +52,12 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The region every call below is signed for.
 const REGION: &str = "us-east-1";
 
-/// The sentence this service states for a destination whose confirmation message has NOT
-/// gone out yet, which is the phase the create and a requested fresh challenge answer in:
-/// fixed text with nothing of the request in it.
-pub(crate) const CONFIRMATION_NOT_SENT: &str = "Awaiting confirmation. The confirmation \
+/// The ONE sentence this service states for a destination awaiting its confirmation, written
+/// out here independently of the code that stores it: fixed text with nothing of the request,
+/// of the record or of the clock in it.
+pub(crate) const AWAITING_CONFIRMATION: &str = "Awaiting confirmation. The confirmation \
                                                 message has not been sent to the destination \
                                                 endpoint yet.";
-
-/// The sentence it states once that message HAS gone out: fixed text too, with no instant and
-/// no other per-read part in it, so every reader of a destination in that phase reports the
-/// same value.
-pub(crate) const CONFIRMATION_SENT: &str = "Awaiting confirmation. The confirmation message \
-                                            has been sent to the destination endpoint.";
-
-/// Words a reason that denied the DISPATCH of the challenge would carry: once this service
-/// has sent the confirmation message, no reason may say nothing went out — a reader that
-/// believes that deletes and re-creates the destination instead of handing back the token its
-/// endpoint already received.
-const UNSENT_CLAIM_WORDS: [&str; 3] = ["not been sent", "not sent", "never sent"];
-
-/// Whether `reason` claims the confirmation message never went out ([`UNSENT_CLAIM_WORDS`]).
-fn claims_nothing_was_sent(reason: &str) -> bool {
-    let lowered = reason.to_ascii_lowercase();
-    UNSENT_CLAIM_WORDS.iter().any(|word| lowered.contains(word))
-}
 
 /// Words a reason that blamed the confirmation DELIVERY would carry: a reason for the
 /// `ERROR` status ("Confirmation could not be completed") and never for `IN_PROGRESS`, so no
@@ -344,38 +324,21 @@ fn token_of(case: &str, captured: &Captured) -> String {
         .to_string()
 }
 
-/// Assert the record `reported_by` reports is in the phase BEFORE its confirmation message
-/// went out: the one fixed sentence that phase has.
-pub(crate) fn assert_message_not_sent_yet(case: &str, reported_by: &str, record: &Value) {
-    let reason = record["statusReason"].as_str();
-    assert_eq!(
-        reason,
-        Some(CONFIRMATION_NOT_SENT),
-        "case {case:?}: expected {reported_by} to state that the confirmation message is still \
-         to go out, got {reason:?}"
-    );
-}
-
-/// Assert the record `reported_by` reports explains itself the way a destination whose
-/// challenge HAS been dispatched has to: the one fixed sentence of that phase, which carries
-/// no instant and no other part that could differ between two reads, and claims neither that
-/// nothing was sent nor that the delivery failed.
-pub(crate) fn assert_awaits_dispatched_confirmation(case: &str, reported_by: &str, record: &Value) {
+/// Assert the record `reported_by` reports explains the unconfirmed status the way every
+/// reader of such a destination has to: the one fixed sentence that status has, which carries
+/// no instant and no other part that could differ between two reads, and blames no delivery of
+/// the challenge.
+pub(crate) fn assert_awaits_confirmation(case: &str, reported_by: &str, record: &Value) {
     let reason = record["statusReason"].as_str().unwrap_or_default();
     assert_eq!(
-        reason, CONFIRMATION_SENT,
-        "case {case:?}: expected {reported_by} to state that the confirmation message was sent \
-         and is awaited ({CONFIRMATION_SENT:?}), got {reason:?}"
+        reason, AWAITING_CONFIRMATION,
+        "case {case:?}: expected {reported_by} to state the unconfirmed status's one reason \
+         ({AWAITING_CONFIRMATION:?}), got {reason:?}"
     );
     assert!(
         !reason.chars().any(char::is_numeric),
         "case {case:?}: expected {reported_by} to state a reason with no instant or other \
          per-read value in it, got {reason:?}"
-    );
-    assert!(
-        !claims_nothing_was_sent(reason),
-        "case {case:?}: expected {reported_by} not to claim the confirmation message never went \
-         out, got {reason:?}"
     );
     assert!(
         !blames_the_delivery(reason),
@@ -388,11 +351,11 @@ pub(crate) fn assert_awaits_dispatched_confirmation(case: &str, reported_by: &st
 // What an unconfirmed destination explains, whatever its endpoint answered
 // ---------------------------------------------------------------------------
 
-/// RULE: a destination whose challenge has gone out states that the message was sent and that
-/// nothing has come back, and reports no FAILURE of the delivery — the same reason through
-/// `GetTopicRuleDestination` and the listing's summary, whether the endpoint took the
-/// challenge, refused it, or was not there at all; the create's own answer, made before the
-/// message goes out, states that phase instead.
+/// RULE: a destination awaiting its confirmation states the one reason that status has and
+/// reports no FAILURE of the delivery — the same reason the create reported, through
+/// `GetTopicRuleDestination` and the listing's summary alike, whether the endpoint took the
+/// challenge, refused it, or was not there at all. The dispatch of the challenge is this
+/// service's own internal work, so it re-words nothing a reader sees.
 #[tokio::test]
 async fn an_unconfirmed_destination_explains_only_that_its_confirmation_is_awaited() {
     // (case, the endpoint's answer to the challenge, the confirmation URL)
@@ -439,7 +402,8 @@ async fn an_unconfirmed_destination_explains_only_that_its_confirmation_is_await
             "case {case:?}: a created destination is {DESTINATION_IN_PROGRESS}, got {:?}",
             created.destination()
         );
-        assert_message_not_sent_yet(case, "the create", created.destination());
+        assert_awaits_confirmation(case, "the create", created.destination());
+        let reported_by_the_create = stated_reason(case, created.destination());
 
         // The challenge goes out to the row's endpoint and is waited for, so the record is
         // read with the dispatch already done.
@@ -463,7 +427,14 @@ async fn an_unconfirmed_destination_explains_only_that_its_confirmation_is_await
             "case {case:?}: an unconfirmed destination stays {DESTINATION_IN_PROGRESS}, got {:?}",
             read.destination()
         );
-        assert_awaits_dispatched_confirmation(case, "the read", read.destination());
+        assert_awaits_confirmation(case, "the read", read.destination());
+        assert_eq!(
+            stated_reason(case, read.destination()),
+            reported_by_the_create,
+            "case {case:?}: expected the dispatch of the confirmation message to leave the \
+             reason the create reported ({reported_by_the_create:?}) alone, got {:?}",
+            read.destination()
+        );
 
         // The listing projects the same record, so it says the same thing about it.
         let listed = emulator.list_destinations().await;
@@ -472,11 +443,7 @@ async fn an_unconfirmed_destination_explains_only_that_its_confirmation_is_await
             "case {case:?}: ListTopicRuleDestinations answered {} {:?}",
             listed.status, listed.body
         );
-        assert_awaits_dispatched_confirmation(
-            case,
-            "the listing",
-            listed.listed_summary(case, &arn),
-        );
+        assert_awaits_confirmation(case, "the listing", listed.listed_summary(case, &arn));
     }
 }
 
@@ -562,11 +529,7 @@ async fn a_confirmed_destination_explains_nothing_and_a_fresh_challenge_awaits_a
             "case {case:?}: a re-challenged destination is {DESTINATION_IN_PROGRESS}, got {:?}",
             rechallenged.destination()
         );
-        assert_awaits_dispatched_confirmation(
-            case,
-            "the re-challenged read",
-            rechallenged.destination(),
-        );
+        assert_awaits_confirmation(case, "the re-challenged read", rechallenged.destination());
 
         // Its fresh challenge carries a token of its own, and the record says no more about
         // that one either.
@@ -578,19 +541,19 @@ async fn a_confirmed_destination_explains_nothing_and_a_fresh_challenge_awaits_a
             "case {case:?}: a fresh challenge must carry a token of its own"
         );
         let read = emulator.get_destination(&arn).await;
-        assert_awaits_dispatched_confirmation(case, "the read", read.destination());
+        assert_awaits_confirmation(case, "the read", read.destination());
     }
 }
 
-/// RULE: the confirmation message's dispatch is what moves the reason from one phase to the
-/// other, and each phase's sentence is FIXED: the call that asks for a challenge answers
-/// before the message is sent, every reader after it states the dispatched phase in the same
-/// words, and a fresh challenge walks the two phases again with those same two sentences.
+/// RULE: the dispatch of the confirmation message leaves the reason where the call that asked
+/// for the challenge put it: the create's own answer, every reader after the message went out,
+/// and the readers after a requested FRESH challenge all state the unconfirmed status's one
+/// sentence, so nothing of this service's internal dispatch shows in the record.
 ///
 /// The rows differ along the confirmation URL (a path-only URL, one carrying a query string,
-/// one naming a port), which neither phase depends on.
+/// one naming a port), which the reason does not depend on.
 #[tokio::test]
-async fn the_dispatch_of_the_confirmation_message_moves_the_reason_to_the_sent_phase() {
+async fn the_dispatch_of_the_confirmation_message_leaves_the_reason_alone() {
     let rows: [(&str, &str); 3] = [
         ("a path-only URL", "https://example.test/instant/one"),
         (
@@ -609,17 +572,23 @@ async fn the_dispatch_of_the_confirmation_message_moves_the_reason_to_the_sent_p
             created.status, created.body
         );
         let arn = created.arn();
-        // The create answers while its message is still owed, so it states that phase.
-        assert_message_not_sent_yet(case, "the create", created.destination());
+        // The create answers the record it wrote, with the reason its status has.
+        assert_awaits_confirmation(case, "the create", created.destination());
+        let reported_by_the_create = stated_reason(case, created.destination());
 
-        // The create's own dispatch has gone out by the time it answered, so a reader states
-        // the sent phase instead.
+        // The create's own dispatch has gone out by the time it answered, and a reader states
+        // exactly what the create did.
         let read = emulator.get_destination(&arn).await;
-        assert_awaits_dispatched_confirmation(case, "the read", read.destination());
+        assert_awaits_confirmation(case, "the read", read.destination());
         let first_reason = stated_reason(case, read.destination());
+        assert_eq!(
+            first_reason, reported_by_the_create,
+            "case {case:?}: expected the dispatch to leave the create's reason \
+             ({reported_by_the_create:?}) alone, got {first_reason:?}"
+        );
 
         // A requested fresh challenge dispatches another message, and the record states that
-        // same phase in that same sentence: nothing of one dispatch distinguishes it from
+        // same status in that same sentence: nothing of one dispatch distinguishes it from
         // another.
         let challenged = emulator
             .update_destination(&arn, DESTINATION_IN_PROGRESS)
@@ -631,22 +600,18 @@ async fn the_dispatch_of_the_confirmation_message_moves_the_reason_to_the_sent_p
             challenged.status, challenged.body
         );
         let reread = emulator.get_destination(&arn).await;
-        assert_awaits_dispatched_confirmation(case, "the re-challenged read", reread.destination());
+        assert_awaits_confirmation(case, "the re-challenged read", reread.destination());
         let second_reason = stated_reason(case, reread.destination());
         assert_eq!(
             second_reason, first_reason,
-            "case {case:?}: expected a fresh dispatch to state the phase in the same words as \
+            "case {case:?}: expected a fresh dispatch to state the status in the same words as \
              the first one ({first_reason:?}), got {second_reason:?}"
         );
 
         // Every reader of the record states that same reason, so a listing and a read of one
         // destination cannot disagree about what the destination is waiting for.
         let listed = emulator.list_destinations().await;
-        assert_awaits_dispatched_confirmation(
-            case,
-            "the listing",
-            listed.listed_summary(case, &arn),
-        );
+        assert_awaits_confirmation(case, "the listing", listed.listed_summary(case, &arn));
         assert_eq!(
             stated_reason(case, listed.listed_summary(case, &arn)),
             second_reason,
@@ -655,7 +620,7 @@ async fn the_dispatch_of_the_confirmation_message_moves_the_reason_to_the_sent_p
     }
 }
 
-/// The reason `record` reports, which every reader of a record in one phase states alike.
+/// The reason `record` reports, which every reader of a record in one status states alike.
 fn stated_reason(case: &str, record: &Value) -> String {
     record["statusReason"]
         .as_str()
@@ -691,5 +656,5 @@ async fn reading_a_destination_leaves_its_reason_where_it_was() {
         first.destination(),
         second.destination()
     );
-    assert_awaits_dispatched_confirmation(case, "the second read", second.destination());
+    assert_awaits_confirmation(case, "the second read", second.destination());
 }

@@ -58,24 +58,10 @@ const ACCOUNT_ID: &str = "000000000000";
 /// not been confirmed".
 const IN_PROGRESS: &str = "IN_PROGRESS";
 
-// What an unconfirmed destination says about the status it is in: the two phases its reason
-// walks — the message still to go out, and the message sent with nothing back — are the
-// sibling suite's rule, so its assertions are reached rather than written a second time.
-use crate::topic_rule_destination_status_reason::{
-    assert_awaits_dispatched_confirmation, assert_message_not_sent_yet,
-};
-
-/// The record `destination` reports with its `statusReason` left out: the one member the
-/// dispatch of the confirmation message moves, which a create answers before and a later read
-/// answers after, so a member-for-member comparison of the two leaves it to the assertion
-/// that owns it.
-fn without_the_reason(destination: &Value) -> Value {
-    let mut record = destination.clone();
-    if let Some(members) = record.as_object_mut() {
-        members.remove("statusReason");
-    }
-    record
-}
+// What an unconfirmed destination says about the status it is in: the ONE sentence that
+// status has, whatever this service's own challenge dispatch has done by the time of the read,
+// is the sibling suite's rule, so its assertion is reached rather than written a second time.
+use crate::topic_rule_destination_status_reason::assert_awaits_confirmation;
 
 /// One HTTP answer, reduced to what a client branches on.
 #[derive(Debug)]
@@ -457,7 +443,7 @@ async fn an_unconfirmed_destination_states_why_and_reads_it_back() {
             "case {case:?}: expected a created destination to be {IN_PROGRESS}, got {:?}",
             created.destination()
         );
-        assert_message_not_sent_yet(
+        assert_awaits_confirmation(
             case,
             "the create",
             created
@@ -472,7 +458,7 @@ async fn an_unconfirmed_destination_states_why_and_reads_it_back() {
             "case {case:?}: GetTopicRuleDestination answered {} {:?}",
             read.status, read.body
         );
-        assert_awaits_dispatched_confirmation(
+        assert_awaits_confirmation(
             case,
             "the reader",
             read.destination()
@@ -494,7 +480,7 @@ async fn an_unconfirmed_destination_states_why_and_reads_it_back() {
             "case {case:?}: expected a re-challenged destination to be {IN_PROGRESS}, got {:?}",
             reread.destination()
         );
-        assert_awaits_dispatched_confirmation(
+        assert_awaits_confirmation(
             case,
             "the re-challenged read",
             reread
@@ -693,7 +679,7 @@ async fn a_created_destination_is_persisted_and_read_back_member_for_member() {
             "case {case:?}: expected a created destination to be {IN_PROGRESS}, got \
              {destination:?}"
         );
-        assert_message_not_sent_yet(case, "the create", &destination);
+        assert_awaits_confirmation(case, "the create", &destination);
         assert!(
             destination.get("vpcProperties").is_none()
                 && destination.get("influxDBProperties").is_none(),
@@ -725,13 +711,13 @@ async fn a_created_destination_is_persisted_and_read_back_member_for_member() {
             read.status, read.body
         );
         assert_eq!(
-            read.destination().map(without_the_reason),
-            Some(without_the_reason(&destination)),
+            read.destination(),
+            Some(&destination),
             "case {case:?}: expected the reader to report the created destination member for \
-             member beside the reason the dispatch moves, got {:?}",
+             member, got {:?}",
             read.body
         );
-        assert_awaits_dispatched_confirmation(
+        assert_awaits_confirmation(
             case,
             "the reader",
             read.destination()

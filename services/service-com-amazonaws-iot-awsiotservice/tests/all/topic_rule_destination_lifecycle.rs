@@ -510,23 +510,17 @@ async fn a_created_destination_is_in_progress_and_its_endpoint_is_challenged() {
             created.destination()
         );
 
-        // The reader reports the same record the create answered with, beside the one member
-        // the dispatch of the confirmation message moves.
+        // The reader reports the same record the create answered with, member for member:
+        // nothing this service did off the response path changed what a reader sees.
         let read = emulator.get_destination(&arn).await;
         assert_eq!(
             read.status, 200,
             "case {case:?}: GetTopicRuleDestination answered {} {:?}",
             read.status, read.body
         );
-        let mut created_record = created.destination().clone();
-        let mut read_record = read.destination().clone();
-        for record in [&mut created_record, &mut read_record] {
-            if let Some(members) = record.as_object_mut() {
-                members.remove("statusReason");
-            }
-        }
         assert_eq!(
-            read_record, created_record,
+            read.destination(),
+            created.destination(),
             "case {case:?}: expected the reader to report the created destination member \
              for member, got {:?}",
             read.destination()
@@ -642,19 +636,16 @@ async fn the_challenge_request_carries_its_token_as_a_query_parameter() {
 // What an unconfirmed destination says about the status it is in
 // ---------------------------------------------------------------------------
 
-// What an unconfirmed destination says about the status it is in: the two phases its reason
-// walks — the message still to go out, and the message sent with nothing back — are the
-// sibling suite's rule, so its assertions are reached rather than written a second time.
-use crate::topic_rule_destination_status_reason::{
-    assert_awaits_dispatched_confirmation, assert_message_not_sent_yet,
-};
+// What an unconfirmed destination says about the status it is in: the ONE sentence that
+// status has, whatever this service's own challenge dispatch has done by the time of the read,
+// is the sibling suite's rule, so its assertion is reached rather than written a second time.
+use crate::topic_rule_destination_status_reason::assert_awaits_confirmation;
 
-/// RULE: a destination awaiting its confirmation explains the status it is in with the
-/// sentence for the phase it has reached — the create answers while the confirmation message
-/// is still to go out, and once this service has sent it the record states that it went out
-/// and that nothing has come back — and reports no failure of the challenge, whose dispatch
-/// is this service's own work. A destination whose token has come back has nothing left to
-/// explain and reports no reason at all, and a fresh challenge walks the two phases again.
+/// RULE: a destination awaiting its confirmation explains the status it is in with the one
+/// sentence that status has — the create and every later reader of the unchanged destination
+/// alike — and reports no failure of the challenge, whose dispatch is this service's own work.
+/// A destination whose token has come back has nothing left to explain and reports no reason
+/// at all, and a fresh challenge puts it back in that status and that reason.
 ///
 /// The rows differ along the endpoint the confirmation URL addresses — a short topic, a
 /// longer one, one carrying punctuation — none of which the reason depends on, and each row
@@ -679,15 +670,15 @@ async fn an_unconfirmed_destination_states_that_its_confirmation_is_awaited() {
         );
         let arn = created.arn();
 
-        // The create answers the record it wrote, whose challenge has not gone out yet.
-        assert_message_not_sent_yet(case, "the create", created.destination());
+        // The create answers the record it wrote, with the reason its status has.
+        assert_awaits_confirmation(case, "the create", created.destination());
 
         // The message then goes out: it is read where the owner of the endpoint reads it, and
-        // the record then states that it was sent and that nothing has come back.
+        // the record still states exactly what the create reported.
         let received = emulator.received_within(case, topic).await;
         let token = token_of(case, &received);
         let read = emulator.get_destination(&arn).await;
-        assert_awaits_dispatched_confirmation(case, "the read", read.destination());
+        assert_awaits_confirmation(case, "the read", read.destination());
         assert_eq!(
             read.status_value(),
             DESTINATION_IN_PROGRESS,
@@ -730,11 +721,7 @@ async fn an_unconfirmed_destination_states_that_its_confirmation_is_awaited() {
             "case {case:?}: a fresh challenge must carry a token of its own"
         );
         let rechallenged = emulator.get_destination(&arn).await;
-        assert_awaits_dispatched_confirmation(
-            case,
-            "the re-challenged read",
-            rechallenged.destination(),
-        );
+        assert_awaits_confirmation(case, "the re-challenged read", rechallenged.destination());
     }
 }
 
