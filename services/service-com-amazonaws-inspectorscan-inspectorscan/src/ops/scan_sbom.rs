@@ -2294,6 +2294,12 @@ const TOOL_COMPONENT_TYPE: &str = "application";
 /// ([`submitted_component_type`]), so it is carried over and one outside that
 /// enumeration is refused rather than replaced.
 ///
+/// Both mappings read the entry's member through its ACCESSOR, so a member
+/// present as `null` states no value and is read exactly as an absent member is
+/// ([`submitted_string`]): an entry stating no vendor leaves `publisher` to what
+/// it submitted there — the member is not written at all when it submitted
+/// neither — exactly as an entry stating no classification gets the scan's own.
+///
 /// `name` is the OTHER member the component form requires, and the one the scan
 /// can state nothing for, so an entry naming none is refused through the
 /// accessor that decides it for every component of the report
@@ -2305,9 +2311,9 @@ const TOOL_COMPONENT_TYPE: &str = "application";
 /// [`submitted_tools`] owns, and the entries this is called on come only from
 /// the variant that rule constructs.
 fn tool_component(object: &Map<String, Value>) -> Result<Value, ScanSbomError> {
-    // Each accessor is called for its type check; the values themselves are
-    // carried over below.
-    let _vendor = submitted_string(object, TOOL_VENDOR_MEMBER)?;
+    // The one member read for its VALUE here: the component form names nothing
+    // of it, so the mapping below reports it at `publisher`.
+    let vendor = submitted_string(object, TOOL_VENDOR_MEMBER)?;
     validate_component_members(object)?;
     let declared_type = submitted_component_type(object)?;
     // The component form's required members, decided by the rule every
@@ -2329,9 +2335,10 @@ fn tool_component(object: &Map<String, Value>) -> Result<Value, ScanSbomError> {
     }
     // Written AFTER the carry-over, so the mapping decides `publisher` for an
     // entry carrying both members whatever order the submitted object is read
-    // in.
-    if let Some(vendor) = object.get(TOOL_VENDOR_MEMBER) {
-        component.insert("publisher".to_string(), vendor.clone());
+    // in — and only where the entry states a vendor VALUE, so an entry stating
+    // none keeps the `publisher` it submitted instead of having it overwritten.
+    if let Some(vendor) = vendor {
+        component.insert("publisher".to_string(), json!(vendor));
     }
     if declared_type.is_none() {
         component.insert("type".to_string(), json!(TOOL_COMPONENT_TYPE));

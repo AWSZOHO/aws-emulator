@@ -17,7 +17,10 @@
 //!   component `publisher` the mapping names, every other member under the name
 //!   the caller sent it under — including one the tool object does not declare,
 //!   which is preserved rather than dropped — and the classification the entry
-//!   states none of stamped as the one a tool is reported under.
+//!   states none of stamped as the one a tool is reported under;
+//! * a member present as `null` states NO value, and a mapping that reads a
+//!   value off a member reads it exactly as an absent member — so it decides
+//!   nothing and overwrites nothing the caller did send.
 //!
 //! The rows below differ along the member, the JSON type sent for it, the
 //! entry's position in the array and the `outputFormat` asked for, so a row is
@@ -344,6 +347,95 @@ fn carried_over_cases() -> Vec<CarriedOverCase> {
             what: "an entry whose type states no value",
             entries: vec![json!({ "name": "legacy-generator", "type": Value::Null })],
             components: vec![json!({ "type": "application", "name": "legacy-generator" })],
+        },
+        CarriedOverCase {
+            // The member the mapping reads a VALUE off states none, so it is
+            // read as absent and decides nothing: the `publisher` the caller
+            // did send is what the component carries.
+            what: "an entry whose vendor states no value beside a publisher of its own",
+            entries: vec![json!({
+                "vendor": Value::Null,
+                "publisher": "Acme Corp",
+                "name": "legacy-generator",
+            })],
+            components: vec![json!({
+                "type": "application",
+                "publisher": "Acme Corp",
+                "name": "legacy-generator",
+            })],
+        },
+        CarriedOverCase {
+            // Neither member states a value, so the component states none
+            // either — the report does not add a `publisher` the caller never
+            // sent.
+            what: "an entry whose vendor states no value and which names no publisher",
+            entries: vec![json!({ "vendor": Value::Null, "name": "legacy-generator" })],
+            components: vec![json!({ "type": "application", "name": "legacy-generator" })],
+        },
+        CarriedOverCase {
+            // A vendor that IS a value still decides the mapped member, for an
+            // entry carrying both.
+            what: "an entry naming both a vendor and a publisher",
+            entries: vec![json!({
+                "vendor": "Example",
+                "publisher": "Acme Corp",
+                "name": "legacy-generator",
+            })],
+            components: vec![json!({
+                "type": "application",
+                "publisher": "Example",
+                "name": "legacy-generator",
+            })],
+        },
+        CarriedOverCase {
+            // `publisher` is carried over AS SUBMITTED, so an entry that states
+            // no value there keeps the member it sent — stating no value is
+            // read as absent where a value is READ, not where one is copied.
+            what: "an entry whose publisher states no value, with no vendor beside it",
+            entries: vec![json!({ "name": "legacy-generator", "publisher": Value::Null })],
+            components: vec![json!({
+                "type": "application",
+                "name": "legacy-generator",
+                "publisher": Value::Null,
+            })],
+        },
+        CarriedOverCase {
+            // Every member of the entry stating no value at once: each is read
+            // by the one rule, so the component carries the submitted members
+            // and the scan's own classification.
+            what: "an entry whose vendor, type and version all state no value",
+            entries: vec![json!({
+                "vendor": Value::Null,
+                "type": Value::Null,
+                "version": Value::Null,
+                "name": "legacy-generator",
+            })],
+            components: vec![json!({
+                "type": "application",
+                "name": "legacy-generator",
+                "version": Value::Null,
+            })],
+        },
+        CarriedOverCase {
+            // The POSITION of the entry stating no vendor does not decide the
+            // mapping either.
+            what: "a second entry whose vendor states no value, beside a first that names one",
+            entries: vec![
+                json!({ "vendor": "Example", "name": "first-generator" }),
+                json!({
+                    "vendor": Value::Null,
+                    "publisher": "Acme Corp",
+                    "name": "second-generator",
+                }),
+            ],
+            components: vec![
+                json!({ "type": "application", "publisher": "Example", "name": "first-generator" }),
+                json!({
+                    "type": "application",
+                    "publisher": "Acme Corp",
+                    "name": "second-generator",
+                }),
+            ],
         },
         CarriedOverCase {
             what: "two entries, carried over in the order they were submitted",
