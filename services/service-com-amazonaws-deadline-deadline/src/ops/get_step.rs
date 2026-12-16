@@ -238,14 +238,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // in both directions; a step in no edge at all is in no dependency
             // relationship, so it has no counts to report.
             dependency_counts: job.step_dependency_counts(&step.step_id),
-            // The host requirements, the parameter space and the description an Open Job
-            // Description step can declare are not among the work this emulator reads out
-            // of a job's template (`crate::state::job_template_work` reads a step's name,
-            // its environments, its dependencies and its tasks), so there is nothing
-            // stored to report for any of them.
-            required_capabilities: None,
-            parameter_space: None,
-            description: None,
+            // What the job's template declared ABOUT this step, as it declared it: what the
+            // step requires of the host its tasks run on, the parameter space it describes
+            // them by, and its own description (see `crate::state::job_template_work`).
+            required_capabilities: step.required_capabilities.clone(),
+            parameter_space: step.parameter_space.clone(),
+            description: step.description.clone(),
         })
     }
 }

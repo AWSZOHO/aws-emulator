@@ -12,10 +12,16 @@
 //! ## What is read
 //!
 //! An Open Job Description job template (`specificationVersion: jobtemplate-2023-09`)
-//! declares `steps`, each with a `name`, an optional `parameterSpace`, optional
-//! `stepEnvironments` and optional `dependencies`, beside the job's own `jobEnvironments`.
+//! declares `steps`, each with a `name`, an optional `description`, an optional
+//! `parameterSpace`, optional `hostRequirements`, optional `stepEnvironments` and optional
+//! `dependencies`, beside the job's own `jobEnvironments`.
 //! A step's `dependencies` name the OTHER steps of the same template it waits for
 //! (`dependencies: [{dependsOn: <step name>}]`), which is the job's step dependency graph.
+//! A step's `description`, the parameters its `parameterSpace` declares (their names, their
+//! types and the `combination` expression it associates them by) and the capabilities its
+//! `hostRequirements` asks a host for are the step's own declared facts, kept as the API
+//! reports them back (`GetStep`'s `description`, `parameterSpace` and
+//! `requiredCapabilities`) and only in the form the modeled shapes can carry.
 //! A step's tasks are one per
 //! point of its parameter space: the CARTESIAN PRODUCT of the values each
 //! `taskParameterDefinitions` entry declares, which is the space when the step associates
@@ -54,12 +60,28 @@
 //! scheduler assigns nothing from such a job (see `super::scheduling`) rather than
 //! assigning a task set that is not the one the template describes. What WAS read is still
 //! stored, so a reader of the job's steps reports it.
+//!
+//! The step's own declared facts are read under the same rule, and a fact the modeled shape
+//! cannot carry is reported as ABSENT rather than approximated: a `description` outside
+//! `StepDescription`'s length, a parameter whose name or declared `type` the
+//! `StepParameter` shape does not accept, a parameter carrying a chunking configuration —
+//! which decides a parameter's reported type and its chunks, neither of which can be decided
+//! from the template without guessing — a `combination` longer than `CombinationExpression`
+//! carries, or a host requirement whose name or value the capability shapes do not accept.
+//! None of them is part of the WORK, so none of them moves [`DeclaredWork::fully_read`]:
+//! what a step requires of a host and how its parameters are described do not change which
+//! tasks the step has. Each is bounded by what the modeled shape carrying it holds — the
+//! lengths and counts below — so what one step stores for them is a fraction of the template
+//! text that declared it, which is itself bounded (`JobTemplate` is `len 1..1000000`).
 
 use std::collections::HashMap;
 
 use ::serde_json::Value;
 
-use crate::ops::types::TaskParameterValue;
+use crate::ops::types::{
+    ParameterSpace, StepAmountCapability, StepAttributeCapability, StepParameter,
+    StepRequiredCapabilities, TaskParameterValue, STEP_PARAMETER_TYPE_VALUES,
+};
 
 /// How many steps of one job template this emulator enumerates.
 ///
@@ -139,11 +161,67 @@ const MAX_PARAMETER_STRING: usize = 1024;
 /// The longest `FloatString` a `TaskParameterValue` carries: `len 1..26`.
 const MAX_FLOAT_STRING: usize = 26;
 
+/// The longest `description` a step reports: `StepDescription` is `len 1..2048`
+/// (`smithy_query(query="shape", shape="StepDescription")`).
+const MAX_STEP_DESCRIPTION: usize = 2048;
+
+/// The longest name one reported step parameter carries: `StepParameterName` is
+/// `len 1..512` (`smithy_query(query="shape", shape="StepParameter")`).
+const MAX_STEP_PARAMETER_NAME: usize = 512;
+
+/// The longest combination expression a reported parameter space carries:
+/// `CombinationExpression` is `len 1..1280`
+/// (`smithy_query(query="shape", shape="ParameterSpace")`).
+const MAX_COMBINATION_EXPRESSION: usize = 1280;
+
+/// How many attribute or amount capabilities one step requires: `StepAttributeCapabilities`
+/// and `StepAmountCapabilities` are both `len 0..25`
+/// (`smithy_query(query="shape", shape="StepRequiredCapabilities")`).
+const MAX_STEP_CAPABILITIES: usize = 25;
+
+/// The longest capability name one of them carries: `AttributeCapabilityName` and
+/// `AmountCapabilityName` are both `len 1..100`.
+const MAX_CAPABILITY_NAME: usize = 100;
+
+/// The longest segment a capability name is built of: both name patterns spell every
+/// segment `[a-zA-Z][a-zA-Z0-9]{0,63}`, so a segment is at most 64 characters.
+const MAX_CAPABILITY_SEGMENT: usize = 64;
+
+/// The longest value an attribute capability's `anyOf`/`allOf` carries:
+/// `AttributeCapabilityValue` is `len 1..100`.
+const MAX_CAPABILITY_VALUE: usize = 100;
+
+/// How many values one attribute capability's `anyOf`/`allOf` holds.
+///
+/// `ListAttributeCapabilityValue` carries no length of its own, and every value a step
+/// requires becomes stored state, so the list is bounded the way every other list read out
+/// of a template is bounded (see [`MAX_TEMPLATE_ENVIRONMENTS`]) — far above the handful of
+/// operating systems or renderer names a step names.
+const MAX_CAPABILITY_VALUES: usize = 100;
+
+/// The `attr` form of a capability name, the one an attribute requirement is written in.
+const CAPABILITY_KIND_ATTRIBUTE: &str = "attr";
+
+/// The `amount` form of a capability name, the one an amount requirement is written in.
+const CAPABILITY_KIND_AMOUNT: &str = "amount";
+
 /// The work one step of a job template declares.
 #[derive(Debug, Clone, Default)]
 pub struct DeclaredStep {
     /// The step's `name`, as the template declares it.
     pub name: String,
+    /// The step's `description`, when it declares one the modeled `StepDescription` can
+    /// carry.
+    pub description: Option<String>,
+    /// The parameter space the step declares, as the API reports it: the parameters and the
+    /// expression that associates them, NOT the points they expand to (those are
+    /// [`tasks`](Self::tasks)). `None` for a step that declares no space, or one this reader
+    /// cannot report (see this module's header).
+    pub parameter_space: Option<ParameterSpace>,
+    /// What the step's `hostRequirements` asks a host for, as `requiredCapabilities` reports
+    /// it. `None` for a step that requires nothing of its host, or whose requirements the
+    /// modeled capability shapes cannot carry.
+    pub required_capabilities: Option<StepRequiredCapabilities>,
     /// The names of the step's own environments, in declared order: a session running one
     /// of this step's tasks enters them after the job's.
     pub environments: Vec<String>,
@@ -271,12 +349,256 @@ fn declared_step(declared: &Value, allowance: &mut usize) -> (DeclaredStep, bool
     (
         DeclaredStep {
             name,
+            // The step's own declared facts: what the API reports back about the step
+            // itself, as opposed to the task set the scheduler places. A fact the modeled
+            // shape cannot carry is absent rather than approximated, and absence here says
+            // nothing about whether the WORK was read.
+            description: declared_description(declared.get("description")),
+            parameter_space: declared_parameter_space(declared.get("parameterSpace")),
+            required_capabilities: declared_required_capabilities(
+                declared.get("hostRequirements"),
+            ),
             environments,
             dependencies,
             tasks,
         },
         fully_read,
     )
+}
+
+/// The `description` a step declares, when the modeled `StepDescription` can carry it.
+fn declared_description(declared: Option<&Value>) -> Option<String> {
+    let description = declared?.as_str()?;
+    (1..=MAX_STEP_DESCRIPTION)
+        .contains(&description.chars().count())
+        .then(|| description.to_string())
+}
+
+/// The parameter space a step declares, as `parameterSpace` reports it: the parameters it
+/// names and the expression it associates them by.
+///
+/// This is the space as DESCRIBED, which is a different thing from the points it expands to
+/// ([`declared_tasks`] builds those): a space whose `combination` associates its parameters
+/// in a way this emulator cannot enumerate is still a space the step declared, so it is
+/// reported even though no task is built from it.
+///
+/// `None` when the step declares no space, when the space names no parameter, or when a
+/// parameter is one the `StepParameter` shape cannot carry — a name outside
+/// [`MAX_STEP_PARAMETER_NAME`], a `type` outside the modeled enum, or a chunking
+/// configuration, which decides both the type the parameter is reported under and the chunks
+/// reported with it and can be decided from the template no other way.
+fn declared_parameter_space(declared: Option<&Value>) -> Option<ParameterSpace> {
+    let space = match declared {
+        None | Some(Value::Null) => return None,
+        Some(space) => space,
+    };
+    let definitions = match space.get("taskParameterDefinitions") {
+        Some(Value::Array(definitions)) if !definitions.is_empty() => definitions,
+        _ => return None,
+    };
+    if definitions.len() > MAX_PARAMETERS_PER_STEP {
+        return None;
+    }
+    let mut parameters: Vec<StepParameter> = Vec::with_capacity(definitions.len());
+    for definition in definitions {
+        if definition.get("chunks").is_some() {
+            return None;
+        }
+        let name = definition.get("name")?.as_str()?;
+        if !(1..=MAX_STEP_PARAMETER_NAME).contains(&name.chars().count()) {
+            return None;
+        }
+        let kind = definition.get("type")?.as_str()?;
+        if !STEP_PARAMETER_TYPE_VALUES.contains(&kind) {
+            return None;
+        }
+        parameters.push(StepParameter {
+            name: name.to_string(),
+            r#type: kind.to_string(),
+            // See this function's docs: a parameter declaring one is a parameter this
+            // reader reports nothing for, so one reported here never has chunks.
+            chunks: None,
+        });
+    }
+    let combination = match space.get("combination") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(expression))
+            if (1..=MAX_COMBINATION_EXPRESSION).contains(&expression.chars().count()) =>
+        {
+            Some(expression.clone())
+        }
+        Some(_) => return None,
+    };
+    Some(ParameterSpace {
+        parameters,
+        combination,
+    })
+}
+
+/// What a step's `hostRequirements` asks a host for, as `requiredCapabilities` reports it.
+///
+/// An Open Job Description step requires capabilities of the host its tasks run on by the
+/// same two kinds the API reports: `attributes`, each a name with the values it requires any
+/// or all of, and `amounts`, each a name with the window or the value it requires. The
+/// requirement set is reported only when EVERY entry of it is one the modeled capability
+/// shapes can carry, since a set missing one of its requirements is not the set the step
+/// declared.
+fn declared_required_capabilities(declared: Option<&Value>) -> Option<StepRequiredCapabilities> {
+    let requirements = match declared {
+        None | Some(Value::Null) => return None,
+        Some(Value::Object(requirements)) => requirements,
+        Some(_) => return None,
+    };
+    let mut attributes: Vec<StepAttributeCapability> = Vec::new();
+    match requirements.get("attributes") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(declared)) if declared.len() <= MAX_STEP_CAPABILITIES => {
+            for attribute in declared {
+                attributes.push(attribute_capability(attribute)?);
+            }
+        }
+        Some(_) => return None,
+    }
+    let mut amounts: Vec<StepAmountCapability> = Vec::new();
+    match requirements.get("amounts") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(declared)) if declared.len() <= MAX_STEP_CAPABILITIES => {
+            for amount in declared {
+                amounts.push(amount_capability(amount)?);
+            }
+        }
+        Some(_) => return None,
+    }
+    Some(StepRequiredCapabilities {
+        attributes,
+        amounts,
+    })
+}
+
+/// One entry of a step's `hostRequirements.attributes`, or `None` for one the modeled
+/// `StepAttributeCapability` cannot carry.
+fn attribute_capability(declared: &Value) -> Option<StepAttributeCapability> {
+    let name = declared.get("name")?.as_str()?;
+    if !is_capability_name(name, CAPABILITY_KIND_ATTRIBUTE) {
+        return None;
+    }
+    Some(StepAttributeCapability {
+        name: name.to_string(),
+        any_of: capability_values(declared.get("anyOf"))?,
+        all_of: capability_values(declared.get("allOf"))?,
+    })
+}
+
+/// The values one of an attribute capability's `anyOf`/`allOf` lists declares.
+///
+/// `Some(None)` is a list the step does not declare, `None` a list carrying a value the
+/// modeled `AttributeCapabilityValue` cannot hold or more values than one requirement holds.
+fn capability_values(declared: Option<&Value>) -> Option<Option<Vec<String>>> {
+    let values = match declared {
+        None | Some(Value::Null) => return Some(None),
+        Some(Value::Array(values)) => values,
+        Some(_) => return None,
+    };
+    if values.len() > MAX_CAPABILITY_VALUES {
+        return None;
+    }
+    let mut kept = Vec::with_capacity(values.len());
+    for value in values {
+        let value = value.as_str()?;
+        if !is_capability_value(value) {
+            return None;
+        }
+        kept.push(value.to_string());
+    }
+    Some(Some(kept))
+}
+
+/// One entry of a step's `hostRequirements.amounts`, or `None` for one the modeled
+/// `StepAmountCapability` cannot carry.
+///
+/// `min`, `max` and `value` are all `Double` on the wire, so each is carried as the number
+/// the template declared it as.
+fn amount_capability(declared: &Value) -> Option<StepAmountCapability> {
+    let name = declared.get("name")?.as_str()?;
+    if !is_capability_name(name, CAPABILITY_KIND_AMOUNT) {
+        return None;
+    }
+    let amount = |member: &str| match declared.get(member) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Number(number)) => number.as_f64().map(Some),
+        Some(_) => None,
+    };
+    Some(StepAmountCapability {
+        name: name.to_string(),
+        min: amount("min")?,
+        max: amount("max")?,
+        value: amount("value")?,
+    })
+}
+
+/// Whether `name` is a capability name of the kind `kind` (`attr` or `amount`).
+///
+/// Both modeled patterns are the same shape
+/// (`smithy_query(query="shape", shape="StepAmountCapability")`:
+/// `^([a-zA-Z][a-zA-Z0-9]{0,63}:)?amount(\.[a-zA-Z][a-zA-Z0-9]{0,63})+$`, and the `attr`
+/// form for an attribute): an optional vendor prefix, the kind, and then at least one
+/// dot-separated segment. The expression is walked rather than compiled: it is a length, an
+/// optional prefix and a sequence of one character class, which is what these tests are.
+fn is_capability_name(name: &str, kind: &str) -> bool {
+    if !(1..=MAX_CAPABILITY_NAME).contains(&name.chars().count()) {
+        return false;
+    }
+    let body = match name.split_once(':') {
+        Some((vendor, rest)) => {
+            if !is_capability_segment(vendor) {
+                return false;
+            }
+            rest
+        }
+        None => name,
+    };
+    let Some(segments) = body.strip_prefix(kind) else {
+        return false;
+    };
+    let mut segments = segments.split('.');
+    // The kind ENDS the first segment, so what precedes the first dot is the kind itself
+    // and nothing else: `amountly.foo` names no amount.
+    if segments.next() != Some("") {
+        return false;
+    }
+    let mut named = false;
+    for segment in segments {
+        named = true;
+        if !is_capability_segment(segment) {
+            return false;
+        }
+    }
+    named
+}
+
+/// Whether `text` is one `[a-zA-Z][a-zA-Z0-9]{0,63}` segment of a capability name.
+fn is_capability_segment(text: &str) -> bool {
+    if !(1..=MAX_CAPABILITY_SEGMENT).contains(&text.chars().count()) {
+        return false;
+    }
+    let mut characters = text.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && characters.all(|rest| rest.is_ascii_alphanumeric())
+}
+
+/// Whether `value` is an `AttributeCapabilityValue`: `len 1..100`, matching
+/// `^[a-zA-Z_]([a-zA-Z0-9_\-]{0,99})$`.
+fn is_capability_value(value: &str) -> bool {
+    if !(1..=MAX_CAPABILITY_VALUE).contains(&value.chars().count()) {
+        return false;
+    }
+    let mut characters = value.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && characters.all(|rest| rest.is_ascii_alphanumeric() || rest == '_' || rest == '-')
 }
 
 /// The step names a step's `dependencies` list declares, in declared order, or `None` when

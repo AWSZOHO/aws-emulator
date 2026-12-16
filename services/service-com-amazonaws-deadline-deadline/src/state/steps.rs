@@ -22,7 +22,9 @@ use super::{
     ComAmazonawsDeadlineDeadlineState, DeclaredWork, Job, TASK_RUN_STATUS_PENDING,
     TASK_RUN_STATUS_READY,
 };
-use crate::ops::types::{TaskParameterValue, TASK_RUN_STATUS_VALUES};
+use crate::ops::types::{
+    ParameterSpace, StepRequiredCapabilities, TaskParameterValue, TASK_RUN_STATUS_VALUES,
+};
 
 /// `resourceType` this service reports for a task in `ResourceNotFoundException`.
 ///
@@ -275,6 +277,16 @@ impl TaskUpdateRefusal {
 pub struct Step {
     pub step_id: String,
     pub name: String,
+    /// The step's `description`, as its job's template declared it; `None` for a step whose
+    /// template declared none.
+    pub description: Option<String>,
+    /// The parameter space the step declares, as `parameterSpace` reports it: the parameters
+    /// and the expression associating them, as opposed to the [`tasks`](Self::tasks) they
+    /// expand to.
+    pub parameter_space: Option<ParameterSpace>,
+    /// What the step requires of the host its tasks run on, as `requiredCapabilities` reports
+    /// it; `None` for a step whose template required nothing.
+    pub required_capabilities: Option<StepRequiredCapabilities>,
     pub lifecycle_status: String,
     /// What the move into [`lifecycle_status`](Self::lifecycle_status) did, as
     /// `lifecycleStatusMessage` ("a message that describes the lifecycle of the step")
@@ -519,6 +531,11 @@ impl ComAmazonawsDeadlineDeadlineState {
             steps.push(Step {
                 step_id,
                 name: declared.name.clone(),
+                // What the template declared ABOUT the step, beside the work it declared
+                // for it: every read of the step reports these back.
+                description: declared.description.clone(),
+                parameter_space: declared.parameter_space.clone(),
+                required_capabilities: declared.required_capabilities.clone(),
                 lifecycle_status: STEP_LIFECYCLE_CREATE_COMPLETE.to_string(),
                 // Nothing has been applied to a step the job's creation just minted, so it
                 // describes no update and dates none.
@@ -669,6 +686,12 @@ impl ComAmazonawsDeadlineDeadlineState {
             copied.push(Step {
                 step_id,
                 name: step.name.clone(),
+                // The copy declares the same step, so it describes itself the same way:
+                // the description, the parameter space and the host requirements the
+                // source job's template declared for it.
+                description: step.description.clone(),
+                parameter_space: step.parameter_space.clone(),
+                required_capabilities: step.required_capabilities.clone(),
                 lifecycle_status: STEP_LIFECYCLE_CREATE_COMPLETE.to_string(),
                 // The copy is a step of a job of its own, with nothing of the source job's
                 // run — or of the updates applied to it — carried over.

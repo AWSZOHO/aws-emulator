@@ -355,9 +355,8 @@ fn step_search_summary(
         updated_by: step.updated_by.clone(),
         started_at: step.started_at().map(crate::state::timestamp),
         ended_at: step.ended_at().map(crate::state::timestamp),
-        // The parameter space an Open Job Description step declares is not among the work
-        // this emulator reads out of a job's template, so there is nothing stored to report
-        // for it — the same answer `get_step` gives.
-        parameter_space: None,
+        // The parameter space the step's own template entry declares, as the step holds it —
+        // the same one `get_step` reports.
+        parameter_space: step.parameter_space.clone(),
     }
 }
