@@ -899,8 +899,10 @@ async fn a_category_belongs_to_the_source_type_the_subscription_carries() {
          {response}"
     );
 
-    // A source type outside the pair DMS announces is refused with DMS's own sentence, by
-    // both operations that take one.
+    // A source type outside the pair DMS announces is a value this service will not accept, by
+    // both operations that take one — the sentence DMS words for that catalog under the code it
+    // states a refused value with. `event_source_type_catalog.rs` reads the same rule across
+    // every operation that reads the catalog; these rows hold it on this suite's own fixtures.
     for value in ["endpoint", "replication-server", "REPLICATION-INSTANCE", ""] {
         for (operation, body) in [
             (
@@ -921,7 +923,7 @@ async fn a_category_belongs_to_the_source_type_the_subscription_carries() {
                 (status, error_code(&response), text(&response, "/message")),
                 (
                     400,
-                    "ValidationException".to_string(),
+                    INVALID_PARAMETER_VALUE.to_string(),
                     INVALID_EVENT_SOURCE_TYPE_MESSAGE.to_string()
                 ),
                 "case {operation} {value:?}: expected the source type to be refused, got \

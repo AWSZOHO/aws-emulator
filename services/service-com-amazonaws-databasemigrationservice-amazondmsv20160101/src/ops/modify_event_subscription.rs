@@ -199,13 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-        if let Some(source_type) = &input.source_type {
-            if !crate::state::EVENT_SOURCE_TYPES.contains(&source_type.as_str()) {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE,
-                ));
-            }
-        }
+        // A value outside the catalog of source types DMS publishes names no source type at
+        // all, which is the parameter-value refusal this service answers every value it will
+        // not accept with.
+        crate::state::check_event_source_type(input.source_type.as_deref())?;
         // The one caller-sized list this modify would STORE is bounded before the
         // subscription is changed, so one request cannot size the record it leaves behind.
         if let Some(categories) = &input.event_categories {

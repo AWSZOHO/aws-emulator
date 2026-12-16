@@ -12,8 +12,9 @@
 //! 2. What the report lists for a source type is a fact about that type: every category it
 //!    lists under a type is one `CreateEventSubscription` accepts for a subscription of that
 //!    type, and the subscription stores exactly the categories it was given.
-//! 3. A `SourceType` outside the pair DMS announces is refused with DMS's own sentence, not
-//!    answered with an empty list.
+//! 3. A `SourceType` outside the pair DMS announces is refused as a value the service will
+//!    not accept — DMS's own sentence under its parameter-value code — not answered with an
+//!    empty list.
 //! 4. The report publishes no filter name, so any `Filters` entry is refused as an
 //!    unrecognized filter name.
 //! 5. The report is a read: two calls in a row answer the same thing, and asking for the
@@ -33,9 +34,6 @@ use crate::migration_task_slice::{error_code, text, Emulator, ACCOUNT, REGION};
 
 /// The error code a value this service will not accept is refused with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
-
-/// The error code a request this service refuses on a rule the model cannot express carries.
-const VALIDATION: &str = "ValidationException";
 
 /// The groups `DescribeEventCategories` reports for `body`, asserting a 200.
 async fn groups(emulator: &Emulator, case: &str, body: &Value) -> Vec<Value> {
@@ -214,7 +212,7 @@ async fn a_source_type_outside_the_published_pair_is_refused() {
             (status, error_code(&response), text(&response, "/message")),
             (
                 400,
-                VALIDATION.to_string(),
+                INVALID_PARAMETER_VALUE.to_string(),
                 INVALID_EVENT_SOURCE_TYPE_MESSAGE.to_string()
             ),
             "case {case:?}: expected {source_type:?} to be refused, got {status} {response}"

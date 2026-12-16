@@ -254,8 +254,9 @@ async fn an_unannounced_event_source_type_is_refused_in_the_event_source_sentenc
     // ["replication-instance"]), so the request boundary refuses it before any handler runs
     // and the refusal carries the code DMS answers a refused argument with; the other two
     // operations' `SourceType` is a plain string their own handlers read against the same
-    // catalog, each under the code its own suite pins. The SENTENCE is what this case is
-    // about: one refusal class states one sentence, wherever the value was read.
+    // catalog, and a value no entry of that catalog matches is a value the service will not
+    // accept, so every row answers the one code DMS states for that — wherever the value was
+    // read — and the one sentence it words for that catalog.
     let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
             "a DMS resource type that generates no events",
@@ -279,7 +280,7 @@ async fn an_unannounced_event_source_type_is_refused_in_the_event_source_sentenc
             "the same catalog on a report whose handler reads it",
             "DescribeEventCategories",
             json!({ "SourceType": "endpoint" }),
-            VALIDATION,
+            INVALID_PARAMETER_VALUE,
         ),
         (
             "the same catalog on a subscription create",
@@ -289,7 +290,7 @@ async fn an_unannounced_event_source_type_is_refused_in_the_event_source_sentenc
                 "SnsTopicArn": "arn:aws:sns:us-east-1:000000000000:dms-events",
                 "SourceType": "endpoint",
             }),
-            VALIDATION,
+            INVALID_PARAMETER_VALUE,
         ),
     ];
 

@@ -69,9 +69,10 @@
 //! `SourceType` as a plain `String` and this report's `Filters` doc publishes no filter name:
 //!
 //! * a `SourceType` outside the pair DMS announces is refused with the sentence DMS states
-//!   that rule with ([`crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE`]), the same refusal
-//!   the create and the modify answer the same value with — not an empty list, which would
-//!   read as "this type publishes no categories";
+//!   that rule with ([`crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE`]) under the error code
+//!   this service answers a value it will not accept with, the same refusal the create and the
+//!   modify answer the same value with ([`crate::state::check_event_source_type`]) — not an
+//!   empty list, which would read as "this type publishes no categories";
 //! * every other DMS report that takes a `FilterList` publishes the names it accepts in its
 //!   own `Filters` doc ("Valid filter names: ..."); this one publishes none, so no name
 //!   narrows it and any entry is the unrecognized-filter refusal
@@ -163,14 +164,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The type of DMS resource that generates events. Valid values: replication-instance
         // | replication-task": a value outside that pair names no source type, which is the
-        // refusal the create and the modify answer the same member with.
-        if let Some(source_type) = &input.source_type {
-            if !crate::state::EVENT_SOURCE_TYPES.contains(&source_type.as_str()) {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE,
-                ));
-            }
-        }
+        // parameter-value refusal the create and the modify answer the same member with.
+        crate::state::check_event_source_type(input.source_type.as_deref())?;
 
         Ok(DescribeEventCategoriesOutput {
             event_category_group_list: Some(crate::state::event_category_groups(

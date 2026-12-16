@@ -222,13 +222,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let source_type = input.source_type;
-        if let Some(source_type) = &source_type {
-            if !crate::state::EVENT_SOURCE_TYPES.contains(&source_type.as_str()) {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE,
-                ));
-            }
-        }
+        // A value outside the catalog of source types DMS publishes names no source type at
+        // all, which is the parameter-value refusal this service answers every value it will
+        // not accept with.
+        crate::state::check_event_source_type(source_type.as_deref())?;
         let event_categories = input.event_categories.unwrap_or_default();
         let source_ids = input.source_ids.unwrap_or_default();
         let tags = input.tags.unwrap_or_default();
