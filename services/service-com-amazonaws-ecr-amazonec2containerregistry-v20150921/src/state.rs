@@ -3120,9 +3120,9 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// repository's own name (`state/registry_socket.rs`).
     ///
     /// Written the FIRST time that registry publishes one and never replaced
-    /// ([`registry_socket::published_registry_authority`]): this registry's own documented name
-    /// over the socket the core opened for it, or — for a registry that was given no socket of
-    /// its own — that name over the endpoint the call that published it reached this emulator
+    /// ([`registry_socket::published_registry_authority`]): the `host:port` of the socket the
+    /// core opened for it, or — for a registry that was given no socket of
+    /// its own — the endpoint the call that published it reached this emulator
     /// on. Every operation that REPORTS a repository reads it from here, so a repository created
     /// through one endpoint and read back through another reads back at the very value its
     /// create published, and no reader re-derives one from the endpoint its own call arrived at.
@@ -3138,16 +3138,16 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     ///
     /// Read off the record written when that registry was first published
     /// ([`Self::published_registry_authorities`]), so every operation that reports a repository
-    /// reports the authority it was published at: its labels say which account's and which
-    /// Region's registry holds the repository, and the zone they are written over resolves to the
-    /// interface the core bound. The ONE reading of the record, so what a
+    /// reports the authority it was published at: an address this emulator answers that
+    /// registry's registry API on, which a client handed the value opens a connection to. The
+    /// ONE reading of the record, so what a
     /// repository is published at is read off the same entry by every operation that reports
     /// one, and by every consumer of a published value in another crate.
     ///
-    /// The socket's own `host:port` is held beside it
-    /// ([`registry_socket::RegistrySocket::address`]) and answers for the same registry
-    /// ([`Self::region_served_at`]), so a client that dialled the address rather than resolving
-    /// the name reaches it too.
+    /// That registry's own documented NAME is served beside it
+    /// ([`registry_socket::published_registry_name`]) and answers for the same registry
+    /// ([`Self::region_served_at`]), so a client inside this process that resolved the name
+    /// rather than dialling the address reaches it too.
     pub fn registry_authority(&self, region: &str) -> Option<&str> {
         self.published_registry_authorities
             .get(region)
@@ -3166,6 +3166,13 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// that arrived at either of them addresses that registry, exactly as a request addressed to
     /// `<account>.dkr.ecr.<region>.<zone>` addresses the registry that name names
     /// ([`dialled_registry_region`]). The comparison is case-insensitive, as a host is.
+    ///
+    /// An address recorded for MORE THAN ONE registry names none of them: a registry this
+    /// emulator could open no socket of its own for publishes the endpoint the publishing call
+    /// reached this emulator on ([`registry_socket::published_registry_authority`]), and that
+    /// endpoint is the front door, which answers for every registry this emulator holds. A
+    /// request arriving there says which registry it addresses by the credential it presents
+    /// rather than by the address it arrived at.
     pub fn region_served_at(&self, authority: &str) -> Option<String> {
         let addressed = authority.trim();
         self.registry_sockets
@@ -3173,10 +3180,13 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
             .find(|(_region, socket)| socket.address().eq_ignore_ascii_case(addressed))
             .map(|(region, _socket)| region.clone())
             .or_else(|| {
-                self.published_registry_authorities
+                let mut serving = self
+                    .published_registry_authorities
                     .iter()
-                    .find(|(_region, published)| published.eq_ignore_ascii_case(addressed))
-                    .map(|(region, _published)| region.clone())
+                    .filter(|(_region, published)| published.eq_ignore_ascii_case(addressed))
+                    .map(|(region, _published)| region.clone());
+                let one = serving.next()?;
+                serving.next().is_none().then_some(one)
             })
     }
 

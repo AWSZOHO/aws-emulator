@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a CONSUMER of `DescribeRepositories` reads off the value by STRING, with no parser of
-//! this service's own: the registry prefix of `Repository$repositoryUri`.
+//! this service's own: the registry half of `Repository$repositoryUri`.
 //!
 //! The rule under test: **every `Repository` a read reports carries a `repositoryUri` whose
-//! authority begins with the holding registry's own labels — the owning account's registry id as
-//! the FIRST label, then the fixed `dkr` and `ecr` labels, then the registry's Region, then at
-//! least one zone label — and whose path, after the first `/`, is exactly the repository's own
-//! name; the registry id in those labels is the one the SAME response reports in
-//! `Repository$registryId` and the Region is the one the call was made for, and the authority is
-//! an address this emulator answers that registry at.**
+//! authority is an ADDRESS this emulator answers that repository's registry at — a `host:port` of
+//! the interface the core binds its listeners on — and whose path, after the first `/`, is exactly
+//! the repository's own name; the account holding it is the one the SAME response reports in
+//! `Repository$registryId` and the Region is the one the call was made for.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -18,19 +16,17 @@
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations", and the registry URL format the model documents is
 //! `https://aws_account_id.dkr.ecr.region.amazonaws.com`
-//! (`AuthorizationData$proxyEndpoint`). Everything that derives a task-definition image, a
-//! resource-policy condition or a cross-account check from the value recovers the account and
-//! the Region by reading the authority's leading labels back as TEXT, so a value whose first
-//! label is anything but the registry id — the address of a socket, say — tells such a consumer
-//! nothing at all.
+//! (`AuthorizationData$proxyEndpoint`) — a host that answers the registry API. Everything that
+//! derives a task-definition image, a buildspec push target or a `docker pull` from the value
+//! splits it on the first `/` and OPENS A CONNECTION to what is ahead of that `/`, so a value
+//! whose authority is a name nothing on the machine answers tells such a consumer where to go and
+//! then strands it there.
 //!
-//! What this suite adds to its siblings — which read the authority back through this service's
-//! own reading of a registry host
+//! What this suite adds to its siblings — which cross the address with the identity members
 //! (`crate::published_authority_labels_name_the_owning_registry`), assert it is SERVED
 //! (`crate::published_repository_address_is_dialable`) and recover the registry from the ADDRESS
 //! (`crate::registry_parsed_out_of_a_published_repository_uri`) — is the consumer's own reading:
-//! a plain `<registryId>.dkr.ecr.<region>.` prefix test against the `registryId` member of the
-//! very body that carried the URI, over both forms of the read (a call naming the repositories it
+//! a plain `<host>:<port>` test, over both forms of the read (a call naming the repositories it
 //! wants, and a registry-scoped page), which is what a client holding nothing but the response
 //! does.
 //!
@@ -47,7 +43,7 @@ use serde_json::{json, Value};
 
 use crate::wire::{
     assert_published_registry_authority, at, dialled_repository_uri, emulator_with_engine,
-    ok_in_region, registry_region_served_at, REGION,
+    ok_in_region, registry_region_served_at, REGION, REGISTRY_ID,
 };
 
 /// The Regions the rows make their reads in: three commercial Regions of three partitions, whose
@@ -64,12 +60,6 @@ const READ_REGIONS: [&str; 4] = [REGION, "us-east-2", "cn-northwest-1", "us-gov-
 /// the separators the pattern allows.
 const REPOSITORY_NAMES: [&str; 4] = ["ab", "prefixed", "team/prefixed", "a.b_c--d"];
 
-/// How many labels of the authority the registry's own identity occupies: the registry id, `dkr`,
-/// `ecr` and the Region (`AuthorizationData$proxyEndpoint`,
-/// `https://aws_account_id.dkr.ecr.region.amazonaws.com`), ahead of the zone the registry is
-/// served in.
-const REGISTRY_LABELS: usize = 4;
-
 /// The string at `pointer`, or a panic naming the case and the body that carried none.
 fn text(case: &str, body: &Value, pointer: &str) -> String {
     at(body, pointer)
@@ -79,15 +69,9 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// Read the `Repository` at `pointer` the way a consumer holding nothing but the response does:
-/// split its `repositoryUri` on the first `/`, assert the path is `name` and the authority begins
-/// with the labels of the registry the same body reports, and answer the authority.
-fn consumed_registry_authority(
-    case: &str,
-    body: &Value,
-    pointer: &str,
-    name: &str,
-    region: &str,
-) -> String {
+/// split its `repositoryUri` on the first `/`, assert the path is `name` and the authority is an
+/// address a client can open a connection to, and answer the authority.
+fn consumed_registry_authority(case: &str, body: &Value, pointer: &str, name: &str) -> String {
     let uri = text(case, body, &format!("{pointer}/repositoryUri"));
     let (authority, path) = dialled_repository_uri(case, &uri);
     assert_eq!(
@@ -95,44 +79,36 @@ fn consumed_registry_authority(
         "case {case:?}: expected the repository's own name as the path of {uri:?}, got {path:?}"
     );
 
-    // The identity the consumer recovers is the one the SAME response reports beside the value,
-    // read as the leading labels of the authority and nothing else.
+    // The account holding it is the one the SAME response reports beside the value, which is the
+    // account this emulator serves: nothing of it is read out of the address.
     let registry_id = text(case, body, &format!("{pointer}/registryId"));
-    let prefix = format!("{registry_id}.dkr.ecr.{region}.");
+    assert_eq!(
+        registry_id, REGISTRY_ID,
+        "case {case:?}: expected the account this emulator serves beside {uri:?}, got \
+         {registry_id:?}"
+    );
+
+    // And what the consumer dials carries the port the registry answers on, so the connection it
+    // opens goes to the socket serving that registry rather than to a scheme's default port.
+    let port = service_common::data_plane_addressing::addressed_port(Some(&authority));
     assert!(
-        authority.starts_with(&prefix),
-        "case {case:?}: expected the authority of {uri:?} to begin with {prefix:?} — the \
-         registryId this body reports, the fixed `dkr` and `ecr` labels and the Region read — got \
+        port.is_some_and(|port| (1..=i32::from(u16::MAX)).contains(&port)),
+        "case {case:?}: expected the port the registry serving {uri:?} answers on, got \
          {authority:?}"
     );
 
-    // And a zone follows those labels, so the first label is the registry id rather than the first
-    // octet of an address.
-    let host = service_common::data_plane_addressing::host_only(&authority);
-    let labels: Vec<&str> = host.split('.').collect();
-    assert!(
-        labels.len() > REGISTRY_LABELS,
-        "case {case:?}: expected the registry's {REGISTRY_LABELS} labels and then the zone it is \
-         served in in {authority:?}, got {labels:?}"
-    );
-    assert_eq!(
-        labels[0], registry_id,
-        "case {case:?}: expected the registry id as the authority's first label of {uri:?}, got \
-         {:?}",
-        labels[0]
-    );
-
-    // The value is an address of this emulator as well as an identity: that half is this crate's
-    // one reading of a published authority.
+    // The value is an address of this emulator: that half is this crate's one reading of a
+    // published authority.
     assert_published_registry_authority(case, &authority);
     authority
 }
 
-/// RULE: every repository a read reports is published under its own registry's labels — whichever
+/// RULE: every repository a read reports is published at an address this emulator answers its own
+/// registry at — whichever
 /// Region the read is made for, whatever the repository is named, and whether the read names the
 /// repositories it wants or pages the registry's own.
 #[tokio::test]
-async fn a_described_repository_uri_begins_with_its_registrys_labels() {
+async fn a_described_repository_uri_begins_with_an_address_this_emulator_answers() {
     let (router, engine) = emulator_with_engine();
     for region in READ_REGIONS {
         for name in REPOSITORY_NAMES {
@@ -156,8 +132,7 @@ async fn a_described_repository_uri_begins_with_its_registrys_labels() {
                 &json!({"repositoryNames": [name]}),
             )
             .await;
-            let named =
-                consumed_registry_authority(&case, &described, "/repositories/0", name, region);
+            let named = consumed_registry_authority(&case, &described, "/repositories/0", name);
 
             // The authority a consumer dialled is one this emulator answers THAT registry at: one
             // socket per registry, which this service's own reading recovers.
@@ -165,8 +140,8 @@ async fn a_described_repository_uri_begins_with_its_registrys_labels() {
             assert_eq!(
                 served.as_deref(),
                 Some(region),
-                "case {case:?}: expected {named:?} to serve the registry its labels name, got \
-                 {served:?}"
+                "case {case:?}: expected {named:?} to serve the registry holding the repository, \
+                 got {served:?}"
             );
 
             // And the registry-scoped page reports the same repository under the same authority.
@@ -178,7 +153,6 @@ async fn a_described_repository_uri_begins_with_its_registrys_labels() {
                 &page,
                 &format!("/repositories/{index}"),
                 name,
-                region,
             );
             assert_eq!(
                 paged, named,
