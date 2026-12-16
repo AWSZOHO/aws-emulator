@@ -3635,16 +3635,17 @@ pub fn unknown_step_reference_message(unknown: &[String]) -> String {
     format!("The runbook declares no step named {}", unknown.join(", "))
 }
 
-/// The same, for a target `Key` that is not one an automation resolves its targets by: the
-/// key the request sent, then the keys an automation does resolve by — the values form and
-/// the node criteria ([`super::commands::supported_target_keys`]).
-pub fn unresolvable_target_key_message(key: &str) -> String {
-    format!(
-        "Target key '{key}' isn't one of the target keys an automation resolves its targets \
-         by: {TARGET_KEY_PARAMETER_VALUES}, {}",
-        super::commands::supported_target_keys().join(", ")
-    )
-}
+/// How an automation words the refusal of a target `Key` that is not one it resolves its
+/// targets by: the vocabulary a target key is drawn from.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-automation-rate-control-target-forms`): such a target is refused
+/// `InvalidAutomationExecutionParametersException` with this sentence, which states the
+/// vocabulary a key has to come from rather than the key the caller sent — FIXED text with no
+/// variable part, reproduced from the recording.
+pub const UNRESOLVABLE_TARGET_KEY_MESSAGE: &str =
+    "Target key can have only following values : ParameterValues, ResourceGroup or begin with \
+     tag:, AWS::EC2::Instance, InstanceIds, instanceids, CloudConnect";
 
 /// How an automation start words the refusal of a request that supplies BOTH `Targets` and
 /// `TargetMaps`, which name the targets two ways at once.
@@ -3658,6 +3659,73 @@ pub fn unresolvable_target_key_message(key: &str) -> String {
 /// refusal two ways.
 pub const TARGETS_AND_TARGET_MAPS_MESSAGE: &str =
     "Targets and TargetMaps cannot both be provided.";
+
+/// How an automation start words the refusal of a target VALUE that could not be a value of
+/// the key the target names: the key the request carried, which is the only variable part.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-automation-rate-control-target-forms`): a target whose value is not a value its key
+/// admits is refused `InvalidAutomationExecutionParametersException` with this sentence — a
+/// refusal of the execution's PARAMETERS, taken before the targets are resolved against the
+/// Region's resources, where a well-formed value that names nothing is the empty resolution
+/// `InvalidTarget` reports.
+#[must_use]
+pub fn invalid_target_value_message(key: &str) -> String {
+    format!("Invalid target value for key {key}")
+}
+
+/// The `Key` of a target that NAMES managed nodes this Region holds none of, or `None` when
+/// every node it names is one the Region holds.
+///
+/// A target keyed by node id NAMES the nodes themselves
+/// ([`super::commands::node_ids_a_target_names`]) rather than describing them, so each of its
+/// values has to be a managed node of this Region: an id the Region holds no node for names no
+/// resource the automation could be run for, which is a value its key does not admit rather
+/// than a criterion that selected nothing. A target that DESCRIBES nodes — a tag, a resource
+/// group, the wildcard — is held to no such rule: criteria that match nothing select nothing,
+/// which is what the targets RESOLVING to nothing reports.
+pub fn unheld_named_node_key<'a>(
+    store: &super::ComAmazonawsSsmAmazonssmState,
+    region: &str,
+    target: &'a Target,
+) -> Option<&'a str> {
+    super::commands::node_ids_a_target_names(target)
+        .iter()
+        .any(|id| store.managed_node(region, id).is_none())
+        .then(|| target.key.as_deref().unwrap_or_default())
+}
+
+/// The target `Key` whose VALUES are not values that key admits, or `None` for a target whose
+/// values are all values its key could carry.
+///
+/// A target selects "by a Key,Value combination that you specify" (`Targets`), so the VALUES
+/// are what it selects by: a target naming a key and no value at all — an absent or empty
+/// `Values`, or values that are all empty text — states no value for its key to select by.
+/// Beyond that, what a value may BE follows from the key: the node-id forms
+/// ([`super::commands::node_ids_a_target_names`]) carry managed-node ids, so a value outside
+/// that identifier space ([`super::managed_node_id_is_well_formed`]) is no value of that key at
+/// all, while a tag, a resource group or a parameter value is free-form text no shape bounds.
+/// The wildcard is a value a node-id key admits ("`Key=InstanceIds,Values=*`", the `Target`
+/// doc), so it is never the offending one.
+fn target_value_rejection(target: &Target) -> Option<&str> {
+    let key = target.key.as_deref().filter(|key| !key.is_empty())?;
+    let values = target.values.as_deref().unwrap_or_default();
+    if values.iter().all(|value| value.is_empty()) {
+        return Some(key);
+    }
+    if key != super::commands::TARGET_KEY_INSTANCE_IDS
+        && key != super::commands::TARGET_KEY_EC2_INSTANCE
+    {
+        return None;
+    }
+    values
+        .iter()
+        .any(|value| {
+            value != super::commands::TARGET_VALUE_ALL
+                && !super::managed_node_id_is_well_formed(value)
+        })
+        .then_some(key)
+}
 
 /// Why the start's `TargetParameterName`, `Targets` and `TargetMaps` cannot hold together,
 /// or `None` when they can.
@@ -3685,7 +3753,9 @@ pub fn target_rejection(
 /// "Required if you specify targets" (`TargetParameterName`), "Required if you specify
 /// TargetParameterName" (`Targets`) and "Both Targets and TargetMaps can't be specified
 /// together" (`TargetMaps`) are rules about the members themselves, so nothing has to
-/// resolve for them to be judged — which is why they are separable from the half below.
+/// resolve for them to be judged — which is why they are separable from the half below. So is
+/// what a target's VALUES may be, which follows from the key the target names alone
+/// ([`target_value_rejection`]).
 pub fn target_member_rejection(
     target_parameter_name: Option<&str>,
     targets: &[Target],
@@ -3701,6 +3771,14 @@ pub fn target_member_rejection(
             return Some("TargetParameterName must be specified with Targets".to_string())
         }
         _ => {}
+    }
+    // What a target's VALUES may be follows from the key alone, so it is judged here with
+    // the other facts of the request: a value no value of its key could be is a refusal of
+    // the execution's parameters, taken BEFORE the targets are resolved against what the
+    // Region holds ([`target_value_rejection`]), where a well-formed value that names nothing
+    // is the empty resolution the start reports as an invalid target.
+    if let Some(key) = targets.iter().find_map(target_value_rejection) {
+        return Some(invalid_target_value_message(key));
     }
     (!targets.is_empty() && target_maps > 0).then(|| TARGETS_AND_TARGET_MAPS_MESSAGE.to_string())
 }

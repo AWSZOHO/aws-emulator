@@ -466,10 +466,43 @@ pub fn only_stated_page_size(
 ///
 /// RECORDED BEHAVIOUR: the compliance reads answer such an entry as a fault in the SHAPE of
 /// the request — HTTP 400 `ValidationException` with this one sentence — rather than as the
-/// filter-name fault `InvalidFilter` words, and the sentence names nothing of the request: it
-/// is the same text whichever member of the entry is wrong.
+/// filter-name fault `InvalidFilter` words, and the sentence names nothing of the request. It
+/// is what every fault of the entry EXCEPT an unresolvable filter NAME is stated by
+/// ([`ComplianceFilterRejection`]).
 pub const COMPLIANCE_FILTER_VALIDATION: &str =
     "A validation exception occurred, please re-check input values.";
+
+/// Why one `Filters` entry of a compliance read cannot be served.
+///
+/// The two faults are reported as two different errors, because a filter whose KEY names no
+/// attribute is a fault in the filter's NAME — which is exactly what the modelled
+/// `InvalidFilter` states ("The filter name isn't valid. Verify that you entered the correct
+/// name and try again") — while every other fault of the entry is a fault in the SHAPE of the
+/// request, which no filter-name error describes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComplianceFilterRejection {
+    /// The key names no member of a compliance item ([`COMPLIANCE_FILTER_KEYS`]), so the
+    /// filter names an attribute no compliance type defines: stated by
+    /// [`super::inventory::undefined_attribute_message`] over the key the request carried,
+    /// the one sentence this service has for an attribute a filter key names and a type does
+    /// not define.
+    UndefinedAttribute(String),
+    /// The entry carries no key at all, carries no value to search for, or names a
+    /// comparison outside the modelled ones: none of those is a filter NAME that does not
+    /// resolve, so each is the request-shape refusal ([`COMPLIANCE_FILTER_VALIDATION`]).
+    InvalidRequest,
+}
+
+impl ComplianceFilterRejection {
+    /// The sentence this refusal carries.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::UndefinedAttribute(key) => super::inventory::undefined_attribute_message(key),
+            Self::InvalidRequest => COMPLIANCE_FILTER_VALIDATION.to_string(),
+        }
+    }
+}
 
 /// Why one `Filters` entry of a request cannot be served, or `None` for a filter this read
 /// can narrow by.
@@ -480,29 +513,31 @@ pub const COMPLIANCE_FILTER_VALIDATION: &str =
 /// An entry naming NO key at all narrows nothing either — both members of a
 /// `ComplianceStringFilter` are optional in the model, so such an entry reaches the handler —
 /// and is refused rather than served as an unnarrowed success. Each is a refusal of the
-/// REQUEST, taken before an item is read, and each is stated by the one sentence the
-/// compliance reads word such a refusal with ([`COMPLIANCE_FILTER_VALIDATION`]).
+/// REQUEST, taken before an item is read; which of the two refusals it is follows from
+/// whether the filter's NAME is what does not resolve ([`ComplianceFilterRejection`]).
 pub fn compliance_filter_rejection(
     key: Option<&str>,
     values: &[String],
     operator: Option<&str>,
-) -> Option<String> {
+) -> Option<ComplianceFilterRejection> {
     let Some(key) = key.filter(|key| !key.is_empty()) else {
-        return Some(COMPLIANCE_FILTER_VALIDATION.to_string());
+        return Some(ComplianceFilterRejection::InvalidRequest);
     };
     if !COMPLIANCE_FILTER_KEYS.contains(&key) {
-        return Some(COMPLIANCE_FILTER_VALIDATION.to_string());
+        return Some(ComplianceFilterRejection::UndefinedAttribute(
+            key.to_string(),
+        ));
     }
     if operator
         .filter(|operator| !operator.is_empty())
         .is_some_and(|operator| canonical_operator(Some(operator)).is_none())
     {
-        return Some(COMPLIANCE_FILTER_VALIDATION.to_string());
+        return Some(ComplianceFilterRejection::InvalidRequest);
     }
     values
         .iter()
         .all(|value| value.is_empty())
-        .then(|| COMPLIANCE_FILTER_VALIDATION.to_string())
+        .then_some(ComplianceFilterRejection::InvalidRequest)
 }
 
 /// Which of the two places an item came from (see the module docs), which is part of what

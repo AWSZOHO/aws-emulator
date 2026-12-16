@@ -982,11 +982,13 @@ async fn the_compliance_items_of_a_node_are_the_patches_its_run_reported() {
     // (case, the request, the code it is refused with)
     let refusals: Vec<(&str, Value, &str)> = vec![
         (
-            // A `Filters` entry a compliance read cannot narrow by is a fault in the SHAPE of
-            // the request, which the compliance reads answer as `ValidationException`.
+            // A key that names no member of a compliance item is a fault in the filter's
+            // NAME, which the modelled `InvalidFilter` reports naming that attribute; every
+            // other fault of the entry is a fault in the SHAPE of the request, which the
+            // compliance reads answer as `ValidationException`.
             "a filter key that names no member of an item",
             json!({ "ResourceIds": [instance_id], "Filters": [{ "Key": "Unheard", "Values": ["x"] }] }),
-            "ValidationException",
+            "InvalidFilter",
         ),
         (
             "a filter carrying no value to search for",

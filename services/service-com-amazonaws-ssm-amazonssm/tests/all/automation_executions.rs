@@ -974,14 +974,17 @@ async fn a_start_that_resolves_nothing_is_refused_and_persists_nothing() {
             "Absent",
         ),
         (
+            // A key outside the vocabulary an automation draws its target keys from is a
+            // fault in HOW the targets are written, so it is the execution's own parameter
+            // refusal, stating that vocabulary rather than the key the request sent.
             "a target key an automation does not resolve by",
             json!({
                 "DocumentName": "Requiring",
                 "TargetParameterName": "Node",
                 "Targets": [{"Key": "colour", "Values": ["blue"]}],
             }),
-            "InvalidTarget",
-            "colour",
+            "InvalidAutomationExecutionParametersException",
+            "Target key can have only following values",
         ),
         (
             "a target that resolves to no resource",

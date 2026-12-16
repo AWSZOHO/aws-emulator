@@ -15,7 +15,7 @@
 //! `ExecutionSummary` is the execution that reported them last**
 //! (`smithy_query(query="closure", operation="ListResourceComplianceSummaries")`). Around that
 //! computation: a `Filters` entry narrows the items the roll-up is over, a key that names no
-//! member of a compliance item is refused `ValidationException`, the page is capped by
+//! member of a compliance item is refused `InvalidFilter`, the page is capped by
 //! `MaxResults`
 //! with a `NextToken` that resumes after the summary it stopped at, and a token this read did
 //! not mint — a token of the type-level roll-up beside it included — is refused
@@ -37,7 +37,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::compliance_items::{put, register, MANAGED_INSTANCE};
-use crate::parameter_store::{call_in_region, error_code, router_with_engine, REGION};
+use crate::parameter_store::{
+    call_in_region, error_code, error_message, router_with_engine, REGION,
+};
 
 /// The nodes the cases report compliance about: node ids of the forms the modelled `InstanceId`
 /// pattern admits.
@@ -413,7 +415,7 @@ async fn the_execution_summary_is_the_latest_one_the_items_were_reported_under()
 
 /// RULE: a `Filters` entry narrows the items each summary is computed from — the same filter
 /// keys and comparisons the item read narrows by — and a key naming no member of a compliance
-/// item is refused `ValidationException`.
+/// item is refused `InvalidFilter`, naming the attribute no compliance type defines.
 #[tokio::test]
 async fn a_filter_narrows_the_items_each_summary_is_computed_from() {
     let (router, engine) = router_with_engine();
@@ -528,9 +530,15 @@ async fn a_filter_narrows_the_items_each_summary_is_computed_from() {
     );
     assert_eq!(
         error_code(&answered),
-        "ValidationException",
-        "case \"an unknown filter key\": expected the request-shape refusal the compliance \
-         reads answer such an entry with, got {answered}"
+        "InvalidFilter",
+        "case \"an unknown filter key\": expected the filter-name refusal the compliance \
+         reads answer such a key with, got {answered}"
+    );
+    assert_eq!(
+        error_message(&answered),
+        "Attribute name 'NotAMember' is not defined for the given type",
+        "case \"an unknown filter key\": expected the refusal to name the attribute, got \
+         {answered}"
     );
 }
 

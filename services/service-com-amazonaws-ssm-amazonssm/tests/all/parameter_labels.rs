@@ -327,11 +327,12 @@ async fn attaching_a_held_label_moves_it_to_the_named_version() {
 struct InvalidLabelRow {
     label: &'static str,
     requirement: &'static str,
-    /// The error a `name:label` read through that spelling answers with: a label
-    /// nothing attached is `ParameterVersionNotFound`, except where the selector makes
-    /// the NAME carry a space, which is the name's own spaces rule ("if the specified
-    /// name for a parameter contains spaces between characters, the request fails with a
-    /// ValidationException error").
+    /// The error a `name:label` read through that spelling answers with: a selector that is
+    /// no label the grammar admits is the label-format `ValidationException` (the read is
+    /// refused before a version is resolved, because no version of any parameter could carry
+    /// such a label), and an all-digit selector names a VERSION rather than a label
+    /// (`Parameter$Selector`), so a read through it is the version miss
+    /// `ParameterVersionNotFound`.
     read_code: &'static str,
 }
 
@@ -343,7 +344,7 @@ const INVALID_LABEL_ROWS: &[InvalidLabelRow] = &[
     InvalidLabelRow {
         label: "1production",
         requirement: "begins with a number",
-        read_code: "ParameterVersionNotFound",
+        read_code: "ValidationException",
     },
     InvalidLabelRow {
         label: "9",
@@ -355,22 +356,22 @@ const INVALID_LABEL_ROWS: &[InvalidLabelRow] = &[
     InvalidLabelRow {
         label: "awsProduction",
         requirement: "begins with \"aws\"",
-        read_code: "ParameterVersionNotFound",
+        read_code: "ValidationException",
     },
     InvalidLabelRow {
         label: "AWS-Production",
         requirement: "begins with \"aws\", which is not case sensitive",
-        read_code: "ParameterVersionNotFound",
+        read_code: "ValidationException",
     },
     InvalidLabelRow {
         label: "ssmProduction",
         requirement: "begins with \"ssm\"",
-        read_code: "ParameterVersionNotFound",
+        read_code: "ValidationException",
     },
     InvalidLabelRow {
         label: "SSM_Production",
         requirement: "begins with \"ssm\", which is not case sensitive",
-        read_code: "ParameterVersionNotFound",
+        read_code: "ValidationException",
     },
     InvalidLabelRow {
         label: "my label",
@@ -380,17 +381,17 @@ const INVALID_LABEL_ROWS: &[InvalidLabelRow] = &[
     InvalidLabelRow {
         label: "team/label",
         requirement: "carries a slash, which is not in the label character set",
-        read_code: "ParameterVersionNotFound",
+        read_code: "ValidationException",
     },
     InvalidLabelRow {
         label: "label+plus",
         requirement: "carries a plus, which is not in the label character set",
-        read_code: "ParameterVersionNotFound",
+        read_code: "ValidationException",
     },
     InvalidLabelRow {
         label: "étiquette",
         requirement: "carries a non-ASCII letter, which is not in the label character set",
-        read_code: "ParameterVersionNotFound",
+        read_code: "ValidationException",
     },
 ];
 

@@ -19,21 +19,23 @@
 //!
 //! ## Which requests are refused, and with which modelled error
 //!
-//! * A `ResultAttributes` type name outside the published OpsData types
-//!   ([`crate::state::ops_data::OPS_DATA_TYPES`]) is `InvalidTypeNameException`. A published
-//!   type this emulator has collected no OpsData for is NOT refused: it reports the nothing
-//!   collected for it.
+//! * A type name outside the published OpsData types
+//!   ([`crate::state::ops_data::OPS_DATA_TYPES`]) is `InvalidTypeNameException`, naming the
+//!   submitted name and the rules a type name has to satisfy
+//!   ([`crate::state::ops_data::invalid_ops_data_type_name_message`]) — WHEREVER the request
+//!   carried it: `ResultAttributes`, an aggregator's `TypeName`, or the type part of a filter
+//!   key. A published type this emulator has collected no OpsData for is NOT refused: it
+//!   reports the nothing collected for it.
 //! * A `Filters` key that names no attribute of a published OpsData type — not the dotted
-//!   `<TypeName>.<AttributeName>` form, a type outside that list, or an attribute outside
-//!   the schema of a type whose attributes this service knows — is `InvalidFilter`
+//!   `<TypeName>.<AttributeName>` form, or an attribute outside the schema of a type whose
+//!   attributes this service knows — is `InvalidFilter`
 //!   ([`crate::state::ops_data::filter_key_rejection`]), which states the form a key must
 //!   take and the offending key for a key that is not that form.
-//! * An `Aggregators` entry that names no OpsData type, a type outside the published list,
-//!   no attribute to count by, an attribute its type does not carry, or an aggregation other
-//!   than the count this service computes
-//!   ([`crate::state::ops_data::AGGREGATOR_TYPE_COUNT`]) is `InvalidAggregatorException`. So
-//!   is a nesting deeper than [`MAX_AGGREGATOR_NESTING`], and a request whose OpsData turns
-//!   its aggregation into more entries than an item may carry
+//! * An `Aggregators` entry that names no OpsData type at all, no attribute to count by, an
+//!   attribute its type does not carry, or an aggregation other than the count this service
+//!   computes ([`crate::state::ops_data::AGGREGATOR_TYPE_COUNT`]) is
+//!   `InvalidAggregatorException`. So is a nesting deeper than [`MAX_AGGREGATOR_NESTING`], and
+//!   a request whose OpsData turns its aggregation into more entries than an item may carry
 //!   ([`crate::state::ops_data::MAX_AGGREGATED_ENTRIES`]).
 //! * A `SyncName` the Region holds no resource data sync of that aggregates OpsData is
 //!   `ResourceDataSyncNotFoundException`, carrying the name and the sync type it was
@@ -189,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::ops_data::{
             filter_key_rejection, is_ops_data_type, ops_summary_page_size, sync_source_regions,
-            INVALID_TYPE_NAME, OPS_DATA_TYPE_EC2_INSTANCE_INFORMATION, OPS_DATA_TYPE_OPS_ITEM,
+            OPS_DATA_TYPE_EC2_INSTANCE_INFORMATION, OPS_DATA_TYPE_OPS_ITEM,
         };
         use crate::state::resource_data_syncs::{sync_not_found_message, SYNC_TYPE_FROM_SOURCE};
         use crate::state::{non_empty, request_region, UNISSUED_NEXT_TOKEN};
@@ -205,8 +207,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account holds, so the request is refused before anything is read.
         let filters = input.filters.as_deref().unwrap_or_default();
         for filter in filters {
-            if let Some(why) = filter_key_rejection(&filter.key) {
-                return Err(invalid_filter(why));
+            if let Some(rejection) = filter_key_rejection(&filter.key) {
+                return Err(filter_key_rejected(&rejection));
             }
         }
         let aggregators = input.aggregators.as_deref().unwrap_or_default();
@@ -224,12 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         for type_name in &reported_types {
             if !is_ops_data_type(type_name) {
-                return Err(GetOpsSummaryErrorModeled::InvalidTypeNameException(
-                    InvalidTypeNameException {
-                        message: Some(INVALID_TYPE_NAME.to_string()),
-                    },
-                )
-                .into());
+                return Err(invalid_type_name(type_name));
             }
         }
 
@@ -361,6 +358,41 @@ fn invalid_filter(why: String) -> GetOpsSummaryError {
     GetOpsSummaryErrorModeled::InvalidFilter(InvalidFilter { message: Some(why) }).into()
 }
 
+/// The modelled refusal of a type name that names no OpsData type, wherever the request
+/// carried it.
+///
+/// A data TYPE the service does not publish is a type-name fault whichever member named it —
+/// `ResultAttributes`, an aggregator's `TypeName`, or the type part of a filter key — so it is
+/// `InvalidTypeNameException` naming the submitted name and the rules a type name has to
+/// satisfy ([`crate::state::ops_data::invalid_ops_data_type_name_message`]), never the
+/// aggregator or filter refusal, which report a fault in the aggregation or in the filter's
+/// name. The sibling Inventory query refuses a type name the same way
+/// (`crate::ops::get_inventory`).
+fn invalid_type_name(type_name: &str) -> GetOpsSummaryError {
+    GetOpsSummaryErrorModeled::InvalidTypeNameException(InvalidTypeNameException {
+        message: Some(crate::state::ops_data::invalid_ops_data_type_name_message(
+            type_name,
+        )),
+    })
+    .into()
+}
+
+/// The modelled refusal of one filter key, as the fault it carries decides
+/// ([`crate::state::ops_data::OpsFilterKeyRejection`]): a key whose TYPE part names no OpsData
+/// type is the type-name refusal, and a key of the wrong form or naming an attribute its type
+/// does not define is the filter refusal.
+fn filter_key_rejected(
+    rejection: &crate::state::ops_data::OpsFilterKeyRejection,
+) -> GetOpsSummaryError {
+    use crate::state::ops_data::OpsFilterKeyRejection;
+    match rejection {
+        OpsFilterKeyRejection::UnknownTypeName(type_name) => invalid_type_name(type_name),
+        OpsFilterKeyRejection::NotAKey(_) | OpsFilterKeyRejection::UnknownAttribute { .. } => {
+            invalid_filter(rejection.message())
+        }
+    }
+}
+
 /// The modelled refusal of an aggregator this operation cannot count over.
 fn invalid_aggregator(why: &str) -> GetOpsSummaryError {
     GetOpsSummaryErrorModeled::InvalidAggregatorException(InvalidAggregatorException {
@@ -425,8 +457,11 @@ fn check_aggregators(
         let Some(type_name) = non_empty(aggregator.type_name.as_deref()) else {
             return Err(invalid_aggregator(INVALID_AGGREGATOR));
         };
+        // The TYPE an aggregator counts over is a data type like any other the request
+        // carries: a name outside the published list is a type-name fault rather than an
+        // aggregation this service cannot compute, so it is refused as one.
         if !is_ops_data_type(type_name) {
-            return Err(invalid_aggregator(INVALID_AGGREGATOR));
+            return Err(invalid_type_name(type_name));
         }
         // The ATTRIBUTE is refused the same way whether it names one the type does not
         // define or none at all — the refusal says which attribute and which type, the
@@ -442,8 +477,8 @@ fn check_aggregators(
             )));
         }
         for filter in aggregator.filters.as_deref().unwrap_or_default() {
-            if let Some(why) = filter_key_rejection(&filter.key) {
-                return Err(invalid_filter(why));
+            if let Some(rejection) = filter_key_rejection(&filter.key) {
+                return Err(filter_key_rejected(&rejection));
             }
         }
         check_aggregators(aggregator.aggregators.as_deref().unwrap_or_default(), depth + 1)?;

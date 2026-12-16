@@ -318,6 +318,15 @@ async fn only_the_published_filter_keys_are_accepted() {
         } else {
             string_filter(key, &["x"], None)
         };
+        // `tag:` spells the published `tag:{keyname}` form and names no tag key after the
+        // colon, so what it got wrong is the tag the filter names rather than the key form:
+        // that is this operation's own modelled filter-value error, where a key outside the
+        // published vocabulary altogether is a validation of the request.
+        let expected_code = if key == "tag:" {
+            "InvalidInstancePropertyFilterValue"
+        } else {
+            "ValidationException"
+        };
         let (status, response) = call(&router, &body).await;
         assert_eq!(
             status, 400,
@@ -325,8 +334,8 @@ async fn only_the_published_filter_keys_are_accepted() {
         );
         assert_eq!(
             error_code(&response),
-            "ValidationException",
-            "case key={key:?}: the refusal is a ValidationException, got {response}"
+            expected_code,
+            "case key={key:?}: expected {expected_code}, got {response}"
         );
         if !key.is_empty() {
             let message = response["message"]

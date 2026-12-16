@@ -161,7 +161,8 @@ pub const MAX_OPS_SUMMARY_PAGE_SIZE: i32 = 50;
 
 /// How this service states a type name that names no OpsData type, which is what
 /// `InvalidTypeNameException`'s own documentation words: "The parameter type name isn't
-/// valid."
+/// valid." It is the error CLASS's documentation rather than the sentence the service sends,
+/// which names the offending type name ([`invalid_ops_data_type_name_message`]).
 pub const INVALID_TYPE_NAME: &str = "The parameter type name isn't valid.";
 
 /// The RANGE aggregation the modelled `OpsAggregatorType` names beside the count — "either a
@@ -242,6 +243,25 @@ pub fn names_attribute(type_name: &str, attribute: &str) -> bool {
 /// attribute it counts over is reported as the nothing it named.
 pub const ABSENT_ATTRIBUTE_NAME: &str = "null";
 
+/// How this service states a type name that names no OpsData type: the name the caller
+/// submitted, and the rules a type name has to satisfy.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-get-ops-summary-unknown-type-name`): a summary naming a type outside the published
+/// ones is refused `InvalidTypeNameException` with this sentence, whose only variable part is
+/// the bracketed name — the rules themselves are fixed text, and they are the Explorer plane's
+/// own wording of them rather than the one an Inventory read carries
+/// ([`super::inventory_catalog::invalid_type_name_message`]).
+#[must_use]
+pub fn invalid_ops_data_type_name_message(type_name: &str) -> String {
+    format!(
+        "Resource type name [{type_name}] is invalid. Type name is case sensitive, such as \
+         AWS:OPsITeM is invalid;  Type name must start with either 'AWS:' or 'Custom:';  Custom \
+         inventory type name must satisfy regular expression pattern: {}",
+        super::inventory_catalog::CUSTOM_TYPE_NAME_PATTERN
+    )
+}
+
 /// How this service states a filter key naming an attribute the OpsData type it names does
 /// not define: the attribute the request submitted and the type it was resolved against.
 ///
@@ -249,6 +269,43 @@ pub const ABSENT_ATTRIBUTE_NAME: &str = "null";
 #[must_use]
 pub fn undefined_attribute_message(type_name: &str, attribute: &str) -> String {
     format!("Attribute name '{attribute}' is not defined for type '{type_name}'.")
+}
+
+/// Why an OpsData filter key cannot be served: the key's FORM, the TYPE it names and the
+/// ATTRIBUTE it names are three different things to get wrong, and the type-name fault is the
+/// modelled type-name refusal rather than a filter one — the same three-way split the sibling
+/// Inventory query's filter keys are refused by ([`super::inventory::FilterKeyRejection`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpsFilterKeyRejection {
+    /// The key is not the `<TypeName>.<AttributeName>` form at all, so it names no attribute
+    /// of any type; stated by [`super::inventory::invalid_filter_key_message`].
+    NotAKey(String),
+    /// The key's type-name part names no OpsData type, which is a type-name fault; stated by
+    /// [`invalid_ops_data_type_name_message`].
+    UnknownTypeName(String),
+    /// The key names an attribute outside the schema of a type whose attributes this service
+    /// knows; stated by [`undefined_attribute_message`].
+    UnknownAttribute {
+        /// The OpsData type the key names.
+        type_name: String,
+        /// The attribute of it the key asks to filter by.
+        attribute: String,
+    },
+}
+
+impl OpsFilterKeyRejection {
+    /// The sentence this refusal carries.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotAKey(key) => super::inventory::invalid_filter_key_message(key),
+            Self::UnknownTypeName(type_name) => invalid_ops_data_type_name_message(type_name),
+            Self::UnknownAttribute {
+                type_name,
+                attribute,
+            } => undefined_attribute_message(type_name, attribute),
+        }
+    }
 }
 
 /// Why an OpsData filter key cannot be served, or `None` when it can.
@@ -261,19 +318,25 @@ pub fn undefined_attribute_message(type_name: &str, attribute: &str) -> String {
 /// A key that is not that FORM names no attribute of any type, so the refusal states the
 /// rule and the key the request carried, through the one wording this service has for a key
 /// of the wrong form ([`super::inventory::invalid_filter_key_message`], which the sibling
-/// Inventory query's filter keys are refused with too). A key that IS the form and names a
-/// published type is refused for the ATTRIBUTE it names: the type resolved, and it defines no
-/// such attribute, which is what the refusal says ([`undefined_attribute_message`]). A key
-/// naming no published type at all is refused with this error class's own sentence.
-pub fn filter_key_rejection(key: &str) -> Option<String> {
+/// Inventory query's filter keys are refused with too). A key naming no published type at all
+/// carries a TYPE-NAME fault, which is the modelled type-name refusal rather than a filter
+/// one. A key that IS the form and names a published type is refused for the ATTRIBUTE it
+/// names: the type resolved, and it defines no such attribute, which is what the refusal says
+/// ([`undefined_attribute_message`]).
+pub fn filter_key_rejection(key: &str) -> Option<OpsFilterKeyRejection> {
     let Some((type_name, attribute)) = split_qualified_attribute(key) else {
-        return Some(super::inventory::invalid_filter_key_message(key));
+        return Some(OpsFilterKeyRejection::NotAKey(key.to_string()));
     };
     if !is_ops_data_type(type_name) {
-        return Some(super::inventory::INVALID_FILTER.to_string());
+        return Some(OpsFilterKeyRejection::UnknownTypeName(
+            type_name.to_string(),
+        ));
     }
     if !names_attribute(type_name, attribute) {
-        return Some(undefined_attribute_message(type_name, attribute));
+        return Some(OpsFilterKeyRejection::UnknownAttribute {
+            type_name: type_name.to_string(),
+            attribute: attribute.to_string(),
+        });
     }
     None
 }

@@ -30,6 +30,13 @@
 //!   (the unknown-filter-key step of the managed-node filter check, recorded alongside the
 //!   malformed-node-id one); the issue report that asked for the combination rule below
 //!   assumed the modelled error instead, and the recording is what this follows.
+//! * A `Filters` key in the `tag:` namespace that names NO tag key after the colon is
+//!   `InvalidInstanceInformationFilterValue` naming the key the caller submitted: such a key
+//!   spells a key form this operation publishes ("tag:{keyname}") and fills its variable part
+//!   with nothing, so what the request got wrong is the tag the filter names rather than the
+//!   key form — the operation's own modelled filter error, which the sibling
+//!   `DescribeInstanceProperties` answers the same key with through its own
+//!   (`InvalidInstancePropertyFilterValue`).
 //! * A tag filter combined with a filter on a property of a node is a
 //!   `ValidationException` too: "Tag filters can't be combined with other filter types"
 //!   (`DescribeInstanceInformationRequest$Filters`). BOTH keys are keys the operation
@@ -253,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             duplicate_filter_key_rejection, filter_key_rejection,
-            is_instance_information_filter_key, is_legacy_node_filter_key,
+            is_instance_information_filter_key, is_legacy_node_filter_key, is_tag_filter_key,
             managed_node_id_is_well_formed, node_page_size, request_region,
             tag_filter_combination_rejection, OPERATOR_EQUAL,
         };
@@ -289,6 +296,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // naming it — before anything is asked about the nodes.
         for filter in string_filters {
             if !is_instance_information_filter_key(&filter.key) {
+                // A key in the `tag:` namespace that names NO tag key after the colon spells
+                // a key form this operation publishes ("tag:{keyname}") and fills its
+                // variable part with nothing, so what the request got wrong is the tag the
+                // filter names rather than the key form: the operation's own modelled filter
+                // error (`InvalidInstanceInformationFilterValue`, "the specified filter value
+                // isn't valid") reports it, naming the key the caller submitted. A key
+                // outside the published vocabulary ALTOGETHER names no attribute of a node at
+                // all, which is decided as a validation of the request.
+                if is_tag_filter_key(&filter.key) {
+                    return Err(
+                        DescribeInstanceInformationErrorModeled::InvalidInstanceInformationFilterValue(
+                            InvalidInstanceInformationFilterValue {
+                                message: Some(filter_key_rejection(&filter.key)),
+                            },
+                        )
+                        .into(),
+                    );
+                }
                 return Err(crate::scaffolded::Scaffolded::validation(
                     filter_key_rejection(&filter.key),
                 ));

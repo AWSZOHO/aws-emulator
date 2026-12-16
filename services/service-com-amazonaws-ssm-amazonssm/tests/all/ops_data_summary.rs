@@ -79,13 +79,16 @@ const RANGE_WITHOUT_KEYS: &str =
 const ABSENT_ATTRIBUTE_REFUSAL: &str = "Attribute name 'null' is not defined for type \
                                         'AWS:OpsItem'.";
 
-/// The sentence `InvalidFilter` carries, which is that error class's own documentation.
-const INVALID_FILTER: &str =
-    "The filter name isn't valid. Verify that you entered the correct name and try again.";
-
-/// The sentence `InvalidTypeNameException` carries, which is that error class's own
-/// documentation.
-const INVALID_TYPE_NAME: &str = "The parameter type name isn't valid.";
+/// The sentence `InvalidTypeNameException` carries: the type name the request submitted and
+/// the rules a type name has to satisfy, written out here independently of the service.
+fn invalid_type_name(type_name: &str) -> String {
+    format!(
+        "Resource type name [{type_name}] is invalid. Type name is case sensitive, such as \
+         AWS:OPsITeM is invalid;  Type name must start with either 'AWS:' or 'Custom:';  \
+         Custom inventory type name must satisfy regular expression pattern: \
+         ^(Custom:)([a-zA-Z0-9]{{3,93}})$"
+    )
+}
 
 /// The instant the seeded node last reported, as a whole number of seconds.
 const NODE_LAST_PING: Duration = Duration::from_secs(1_700_000_000);
@@ -883,6 +886,8 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
     // One row per way a request can name something the service cannot serve: the aggregator
     // (its aggregation, its type, its attribute, its nesting), the filter key (its form, its
     // type, its attribute), the reported type name and the resume token.
+    let unpublished_type = invalid_type_name("AWS:NotAType");
+    let own_type = invalid_type_name("Custom:Mine");
     let table: Vec<(&str, Value, &str, &str)> = vec![
         (
             "an aggregator over an attribute its type does not carry",
@@ -891,16 +896,19 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
             "Attribute name 'NotAnAttribute' is not defined for type 'AWS:OpsItem'.",
         ),
         (
+            // The TYPE an aggregator counts over is a data type like any other the request
+            // carries, so a name outside the published list is the type-name refusal naming
+            // it rather than an aggregation this service cannot compute.
             "an aggregator over a type no OpsData is published under",
             json!({ "Aggregators": [aggregator("AWS:NotAType", "Status")] }),
-            "InvalidAggregatorException",
-            INVALID_AGGREGATOR,
+            "InvalidTypeNameException",
+            &unpublished_type,
         ),
         (
             "an aggregator over a caller's own type name",
             json!({ "Aggregators": [aggregator("Custom:Mine", "Status")] }),
-            "InvalidAggregatorException",
-            INVALID_AGGREGATOR,
+            "InvalidTypeNameException",
+            &own_type,
         ),
         (
             "an aggregator naming no attribute to count by",
@@ -965,10 +973,12 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
              such as AWS:Application.Name.",
         ),
         (
+            // A filter key's TYPE part is a data type like any other: a name outside the
+            // published list is the type-name refusal, not a filter one.
             "a filter key over a type no OpsData is published under",
             json!({ "Filters": [filter("AWS:NotAType", "Status", &["Open"], "Equal")] }),
-            "InvalidFilter",
-            INVALID_FILTER,
+            "InvalidTypeNameException",
+            &unpublished_type,
         ),
         (
             "a filter key over an attribute its type does not carry",
@@ -994,13 +1004,13 @@ async fn a_request_naming_what_this_service_cannot_serve_is_refused_with_its_mod
             "a reported type name outside the published list",
             json!({ "ResultAttributes": [{ "TypeName": "AWS:NotAType" }] }),
             "InvalidTypeNameException",
-            INVALID_TYPE_NAME,
+            &unpublished_type,
         ),
         (
             "a caller's own type name, which publishes no OpsData here",
             json!({ "ResultAttributes": [{ "TypeName": "Custom:Mine" }] }),
             "InvalidTypeNameException",
-            INVALID_TYPE_NAME,
+            &own_type,
         ),
         (
             "a resume token naming no item of this result",

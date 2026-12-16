@@ -255,7 +255,7 @@ async fn the_summary_of_a_type_counts_the_resources_and_severities_of_its_items(
 
 /// RULE: a `Filters` entry narrows the items the roll-up is over — the same filter keys the
 /// item read narrows by — and a key naming no member of a compliance item is refused
-/// `ValidationException`.
+/// `InvalidFilter`, naming the attribute no compliance type defines.
 #[tokio::test]
 async fn a_filter_narrows_the_items_the_summary_is_computed_from() {
     let (router, engine) = router_with_engine();
@@ -332,9 +332,15 @@ async fn a_filter_narrows_the_items_the_summary_is_computed_from() {
     );
     assert_eq!(
         error_code(&answered),
-        "ValidationException",
-        "case \"an unknown filter key\": expected the request-shape refusal the compliance \
-         reads answer such an entry with, got {answered}"
+        "InvalidFilter",
+        "case \"an unknown filter key\": expected the filter-name refusal the compliance \
+         reads answer such a key with, got {answered}"
+    );
+    assert_eq!(
+        error_message(&answered),
+        "Attribute name 'NotAMember' is not defined for the given type",
+        "case \"an unknown filter key\": expected the refusal to name the attribute, got \
+         {answered}"
     );
 }
 

@@ -800,9 +800,7 @@ async fn a_start_whose_inputs_resolve_nothing_is_refused_and_persists_nothing() 
                 "TargetParameterName": "Node",
                 "Targets": [{"Key": "NotAKey", "Values": [EC2_ONE]}],
             }}}),
-            "Target key 'NotAKey' isn't one of the target keys an automation resolves its \
-             targets by"
-                .to_string(),
+            "Target key can have only following values".to_string(),
         ),
     ];
 

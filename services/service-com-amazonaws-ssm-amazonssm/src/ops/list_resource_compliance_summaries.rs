@@ -13,9 +13,12 @@
 //! reported member counts is written) — so a put that changes a resource's items changes its
 //! summary on the next read, and nothing is kept beside the items.
 //!
-//! WHAT IT REFUSES: a `Filters` entry this read cannot narrow by is `InvalidFilter`, the same
-//! reading of a compliance filter the item read takes, and a `NextToken` this endpoint did not
-//! mint is `InvalidNextToken`.
+//! WHAT IT REFUSES: a `Filters` entry whose KEY names no member of a compliance item is
+//! `InvalidFilter`, naming the attribute no compliance type defines, and every other fault of
+//! an entry is a fault in the SHAPE of the request — the same reading of a compliance filter
+//! the item read takes
+//! ([`crate::state::compliance_items::ComplianceFilterRejection`]). A `NextToken` this
+//! endpoint did not mint is `InvalidNextToken`.
 //!
 //! ## Shape of an operation
 //!
@@ -177,15 +180,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut filters: Vec<(String, Vec<String>, String)> = Vec::new();
         for filter in input.filters.as_deref().unwrap_or_default() {
             let values = filter.values.clone().unwrap_or_default();
-            if let Some(why) = compliance::compliance_filter_rejection(
+            if let Some(rejection) = compliance::compliance_filter_rejection(
                 filter.key.as_deref(),
                 &values,
                 filter.r#type.as_deref(),
             ) {
                 // The same refusal the other two compliance reads answer such an entry with:
-                // a fault in the SHAPE of the request rather than the filter-name refusal
-                // `InvalidFilter` words ([`compliance::COMPLIANCE_FILTER_VALIDATION`]).
-                return Err(crate::scaffolded::Scaffolded::validation(why));
+                // a filter whose KEY names no attribute of a compliance type is the modelled
+                // filter-name refusal `InvalidFilter` words, and every other fault of the
+                // entry is a fault in the SHAPE of the request
+                // ([`compliance::COMPLIANCE_FILTER_VALIDATION`]).
+                return Err(invalid_filter(&rejection));
             }
             let Some(key) = filter.key.clone().filter(|key| !key.is_empty()) else {
                 continue;
@@ -282,5 +287,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             resource_compliance_summary_items: Some(resource_compliance_summary_items),
             next_token,
         })
+    }
+}
+
+/// How this read refuses one `Filters` entry it cannot narrow by.
+///
+/// A filter whose KEY names no attribute of a compliance type is the modelled `InvalidFilter`
+/// ("The filter name isn't valid. Verify that you entered the correct name and try again"),
+/// carrying the sentence that names the attribute; every other fault of the entry is a fault
+/// in the SHAPE of the request, which this service answers through its validation channel.
+/// Read off the one rejection the three compliance reads share
+/// ([`crate::state::compliance_items::ComplianceFilterRejection`]), so they cannot word one
+/// refusal three ways.
+fn invalid_filter(
+    rejection: &crate::state::compliance_items::ComplianceFilterRejection,
+) -> ListResourceComplianceSummariesError {
+    use crate::state::compliance_items::ComplianceFilterRejection;
+    match rejection {
+        ComplianceFilterRejection::UndefinedAttribute(_) => {
+            ListResourceComplianceSummariesErrorModeled::InvalidFilter(InvalidFilter {
+                message: Some(rejection.message()),
+            })
+            .into()
+        }
+        ComplianceFilterRejection::InvalidRequest => {
+            crate::scaffolded::Scaffolded::validation(rejection.message())
+        }
     }
 }

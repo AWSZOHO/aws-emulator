@@ -87,6 +87,12 @@ const LAST_PING: Duration = Duration::from_secs(1_700_000_000);
 const INVALID_FILTER: &str =
     service_com_amazonaws_ssm_amazonssm::state::compliance_items::COMPLIANCE_FILTER_VALIDATION;
 
+/// How this service words a filter key that names an attribute no compliance type defines —
+/// the filter-NAME fault the modelled `InvalidFilter` reports, over the key the request sent.
+fn undefined_attribute(key: &str) -> String {
+    service_com_amazonaws_ssm_amazonssm::state::inventory::undefined_attribute_message(key)
+}
+
 /// The access key id the account's own published credential presents.
 const ACCOUNT_KEY: &str = "AKIDTEST";
 
@@ -751,8 +757,10 @@ async fn a_resource_id_naming_no_managed_node_is_refused() {
 
 /// RULE: a read narrows by the resources and resource types it names and by its filters, each
 /// filter matched against the member of the item its key names, under the comparison its
-/// `Type` asks for — and an entry a read cannot narrow by is refused as the request-shape
-/// fault it is: `ValidationException`, in the one sentence the compliance reads word it with.
+/// `Type` asks for — and an entry a read cannot narrow by is refused by the fault it carries:
+/// a key naming no member of a compliance item is the modelled `InvalidFilter` naming that
+/// attribute, and every other fault of the entry is the request-shape `ValidationException`,
+/// in the one sentence the compliance reads word it with.
 #[tokio::test]
 async fn a_read_narrows_by_resources_and_filters() {
     let case = "the filter table";
@@ -898,16 +906,38 @@ async fn a_read_narrows_by_resources_and_filters() {
     }
 
     // A `Filters` entry this read cannot narrow by: a key that names no member of a compliance
-    // item, and one that names a member but no value to search for. (A key shorter than the
-    // modelled `ComplianceStringFilterKey`'s length is refused by the boundary walk before this
-    // handler runs, so the keys here are all well-formed.)
-    let rejected: Vec<(&str, Value)> = vec![
-        ("a key naming no member", json!({ "Key": "NotAKey", "Values": ["anything"] })),
-        ("a key in the wrong case", json!({ "Key": "complianceType", "Values": ["x"] })),
-        ("a key naming a Details entry", json!({ "Key": "PatchGroup", "Values": ["prod"] })),
-        ("a member with no value to search for", json!({ "Key": "Status", "Values": [""] })),
+    // item — the filter-NAME fault the modelled `InvalidFilter` reports, naming that
+    // attribute — and one that names a member but no value to search for, which is a fault in
+    // the shape of the request. (A key shorter than the modelled `ComplianceStringFilterKey`'s
+    // length is refused by the boundary walk before this handler runs, so the keys here are
+    // all well-formed.)
+    let rejected: Vec<(&str, Value, &str, String)> = vec![
+        (
+            "a key naming no member",
+            json!({ "Key": "NotAKey", "Values": ["anything"] }),
+            "InvalidFilter",
+            undefined_attribute("NotAKey"),
+        ),
+        (
+            "a key in the wrong case",
+            json!({ "Key": "complianceType", "Values": ["x"] }),
+            "InvalidFilter",
+            undefined_attribute("complianceType"),
+        ),
+        (
+            "a key naming a Details entry",
+            json!({ "Key": "PatchGroup", "Values": ["prod"] }),
+            "InvalidFilter",
+            undefined_attribute("PatchGroup"),
+        ),
+        (
+            "a member with no value to search for",
+            json!({ "Key": "Status", "Values": [""] }),
+            "ValidationException",
+            INVALID_FILTER.to_string(),
+        ),
     ];
-    for (why, filter) in rejected {
+    for (why, filter, expected_code, expected_message) in rejected {
         let (status, body) = call_in_region(
             &router,
             REGION,
@@ -917,13 +947,14 @@ async fn a_read_narrows_by_resources_and_filters() {
         .await;
         assert_eq!(
             (status, error_code(&body).as_str()),
-            (400, "ValidationException"),
-            "case {why:?}: expected the filter to be refused, got {status} with {body}"
+            (400, expected_code),
+            "case {why:?}: expected the filter to be refused {expected_code}, got {status} with \
+             {body}"
         );
         assert_eq!(
             error_message(&body),
-            INVALID_FILTER,
-            "case {why:?}: expected this service's unknown-filter sentence, got {body}"
+            expected_message,
+            "case {why:?}: expected {expected_message:?}, got {body}"
         );
     }
     assert_eq!(

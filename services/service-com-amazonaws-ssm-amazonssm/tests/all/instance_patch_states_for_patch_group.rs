@@ -463,15 +463,26 @@ async fn a_filter_naming_no_patch_compliance_count_is_refused() {
     // in another case, a key of another read's vocabulary, a key that is a prefix or a
     // decorated spelling of a real one, a comparison outside the modelled operator set,
     // and a value that is not the non-negative integer a count is compared against. The
-    // last column is the message the refusal carries.
-    let unknown_key = |key: &str| format!("Unknown Filter Key: {key}");
-    let bad_value = |value: &str| {
-        format!(
-            "Invalid Filter Value: {value}. The value for the filter must be an integer \
-             greater than or equal to 0"
+    // last two columns are the modelled error the refusal carries and its message: a key
+    // this read does not know is a fault in the SHAPE of the request, while a value of the
+    // wrong TYPE is a fault in the filter, which the modelled `InvalidFilter` reports naming
+    // the attribute and the value.
+    let unknown_key = |key: &str| {
+        (
+            "ValidationException",
+            format!("Unknown Filter Key: {key}"),
         )
     };
-    let cases: &[(&str, &str, &str, String)] = &[
+    let bad_value = |key: &str, value: &str| {
+        (
+            "InvalidFilter",
+            format!(
+                "Inventory filter with attribute {key} has input data ({value}) with an \
+                 incorrect type."
+            ),
+        )
+    };
+    let cases: &[(&str, &str, &str, (&str, String))] = &[
         (
             "installedCount",
             "Equal",
@@ -503,15 +514,35 @@ async fn a_filter_naming_no_patch_compliance_count_is_refused() {
             "InstalledCount",
             "Equal",
             "not-a-number",
-            bad_value("not-a-number"),
+            bad_value("InstalledCount", "not-a-number"),
         ),
-        ("InstalledCount", "Equal", "-1", bad_value("-1")),
-        ("InstalledCount", "Equal", "1.5", bad_value("1.5")),
-        ("InstalledCount", "Equal", "0x1", bad_value("0x1")),
-        ("MissingCount", "GreaterThan", " 1", bad_value(" 1")),
+        (
+            "InstalledCount",
+            "Equal",
+            "-1",
+            bad_value("InstalledCount", "-1"),
+        ),
+        (
+            "InstalledCount",
+            "Equal",
+            "1.5",
+            bad_value("InstalledCount", "1.5"),
+        ),
+        (
+            "InstalledCount",
+            "Equal",
+            "0x1",
+            bad_value("InstalledCount", "0x1"),
+        ),
+        (
+            "MissingCount",
+            "GreaterThan",
+            " 1",
+            bad_value("MissingCount", " 1"),
+        ),
     ];
 
-    for (key, comparison, value, expected) in cases {
+    for (key, comparison, value, (expected_code, expected)) in cases {
         let case = format!("Key={key} Type={comparison} Values=[{value}]");
         let body = json!({
             "PatchGroup": GROUP,
@@ -524,8 +555,8 @@ async fn a_filter_naming_no_patch_compliance_count_is_refused() {
         );
         assert_eq!(
             error_code(&parsed),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {parsed:?}"
+            *expected_code,
+            "case {case:?}: expected {expected_code}, got {parsed:?}"
         );
         let message = parsed["message"]
             .as_str()
@@ -584,7 +615,7 @@ async fn a_filter_naming_no_patch_compliance_count_is_refused() {
     );
     assert_eq!(
         message,
-        unknown_key("NotACount"),
+        unknown_key("NotACount").1,
         "case \"second filter\": expected the second filter refused, got {message:?}"
     );
 

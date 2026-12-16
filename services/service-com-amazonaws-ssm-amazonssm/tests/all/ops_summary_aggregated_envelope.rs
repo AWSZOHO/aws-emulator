@@ -347,19 +347,24 @@ async fn a_filter_key_of_the_wrong_form_is_refused_naming_it() {
     }
 
     // A key that IS the form but names a type or an attribute no published OpsData type
-    // carries is a different fault of the same class: a key whose TYPE resolves and whose
-    // attribute that type does not define is refused naming both, and a key over a type no
-    // OpsData is published under by the class's own sentence.
+    // carries is a different fault: a key whose TYPE resolves and whose attribute that type
+    // does not define is the filter refusal naming both, while a key whose TYPE part names no
+    // published type at all is a TYPE-NAME fault, which the modelled type-name refusal states
+    // over that name.
     let unknown_attribute = format!("{TYPE_OPS_ITEM}.NotAnAttribute");
-    for (key, expected) in [
+    for (key, expected_code, expected) in [
         (
             unknown_attribute.as_str(),
+            "InvalidFilter",
             format!("Attribute name 'NotAnAttribute' is not defined for type '{TYPE_OPS_ITEM}'."),
         ),
         (
             "AWS:NotAType.Status",
-            "The filter name isn't valid. Verify that you entered the correct name and try \
-             again."
+            "InvalidTypeNameException",
+            "Resource type name [AWS:NotAType] is invalid. Type name is case sensitive, such \
+             as AWS:OPsITeM is invalid;  Type name must start with either 'AWS:' or 'Custom:';  \
+             Custom inventory type name must satisfy regular expression pattern: \
+             ^(Custom:)([a-zA-Z0-9]{3,93})$"
                 .to_string(),
         ),
     ] {
@@ -371,8 +376,8 @@ async fn a_filter_key_of_the_wrong_form_is_refused_naming_it() {
         .await;
         assert_eq!(
             (status, error_code(&parsed).as_str()),
-            (400, "InvalidFilter"),
-            "case {key:?}: expected the modelled filter refusal, got {status} {parsed}"
+            (400, expected_code),
+            "case {key:?}: expected the modelled {expected_code} refusal, got {status} {parsed}"
         );
         assert_eq!(
             error_message(&parsed),

@@ -677,9 +677,13 @@ async fn a_filter_the_operation_does_not_accept_is_refused() {
             "ValidationException",
         ),
         (
+            // The `tag:{keyname}` form is a key form this operation publishes, so a key that
+            // spells it and names no tag key after the colon gets the operation's own
+            // modelled filter error rather than the request-shape refusal an unpublished key
+            // gets.
             "key tag: naming no tag",
             json!({ "Filters": [{ "Key": "tag:", "Values": ["dev"] }] }),
-            "ValidationException",
+            "InvalidInstanceInformationFilterValue",
         ),
         // The legacy list's `key` is the modelled `InstanceInformationFilterKey` enum,
         // so a key outside it — including either tag form, which that legacy method does

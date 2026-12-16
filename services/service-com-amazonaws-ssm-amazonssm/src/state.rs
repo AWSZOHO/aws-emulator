@@ -823,6 +823,41 @@ pub fn label_is_well_formed(label: &str) -> bool {
         .any(|prefix| label.len() >= prefix.len() && label[..prefix.len()].eq_ignore_ascii_case(prefix))
 }
 
+/// How Systems Manager states a label that breaks the label grammar: the label the request
+/// carried, then the rules a label name has to satisfy — "Labels can contain letters (case
+/// sensitive), numbers, periods (.), hyphens (-), or underscores (_). Labels can't begin with
+/// a number, "aws" or "ssm" (not case sensitive)" (`LabelParameterVersion`'s doc).
+///
+/// Fixed text apart from the label, which is echoed from the request so a caller reading it
+/// knows which value to correct.
+#[must_use]
+pub fn invalid_label_format_message(label: &str) -> String {
+    format!(
+        "Invalid label format {label}. A label name can't be prefixed with numbers, \"ssm\", \
+         or \"aws\" (case-insensitive). You can specify letters, numbers, and the following \
+         symbols: period (.), dash (-), or underscore (_)."
+    )
+}
+
+/// Why the selector of a `name:selector` read names no label that could exist, or `None`
+/// when it names a version or a well-formed label.
+///
+/// "Either the version number or the label used to retrieve the parameter value"
+/// (`Parameter$Selector`): an all-number selector names a VERSION, which no label grammar
+/// applies to, and every other selector names a label — so a selector that is not a label the
+/// grammar admits ([`label_is_well_formed`]) names no label any version of any parameter could
+/// ever carry. Such a read is refused as the input fault it is rather than reported as a
+/// version the parameter does not hold, which is a miss a caller would retry.
+pub fn label_selector_rejection(selector: Option<&str>) -> Option<String> {
+    let selector = selector.filter(|selector| !selector.is_empty())?;
+    // The same reading of a selector the resolution itself takes
+    // ([`ParameterRecord::select`]): a selector that parses as a number is a version.
+    if selector.parse::<i64>().is_ok() {
+        return None;
+    }
+    (!label_is_well_formed(selector)).then(|| invalid_label_format_message(selector))
+}
+
 /// How many parameters one Region holds: "You can create a maximum of 10,000 standard
 /// parameters for each Region in an Amazon Web Services account" (`PutParameter`'s
 /// `Tier` doc). The advanced tier's published quota is ten times this; this emulator

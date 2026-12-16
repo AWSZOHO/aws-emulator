@@ -727,31 +727,48 @@ async fn every_ops_item_content_row_states_the_attributes_ops_data_always_carrie
     }
 }
 
-/// RULE 7: a `Filters` entry a compliance read cannot narrow by is a fault in the SHAPE of the
-/// request — `ValidationException` in the one sentence those reads word it with — from each of
-/// the three reads that take such a filter.
+/// RULE 7: how a `Filters` entry a compliance read cannot narrow by is refused follows from
+/// WHICH part of it is wrong, alike from each of the three reads that take such a filter: a
+/// key that names no attribute of a compliance type is a fault in the filter's NAME, which the
+/// modelled `InvalidFilter` reports naming that attribute, and every other fault of the entry
+/// is a fault in the SHAPE of the request — `ValidationException` in the one sentence those
+/// reads word it with.
 #[tokio::test]
 async fn a_compliance_filter_entry_the_read_cannot_narrow_by_is_a_request_shape_fault() {
     let (router, _engine) = service();
 
-    /// The sentence the compliance reads word such a refusal with.
+    /// The sentence the compliance reads word a request-shape refusal with.
     const SENTENCE: &str = "A validation exception occurred, please re-check input values.";
 
-    // (case, the Filters entry)
-    let entries: Vec<(&str, Value)> = vec![
+    // (case, the Filters entry, the modelled error it answers, the sentence it carries).
+    // The rows differ in WHICH part of the entry is wrong: a key outside the vocabulary, a
+    // key of the vocabulary spelled in another case, a key with no value to search for, and
+    // no key at all.
+    let entries: Vec<(&str, Value, &str, String)> = vec![
         (
             "a key naming no member of a compliance item",
             json!({ "Key": "NotAKey", "Values": ["anything"] }),
+            "InvalidFilter",
+            "Attribute name 'NotAKey' is not defined for the given type".to_string(),
         ),
         (
             "a key naming a member in the wrong case",
             json!({ "Key": "complianceType", "Values": ["Patch"] }),
+            "InvalidFilter",
+            "Attribute name 'complianceType' is not defined for the given type".to_string(),
         ),
         (
             "a member with no value to search for",
             json!({ "Key": "Status", "Values": [""] }),
+            "ValidationException",
+            SENTENCE.to_string(),
         ),
-        ("no key at all", json!({ "Values": ["anything"] })),
+        (
+            "no key at all",
+            json!({ "Values": ["anything"] }),
+            "ValidationException",
+            SENTENCE.to_string(),
+        ),
     ];
 
     for operation in [
@@ -759,18 +776,18 @@ async fn a_compliance_filter_entry_the_read_cannot_narrow_by_is_a_request_shape_
         "ListComplianceSummaries",
         "ListResourceComplianceSummaries",
     ] {
-        for (case, entry) in &entries {
+        for (case, entry, expected_code, expected_message) in &entries {
             let (status, code, message) =
                 refusal(&router, operation, &json!({ "Filters": [entry] })).await;
             assert_eq!(
                 (status, code.as_str()),
-                (400, "ValidationException"),
-                "case {case:?} at {operation}: expected 400 ValidationException, got {status} \
+                (400, *expected_code),
+                "case {case:?} at {operation}: expected 400 {expected_code}, got {status} \
                  {code} with {message:?}"
             );
             assert_eq!(
-                message, SENTENCE,
-                "case {case:?} at {operation}: expected {SENTENCE:?}, got {message:?}"
+                &message, expected_message,
+                "case {case:?} at {operation}: expected {expected_message:?}, got {message:?}"
             );
         }
     }

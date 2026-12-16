@@ -8,6 +8,22 @@
 //! automation execution is persisted (`crate::state::automation`) and reported by the id
 //! this service minted for it. `GetAutomationExecution` reads that execution back.
 //!
+//! ## Which requests are refused, and with which modelled error
+//!
+//! The execution's INPUTS are judged before anything is resolved, and a fault in them is
+//! `InvalidAutomationExecutionParametersException` ("the supplied parameters for invoking the
+//! specified Automation runbook are incorrect"): parameters that are not the ones the runbook
+//! declares, target members that cannot hold together, and a target VALUE that is no value of
+//! the key the target names — a node-id target carrying something outside that identifier
+//! space ([`crate::state::automation::target_member_rejection`], which states it as
+//! [`crate::state::automation::invalid_target_value_message`]).
+//!
+//! `InvalidTarget` is the refusal of what the targets RESOLVED to, not of how they were
+//! written: a target key an automation does not resolve by, and targets that name no resource
+//! of this Region at all. So a malformed target is the parameter refusal above and a
+//! well-formed one that matches nothing is this one, which is what lets a caller tell a bad
+//! request from a target that matched nothing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -396,14 +412,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // automations this start begins.
         let mut resolved_target_values: Vec<String> = Vec::new();
         for target in &targets {
+            // A target that NAMES nodes by id names the nodes themselves rather than
+            // describing them, so each id has to be a managed node this Region holds: an id
+            // it holds none for is no value that key admits
+            // ([`crate::state::automation::unheld_named_node_key`]), which is a refusal of
+            // the execution's PARAMETERS — taken before the resolution's own refusal, so a
+            // caller can tell a value its key does not admit from criteria that selected
+            // nothing.
+            if let Some(key) =
+                crate::state::automation::unheld_named_node_key(&store, &region, target)
+            {
+                return Err(invalid_parameters(
+                    crate::state::automation::invalid_target_value_message(key),
+                )
+                .into());
+            }
             let selected = store
                 .automation_target_values(&region, target)
-                .map_err(|key| {
-                    StartAutomationExecutionErrorModeled::InvalidTarget(InvalidTarget {
-                        message: Some(
-                            crate::state::automation::unresolvable_target_key_message(&key),
-                        ),
-                    })
+                .map_err(|_| {
+                    // A key outside the vocabulary an automation draws its target keys from
+                    // is a fault in HOW the targets are written rather than in what they
+                    // resolved to, so it is the execution's own parameter refusal, stating
+                    // that vocabulary
+                    // ([`crate::state::automation::UNRESOLVABLE_TARGET_KEY_MESSAGE`]).
+                    invalid_parameters(
+                        crate::state::automation::UNRESOLVABLE_TARGET_KEY_MESSAGE.to_string(),
+                    )
                 })?;
             for value in selected {
                 if !resolved_target_values.iter().any(|held| held == &value) {

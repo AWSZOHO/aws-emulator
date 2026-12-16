@@ -78,6 +78,10 @@ struct NodeApi {
     /// written out here independently of the service: the same rule in both, each worded as
     /// that operation words it.
     both_filter_members: &'static str,
+    /// The modelled error this operation answers a filter VALUE fault with — the error code
+    /// a key that spells the published `tag:{keyname}` form and names no tag key after the
+    /// colon carries, each operation having its own.
+    filter_value_error: &'static str,
 }
 
 const INFORMATION: NodeApi = NodeApi {
@@ -86,6 +90,7 @@ const INFORMATION: NodeApi = NodeApi {
     legacy_member: "InstanceInformationFilterList",
     report_member: "InstanceInformationList",
     both_filter_members: "Cannot use both legacy and new filter simultaneously.",
+    filter_value_error: "InvalidInstanceInformationFilterValue",
 };
 
 const PROPERTIES: NodeApi = NodeApi {
@@ -94,6 +99,7 @@ const PROPERTIES: NodeApi = NodeApi {
     legacy_member: "InstancePropertyFilterList",
     report_member: "InstanceProperties",
     both_filter_members: "Cannot use both legacy and new filter simultaneously",
+    filter_value_error: "InvalidInstancePropertyFilterValue",
 };
 
 /// Both managed-node describes, so every rule below is asserted on each of them.
@@ -441,10 +447,13 @@ async fn filters_of_one_kind_combine_freely() {
     }
 }
 
-/// A key neither node API knows is refused as a validation of the request naming that
-/// key, whatever it is combined with: whether a filter key is one the operation knows is
-/// decided before the combination rule, so an unrecognised key is never reported as a
-/// disallowed combination.
+/// A key neither node API knows is refused naming that key, whatever it is combined with:
+/// whether a filter key is one the operation knows is decided before the combination rule, so
+/// an unrecognised key is never reported as a disallowed combination. A key outside the
+/// published vocabulary ALTOGETHER is a validation of the request; one that spells the
+/// published `tag:{keyname}` form and names no tag key after the colon is the operation's own
+/// modelled filter-value error, because what it got wrong is the tag it names rather than the
+/// key form.
 #[tokio::test]
 async fn a_key_the_operation_does_not_know_is_refused_naming_that_key() {
     let router = seeded_router();
@@ -455,6 +464,11 @@ async fn a_key_the_operation_does_not_know_is_refused_naming_that_key() {
 
     for api in BOTH {
         for key in unknown {
+            let expected_code = if *key == "tag:" {
+                api.filter_value_error
+            } else {
+                "ValidationException"
+            };
             for body in [
                 filters_body(api, &[(key, &["x"])]),
                 filters_body(api, &[(key, &["x"]), ("tag:Purpose", &["Test"])]),
@@ -468,8 +482,8 @@ async fn a_key_the_operation_does_not_know_is_refused_naming_that_key() {
                 );
                 assert_eq!(
                     error_code(&parsed),
-                    "ValidationException",
-                    "case {case:?}: expected ValidationException, got {parsed}"
+                    expected_code,
+                    "case {case:?}: expected {expected_code}, got {parsed}"
                 );
                 let message = error_message(&parsed);
                 assert!(

@@ -26,7 +26,12 @@
 //! refused before any node is looked at — as a `ValidationException` whose message names
 //! the key the caller submitted and the member it filled, which is what the recorded
 //! service answers for one (`InstancePropertyStringFilter$Key` is modelled as free text,
-//! so the refusal is the service's own rather than the modelled boundary's). A key the
+//! so the refusal is the service's own rather than the modelled boundary's). A key in the
+//! `tag:` namespace that names NO tag key after the colon is the one exception: it spells a
+//! key form this operation publishes and fills its variable part with nothing, so what the
+//! request got wrong is the tag the filter names rather than the key form, and it is the
+//! modelled `InvalidInstancePropertyFilterValue` naming that key — the same reading the
+//! sibling node describe takes of such a key through its own filter-value error. A key the
 //! operation DOES accept, named more than once, is refused the same way, naming the
 //! repeated key ([`crate::state::duplicate_filter_key_rejection`]): the list is a
 //! conjunction of filters on distinct properties. A tag filter
@@ -265,6 +270,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         for filter in &filters {
             if !crate::state::is_node_filter_key(filter.key) {
+                // A key in the `tag:` namespace that names NO tag key after the colon spells
+                // a key form this operation publishes ("tag:{keyname}") and fills its
+                // variable part with nothing, so what the request got wrong is the tag the
+                // filter names rather than the key form: the operation's own modelled filter
+                // error reports it, naming the key the caller submitted — the same reading
+                // the sibling `DescribeInstanceInformation` takes of such a key, through its
+                // own `InvalidInstanceInformationFilterValue`.
+                if crate::state::is_tag_filter_key(filter.key) {
+                    return Err(
+                        DescribeInstancePropertiesErrorModeled::InvalidInstancePropertyFilterValue(
+                            InvalidInstancePropertyFilterValue {
+                                message: Some(crate::state::filter_key_rejection(filter.key)),
+                            },
+                        )
+                        .into(),
+                    );
+                }
                 // A key that names no property of a node is refused before any node is
                 // looked at, and the refusal is built from the request: it names the key
                 // the caller submitted and the member it filled.

@@ -160,15 +160,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut filters: Vec<(String, Vec<String>, String)> = Vec::new();
         for filter in input.filters.as_deref().unwrap_or_default() {
             let values = filter.values.clone().unwrap_or_default();
-            if let Some(why) = compliance::compliance_filter_rejection(
+            if let Some(rejection) = compliance::compliance_filter_rejection(
                 filter.key.as_deref(),
                 &values,
                 filter.r#type.as_deref(),
             ) {
-                // The same refusal the item read answers such an entry with: a fault in the
-                // SHAPE of the request rather than the filter-name refusal `InvalidFilter`
-                // words ([`compliance::COMPLIANCE_FILTER_VALIDATION`]).
-                return Err(crate::scaffolded::Scaffolded::validation(why));
+                // The same refusal the item read answers such an entry with: a filter whose
+                // KEY names no attribute of a compliance type is the modelled filter-name
+                // refusal `InvalidFilter` words, and every other fault of the entry is a
+                // fault in the SHAPE of the request
+                // ([`compliance::COMPLIANCE_FILTER_VALIDATION`]).
+                return Err(invalid_filter(&rejection));
             }
             let Some(key) = filter.key.clone().filter(|key| !key.is_empty()) else {
                 continue;
@@ -268,5 +270,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             compliance_summary_items: Some(compliance_summary_items),
             next_token,
         })
+    }
+}
+
+/// How this read refuses one `Filters` entry it cannot narrow by.
+///
+/// A filter whose KEY names no attribute of a compliance type is the modelled `InvalidFilter`
+/// ("The filter name isn't valid. Verify that you entered the correct name and try again"),
+/// carrying the sentence that names the attribute; every other fault of the entry is a fault
+/// in the SHAPE of the request, which this service answers through its validation channel.
+/// Read off the one rejection the three compliance reads share
+/// ([`crate::state::compliance_items::ComplianceFilterRejection`]), so they cannot word one
+/// refusal three ways.
+fn invalid_filter(
+    rejection: &crate::state::compliance_items::ComplianceFilterRejection,
+) -> ListComplianceSummariesError {
+    use crate::state::compliance_items::ComplianceFilterRejection;
+    match rejection {
+        ComplianceFilterRejection::UndefinedAttribute(_) => {
+            ListComplianceSummariesErrorModeled::InvalidFilter(InvalidFilter {
+                message: Some(rejection.message()),
+            })
+            .into()
+        }
+        ComplianceFilterRejection::InvalidRequest => {
+            crate::scaffolded::Scaffolded::validation(rejection.message())
+        }
     }
 }

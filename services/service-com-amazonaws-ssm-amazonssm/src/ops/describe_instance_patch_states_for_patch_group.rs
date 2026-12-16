@@ -18,9 +18,11 @@
 //! Three things are refused rather than served:
 //!
 //! * a filter naming a key outside this read's own vocabulary
-//!   ([`crate::state::instance_patch_states::INSTANCE_PATCH_STATE_FILTER_KEYS`]), or
-//!   carrying a value that is not the non-negative integer such a filter compares a count
-//!   against — refused as the validation of the request it is
+//!   ([`crate::state::instance_patch_states::INSTANCE_PATCH_STATE_FILTER_KEYS`]), or a
+//!   comparison outside the modelled operator set — refused as the validation of the request
+//!   it is; and a filter carrying a value that is not the non-negative integer such a filter
+//!   compares a count against, which is a fault in the FILTER and so the modelled
+//!   `InvalidFilter`, naming the attribute and the value
 //!   ([`crate::state::instance_patch_states::instance_patch_state_filter_rejection`]);
 //! * a `NextToken` that is not a token this read hands out — the node id a page resumes
 //!   at — which is no page of this group to continue (`InvalidNextToken`);
@@ -196,12 +198,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // report is read.
         let mut filters: Vec<(&str, &str, i64)> = Vec::new();
         for filter in input.filters.as_deref().unwrap_or_default() {
-            if let Some(why) = instance_patch_state_filter_rejection(
+            if let Some(rejection) = instance_patch_state_filter_rejection(
                 &filter.key,
                 &filter.r#type,
                 &filter.values,
             ) {
-                return Err(crate::scaffolded::Scaffolded::validation(why));
+                return Err(filter_rejected(&rejection));
             }
             // Every value of an accepted filter is a number: the refusal above is what
             // decides that, so this walk cannot drift from it.
@@ -279,5 +281,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             instance_patch_states: Some(instance_patch_states),
             next_token,
         })
+    }
+}
+
+/// How this read refuses one `Filters` entry it cannot compare.
+///
+/// A value whose TYPE is not the one its key's count is compared as is a fault in the FILTER,
+/// which the modelled `InvalidFilter` reports, carrying the sentence that names the attribute
+/// and the value ([`crate::state::instance_patch_states::filter_value_type_message`]); a key
+/// or a comparison this read does not know is a fault in the SHAPE of the request, which this
+/// service answers through its validation channel.
+fn filter_rejected(
+    rejection: &crate::state::instance_patch_states::InstancePatchStateFilterRejection,
+) -> DescribeInstancePatchStatesForPatchGroupError {
+    use crate::state::instance_patch_states::InstancePatchStateFilterRejection;
+    match rejection {
+        InstancePatchStateFilterRejection::ValueOfWrongType { .. } => {
+            DescribeInstancePatchStatesForPatchGroupErrorModeled::InvalidFilter(InvalidFilter {
+                message: Some(rejection.message()),
+            })
+            .into()
+        }
+        InstancePatchStateFilterRejection::UnknownKey(_)
+        | InstancePatchStateFilterRejection::UnknownComparison(_) => {
+            crate::scaffolded::Scaffolded::validation(rejection.message())
+        }
     }
 }

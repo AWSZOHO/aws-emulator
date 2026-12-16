@@ -138,30 +138,84 @@ pub fn invalid_filter_value(value: &str) -> String {
     format!("Invalid Filter Value: {value}. The value for the filter must be an integer greater than or equal to 0")
 }
 
+/// How this service states a filter value whose TYPE is not the one its key's attribute is
+/// compared as: the attribute the filter names and the value the request submitted.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-patch-group-states-non-integer-filter-value`): a patch-state filter carrying a value
+/// that is no integer is refused `InvalidFilter` with this sentence — fixed text apart from
+/// the attribute and the value, both read off the filter the request carried.
+#[must_use]
+pub fn filter_value_type_message(key: &str, value: &str) -> String {
+    format!("Inventory filter with attribute {key} has input data ({value}) with an incorrect type.")
+}
+
+/// Why one `Filters` entry of a patch-state read cannot be served.
+///
+/// The fault decides the error: a value of the wrong TYPE is a fault in the filter itself,
+/// which the modelled `InvalidFilter` reports, while a key or a comparison this read does not
+/// know is a fault in the SHAPE of the request, which this service answers through its
+/// validation channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstancePatchStateFilterRejection {
+    /// The key names no patch-compliance count ([`unknown_filter_key`]).
+    UnknownKey(String),
+    /// The comparison is outside the modelled operator set ([`unknown_filter_type`]).
+    UnknownComparison(String),
+    /// One of the filter's values is not the integer its key's count is compared against
+    /// ([`filter_value_type_message`]).
+    ValueOfWrongType {
+        /// The attribute the filter narrows by.
+        key: String,
+        /// The value the request submitted for it.
+        value: String,
+    },
+}
+
+impl InstancePatchStateFilterRejection {
+    /// The sentence this refusal carries.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::UnknownKey(key) => unknown_filter_key(key),
+            Self::UnknownComparison(comparison) => unknown_filter_type(comparison),
+            Self::ValueOfWrongType { key, value } => filter_value_type_message(key, value),
+        }
+    }
+}
+
 /// Why one `Filters` entry of a request cannot be served, or `None` for a filter this read
 /// can compare.
 ///
 /// The three things a filter can get wrong: its KEY names no patch-compliance count
 /// ([`unknown_filter_key`]), its comparison is outside the modelled operator set
 /// ([`unknown_filter_type`]), or one of its VALUES is not the integer its key's count is
-/// compared against ([`invalid_filter_value`]). Each is a refusal of the REQUEST — the
+/// compared against ([`filter_value_type_message`]). Each is a refusal of the REQUEST — the
 /// filter names nothing this read could narrow by — rather than a report that could not be
-/// found.
+/// found, and which modelled error states it follows from the fault
+/// ([`InstancePatchStateFilterRejection`]).
 pub fn instance_patch_state_filter_rejection(
     key: &str,
     comparison: &str,
     values: &[String],
-) -> Option<String> {
+) -> Option<InstancePatchStateFilterRejection> {
     if !is_instance_patch_state_filter_key(key) {
-        return Some(unknown_filter_key(key));
+        return Some(InstancePatchStateFilterRejection::UnknownKey(
+            key.to_string(),
+        ));
     }
     if !INSTANCE_PATCH_STATE_OPERATOR_TYPE_VALUES.contains(&comparison) {
-        return Some(unknown_filter_type(comparison));
+        return Some(InstancePatchStateFilterRejection::UnknownComparison(
+            comparison.to_string(),
+        ));
     }
     values
         .iter()
         .find(|value| instance_patch_state_filter_value(value).is_none())
-        .map(|value| invalid_filter_value(value))
+        .map(|value| InstancePatchStateFilterRejection::ValueOfWrongType {
+            key: key.to_string(),
+            value: value.clone(),
+        })
 }
 
 /// The lower bound the modelled page size of a patch-state read carries

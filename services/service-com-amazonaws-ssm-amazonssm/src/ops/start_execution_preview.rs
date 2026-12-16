@@ -322,10 +322,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &steps,
             automation,
         )
-        .map_err(|key| {
-            invalid(crate::state::automation::unresolvable_target_key_message(
-                &key,
-            ))
+        .map_err(|_| {
+            invalid(crate::state::automation::UNRESOLVABLE_TARGET_KEY_MESSAGE.to_string())
         })?;
 
         let preview_id = store.mint_execution_preview_id();

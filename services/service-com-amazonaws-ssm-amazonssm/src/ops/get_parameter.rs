@@ -20,6 +20,18 @@
 //! name nothing is held under, and before anything is resolved, whatever hierarchy the name
 //! addresses. The reading itself is [`crate::state::ParameterQuery::selector_is_well_formed`].
 //!
+//! A selector that names a LABEL is held to the label grammar the same way, and before
+//! anything is resolved: "Labels can contain letters (case sensitive), numbers, periods (.),
+//! hyphens (-), or underscores (_). Labels can't begin with a number, "aws" or "ssm" (not case
+//! sensitive)" (`LabelParameterVersion`'s doc), so a selector outside that grammar names a
+//! label no version of any parameter could carry and the read is refused
+//! `ValidationException` naming the offending label
+//! ([`crate::state::label_selector_rejection`]) rather than reported as a version this
+//! parameter does not hold. An all-number selector names a VERSION, which no label grammar
+//! applies to, and a name in the hierarchy reserved for Secrets Manager references carries
+//! that service's own STAGING LABEL rather than a parameter label, so it is held to no
+//! parameter grammar.
+//!
 //! ## `WithDecryption` and `SecureString`
 //!
 //! A `SecureString`'s value is stored as the KMS ciphertext `PutParameter` sealed it into,
@@ -300,6 +312,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::SELECTOR_SYNTAX_MESSAGE,
             ));
+        }
+        // A selector that names a LABEL of a PARAMETER is held to the parameter-label grammar
+        // before anything is resolved: a label the grammar does not admit is a label no
+        // version of any parameter could carry ([`crate::state::label_selector_rejection`]),
+        // so the read is refused as the input fault it is rather than reported as a version
+        // this parameter does not hold — a miss a caller would retry forever. A name in the
+        // hierarchy reserved for Secrets Manager references carries the STAGING LABEL of a
+        // secret instead, which is that service's own namespace ("AWSCURRENT") and no
+        // parameter label, so such a name is held to no parameter grammar: it is resolved
+        // against that service below.
+        if crate::state::secretsmanager_reference::referenced_secret(query.name).is_none() {
+            if let Some(why) = crate::state::label_selector_rejection(query.selector) {
+                return Err(crate::scaffolded::Scaffolded::validation(why));
+            }
         }
         // A full ARN names the account and the Region its parameter lives in, and a
         // parameter is resolved through the endpoint it is asked for: an ARN naming

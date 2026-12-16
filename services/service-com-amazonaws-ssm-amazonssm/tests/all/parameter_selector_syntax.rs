@@ -268,9 +268,10 @@ async fn one_separator_still_names_a_version_a_label_or_a_staging_label() {
 }
 
 /// RULE, the boundary: the separator is the one symbol the selector syntax turns on, so a
-/// selector carrying any OTHER symbol is read as a selector and RESOLVED — one no version,
-/// label or staging label carries is the ordinary miss its own hierarchy words, never the
-/// syntax refusal.
+/// selector carrying any OTHER symbol is read as a selector rather than as a syntax fault —
+/// one that is a label the grammar admits and no version carries is the ordinary miss its own
+/// hierarchy words, and one the label grammar does not admit is the label-format refusal,
+/// never the syntax refusal this suite is about.
 #[tokio::test]
 async fn a_selector_holding_other_symbols_is_resolved_rather_than_refused() {
     let router = staged().await;
@@ -285,16 +286,19 @@ async fn a_selector_holding_other_symbols_is_resolved_rather_than_refused() {
             "ParameterVersionNotFound",
         ),
         (
+            // A label breaking the label GRAMMAR names a label no version could carry, so
+            // the read is refused as the input fault it is rather than resolved to a miss —
+            // which is a different refusal from the selector-SYNTAX one this suite is about.
             "a label holding a symbol a label may not hold",
             format!("{PARAMETER}:{LABEL}!"),
             false,
-            "ParameterVersionNotFound",
+            "ValidationException",
         ),
         (
             "a label holding an at sign",
             format!("{PARAMETER}:{LABEL}@2"),
             false,
-            "ParameterVersionNotFound",
+            "ValidationException",
         ),
         (
             "a version past the ones the parameter holds",
