@@ -38,11 +38,16 @@
 //! same runbook accepted once it names a role and read back off
 //! `ListTargetsByRule`.
 //!
+//! A last table crosses the target's class with how the RULE it was submitted for is
+//! DEFINED — a `rate` schedule, a `cron` schedule, a disabled schedule and an event
+//! pattern — because the sentence belongs to the target's class alone: neither the
+//! rule's trigger nor its state reaches it.
+//!
 //! WHICH targets require a role at all is `tests/all/submitted_value_refusals.rs`'s
 //! table; this one is about the sentence each is refused with. The harness (the
 //! router over one engine and the `awsJson1_1` call) is that suite's.
 
-use serde_json::json;
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::submitted_value_refusals::{call, emulator, error_code, given_rule, message};
@@ -654,6 +659,188 @@ async fn the_cross_account_role_refusal_never_names_the_bus_it_was_submitted_for
                 );
             }
         }
+    }
+}
+
+/// How the rule a target is submitted for is DEFINED: the members `PutRule` is
+/// given beside the rule's name — the trigger (a `rate` schedule, a `cron`
+/// schedule or an `EventPattern`) and the state the rule is in.
+struct Trigger {
+    case: &'static str,
+    members: Value,
+}
+
+/// The trigger forms the table below spans. `ScheduleExpression` documents the two
+/// forms a schedule takes ("cron(0 20 * * ? *)" and "rate(5 minutes)"), and `State`
+/// the two states a rule is in; a rule may also carry an `EventPattern` instead,
+/// which is the axis the tables above hold fixed.
+fn triggers() -> Vec<Trigger> {
+    vec![
+        Trigger {
+            case: "a rate schedule",
+            members: json!({ "ScheduleExpression": "rate(5 minutes)", "State": "ENABLED" }),
+        },
+        Trigger {
+            case: "a cron schedule",
+            members: json!({ "ScheduleExpression": "cron(0 20 * * ? *)", "State": "ENABLED" }),
+        },
+        Trigger {
+            case: "a disabled rate schedule",
+            members: json!({ "ScheduleExpression": "rate(1 hour)", "State": "DISABLED" }),
+        },
+        Trigger {
+            case: "an event pattern",
+            members: json!({ "EventPattern": PATTERN }),
+        },
+        Trigger {
+            case: "a described event pattern",
+            members: json!({ "EventPattern": PATTERN, "Description": "settlement fan-out" }),
+        },
+    ]
+}
+
+/// The sentence a role-less target is refused with does not depend on HOW the rule
+/// it was submitted for is defined: a scheduled rule and a pattern-matched rule are
+/// refused with the one sentence that target's class owes, and the refused target
+/// reaches the rule's target list nowhere.
+///
+/// The rows cross the rule's trigger ([`triggers`]: a rate schedule, a cron
+/// schedule, a disabled schedule, an event pattern and a described pattern) with the
+/// target's class — a Step Functions state machine and an Amazon ECS cluster, worded
+/// about the missing member, the Kinesis data stream, the one class worded about the
+/// rule, and a queue of this account as the positive control a role is not required
+/// for at all. Each row closes by accepting the same state machine once it names a
+/// role and reading it back off `ListTargetsByRule`, so no row passes by refusing
+/// everything.
+#[tokio::test]
+async fn the_refusal_is_worded_the_same_however_the_rule_is_defined() {
+    let router = emulator();
+    let account = engine::emulator_account_id();
+    let role = format!("arn:aws:iam::{account}:role/events-invoke-target");
+    let state_machine = format!("arn:aws:states:{REGION}:{account}:stateMachine:settle");
+    let cluster = format!("arn:aws:ecs:{REGION}:{account}:cluster/orders");
+    let stream = format!("arn:aws:kinesis:{REGION}:{account}:stream/telemetry");
+    let queue = format!("arn:aws:sqs:{REGION}:{account}:settlements");
+
+    for (index, trigger) in triggers().into_iter().enumerate() {
+        let rule = format!("triggered-{index}");
+        let mut request = json!({ "Name": rule });
+        for (member, value) in trigger
+            .members
+            .as_object()
+            .expect("the trigger is written as members")
+        {
+            request[member] = value.clone();
+        }
+        let (status, body) = call(&router, "PutRule", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: PutRule answered {status} {body}",
+            trigger.case
+        );
+
+        let refused = [
+            (
+                "a Step Functions state machine",
+                &state_machine,
+                member_refusal(&state_machine),
+            ),
+            ("an Amazon ECS cluster", &cluster, member_refusal(&cluster)),
+            (
+                "a Kinesis data stream",
+                &stream,
+                rule_refusal(&rule, &stream),
+            ),
+        ];
+        for (class, arn, expected) in refused {
+            let case = format!("{} with {class}", trigger.case);
+            let expected = expected.expect("the refusal this class owes");
+            let (status, body) = call(
+                &router,
+                "PutTargets",
+                &json!({ "Rule": rule, "Targets": [{ "Id": "t1", "Arn": arn }] }),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the role-less target to be refused, got {status} {body}"
+            );
+            let code = error_code(&body);
+            assert_eq!(
+                code, "ValidationException",
+                "case {case:?}: expected ValidationException, got {code:?} in {body}"
+            );
+            let actual = message(&body);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            // Nothing about how the rule is defined reaches the sentence: only the
+            // class worded about the rule names it at all, and the trigger never does.
+            if !expected.starts_with("Rule ") {
+                assert!(
+                    !actual.contains(rule.as_str()),
+                    "case {case:?}: the refusal must name the rule nowhere, got {actual:?}"
+                );
+            }
+            for (_, value) in trigger
+                .members
+                .as_object()
+                .expect("the trigger is written as members")
+            {
+                let written = value.as_str().unwrap_or_default();
+                assert!(
+                    !written.is_empty() && !actual.contains(written),
+                    "case {case:?}: the refusal must name the rule's {written:?} nowhere, got \
+                     {actual:?}"
+                );
+            }
+            let stored = stored_target_arns(&router, &rule).await;
+            assert!(
+                stored.is_empty(),
+                "case {case:?}: expected the refused target to reach the rule nowhere, got \
+                 {stored:?}"
+            );
+        }
+
+        // A class invoked under its own resource-based policy is accepted carrying no
+        // role whatever the rule's trigger is.
+        let (status, body) = call(
+            &router,
+            "PutTargets",
+            &json!({ "Rule": rule, "Targets": [{ "Id": "q1", "Arn": queue }] }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected a target that needs no role to be accepted, got {status} {body}",
+            trigger.case
+        );
+        // And the refused state machine is installed once the same entry names a role.
+        let (status, body) = call(
+            &router,
+            "PutTargets",
+            &json!({
+                "Rule": rule,
+                "Targets": [{ "Id": "sm1", "Arn": state_machine, "RoleArn": role }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the state machine naming a role to be accepted, got {status} \
+             {body}",
+            trigger.case
+        );
+        let mut stored = stored_target_arns(&router, &rule).await;
+        stored.sort();
+        let mut wanted = vec![queue.clone(), state_machine.clone()];
+        wanted.sort();
+        assert_eq!(
+            stored, wanted,
+            "case {:?}: expected the rule to carry the accepted targets, got {stored:?}",
+            trigger.case
+        );
     }
 }
 
