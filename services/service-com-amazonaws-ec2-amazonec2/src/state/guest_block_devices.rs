@@ -31,19 +31,59 @@
 //!
 //! # No disk, no host
 //!
-//! The program below is a PROGRAM OF THE GUEST, performed by the same bounded, in-process shell
-//! session the guest's own boot script runs in ([`super::guest_console`]): it opens no device,
-//! reads no host path and reports only what the stored instance and its volumes say. The
-//! columns it writes are the ones this emulator really derives; an invocation asking for a
-//! column nothing here holds answers as a command that could not be run rather than a value
-//! nothing stands behind.
+//! The programs below are PROGRAMS OF THE GUEST, performed by the same bounded, in-process
+//! shell session the guest's own boot script runs in ([`super::guest_console`]): they open no
+//! device, read no host path and report only what the stored instance and its volumes say. The
+//! columns the listing writes, and the parameters the device-parameter program
+//! ([`BLOCK_DEVICE_PARAMETER_PROGRAM`]) reports, are the ones this emulator really derives; an
+//! invocation asking for one nothing here holds answers as a command that could not be run
+//! rather than a value nothing stands behind.
 
-use ::service_common::posix_shell_session::{EnvironmentPrograms, ProgramFiles, ProgramOutcome};
+use ::service_common::posix_shell_session::{
+    EnvironmentPrograms, ProgramFiles, ProgramInvocation, ProgramOutcome, ProgramStreams,
+};
 
 use super::guest_console::GuestMachine;
 
 /// The program a guest lists its block devices with.
 pub const BLOCK_DEVICE_PROGRAM: &str = "lsblk";
+
+/// The program a guest reads ONE block device's own parameters with: "blockdev — call block
+/// device ioctls from the command line" (util-linux, `blockdev(8)`), which is how a script
+/// learns the capacity of the device it is about to do raw I/O through.
+pub const BLOCK_DEVICE_PARAMETER_PROGRAM: &str = "blockdev";
+
+/// The reports [`BLOCK_DEVICE_PARAMETER_PROGRAM`] writes, as the options that ask for them —
+/// each one a fact of the device this emulator derives, and each worded as `blockdev(8)` states
+/// it:
+///
+/// * `--getsize64` "print device size in bytes";
+/// * `--getsz` "get size in 512-byte sectors", which is the unit the kernel publishes a size in
+///   ([`SECTOR_BYTES`]);
+/// * `--getss` "print logical sector size in bytes", and `--getpbsz` "print physical block
+///   (sector) size", both of which an Amazon EBS device presents as 512-byte sectors;
+/// * `--getro` "get read-only", which is `1` for a read-only device and `0` otherwise.
+///
+/// An option outside this table asks for something no fact of this emulator stands behind, or
+/// asks the program to CHANGE a device parameter, so the invocation carrying it is one this
+/// guest performs nothing of.
+const DEVICE_SIZE_IN_BYTES_OPTION: &str = "--getsize64";
+const DEVICE_SIZE_IN_SECTORS_OPTION: &str = "--getsz";
+const DEVICE_LOGICAL_SECTOR_OPTION: &str = "--getss";
+const DEVICE_PHYSICAL_SECTOR_OPTION: &str = "--getpbsz";
+const DEVICE_READ_ONLY_OPTION: &str = "--getro";
+
+/// Whether a block device of this guest is READ-ONLY, which is what [`DEVICE_READ_ONLY_OPTION`]
+/// reports: an attached Amazon EBS volume is writable, so every device of a guest reports `0`.
+const DEVICE_IS_READ_ONLY: bool = false;
+
+/// The status `blockdev` exits with when it could not open the device its operand named, which
+/// is the generic failure of a utility that did not do what it was asked.
+const DEVICE_NOT_OPENED: i32 = 1;
+
+/// What it reports for such an operand: the path it could not open and why, which is the
+/// diagnostic the C library's own message gives it.
+const NO_SUCH_FILE: &str = "No such file or directory";
 
 /// The directory the kernel publishes one directory per block device under, where a guest
 /// reads a device's own facts from.
@@ -135,6 +175,18 @@ pub struct GuestBlockDevice {
     /// That volume's size in GiB (`Volume$Size`), and zero for a local device, whose size is
     /// stated in its own kind ([`GuestDeviceKind::InstanceStore`]).
     pub size_gib: i32,
+    /// The I/O operations per second the volume attached there PROVISIONS (`Volume$Iops`) — the
+    /// number the request provisioned for a type that takes one, and the baseline derived from
+    /// the volume's size for the type whose IOPS follow from it
+    /// ([`super::baseline_volume_iops`]).
+    ///
+    /// `None` for a volume of a type that has no IOPS to report at all (`st1`, `sc1`,
+    /// `standard`) and for a device of the local store, which is the instance type's own
+    /// hardware and has no volume record anywhere. It is carried on the device because what a
+    /// program INSIDE the guest measures through this device is the rate the volume behind it
+    /// provisions ([`super::guest_disk_benchmark`]), so the rate a benchmark reports and the
+    /// `Iops` `DescribeVolumes` reports are one fact.
+    pub iops: Option<i32>,
     /// Whether the guest's ROOT filesystem is on this device, which is what makes it the one
     /// reported as mounted at `/`.
     pub root: bool,
@@ -207,6 +259,7 @@ pub fn root_partition_of(device: &GuestBlockDevice) -> GuestBlockDevice {
         device_name: device.device_name.clone(),
         volume_id: device.volume_id.clone(),
         size_gib: device.size_gib,
+        iops: device.iops,
         root: true,
         major_minor: (major, minor.saturating_add(i64::from(ROOT_PARTITION_NUMBER))),
         kind: GuestDeviceKind::Partition {
@@ -465,6 +518,144 @@ impl EnvironmentPrograms for BlockDevicePrograms {
             output: invocation.written(&selected),
         })
     }
+
+    /// `blockdev` writes ONE parameter of the device each operand names — its size in bytes
+    /// above all, which is what a script reads before doing raw I/O through it
+    /// ([`DeviceParameters`]).
+    ///
+    /// Every other name is the listing above, which reads no environment and writes no
+    /// diagnostic, so it is performed exactly as this trait's own default performs it.
+    fn run_invocation(
+        &self,
+        invocation: &ProgramInvocation<'_>,
+        files: &mut dyn ProgramFiles,
+    ) -> Option<ProgramStreams> {
+        let named = invocation.name;
+        let named = named.rsplit('/').next().unwrap_or(named);
+        if named != BLOCK_DEVICE_PARAMETER_PROGRAM {
+            return self
+                .run(invocation.name, invocation.arguments, files)
+                .map(|outcome| ProgramStreams {
+                    status: outcome.status,
+                    output: outcome.output,
+                    errors: Vec::new(),
+                });
+        }
+        Some(DeviceParameters::of(invocation.arguments)?.performed(&self.devices))
+    }
+}
+
+/// What ONE `blockdev` invocation asks for: which parameters, about which devices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeviceParameters {
+    /// The parameters each named device is reported, in the order the options asked for them.
+    reported: Vec<DeviceParameter>,
+    /// The devices the operands named, each by its node, its path or one of the links the
+    /// kernel publishes for it.
+    operands: Vec<String>,
+}
+
+/// One parameter of a block device `blockdev` reports, as the option asking for it names it
+/// (the table beside [`BLOCK_DEVICE_PARAMETER_PROGRAM`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeviceParameter {
+    /// `--getsize64`: the device's size in BYTES.
+    SizeInBytes,
+    /// `--getsz`: the same size in 512-byte sectors.
+    SizeInSectors,
+    /// `--getss`: the LOGICAL sector size the device presents.
+    LogicalSectorBytes,
+    /// `--getpbsz`: its PHYSICAL block size.
+    PhysicalSectorBytes,
+    /// `--getro`: whether the device is read-only.
+    ReadOnly,
+}
+
+impl DeviceParameter {
+    /// The parameter `option` asks for, or `None` for a word that asks for none of them.
+    fn of_option(option: &str) -> Option<Self> {
+        match option {
+            DEVICE_SIZE_IN_BYTES_OPTION => Some(Self::SizeInBytes),
+            DEVICE_SIZE_IN_SECTORS_OPTION => Some(Self::SizeInSectors),
+            DEVICE_LOGICAL_SECTOR_OPTION => Some(Self::LogicalSectorBytes),
+            DEVICE_PHYSICAL_SECTOR_OPTION => Some(Self::PhysicalSectorBytes),
+            DEVICE_READ_ONLY_OPTION => Some(Self::ReadOnly),
+            _ => None,
+        }
+    }
+
+    /// What `device` reports for it — the one derivation of the device's own size
+    /// ([`GuestBlockDevice::size_bytes`]), so the capacity this program writes and the one
+    /// `lsblk` writes cannot disagree about one device.
+    fn value(self, device: &GuestBlockDevice) -> i64 {
+        match self {
+            Self::SizeInBytes => device.size_bytes(),
+            Self::SizeInSectors => device.size_bytes() / SECTOR_BYTES,
+            Self::LogicalSectorBytes | Self::PhysicalSectorBytes => SECTOR_BYTES,
+            Self::ReadOnly => i64::from(DEVICE_IS_READ_ONLY),
+        }
+    }
+}
+
+impl DeviceParameters {
+    /// What `arguments` ask for, or `None` for an invocation this guest performs nothing of:
+    /// one naming no parameter, one naming no device, or one carrying an option outside the
+    /// table beside [`BLOCK_DEVICE_PARAMETER_PROGRAM`] — a parameter nothing here derives, or a
+    /// request to CHANGE one.
+    fn of(arguments: &[String]) -> Option<Self> {
+        let mut reported: Vec<DeviceParameter> = Vec::new();
+        let mut operands: Vec<String> = Vec::new();
+        for argument in arguments {
+            if let Some(parameter) = DeviceParameter::of_option(argument) {
+                reported.push(parameter);
+                continue;
+            }
+            if argument.starts_with('-') {
+                return None;
+            }
+            operands.push(argument.clone());
+        }
+        (!reported.is_empty() && !operands.is_empty()).then_some(Self { reported, operands })
+    }
+
+    /// What this invocation writes about `devices`: one line per parameter per device it
+    /// named, and the diagnostic the utility writes for an operand that is no device of this
+    /// machine — which is a device it could not open rather than one reporting nothing.
+    fn performed(&self, devices: &[GuestBlockDevice]) -> ProgramStreams {
+        let mut output: Vec<String> = Vec::new();
+        let mut errors: Vec<String> = Vec::new();
+        let mut status = SUCCESS;
+        for operand in &self.operands {
+            let Some(device) = device_named(devices, operand) else {
+                errors.push(format!(
+                    "{BLOCK_DEVICE_PARAMETER_PROGRAM}: cannot open {operand}: {NO_SUCH_FILE}"
+                ));
+                status = DEVICE_NOT_OPENED;
+                continue;
+            };
+            for parameter in &self.reported {
+                output.push(parameter.value(device).to_string());
+            }
+        }
+        ProgramStreams {
+            status,
+            output,
+            errors,
+        }
+    }
+}
+
+/// The device of `devices` that `operand` names, by its node, by its path or by one of the
+/// links the kernel publishes for it — the same reading of which paths name one device as the
+/// listing's own operands take ([`Listing::selected`]).
+fn device_named<'a>(
+    devices: &'a [GuestBlockDevice],
+    operand: &str,
+) -> Option<&'a GuestBlockDevice> {
+    let named = operand.rsplit('/').next().unwrap_or(operand);
+    devices.iter().find(|device| {
+        named == device.node || super::guest_disk_io::GuestDisk::of(device).is_named_by(operand)
+    })
 }
 
 /// What one `lsblk` invocation asks for: which columns, in which form, about which devices.
@@ -885,6 +1076,7 @@ mod tests {
             device_name: device_name.to_string(),
             volume_id: volume_id.to_string(),
             size_gib,
+            iops: None,
             root,
             kind: GuestDeviceKind::Ebs,
         }

@@ -17,6 +17,7 @@ use super::*;
 /// holds, `true`, `false` and `:` answer a status, `exit` ends the session,
 /// `export`/`unset` change its variables, and `set` changes the OPTIONS the commands after
 /// it are performed under ([`ShellOption`]) — which is what a script's own first line does.
+/// `yes` writes a string over and over ([`REPEAT_COMMAND`]).
 /// A command that is not one of these is either a
 /// TEXT FILTER ([`TEXT_FILTER_COMMANDS`]) or a file utility ([`VOLUME_COMMANDS`]) this
 /// session performs, or it needs a program, which is the environment's to provide
@@ -38,7 +39,54 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     RETURN_COMMAND,
     SEQUENCE_COMMAND,
     EXPRESSION_COMMAND,
+    REPEAT_COMMAND,
 ];
+
+/// The utility that writes a string OVER AND OVER — "yes — output a string repeatedly until
+/// killed" (GNU coreutils, `yes`) — which is how a program generates a pattern of a stated size
+/// without a file to read one from (`yes <pattern> | head -c <n>`). Its whole effect is the bytes
+/// it writes, which is why every session performs it ([`ShellSession::run_repeat`]).
+pub(super) const REPEAT_COMMAND: &str = "yes";
+
+/// What [`REPEAT_COMMAND`] writes when the invocation names no operand: "repeatedly output a line
+/// with all specified STRING(s), or 'y'".
+pub(super) const DEFAULT_REPEATED_STRING: &str = "y";
+
+/// How many bytes ONE [`REPEAT_COMMAND`] invocation writes before the stream it writes into stops
+/// it.
+///
+/// The utility writes "until killed", and what kills it is the READER at the other end of its
+/// stream closing it: a session materialises what one stage of a pipeline hands the next
+/// ([`Bounds::substitution_bytes`]), so the repetition stops where that stage can take no more —
+/// and never past this, the EMULATOR's own ceiling on what one invocation materialises, the
+/// operands being caller-supplied text. Far above the mebibyte-sized pattern a program generates
+/// to write through a block device, and far below what would cost this process anything
+/// noticeable. A reader that asks for more than this reads what the stream carried, which is the
+/// short read a closed stream gives it.
+pub const MAX_REPEATED_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// `string` written over and over, each repetition closed by a newline, cut to `room` bytes —
+/// which is where the reader at the other end of the stream stopped taking them, so the last
+/// repetition is cut wherever that happened to fall.
+#[must_use]
+pub fn repeated_text(string: &str, room: usize) -> String {
+    let line = format!("{string}\n");
+    if room == 0 || line.is_empty() {
+        return String::new();
+    }
+    let repetitions = room.div_ceil(line.len());
+    let mut written = line.repeat(repetitions);
+    if written.len() > room {
+        // The cut falls wherever the reader stopped, which may be inside a repetition — but
+        // never inside a character, a session's streams carrying text.
+        let mut at = room;
+        while at > 0 && !written.is_char_boundary(at) {
+            at -= 1;
+        }
+        written.truncate(at);
+    }
+    written
+}
 
 /// The built-ins that leave the enclosing LOOP: `break` — "exit from the smallest enclosing
 /// for, while, or until loop" — and `continue`, which goes on with "the next iteration of the

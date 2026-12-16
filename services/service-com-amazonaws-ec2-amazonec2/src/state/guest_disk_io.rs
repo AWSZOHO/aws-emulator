@@ -1551,6 +1551,7 @@ mod tests {
             device_name: "/dev/sdf".to_string(),
             volume_id: volume_id.to_string(),
             size_gib,
+            iops: None,
             root: false,
             major_minor: (259, i64::try_from(index).unwrap_or_default()),
             kind: super::super::guest_block_devices::GuestDeviceKind::Ebs,

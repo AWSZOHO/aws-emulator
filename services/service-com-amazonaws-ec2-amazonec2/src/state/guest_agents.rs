@@ -80,7 +80,10 @@ pub struct GuestAgent {
 /// Beside those, the FILE-SYSTEM utilities ([`FILE_SYSTEM_UTILITIES`]) and the NFS CLIENT
 /// ([`NFS_CLIENT_PACKAGE`], under both of the names the two distribution families carry it
 /// as), which the documented procedure for mounting a managed file system installs before it
-/// mounts one. A name that is not one of these is a package this guest has nothing for.
+/// mounts one — and the I/O BENCHMARK
+/// ([`super::guest_disk_benchmark::BENCHMARK_PACKAGE`]), which the documented procedure for
+/// measuring what an attached Amazon EBS volume delivers installs before it measures one. A
+/// name that is not one of these is a package this guest has nothing for.
 pub const GUEST_AGENT_PACKAGES: &[GuestAgent] = &[
     GuestAgent {
         name: "codedeploy-agent",
@@ -128,6 +131,12 @@ pub const GUEST_AGENT_PACKAGES: &[GuestAgent] = &[
         name: NFS_CLIENT_PACKAGE_DEBIAN,
         unit: false,
         shipped: NFS_CLIENT_SHIPPED_FILES,
+        directories: &[],
+    },
+    GuestAgent {
+        name: super::guest_disk_benchmark::BENCHMARK_PACKAGE,
+        unit: false,
+        shipped: &[],
         directories: &[],
     },
 ];

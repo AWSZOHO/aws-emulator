@@ -3052,6 +3052,7 @@ impl ShellSession {
             RETURN_COMMAND => self.run_return(arguments, redirections),
             SEQUENCE_COMMAND => self.run_sequence(arguments, redirections),
             EXPRESSION_COMMAND => self.run_expression(arguments, redirections),
+            REPEAT_COMMAND => self.run_repeat(arguments, redirections),
             _ => self.config.statuses.could_not_run,
         }
     }

@@ -365,8 +365,8 @@ fn only_the_catalog_is_performed() {
     }
     assert_eq!(
         BUILT_IN_COMMANDS.len(),
-        15,
-        "case the catalog: expected the fifteen session-local utilities, got \
+        16,
+        "case the catalog: expected the sixteen session-local utilities, got \
          {BUILT_IN_COMMANDS:?}"
     );
 }
@@ -1802,6 +1802,51 @@ fn a_here_document_is_the_commands_standard_input() {
         statuses.could_not_run,
         "a session with no tree performs no here-document"
     );
+}
+
+/// RULE: `yes` writes its operands on a line over and over, so a reader downstream takes
+/// exactly the bytes it asked for out of the stream — which is how a program generates a
+/// pattern of a stated size without a file to read one from.
+///
+/// The rows differ along what the rule generalises over: how many bytes the reader takes,
+/// whether `yes` was given an operand at all, and how long that operand is.
+#[test]
+fn the_repeated_string_fills_what_the_reader_downstream_takes() {
+    let statuses = Statuses::default();
+    // (case, the string the command repeats as its words state it, the bytes the reader takes,
+    //  the repetition the stream carries)
+    let rows: &[(&str, &str, usize, &str)] = &[
+        ("one operand, a whole repetition", "yes ab", 3, "ab\n"),
+        ("one operand, several repetitions", "yes ab", 9, "ab\n"),
+        ("a cut inside a repetition", "yes ab", 4, "ab\n"),
+        ("no operand at all", "yes", 6, "y\n"),
+        ("several operands, joined by a space", "yes a b", 8, "a b\n"),
+        ("a longer operand", "yes 0123456789abcdef", 100, "0123456789abcdef\n"),
+    ];
+    for (case, command, taken, repetition) in rows {
+        let mut held = in_volume();
+        let status = held.run(&format!("{command} | head -c {taken} > /var/lib/pattern"));
+        assert_eq!(
+            status, statuses.success,
+            "case {case:?}: expected the pipeline to run, got {status}"
+        );
+        let volume = held.into_volume().expect("the session ran in a volume");
+        let written = volume.read("/var/lib/pattern").unwrap_or_default();
+        assert!(
+            written.len() == *taken,
+            "case {case:?}: expected {taken} bytes, got {}",
+            written.len()
+        );
+        let expected: String = repetition
+            .repeat(taken.div_ceil(repetition.len()))
+            .chars()
+            .take(*taken)
+            .collect();
+        assert!(
+            written == expected,
+            "case {case:?}: expected {expected:?}, got {written:?}"
+        );
+    }
 }
 
 /// RULE: what a program wrote to the tree is what the caller takes back out, so the next

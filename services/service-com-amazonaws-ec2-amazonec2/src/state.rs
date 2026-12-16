@@ -3009,6 +3009,11 @@ pub use guest_block_devices::*;
 /// reason.
 pub mod guest_disk_io;
 
+/// The I/O BENCHMARK one instance's guest runs against a block device, and the rate it reports
+/// for the volume behind that device. A SUBMODULE for the same reason [`image_usage_reports`] is
+/// one, and reached through its own module for the same reason [`guest_disk_io`] is.
+pub mod guest_disk_benchmark;
+
 /// The `AWS/EBS` series one VOLUME publishes about the I/O performed on it — the metric families,
 /// what one I/O operation is, and the CloudWatch metric store they are appended to. A SUBMODULE for
 /// the same reason [`image_usage_reports`] is one, and reached through its own module for the same

@@ -1166,6 +1166,14 @@ pub fn installed_programs(
         own,
         super::guest_disk_io::disk_programs(disks),
     );
+    // ... and the BENCHMARK the machine measures what one of those devices delivers with
+    // ([`super::guest_disk_benchmark`]), which is a program of the guest only once its package
+    // manager has installed the package shipping it — asked after the programs above so nothing
+    // here can shadow one of them.
+    let own = ::service_common::posix_shell_session::layered(
+        own,
+        super::guest_disk_benchmark::benchmark_programs(machine, services),
+    );
     // ... and the ones that report the MACHINE this guest runs on — its kernel, the name it
     // answers to and the INSTRUCTION SET of its processor ([`super::guest_uname`]) — which
     // every machine has, asked after the programs above so nothing here can shadow one of them.

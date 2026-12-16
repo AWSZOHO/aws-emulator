@@ -524,7 +524,12 @@ impl ComAmazonawsEc2Amazonec2State {
             .into_iter()
             .enumerate()
             .filter_map(|(index, (_attached_at, device_name, volume_id))| {
-                let size_gib = self.volumes.get(&volume_id)?.view.size?;
+                let volume = self.volumes.get(&volume_id)?;
+                let size_gib = volume.view.size?;
+                // The IOPS the volume PROVISIONS, read off the one record of it this store
+                // holds, so what a program inside the guest measures through this device and
+                // what `DescribeVolumes` reports for the volume are one fact.
+                let iops = volume.view.iops;
                 let node =
                     super::guest_block_devices::guest_device_node(&device_name, index, nitro);
                 Some(super::guest_block_devices::GuestBlockDevice {
@@ -538,6 +543,7 @@ impl ComAmazonawsEc2Amazonec2State {
                     device_name,
                     volume_id,
                     size_gib,
+                    iops,
                     kind: super::guest_block_devices::GuestDeviceKind::Ebs,
                 })
             })
@@ -1544,6 +1550,7 @@ mod tests {
                 device_name: "/dev/xvda".to_string(),
                 volume_id: "vol-0123456789abcdef0".to_string(),
                 size_gib: 8,
+                iops: Some(100),
                 root: true,
                 major_minor: (259, 0),
                 kind: super::super::guest_block_devices::GuestDeviceKind::Ebs,

@@ -228,6 +228,7 @@ pub fn local_devices(
                 device_name: virtual_name(ordinal),
                 volume_id: String::new(),
                 size_gib: 0,
+                iops: None,
                 root: false,
                 major_minor,
                 kind: GuestDeviceKind::InstanceStore {

@@ -636,8 +636,48 @@ impl ShellSession {
         }
     }
 
+    /// `yes`: its operands joined by a space, written on a line over and over — "repeatedly
+    /// output a line with all specified STRING(s), or 'y'" — which is how a program generates a
+    /// pattern of a stated size without a file to read one from.
+    ///
+    /// The utility writes "until killed", and what kills it is the reader at the other end of
+    /// its stream: this session materialises what one stage of a pipeline hands the next, so
+    /// the repetition stops where that stage can take no more, and never past
+    /// [`MAX_REPEATED_OUTPUT_BYTES`] ([`repeated_text`], which cuts the last repetition
+    /// wherever the reader stopped).
+    pub(super) fn run_repeat(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        let string = if arguments.is_empty() {
+            DEFAULT_REPEATED_STRING.to_string()
+        } else {
+            arguments.join(" ")
+        };
+        let text = repeated_text(&string, self.repetition_room(redirections));
+        if self.write_stdout(&text, redirections) {
+            self.config.statuses.success
+        } else {
+            self.config.statuses.failure
+        }
+    }
+
+    /// How many bytes [`Self::run_repeat`] may write: what the stream it writes into can still
+    /// take, which for a stage of a pipeline is the room left in the capture collecting it
+    /// ([`Bounds::substitution_bytes`]) and for every other stream is this session's own ceiling
+    /// ([`MAX_REPEATED_OUTPUT_BYTES`]).
+    fn repetition_room(&self, redirections: &Redirections) -> usize {
+        // A command whose own output is redirected writes to that file rather than to the
+        // capture, so the capture's room is not what stops it there.
+        let piped = (redirections.out.is_none() && !redirections.out_to_error)
+            .then(|| self.captures.last())
+            .flatten()
+            .map(|capture| capture.limit.saturating_sub(capture.text.len()));
+        piped
+            .unwrap_or(MAX_REPEATED_OUTPUT_BYTES)
+            .min(MAX_REPEATED_OUTPUT_BYTES)
+    }
+
     /// `test` / `[`: the question its arguments ask, answered as a status — success for
-    /// true, failure for false.    ///
+    /// true, failure for false.
+    ///
     /// The questions answered are the ones a boot script asks: whether the tree holds a
     /// path (`-e`), a file (`-f`), a directory (`-d`) or a file with something in it
     /// (`-s`), whether a string is empty (`-z`) or not (`-n`), whether two strings are
