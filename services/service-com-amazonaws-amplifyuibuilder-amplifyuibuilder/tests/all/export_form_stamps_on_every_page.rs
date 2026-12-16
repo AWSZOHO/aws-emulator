@@ -221,8 +221,9 @@ fn stamp(case: &str, page: usize, entity: &Value, member: &str) -> DateTime {
 
 /// The names the rows span: every one admissible, differing in length, in character classes
 /// and in whether the initial is ASCII. `FormName` is `@length(min: 1, max: 255)`
-/// (`smithy_query(query="shape", shape="FormName")`) and this service accepts an entity
-/// name whose first character is upper-case, so each row is a name a create must accept.
+/// (`smithy_query(query="shape", shape="FormName")`) and a form's generated source declares
+/// a React component under its name, which is declared with an upper-case initial, so each
+/// row is a name a create must accept.
 fn named_rows() -> Vec<(&'static str, String)> {
     vec![
         ("the shortest name the length constraint admits", "A".to_string()),

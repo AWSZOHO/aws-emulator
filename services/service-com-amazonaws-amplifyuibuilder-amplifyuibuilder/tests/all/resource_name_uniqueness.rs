@@ -260,9 +260,10 @@ async fn listed_ids(
 /// punctuation, case and non-ASCII. The recorded case is the plain row; the others are
 /// what the rule has to hold for as well.
 ///
-/// Every form starts with an upper-case letter, which is what this service accepts for an
-/// entity name at all (`invalid_parameter_refusals.rs` holds that rule): a name it refuses
-/// never reaches the uniqueness constraint this table is about.
+/// Every form starts with an upper-case letter, which is what this service accepts for the
+/// name of an entity whose generated source declares a React component
+/// (`invalid_parameter_refusals.rs` holds that rule): a name it refuses never reaches the
+/// uniqueness constraint this table is about.
 fn name_forms() -> Vec<(&'static str, String)> {
     vec![
         ("a plain name", "Contact".to_string()),

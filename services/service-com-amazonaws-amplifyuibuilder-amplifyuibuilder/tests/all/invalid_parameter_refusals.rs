@@ -213,13 +213,14 @@ fn collection_uri(app_id: &str, environment: &str, collection: &str) -> String {
     format!("/app/{app_id}/environment/{environment}/{collection}")
 }
 
-/// An entity name of exactly `length` characters that this service ACCEPTS: `letter`
-/// repeated, with the initial upper-cased.
+/// An entity name of exactly `length` characters that EVERY kind of this service accepts:
+/// `letter` repeated, with the initial upper-cased.
 ///
-/// A name whose initial is not an upper-case letter is refused by the handler whatever
-/// its length (`an_entity_name_the_service_does_not_accept_is_refused` below holds that
-/// rule), so the rows that exercise a published LENGTH bound on its own build their names
-/// here — the bound is then the only thing such a row is about.
+/// A kind whose generated source declares a React component refuses a name whose initial
+/// is not an upper-case letter whatever its length
+/// (`a_name_no_component_can_be_declared_under_is_refused_where_a_component_is_declared`
+/// below holds that rule), so the rows that exercise a published LENGTH bound on its own
+/// build their names here — the bound is then the only thing such a row is about.
 fn upper_initial_name(letter: &str, length: usize) -> String {
     let name = letter.repeat(length);
     let mut characters = name.chars();
@@ -445,7 +446,7 @@ async fn each_published_bound_is_itself_accepted() {
             "a theme name at @length min",
             "POST",
             collection_uri(APP_ID, ENVIRONMENT, "themes"),
-            Some(theme_data(&upper_initial_name("t", NAME_MIN_LENGTH))),
+            Some(theme_data(&"t".repeat(NAME_MIN_LENGTH))),
         ),
         (
             "a maxResults at @range min",
@@ -567,17 +568,23 @@ async fn a_handler_found_invalid_value_is_answered_in_the_same_form() {
     }
 }
 
-/// The message this service answers for an entity name it will not create or rename an
-/// entity under: one fixed sentence, naming neither the name it refused nor the kind of
-/// entity it was refused for.
+/// The message this service answers for a name it will not generate a component's source
+/// under: one fixed sentence, naming neither the name it refused nor the kind of entity it
+/// was refused for.
 const ENTITY_NAME_NOT_VALID: &str = "Entity name is not a valid name";
 
 /// One entity kind of this service, with the payloads a create and a rename of one take.
 ///
-/// The three kinds — a component, a form and a theme — are the entities the name rule is
-/// about, so each row of the table below is driven against all three.
+/// The three kinds — a component, a form and a theme — are the entities a name is set on,
+/// so every row of the tables below is driven against all three, and what differs between
+/// them is whether the kind's generated source declares a React COMPONENT under that name.
 struct EntityKind {
     collection: &'static str,
+    /// Whether this kind's generated source declares a React component under the entity's
+    /// name: a component's and a form's do, so the name must be one a component can be
+    /// declared under; a theme's source is a theme object, so its name carries the
+    /// modelled length and nothing else.
+    declares_a_component: bool,
     /// The create payload carrying only the members that kind's create data requires,
     /// under the name the row supplies.
     create: fn(&str) -> Value,
@@ -590,46 +597,68 @@ fn entity_kinds() -> Vec<EntityKind> {
     vec![
         EntityKind {
             collection: "components",
+            declares_a_component: true,
             create: |name| component_data(json!(name), json!("View")),
             rename: |name| json!({"name": name}),
         },
         EntityKind {
             collection: "forms",
+            declares_a_component: true,
             create: form_data,
             rename: |name| json!({"name": name}),
         },
         EntityKind {
             collection: "themes",
+            declares_a_component: false,
             create: theme_data,
             rename: |name| json!({"name": name, "values": []}),
         },
     ]
 }
 
-/// The names this service does NOT accept for an entity, differing along the one thing the
+/// The names NO React component can be declared under, differing along the one thing that
 /// rule is about — the name's INITIAL character — with the rest of the name left well
-/// formed: the recorded case is the first row, which is the accepted name of the table
-/// below with its initial lower-cased.
-fn names_the_service_refuses() -> Vec<(&'static str, &'static str)> {
+/// formed: a kind whose source declares a component refuses every row, and a kind whose
+/// source declares none takes every row.
+fn names_outside_the_component_initial_rule() -> Vec<(&'static str, String)> {
     vec![
-        ("a lower-case initial", "postCreateForm"),
-        ("a lower-case initial on a one-character name", "f"),
-        ("a digit initial", "2024Form"),
-        ("an underscore initial", "_Form"),
-        ("a hyphen initial", "-Form"),
-        ("a space initial", " Form"),
-        ("a lower-case non-ASCII initial", "überschrift"),
+        ("a lower-case initial", "postCreateForm".to_string()),
+        (
+            "a lower-case initial on a one-character name",
+            "f".to_string(),
+        ),
+        ("a digit initial", "2024Form".to_string()),
+        ("an underscore initial", "_Form".to_string()),
+        ("a hyphen initial", "-Form".to_string()),
+        ("a space initial", " Form".to_string()),
+        ("a lower-case non-ASCII initial", "überschrift".to_string()),
+        (
+            "a lower-case name at the @length max",
+            "n".repeat(NAME_MAX_LENGTH),
+        ),
     ]
 }
 
-/// The names it accepts, differing along the same thing plus what follows the initial, so
-/// a row above is refused for its initial and not for the rest of the name or its length.
-fn names_the_service_accepts() -> Vec<(&'static str, String)> {
+/// The names EVERY kind takes, differing along the initial's own character class and what
+/// follows it, so a row above is refused for its initial and not for the rest of the name
+/// or its length. `ComponentName`, `FormName` and `ThemeName` each carry
+/// `@length(min: 1, max: 255)` and no `@pattern`
+/// (`smithy_query(query="shape",shape="ComponentName,FormName,ThemeName")`), so both
+/// published bounds are rows here and the lengths outside them are the refusals
+/// `bound_cases` above holds.
+fn names_every_kind_accepts() -> Vec<(&'static str, String)> {
     vec![
         ("an upper-case initial", "PostCreateForm".to_string()),
         ("a one-character upper-case name", "F".to_string()),
         ("an upper-case non-ASCII initial", "Überschrift".to_string()),
-        ("punctuation and digits past the initial", "Form_v2-1".to_string()),
+        (
+            "punctuation and digits past the initial",
+            "Form_v2-1".to_string(),
+        ),
+        (
+            "an upper-case initial at the @length min",
+            upper_initial_name("n", NAME_MIN_LENGTH),
+        ),
         (
             "an upper-case initial at the @length max",
             upper_initial_name("n", NAME_MAX_LENGTH),
@@ -637,14 +666,14 @@ fn names_the_service_accepts() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// An entity name this service does not accept is refused with the same
-/// `InvalidParameterException` every other invalid input value is answered with — HTTP
-/// 400, no error type, and the one fixed sentence — on EVERY write path that sets an
-/// entity's name: the create and the rename of a component, a form and a theme alike. A
-/// refused create stores nothing and a refused rename leaves the stored name alone.
+/// A name no React component can be declared under is refused on the write paths of the
+/// kinds whose generated source DECLARES one — the create and the rename of a component
+/// and of a form — with the same `InvalidParameterException` every other invalid input
+/// value is answered with: HTTP 400, no error type, and the one fixed sentence. A refused
+/// create stores nothing and a refused rename leaves the stored name alone.
 #[tokio::test]
-async fn an_entity_name_the_service_does_not_accept_is_refused() {
-    for kind in entity_kinds() {
+async fn a_name_no_component_can_be_declared_under_is_refused_where_a_component_is_declared() {
+    for kind in entity_kinds().into_iter().filter(|kind| kind.declares_a_component) {
         let router = emulator();
         let collection = collection_uri(APP_ID, ENVIRONMENT, kind.collection);
 
@@ -657,13 +686,13 @@ async fn an_entity_name_the_service_does_not_accept_is_refused() {
         );
         let live_id = live.id();
 
-        for (form, name) in names_the_service_refuses() {
+        for (form, name) in names_outside_the_component_initial_rule() {
             let case = format!("{} / {form}", kind.collection);
 
             for (operation, answer) in [
                 (
                     "the create",
-                    call(&router, "POST", &collection, Some((kind.create)(name))).await,
+                    call(&router, "POST", &collection, Some((kind.create)(&name))).await,
                 ),
                 (
                     "the rename",
@@ -671,7 +700,7 @@ async fn an_entity_name_the_service_does_not_accept_is_refused() {
                         &router,
                         "PATCH",
                         &format!("{collection}/{live_id}"),
-                        Some((kind.rename)(name)),
+                        Some((kind.rename)(&name)),
                     )
                     .await,
                 ),
@@ -719,14 +748,21 @@ async fn an_entity_name_the_service_does_not_accept_is_refused() {
     }
 }
 
-/// The names the service DOES accept are created and renamed to, so each row above is
-/// refused for the initial the rule is about rather than for the member it sat at.
+/// Every name a kind takes is CREATED under, reported by the app environment's listing and
+/// renamed onto, on both write paths that set a name: a name every kind takes against all
+/// three, and — for a kind whose source declares NO component, the theme — the names the
+/// component rule excludes as well, since a theme's name carries the modelled `@length` and
+/// nothing else.
 #[tokio::test]
 async fn an_entity_name_the_service_accepts_is_created_and_renamed_to() {
     for kind in entity_kinds() {
         let collection = collection_uri(APP_ID, ENVIRONMENT, kind.collection);
+        let mut accepted = names_every_kind_accepts();
+        if !kind.declares_a_component {
+            accepted.extend(names_outside_the_component_initial_rule());
+        }
 
-        for (form, name) in names_the_service_accepts() {
+        for (form, name) in accepted {
             let case = format!("{} / {form}", kind.collection);
             let router = emulator();
 
@@ -742,6 +778,24 @@ async fn an_entity_name_the_service_accepts_is_created_and_renamed_to() {
                 "case {case:?}: the created entity must carry the name it was created \
                  with, got {:?}",
                 created.body
+            );
+
+            // The created entity is a member of its app environment's listing, under the
+            // name it was created with: an accepted create is a resource the collection
+            // reports, not a success nothing stored.
+            let listed = call(&router, "GET", &collection, None).await;
+            let listed_names: Vec<Value> = listed.body["entities"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|entity| entity["name"].clone())
+                .collect();
+            assert_eq!(
+                listed_names,
+                vec![json!(name)],
+                "case {case:?}: the listing must report the created entity under {name:?}, \
+                 got {listed_names:?}"
             );
 
             // And the same name is one a rename may move another entity onto — in another

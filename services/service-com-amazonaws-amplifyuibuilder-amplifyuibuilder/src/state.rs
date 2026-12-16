@@ -2070,39 +2070,44 @@ pub fn invalid_sectional_element_value(
     })
 }
 
-/// The message this service answers for an entity name it will not create or rename
-/// an entity under.
+/// The message this service answers for a name it will not generate a component's source
+/// under.
 ///
 /// ONE fixed literal for the class, like [`DUPLICATE_ITEM_NAME_MESSAGE`] and the other
-/// messages of this service: it interpolates nothing from the request — neither the
-/// name it refused nor which kind of entity it was refused for — so every entity write
-/// that names an unacceptable name is refused with the same sentence.
+/// messages of this service: it interpolates nothing from the request — neither the name
+/// it refused nor which kind of entity it was refused for — so every write that names an
+/// unacceptable name is refused with the same sentence.
 pub const ENTITY_NAME_NOT_VALID_MESSAGE: &str = "Entity name is not a valid name";
 
-/// Whether `name` is a name this service accepts for one of its entities — a
-/// component, a form or a theme.
+/// Whether `name` is a name this service accepts for an entity it generates a React
+/// COMPONENT for — a component or a form.
 ///
-/// An entity's name is the identifier Amplify UI Builder generates its React source
-/// under, and such an identifier begins with an upper-case letter, so a name whose
-/// first character is anything else is not a name this service accepts. The three name
-/// shapes (`ComponentName`, `FormName`, `ThemeName`) are plain strings carrying
+/// The source of such an entity declares a React component under its name, and a JSX tag
+/// whose initial is not upper case names an intrinsic HTML element rather than a
+/// component, so a name whose first character is anything else is not a name this service
+/// generates one under. `ComponentName` and `FormName` are plain strings carrying
 /// `@length(min: 1, max: 255)` and NO `@pattern`
-/// (`smithy_query(query="shape",shape="ComponentName,FormName,ThemeName")`), so the
-/// validating walk cannot refuse a name outside the rule and this check does — exactly
-/// the situation [`SECTIONAL_ELEMENT_TYPES`] and the sets beside it are held here for.
-/// The length is the walk's: a name of no characters never reaches this check.
-pub fn entity_name_is_valid(name: &str) -> bool {
+/// (`smithy_query(query="shape",shape="ComponentName,FormName")`), so the validating walk
+/// cannot refuse a name outside the rule and this check does — exactly the situation
+/// [`SECTIONAL_ELEMENT_TYPES`] and the sets beside it are held here for. The length is
+/// the walk's: a name of no characters never reaches this check.
+///
+/// A THEME is not one of them: its source is a theme object rather than a component, so a
+/// theme's name carries the modelled length and nothing else and no theme write calls
+/// this.
+pub fn generated_component_name_is_valid(name: &str) -> bool {
     name.starts_with(char::is_uppercase)
 }
 
-/// The `InvalidParameterException` payload an entity write answers for a `name` this
-/// service does not accept, or `None` when the name is one it accepts.
+/// The `InvalidParameterException` payload a component or form write answers for a `name`
+/// this service will not generate a component under, or `None` when the name is one it
+/// generates one under.
 ///
-/// The one place the entity-name rule lives, so every write path that SETS an entity's
-/// name refuses the same names the same way: the three creates and the three renames,
-/// the way [`invalid_sectional_element_value`] is shared by the two form write paths.
-pub fn invalid_entity_name(name: &str) -> Option<InvalidParameterException> {
-    (!entity_name_is_valid(name)).then(|| InvalidParameterException {
+/// The one place the rule lives, so both write paths that SET such a name refuse the same
+/// names the same way — the create and the rename, of a component and of a form — the way
+/// [`invalid_sectional_element_value`] is shared by the two form write paths.
+pub fn invalid_generated_component_name(name: &str) -> Option<InvalidParameterException> {
+    (!generated_component_name_is_valid(name)).then(|| InvalidParameterException {
         message: Some(ENTITY_NAME_NOT_VALID_MESSAGE.to_string()),
     })
 }

@@ -181,14 +181,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateFormErrorModeled::InvalidParameterException(refusal).into());
         }
 
-        // And the same entity-name rule `CreateForm` enforces, over the rename an
-        // update can carry: a name this service does not accept for an entity is
+        // And the same generated-component-name rule `CreateForm` enforces, over the
+        // rename an update can carry: a name no React component can be declared under is
         // refused with the modelled `InvalidParameterException` rather than stored. A
         // patch that names none renames nothing, so there is nothing to check.
         if let Some(refusal) = patch
             .name
             .as_deref()
-            .and_then(crate::state::invalid_entity_name)
+            .and_then(crate::state::invalid_generated_component_name)
         {
             return Err(UpdateFormErrorModeled::InvalidParameterException(refusal).into());
         }

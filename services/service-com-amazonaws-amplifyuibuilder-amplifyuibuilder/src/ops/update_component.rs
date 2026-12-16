@@ -249,14 +249,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // And the same entity-name rule `CreateComponent` enforces, over the rename an
-        // update can carry: a name this service does not accept for an entity is
+        // And the same generated-component-name rule `CreateComponent` enforces, over the
+        // rename an update can carry: a name no React component can be declared under is
         // refused with the modelled `InvalidParameterException` rather than merged. A
         // patch that names none renames nothing, so there is nothing to check.
         if let Some(refusal) = patch
             .name
             .as_deref()
-            .and_then(crate::state::invalid_entity_name)
+            .and_then(crate::state::invalid_generated_component_name)
         {
             return Err(UpdateComponentErrorModeled::InvalidParameterException(refusal).into());
         }

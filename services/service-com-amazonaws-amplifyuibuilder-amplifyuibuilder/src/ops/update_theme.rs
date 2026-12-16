@@ -198,17 +198,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The same entity-name rule `CreateTheme` enforces, over the rename an update
-        // can carry: a name this service does not accept for an entity is refused with
-        // the modelled `InvalidParameterException` rather than merged. A patch that
-        // names none renames nothing, so there is nothing to check.
-        if let Some(refusal) = patch
-            .name
-            .as_deref()
-            .and_then(crate::state::invalid_entity_name)
-        {
-            return Err(UpdateThemeErrorModeled::InvalidParameterException(refusal).into());
-        }
+        // A rename carries no name check of its own, exactly as `CreateTheme`'s name
+        // does not: `ThemeName` declares `@length(min: 1, max: 255)` and NO `@pattern`,
+        // and a theme's generated source is a theme object rather than a React
+        // component, so the validating walk already holds the whole constraint on the
+        // new name. `UpdateComponent` and `UpdateForm`, whose entities DO declare a
+        // component, carry the initial rule over their renames.
 
         let mut store = state.lock();
         // The clock is read with the store HELD (as `UpdateComponent` and every

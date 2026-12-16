@@ -199,7 +199,8 @@ async fn get(router: &MultiServiceRouter, kind: &Kind, id: &str) -> Answer {
 
 /// The create payload for one kind, carrying every member that kind's create requires
 /// (`smithy_query(query="shape",shape="CreateThemeData,CreateComponentData,CreateFormData")`).
-/// An entity name begins with an upper-case letter, so every name a case passes does.
+/// A component's and a form's name is the identifier its generated React component is
+/// declared under, so every name a case passes has an upper-case initial.
 fn create_data(kind: &Kind, name: &str) -> Value {
     match kind.collection {
         "themes" => json!({

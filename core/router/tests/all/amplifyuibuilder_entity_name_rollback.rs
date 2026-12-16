@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An `AWS::AmplifyUIBuilder::{Component,Form,Theme}` whose declared `Name` Amplify UI
-//! Builder does not accept for an entity FAILS its resource and rolls the stack back, and
-//! the entity it would have created exists nowhere.
+//! An `AWS::AmplifyUIBuilder::{Component,Form}` whose declared `Name` Amplify UI Builder
+//! does not accept for an entity whose source declares a React component FAILS its resource
+//! and rolls the stack back, and the entity it would have created exists nowhere.
 //!
 //! The rule under test: **an entity name Amplify UI Builder refuses is that service's own
 //! refusal of the create, so CloudFormation reports it on the resource that failed — a
@@ -15,9 +15,11 @@
 //! Each row is driven TWICE against the same app environment: once with a name that service
 //! accepts, which is the control that must reach `CREATE_COMPLETE` and leave the entity
 //! readable, and once with the SAME declaration under the same name with its initial
-//! lower-cased, which must roll back. The rows differ along which of the three entity types
-//! carries the name, so the rule is asserted where it holds rather than only for the type
-//! the defect was found on.
+//! lower-cased, which must roll back. The rows differ along which entity type carries the
+//! name, so the rule is asserted where it holds rather than only for the type the defect was
+//! found on — and an `AWS::AmplifyUIBuilder::Theme` is NOT one of them: a theme's source is
+//! a theme object rather than a component, so that service takes a lower-cased theme name
+//! and the last case below deploys one to the same app environment and reads it back.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -207,8 +209,8 @@ fn masked_reason(reason: &str) -> String {
     masked
 }
 
-/// One entity type, with the properties its declaration carries beside the app environment
-/// and the `Name` the row supplies.
+/// One entity type whose generated source declares a React component, with the properties
+/// its declaration carries beside the app environment and the `Name` the row supplies.
 struct Row {
     case: &'static str,
     type_name: &'static str,
@@ -256,15 +258,14 @@ fn rows() -> Vec<Row> {
                 })
             },
         },
-        Row {
-            case: "a theme",
-            type_name: "AWS::AmplifyUIBuilder::Theme",
-            collection: "themes",
-            accepted_name: "StudioTheme",
-            members: || json!({"Values": [{"Key": "primaryColor", "Value": {"Value": "#047d95"}}]}),
-        },
     ]
 }
+
+/// The theme the last case deploys: the type whose generated source declares NO React
+/// component, so Amplify UI Builder takes its name whatever its initial is.
+const THEME_TYPE: &str = "AWS::AmplifyUIBuilder::Theme";
+const THEME_COLLECTION: &str = "themes";
+const THEME_NAME: &str = "studioTheme";
 
 /// The same name with its initial character lower-cased: the one difference between the
 /// control deploy and the refused one.
@@ -406,4 +407,48 @@ async fn an_entity_name_amplify_ui_builder_refuses_rolls_the_stack_back() {
              got {names:?}"
         );
     }
+}
+
+/// The type the rule above does NOT reach: a theme's generated source is a theme object
+/// rather than a React component, so Amplify UI Builder creates one under a name whose
+/// initial is lower case, and a stack declaring it reaches `CREATE_COMPLETE` with the theme
+/// listed under the name the template stated.
+#[tokio::test]
+async fn a_theme_deploys_under_a_name_whose_initial_is_lower_case() {
+    let case = "a theme";
+    let router = build_router();
+
+    let template = json!({
+        "Resources": {
+            "App": {"Type": "AWS::Amplify::App", "Properties": {"Name": "uibuilder-theme-name"}},
+            "Entity": {
+                "Type": THEME_TYPE,
+                "Properties": {
+                    "AppId": {"Fn::GetAtt": ["App", "AppId"]},
+                    "EnvironmentName": ENVIRONMENT,
+                    "Name": THEME_NAME,
+                    "Values": [{"Key": "primaryColor", "Value": {"Value": "#047d95"}}]
+                }
+            }
+        },
+        "Outputs": {"AppIdAtt": {"Value": {"Fn::GetAtt": ["App", "AppId"]}}}
+    })
+    .to_string();
+
+    let deployed = deploy(&router, case, "uibuilder-theme-lower-initial", &template).await;
+    assert_eq!(
+        opt_element(&deployed, "StackStatus").unwrap_or_default(),
+        "CREATE_COMPLETE",
+        "case {case:?}: a theme named {THEME_NAME:?} must deploy, got {deployed}"
+    );
+    let app_id = outputs_of(&deployed)
+        .get("AppIdAtt")
+        .unwrap_or_else(|| panic!("case {case:?}: no AppIdAtt output in {deployed}"))
+        .clone();
+    let names = listed_names(&router, THEME_COLLECTION, &app_id, ENVIRONMENT).await;
+    assert_eq!(
+        names,
+        vec![THEME_NAME.to_string()],
+        "case {case:?}: the deployed theme must be listed under {THEME_NAME:?}, got {names:?}"
+    );
 }

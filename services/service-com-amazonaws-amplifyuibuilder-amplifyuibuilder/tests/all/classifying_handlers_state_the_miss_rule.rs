@@ -147,8 +147,10 @@ fn the_derivation_counts_the_code_that_classifies_and_nothing_else() {
         (
             "a handler that constructs one class without classifying",
             false,
-            "        if let Some(refusal) = crate::state::invalid_entity_name(&data.name) {\n\
-             \x20           return Err(CreateThemeErrorModeled::InvalidParameterException(refusal)\n\
+            "        if let Some(refusal) =\n\
+             \x20           crate::state::invalid_sectional_element_value(\"formToCreate\", &data.elements)\n\
+             \x20       {\n\
+             \x20           return Err(CreateFormErrorModeled::InvalidParameterException(refusal)\n\
              \x20               .into());\n\
              \x20       }\n",
         ),

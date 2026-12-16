@@ -26,10 +26,9 @@ const THEME_NAME_MAX_LENGTH: usize = 255;
 /// The shortest `ThemeName` that member admits.
 const THEME_NAME_MIN_LENGTH: usize = 1;
 
-/// A `ThemeName` of exactly `length` characters that this service ACCEPTS: the initial is
-/// upper case, because a theme name whose initial is not an upper-case letter is refused
-/// whatever its length (`invalid_parameter_refusals.rs` holds that rule), so a row about a
-/// published LENGTH bound is then about that bound alone.
+/// A `ThemeName` of exactly `length` characters: `length` is the only thing the shape
+/// constrains (`@length(min: 1, max: 255)`, no `@pattern`), so the spelling is arbitrary
+/// and a row about a published LENGTH bound is about that bound alone.
 fn name_of_length(length: usize) -> String {
     match length {
         0 => String::new(),

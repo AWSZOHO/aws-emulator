@@ -255,7 +255,8 @@ fn codegen_job_with_schema(data_source_type: &str, data_type: &str) -> Value {
 }
 
 /// The smallest `CreateFormData` the model admits, under `name`: every member below is
-/// `@required`. An entity name this service accepts starts with an upper-case letter.
+/// `@required`. A form's name is the identifier its generated React component is declared
+/// under, so a name this service accepts for one starts with an upper-case letter.
 fn form_data(name: &str) -> Value {
     json!({
         "name": name,

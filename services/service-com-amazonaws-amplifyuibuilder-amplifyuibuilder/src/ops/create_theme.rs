@@ -157,16 +157,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let data = input.theme_to_create;
 
-        // A theme's NAME is the identifier Amplify UI Builder generates the theme's
-        // source under, and the service refuses a name it will not generate one from
-        // (`crate::state::invalid_entity_name`) with the modelled
-        // `InvalidParameterException`, storing nothing. The same check runs on every
-        // write path that sets an entity's name — `UpdateTheme`'s rename and the
-        // component and form creates and renames.
-        if let Some(refusal) = crate::state::invalid_entity_name(&data.name) {
-            return Err(CreateThemeErrorModeled::InvalidParameterException(refusal).into());
-        }
-
+        // A theme's NAME carries exactly the constraints `ThemeName` declares —
+        // `@length(min: 1, max: 255)` and NO `@pattern` — and a theme's generated source
+        // is a theme object rather than a React component, so no identifier rule stands
+        // beside that length: any name within it is a name a theme is created under,
+        // whatever characters it is spelled with. The component and the form, whose
+        // source DOES declare a component, are the writes that carry the initial rule
+        // (`crate::state::invalid_generated_component_name`).
         let key = (input.app_id.clone(), input.environment_name.clone());
         let mut store = state.lock();
         // The clock is read with the store HELD, exactly as `CreateComponent`

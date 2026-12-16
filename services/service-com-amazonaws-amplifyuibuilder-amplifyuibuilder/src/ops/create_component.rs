@@ -159,13 +159,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let data = input.component_to_create;
 
-        // A component's NAME is the identifier Amplify UI Builder generates the
-        // component's source under, and the service refuses a name it will not
-        // generate one from (`crate::state::invalid_entity_name`) with the modelled
-        // `InvalidParameterException`, storing nothing. The same check runs on every
-        // write path that sets an entity's name — `UpdateComponent`'s rename and the
-        // form and theme creates and renames.
-        if let Some(refusal) = crate::state::invalid_entity_name(&data.name) {
+        // A component's NAME is the identifier Amplify UI Builder declares the generated
+        // React component under, and the service refuses a name no component can be
+        // declared under (`crate::state::invalid_generated_component_name`) with the
+        // modelled `InvalidParameterException`, storing nothing. The same check runs on
+        // the other write paths that set such a name — `UpdateComponent`'s rename and the
+        // form create and rename — and on neither theme write, since a theme's source is
+        // not a component.
+        if let Some(refusal) = crate::state::invalid_generated_component_name(&data.name) {
             return Err(CreateComponentErrorModeled::InvalidParameterException(refusal).into());
         }
 
