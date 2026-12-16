@@ -17,12 +17,13 @@ use super::{
     enum_value_not_found,
     envelope_over, float_value_text, hashed_enum_order, in_float_value_rendering,
     in_hashed_enum_order, in_member_path_order, in_pattern_first_order, in_stated_enum_order,
-    in_tabled_enum_order, instance_type_mismatch, map_key_refusal,
+    in_tabled_enum_order, instance_type_mismatch, invalid_parameter_value, map_key_refusal,
     map_key_refusal_quoting, map_key_requirements_refusal, member_named_clause,
     must_be_at_least, must_be_at_most,
     must_be_one_of,
     must_match_pattern, parameter_pattern_mismatch, parameter_pattern_refusal,
-    parameter_value_mismatch, parameters_value_mismatch, pattern_constraint_report,
+    parameter_value_mismatch, parameters_value_mismatch,
+    pattern_constraint_report,
     pattern_mismatch, pattern_requirement_unstated, property_count_refusal,
     quoting_the_submitted_collection, quoting_the_whole_submitted_value, requirement,
     stated_enum_value_set, stated_length, string_too_long, string_too_short, tabled_enum_order,
@@ -2766,6 +2767,33 @@ fn a_parameter_refusal_states_the_parameter_and_its_requirement() {
     ];
 
     for (case, stated, expected) in &rows {
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+    }
+
+    // The other rendering: a value no constraint of the request placed, refused because a
+    // lookup of the resource it names answered that the account holds none, names the
+    // parameter BARE and introduces the requirement with a colon. The member is still the
+    // only variable part, and the value is still withheld.
+    let lookup_rows = [
+        (
+            "a resource a lookup placed",
+            invalid_parameter_value(
+                "instanceProfileName",
+                "The provided instance profile does not exist.",
+            ),
+            "Invalid parameter value for instanceProfileName: The provided instance \
+             profile does not exist.",
+        ),
+        (
+            "the same rendering in another member",
+            invalid_parameter_value("roleName", "The provided role does not exist."),
+            "Invalid parameter value for roleName: The provided role does not exist.",
+        ),
+    ];
+    for (case, stated, expected) in &lookup_rows {
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"

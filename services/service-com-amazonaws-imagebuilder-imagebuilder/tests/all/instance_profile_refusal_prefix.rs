@@ -11,13 +11,15 @@
 //! The rule under test: a well-formed `instanceProfileName` the account holds no IAM instance
 //! profile under is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating the ONE sentence this service words a refused parameter value in
-//! — `The value supplied for parameter '<member>' is not valid. ` followed by the requirement
-//! that value had to satisfy — with `<member>` the input member the value arrived in and the
-//! submitted name withheld, whichever operation carried the member. A value a MODELLED
-//! constraint, a document the request carried or an opaque token does not admit is a value
-//! this service refuses too, and is stated in that same sentence with its own requirement, so
-//! one class of refused value is not worded apart from another.
+//! `@httpError` 400) stating `Invalid parameter value for <member>: ` followed by the
+//! requirement that value had to satisfy — with `<member>` the input member the value arrived
+//! in and the submitted name withheld, whichever operation carried the member. The
+//! requirement that class states is one the ACCOUNT has to satisfy, that it hold a profile of
+//! that name. A value a MODELLED constraint, a document the request carried or an opaque
+//! token does not admit is a value this service refuses too, and is stated in the other
+//! rendering — the parameter-value sentence `The value supplied for parameter '<member>' is
+//! not valid. <requirement>` — so the rendering follows the refusal CLASS rather than the
+//! operation or the member.
 //!
 //! The rows span what the rule generalises over: which operation carried the value (the
 //! create that mints a configuration and the update that replaces one), the form of the name
@@ -56,11 +58,11 @@ const UPDATED_CONFIGURATION: &str = "prefix-probe-config";
 
 /// What a row expects of the answer.
 enum Expected {
-    /// Refused as a profile this account holds none of: the parameter-value sentence naming
-    /// `member`, with the absent-profile requirement.
+    /// Refused as a profile this account holds none of: the rendering that class is recorded
+    /// in, naming `member`, with the absent-profile requirement.
     AbsentProfile { member: &'static str },
-    /// Refused as a value a constraint does not admit: the same sentence, naming `member` and
-    /// stating `requirement`.
+    /// Refused as a value a constraint does not admit: the parameter-value sentence, naming
+    /// `member` and stating `requirement`.
     Constraint {
         member: &'static str,
         requirement: String,
@@ -73,10 +75,9 @@ impl Expected {
     /// The whole message the answer must carry, or `None` when the row is accepted.
     fn message(&self) -> Option<String> {
         match self {
-            Self::AbsentProfile { member } => Some(parameter_value_sentence(
-                member,
-                ABSENT_PROFILE_REQUIREMENT,
-            )),
+            Self::AbsentProfile { member } => {
+                Some(lookup_sentence(member, ABSENT_PROFILE_REQUIREMENT))
+            }
             Self::Constraint {
                 member,
                 requirement,
@@ -86,8 +87,15 @@ impl Expected {
     }
 }
 
-/// The one sentence this service words a refused parameter value in: the member the value
-/// arrived in, then the requirement that value had to satisfy.
+/// The rendering the refusal of a name this account holds no instance profile under is
+/// stated in: the parameter named as the API addresses it, then the requirement its value had
+/// to satisfy.
+fn lookup_sentence(member: &str, requirement: &str) -> String {
+    format!("Invalid parameter value for {member}: {requirement}")
+}
+
+/// The rendering a value one of this service's own constraints refuses is stated in: the
+/// member the value arrived in, quoted, then the requirement that value had to satisfy.
 fn parameter_value_sentence(member: &str, requirement: &str) -> String {
     format!("The value supplied for parameter '{member}' is not valid. {requirement}")
 }
@@ -402,9 +410,9 @@ async fn a_client_recovers_the_refused_member_from_the_absent_profile_refusal() 
     stage_iam(&router).await;
 
     // The reading a client does of this refusal class: the member sits between the fixed
-    // opening and the clause that introduces the requirement.
-    const OPENING: &str = "The value supplied for parameter '";
-    const SEPARATOR: &str = "' is not valid. ";
+    // opening and the colon that introduces the requirement.
+    const OPENING: &str = "Invalid parameter value for ";
+    const SEPARATOR: &str = ": ";
 
     for (index, profile) in [
         ABSENT_PROFILE.to_string(),

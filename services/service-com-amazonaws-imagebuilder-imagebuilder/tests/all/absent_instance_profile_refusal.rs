@@ -12,15 +12,17 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
-//! provided instance profile does not exist. Please specify a different instance profile and
-//! try again.`, where `<member>` is the input member the value arrived in and the name the
-//! caller submitted is withheld — the same words from every operation that carries that
-//! member, with nothing of the store changed.
+//! `@httpError` 400) stating `Invalid parameter value for <member>: The provided instance
+//! profile does not exist. Please specify a different instance profile and try again.`, where
+//! `<member>` is the input member the value arrived in and the name the caller submitted is
+//! withheld — the same words from every operation that carries that member, with nothing of
+//! the store changed. The requirement that class states is one the ACCOUNT has to satisfy
+//! rather than one the request broke, which is the class recorded in that rendering.
 //!
 //! A value the member's own modelled `@pattern` does not admit is a value this service
-//! refuses too, and states the same sentence with its own requirement; the two are read side
-//! by side in `tests/all/instance_profile_refusal_prefix.rs`.
+//! refuses too, and states in the OTHER rendering — the parameter-value sentence — with its
+//! own requirement; the two are read side by side in
+//! `tests/all/instance_profile_refusal_prefix.rs`.
 //!
 //! The rows span what the rule generalises over: which operation carried the value (the
 //! create that mints a configuration and the update that replaces one), and the form of the
@@ -69,11 +71,10 @@ const EC2_TRUST_POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Ef
 /// The configuration the update rows replace, created with the profile this account holds.
 const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 
-/// The words the refusal of `member` has to state: the one sentence this service words a
-/// refused parameter value in, naming the member the value arrived in, then the requirement
-/// that value had to satisfy.
+/// The words the refusal of `member` has to state: the parameter the lookup refused, named as
+/// the API addresses it, then the requirement that value had to satisfy.
 fn expected_message(member: &str) -> String {
-    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
+    format!("Invalid parameter value for {member}: {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production

@@ -36,6 +36,13 @@
 //! takes, and which refusals are stated this way at all, is the service's; the sentences and
 //! the spelling stay here.
 //!
+//! A refused value that NO constraint of the request placed is recorded in the other of the
+//! two renderings a refused parameter value takes: where the requirement is one the ACCOUNT
+//! has to satisfy — that it already hold the resource the value names — the recordings of
+//! that class show the colon form [`invalid_parameter_value`]. Which of its refusals a
+//! service states that way is the service's, decided where the requirement is stated rather
+//! than service-wide; both renderings stay here, so neither can drift per crate.
+//!
 //! The rendering rule is framework-level — it belongs in
 //! `vendor/smithy-schema-server/src/constraints.rs`'s `Violation::requirement`, which a fix
 //! may not change from here; once it learns this, delete this module and every
@@ -1960,6 +1967,23 @@ pub fn parameters_value_mismatch(members: &[&str], requirement: &str) -> String 
         "The value supplied for parameter {} is not valid. {requirement}",
         quoted_parameters(members)
     )
+}
+
+/// The OTHER rendering a refused parameter value is recorded in: the parameter named BARE,
+/// then the requirement its value had to satisfy, introduced by a colon — `Invalid parameter
+/// value for <member>: <requirement>`.
+///
+/// For the refusal classes whose recordings show this rendering instead of
+/// [`parameter_value_mismatch`]'s sentence — a requirement the REQUEST broke is stated in the
+/// sentence, while a requirement about the ACCOUNT, such as that it already hold the resource
+/// the value names, is a class recorded in this one. WHICH of a service's refusals are
+/// recorded that way is the service's, decided where the requirement is stated rather than
+/// service-wide, because a service states both renderings. `member` is the input member the
+/// value arrived in, as the API addresses it, and is the only variable part — the value itself
+/// is WITHHELD, exactly as in [`parameter_value_mismatch`].
+#[must_use]
+pub fn invalid_parameter_value(member: &str, requirement: &str) -> String {
+    format!("Invalid parameter value for {member}: {requirement}")
 }
 
 /// The members a refusal names, each quoted, as a sentence lists them: one on its own, two

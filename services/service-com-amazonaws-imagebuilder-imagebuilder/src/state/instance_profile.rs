@@ -22,8 +22,7 @@
 //!
 //! * IAM ANSWERED that this account holds no profile of that name (`NoSuchEntity`) — a fact
 //!   about `instanceProfileName`, so the create is refused as that parameter's value, in the
-//!   one sentence this service states a refused parameter value in
-//!   ([`missing_instance_profile_message`]);
+//!   words that refusal is recorded in ([`missing_instance_profile_message`]);
 //! * nothing answered the lookup at all — this emulator was assembled with no IAM to ask —
 //!   so nothing about the profile is established and the create proceeds rather than
 //!   refusing a value no answer placed.
@@ -39,23 +38,31 @@ pub const INSTANCE_PROFILE_NAME_MEMBER: &str = "instanceProfileName";
 /// Why a create or an update naming an instance profile this account holds none of is
 /// refused.
 ///
-/// Stated in the ONE sentence this service words a refused parameter value in — `The value
-/// supplied for parameter '<member>' is not valid. <requirement>`
-/// (`::service_common::validation_message::parameter_value_mismatch`, which every other
-/// refusal of a value this service turns down keeps, whatever established it: a modelled
-/// constraint, a document the request carried, an opaque token, or a resolution of the value
-/// against another service's state like this one) — the member the value arrived in followed
-/// by the requirement that value had to satisfy. The member is the only variable part:
-/// nothing of the name the request carried, and no id, ARN or timestamp, appears in it, and
-/// the value itself is WITHHELD.
+/// The requirement here is one the ACCOUNT has to satisfy — that it hold an instance profile
+/// of that name — rather than one the request broke, and that class is recorded in the colon
+/// rendering of a refused parameter value, `Invalid parameter value for <member>:
+/// <requirement>`
+/// (`::service_common::validation_message::invalid_parameter_value`). Every other parameter
+/// value this service refuses keeps the sentence rendering it is recorded in
+/// (`::service_common::validation_message::parameter_value_mismatch`) — a modelled constraint,
+/// a document the request carried, an opaque token, and the component source
+/// ([`super::COMPONENT_URI_MEMBER`]) that resolves to nothing — so the rendering is a property
+/// of the refusal CLASS, stated where the requirement is, and not of the service. The member
+/// the value arrived in is the only variable part: nothing of the name the request carried,
+/// and no id, ARN or timestamp, appears in it, and the value itself is WITHHELD.
 #[must_use]
 pub fn missing_instance_profile_message(member: &str) -> String {
-    ::service_common::validation_message::parameter_value_mismatch(
+    ::service_common::validation_message::invalid_parameter_value(
         member,
-        "The provided instance profile does not exist. Please specify a different instance \
-         profile and try again.",
+        MISSING_INSTANCE_PROFILE_REQUIREMENT,
     )
 }
+
+/// The requirement a name this account holds no instance profile under had to satisfy: that
+/// such a profile exists, and what a caller does about it.
+const MISSING_INSTANCE_PROFILE_REQUIREMENT: &str =
+    "The provided instance profile does not exist. Please specify a different instance \
+     profile and try again.";
 
 /// What a lookup of the instance profile a request named established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,4 +114,45 @@ fn profile_is_absent(error: &SdkError<GetInstanceProfileError, HttpResponse>) ->
     error
         .as_service_error()
         .is_some_and(GetInstanceProfileError::is_no_such_entity_exception)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the refusal of a name this account holds no instance profile under states the
+    /// member the value arrived in BARE, then the requirement that value had to satisfy,
+    /// introduced by a colon — the member being the only variable part.
+    #[test]
+    fn the_member_is_the_only_variable_part_of_the_refusal() {
+        // The member a request carries such a value in is read from the request, so the
+        // rendering holds for any of them, not only the one this service asks IAM about.
+        let rows: &[(&str, &str)] = &[
+            ("the member this service resolves", INSTANCE_PROFILE_NAME_MEMBER),
+            ("a member of a nested shape", "instanceMetadataOptions.instanceProfileName"),
+            ("another member entirely", "roleName"),
+        ];
+        for (case, member) in rows {
+            let stated = missing_instance_profile_message(member);
+            let expected = format!(
+                "Invalid parameter value for {member}: {MISSING_INSTANCE_PROFILE_REQUIREMENT}"
+            );
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            // A client recovers the refused member by splitting the fixed opening off the
+            // front and the requirement off the back.
+            let named = stated
+                .strip_prefix("Invalid parameter value for ")
+                .and_then(|rest| rest.split_once(": "))
+                .map(|(named, _)| named);
+            assert_eq!(
+                named,
+                Some(*member),
+                "case {case:?}: expected the refusal to name {member:?}, got {named:?} from \
+                 {stated:?}"
+            );
+        }
+    }
 }
