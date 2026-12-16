@@ -2334,12 +2334,16 @@ const ACKNOWLEDGEMENT_HEADERS: [&str; 1] = [REQUEST_PAYER_HEADER];
 /// ([`crate::service::request_checksum::REQUEST_CHECKSUM_OPERATIONS`] catalogues them). The
 /// member is an enum, so a value outside it names no algorithm a checksum of the payload
 /// could be computed under, and such a request is refused with S3's own code and sentence
-/// before any state is touched
+/// before any state is touched on every operation that judges that value
 /// ([`crate::state::IntegrityRejection::UnpublishedChecksumAlgorithm`], raised where the
 /// whole request is in hand, `crate::service::request_checksum`) — the reason the value is
 /// withheld here rather than left for the codec to answer with its generic
 /// enum-constraint error, exactly as the headers the OPERATION judges are
-/// ([`HEADERS_JUDGED_BY_THE_HANDLER`]).
+/// ([`HEADERS_JUDGED_BY_THE_HANDLER`]). It is withheld whichever operation the request
+/// addressed, because an operation that judges the value NOT AT ALL
+/// (`crate::service::request_checksum::HINT_UNJUDGED_OPERATIONS`) serves the request with the
+/// member unset, which is what ignoring the hint amounts to: the digest the request carried is
+/// what such a call is judged by.
 ///
 /// NOT the `x-amz-checksum-algorithm` the two copies and the multipart initiation bind: that
 /// member names the algorithm S3 is to COMPUTE and store for the OBJECT, a parameter of the

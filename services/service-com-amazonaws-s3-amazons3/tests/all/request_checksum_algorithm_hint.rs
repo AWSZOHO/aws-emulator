@@ -7,9 +7,12 @@
 //! wire behaviour (status, error code, message, stored state) rather than any handler's
 //! internals.
 //!
-//! The rule under test, asserted over a SET of inputs rather than one request: on every
-//! operation the model marks `httpChecksum {requestAlgorithmMember: ChecksumAlgorithm}` that
-//! header carries the modelled `ChecksumAlgorithm` member
+//! The rule under test, asserted over a SET of inputs rather than one request: on the
+//! operations that judge the value of that header — every operation the model marks
+//! `httpChecksum {requestAlgorithmMember: ChecksumAlgorithm}` except the S3 Metadata V2
+//! configuration writes, whose front end does not read it at all
+//! ([`super::metadata_configuration_algorithm_hint`] pins those) — the header carries the
+//! modelled `ChecksumAlgorithm` member
 //! (`smithy_query(query="operation",operation="DeleteObjects,PutBucketCors,PutObjectTagging")`
 //! reports `ChecksumAlgorithm: {httpHeader: "x-amz-sdk-checksum-algorithm"}` on each), and the
 //! member is an ENUM whose values are exactly the ten the model publishes

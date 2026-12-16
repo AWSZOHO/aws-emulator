@@ -22,7 +22,10 @@
 //! carries ([`crate::service::metadata_tables::addressed_configuration`]), and only then what
 //! the document asks for — so a bucket carrying no configuration is answered about that rather
 //! than about the settings its payload asks for. A value outside a set the published schema
-//! confines it to is refused by the request boundary ahead of all of them.
+//! confines it to is refused by the request boundary ahead of all of them, and the ALGORITHM a
+//! request hints at in `x-amz-sdk-checksum-algorithm` is not judged at all: what decides a
+//! request that declares an integrity value is the checksum it actually carried
+//! ([`crate::service::request_checksum`] holds that reading).
 //!
 //! ## Shape of an operation
 //!

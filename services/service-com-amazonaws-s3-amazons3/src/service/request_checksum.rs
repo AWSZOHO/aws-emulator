@@ -23,7 +23,8 @@
 //!   with the HTTP status code 400 Bad Request" (`PutObjectRequest$ChecksumAlgorithm`, and
 //!   the same sentence on every operation that binds the member).
 //!
-//! and, ahead of both,
+//! and, ahead of both, on the operations that judge the hint at all
+//! ([`hint_is_judged_by_its_value`]),
 //!
 //! * a request whose `x-amz-sdk-checksum-algorithm` names a value the member's enum does not
 //!   publish names no algorithm any checksum could be computed under, so the check it asked
@@ -40,8 +41,23 @@
 //! functionality if you don't use the SDK" (`PutObjectRequest$ChecksumAlgorithm`), so WHICH
 //! published algorithm it names selects which `x-amz-checksum-*` header the client computes
 //! and S3 then recomputes, and is no refusal of its own — it is the value being outside the
-//! published set that is ([`super::wire`] withholds such a value from the codec, so the
-//! refusal carries this service's own envelope rather than the boundary's).
+//! published set that is, on the operations that judge it ([`super::wire`] withholds such a
+//! value from the codec whichever operation it reached, so the refusal carries this service's
+//! own envelope rather than the boundary's, and an operation that judges the value not at all
+//! is handed the request with the member unset, which is what an ignored hint amounts to).
+//!
+//! # Which operations judge the hint's value
+//!
+//! Not every one of them, and that is a property of the OPERATION rather than of the header:
+//! the hint names which `x-amz-checksum-*` header a client computed, and what S3 verifies is
+//! the checksum the request actually carried — "if you provide an individual checksum, Amazon
+//! S3 ignores any provided ChecksumAlgorithm parameter" (`PutObjectRequest$ChecksumAlgorithm`).
+//! So an operation whose front end does not read the hint at all serves a request naming an
+//! algorithm the enum does not publish exactly as it serves one naming nothing, and judges it
+//! by the digest it declared: the value beside the hint decides the answer, and a digest that
+//! does not describe the payload earns `BadDigest` for the algorithm whose header carried it.
+//! [`hint_is_judged_by_its_value`] holds that condition, over the
+//! [`HINT_UNJUDGED_OPERATIONS`] it leaves out.
 //!
 //! # Why a service seam
 //!
@@ -153,9 +169,46 @@ pub const REQUEST_CHECKSUM_OPERATIONS: [&str; 32] = [
 ///
 /// Their VALUES are therefore not compared here — one request is judged once — while the
 /// algorithm they declare is, because that condition is a property of the request's headers
-/// alone and holds for every operation the trait marks.
+/// alone; all three are operations that judge the hint's value
+/// ([`hint_is_judged_by_its_value`]).
 pub const CHECKSUM_VALUES_BOUND_TO_MEMBERS: [&str; 3] =
     ["PutObject", "PutObjectAnnotation", "UploadPart"];
+
+/// The operations of [`REQUEST_CHECKSUM_OPERATIONS`] whose front end does not read the
+/// algorithm hint at all, so the value it carries is judged NOWHERE: the S3 Metadata V2
+/// configuration writes — the create of a general purpose bucket's metadata configuration and
+/// the three updates of that configuration's tables
+/// (`smithy_query(query="operation",operation="CreateBucketMetadataConfiguration,UpdateBucketMetadataJournalTableConfiguration,UpdateBucketMetadataInventoryTableConfiguration,UpdateBucketMetadataAnnotationTableConfiguration")`
+/// reports each at its own `?metadata…` subresource of one bucket).
+///
+/// What such a request is judged by instead is the checksum it actually CARRIED, which is
+/// where the integrity statement lives — "if you provide an individual checksum, Amazon S3
+/// ignores any provided ChecksumAlgorithm parameter" (`PutObjectRequest$ChecksumAlgorithm`):
+/// the hint names the `x-amz-checksum-*` header a client computed and nothing more, so one
+/// naming an algorithm the enum does not publish names a header the request may still have
+/// sent a correct digest in. A configuration write whose digest describes its payload is
+/// therefore served and applied, and one whose digest does not is refused for THAT, with the
+/// `BadDigest` every declared checksum of this service that does not describe its bytes earns
+/// ([`crate::state::IntegrityRejection::ChecksumMismatch`], named for the algorithm whose
+/// header carried the value).
+///
+/// A catalogue, because which front end serves an operation is not a property of the request:
+/// the superseded V1 metadata-table surface and every other operation the trait marks judge
+/// the value ([`hint_is_judged_by_its_value`] asks this list and nothing else), so the two
+/// behaviours stand side by side rather than one rule replacing the other.
+pub const HINT_UNJUDGED_OPERATIONS: [&str; 4] = [
+    "CreateBucketMetadataConfiguration",
+    "UpdateBucketMetadataAnnotationTableConfiguration",
+    "UpdateBucketMetadataInventoryTableConfiguration",
+    "UpdateBucketMetadataJournalTableConfiguration",
+];
+
+/// Whether `operation` judges the VALUE of the algorithm hint against the enum its member
+/// publishes — true for every operation the model marks with the request-checksum trait
+/// except the ones [`HINT_UNJUDGED_OPERATIONS`] catalogues.
+pub fn hint_is_judged_by_its_value(operation: &str) -> bool {
+    !HINT_UNJUDGED_OPERATIONS.contains(&operation)
+}
 
 /// Whether `req` declares any request-payload integrity value at all — a `Content-MD5`, an
 /// `x-amz-checksum-*` digest, or the algorithm of one.
@@ -198,7 +251,7 @@ pub(super) fn refusal_of(
     if !REQUEST_CHECKSUM_OPERATIONS.contains(&operation) {
         return None;
     }
-    let rejection = rejection(req, !CHECKSUM_VALUES_BOUND_TO_MEMBERS.contains(&operation));
+    let rejection = rejection(operation, req);
     remember(rejection.clone());
     rejection
 }
@@ -228,19 +281,23 @@ fn verdict() -> Option<crate::state::IntegrityRejection> {
     VERDICT.with(|verdict| verdict.borrow().clone())
 }
 
-/// The rejection the integrity values of `req` earn, judging the VALUES against the payload
-/// only when `compare_values` says no handler of this service already does
-/// ([`CHECKSUM_VALUES_BOUND_TO_MEMBERS`]).
+/// The rejection the integrity values of `req` earn when it addressed `operation`, judging
+/// the VALUES against the payload only where no handler of this service already does
+/// ([`CHECKSUM_VALUES_BOUND_TO_MEMBERS`]) and the hint's own value only where the operation
+/// judges it ([`hint_is_judged_by_its_value`]).
 ///
 /// The three conditions in the order S3 reads them: a value the member's enum does not
 /// publish names no algorithm at all, so it is read before anything is asked about the
 /// payload; then a request that declares an algorithm and no value for it carries nothing to
 /// compare, so it too is refused before the payload is digested.
-fn rejection(req: &RtRequest, compare_values: bool) -> Option<crate::state::IntegrityRejection> {
+fn rejection(operation: &str, req: &RtRequest) -> Option<crate::state::IntegrityRejection> {
     // The HEADER before anything it says about the payload: a value the member's enum does not
     // publish names no algorithm, so neither the value it declares nor the one it fails to
-    // declare can be judged — there is nothing S3 would compute to compare against.
-    if names_an_unpublished_algorithm(req) {
+    // declare can be judged — there is nothing S3 would compute to compare against. On an
+    // operation that does not read the hint at all this condition is not asked: what such a
+    // request declared is the digest it carried, judged below, and the hint names the header
+    // that digest arrived on and nothing more ([`HINT_UNJUDGED_OPERATIONS`]).
+    if hint_is_judged_by_its_value(operation) && names_an_unpublished_algorithm(req) {
         return Some(crate::state::IntegrityRejection::UnpublishedChecksumAlgorithm);
     }
     let declared = declared_checksums(req);
@@ -259,7 +316,7 @@ fn rejection(req: &RtRequest, compare_values: bool) -> Option<crate::state::Inte
     {
         return Some(crate::state::IntegrityRejection::DeclaredAlgorithmWithoutChecksum);
     }
-    if !compare_values {
+    if CHECKSUM_VALUES_BOUND_TO_MEMBERS.contains(&operation) {
         return None;
     }
     // The PAYLOAD as it was received, which is what the declared digest is a statement about.
@@ -303,7 +360,9 @@ fn names_an_algorithm(req: &RtRequest) -> bool {
 /// Read against the enum as the model spells it, value for value: these headers carry a
 /// modelled enum value rather than free text, exactly as the other value-bounded headers of
 /// this service do (`crate::service::wire` judges `x-amz-storage-class` and `x-amz-acl` the
-/// same way).
+/// same way). Asked only of an operation that judges the value at all
+/// ([`hint_is_judged_by_its_value`]); where it is not asked, the digest the request carried is
+/// what decides the answer.
 ///
 /// A header the request sent EMPTY declares no value at all ([`header`] reads it as absent),
 /// so it names no unpublished algorithm here any more than it names a published one above.

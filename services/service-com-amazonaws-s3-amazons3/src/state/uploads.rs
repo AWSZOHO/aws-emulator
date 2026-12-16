@@ -1922,7 +1922,9 @@ pub enum IntegrityRejection {
     /// `httpChecksum { requestAlgorithmMember: ChecksumAlgorithm }`, and the member is an
     /// enum: a value it does not publish names no algorithm a checksum of the payload could be
     /// computed under, so the integrity check the request asked for is one S3 cannot perform
-    /// and the request is refused before anything is deleted, stored or configured.
+    /// and the request is refused before anything is deleted, stored or configured — on every
+    /// operation that judges that value, which is where the condition is read
+    /// (`crate::service::request_checksum::hint_is_judged_by_its_value`).
     UnpublishedChecksumAlgorithm,
     /// A write that asks for a RETENTION PERIOD under S3 Object Lock and declares no
     /// integrity value at all.

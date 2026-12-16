@@ -27,6 +27,12 @@
 //! `x-amz-expected-bucket-owner` that is not this account's HTTP 403 `AccessDenied`, and a
 //! value outside what the model documents `InvalidArgument` (HTTP 400).
 //!
+//! The ALGORITHM a request hints at in `x-amz-sdk-checksum-algorithm` is not judged on this
+//! operation: what decides a request that declares an integrity value is the checksum it
+//! actually carried, so a digest that does not describe the payload is refused `BadDigest`
+//! (HTTP 400) with nothing recorded, and one that does describe it is served whatever the hint
+//! named ([`crate::service::request_checksum`] holds that reading, ahead of this handler).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
