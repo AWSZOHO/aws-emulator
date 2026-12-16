@@ -51,8 +51,8 @@
 //! under it is the operation's own to answer. For the call that MANAGES a client
 //! VPC connection of a cluster (`RejectClientVpcConnection`) that answer is itself
 //! the authorization refusal — only a document attached to the target cluster could
-//! have granted it, and an ARN this endpoint holds no cluster under carries none —
-//! which `client_vpc_connection_rejection.rs` drives.
+//! have granted it, and its own modelled error set declares no not-found refusal to
+//! report the absence with — which `client_vpc_connection_rejection.rs` drives.
 //!
 //! The rows span both dimensions the rules generalise over: which operation
 //! answers (every cluster-scoped reader, update, delete and policy call, the two
@@ -130,15 +130,6 @@ impl Operation {
         CLUSTER_POLICY_ACTIONS.contains(&self.name)
     }
 
-    /// Whether a target this endpoint resolves NO cluster under reaches no grant for
-    /// this operation — the calls over the surface CLIENTS REACH a cluster through,
-    /// whose grant rests on the document attached to that cluster, which an absent one
-    /// carries none of. For the cluster-policy actions above a well-formed reference
-    /// still names a resource, so those pass the gate and report the absence.
-    fn an_unresolvable_target_reaches_no_grant(&self) -> bool {
-        CLIENT_CONNECTIVITY_ACTIONS.contains(&self.name)
-    }
-
     /// The request URI for `arn`, with the ARN percent-encoded wherever the
     /// model puts it.
     fn uri(&self, arn: &str) -> String {
@@ -175,14 +166,14 @@ const CLUSTER_POLICY_ACTIONS: [&str; 4] = [
     "DescribeClusterV2",
 ];
 
-/// The operations that act on the surface CLIENTS REACH a cluster through — its
-/// public access and its multi-VPC private connectivity. The document that grants
-/// such a call is the one attached to the cluster, so a target this endpoint resolves
-/// no cluster under carries none and the call reaches no grant; which actions a
-/// RESOLVED cluster's policy is evaluated for is the separate question
-/// [`CLUSTER_POLICY_ACTIONS`] answers.
-const CLIENT_CONNECTIVITY_ACTIONS: [&str; 2] =
-    ["UpdateConnectivity", "RejectClientVpcConnection"];
+// The operation that MANAGES a client connection made over a cluster's multi-VPC
+// private connectivity is the one cluster-addressed call this suite's table does not
+// drive: the document that grants such a call is the one attached to the cluster, and
+// its own modelled error set declares no not-found refusal to report an absent target
+// with, so an unresolvable target reaches no grant there
+// (`client_vpc_connection_rejection.rs` drives it). Which actions a RESOLVED
+// cluster's policy is evaluated for is the separate question
+// `CLUSTER_POLICY_ACTIONS` answers.
 
 /// Every operation of this service that resolves a cluster, or one cluster
 /// operation, by ARN — with the route the model binds it to
@@ -846,10 +837,9 @@ async fn an_arn_of_another_resource_kind_is_left_to_the_operation() {
 
 /// RULE 1 and RULE 2 are ORDERED and distinct: a WELL-FORMED cluster ARN of this
 /// account passes the authorization gate and reaches the resolution behind it — so
-/// an absent cluster is answered by the operation's own refusal, and as
-/// unauthorized only where the sole document that could have granted the call lives
-/// ON the target cluster — while a value one segment away from it never gets that
-/// far, and a value that is no ARN at all stays the parameter refusal.
+/// an absent cluster is answered by the operation's own refusal — while a value one
+/// segment away from it never gets that far, and a value that is no ARN at all stays
+/// the parameter refusal.
 ///
 /// Driven over the operations whose target IS a cluster, since the value the first
 /// leg sends has to be a resource of the kind the member carries; the two
@@ -876,29 +866,16 @@ async fn the_gates_are_ordered_and_each_answers_its_own_values() {
         // A well-formed cluster ARN of this account passes the gate and is
         // answered by the operation: the grant for a call on the caller's own
         // resource rests on that caller's own documents, which hold whether or not
-        // the cluster is there — except where the only document that could grant
-        // the call lives ON the target, which an absent one carries none of.
-        if operation.an_unresolvable_target_reaches_no_grant() {
-            assert_eq!(
-                (served.status, served.error_code()),
-                (403, "AccessDeniedException"),
-                "case \"a well-formed absent cluster\"/{}: expected the authorization \
-                 refusal, got {} {}",
-                operation.name,
-                served.status,
-                served.body
-            );
-        } else {
-            assert_ne!(
-                served.error_code(),
-                "AccessDeniedException",
-                "case \"a well-formed absent cluster\"/{}: a cluster ARN of this account must \
-                 pass the gate, got {} {}",
-                operation.name,
-                served.status,
-                served.body
-            );
-        }
+        // the cluster is there.
+        assert_ne!(
+            served.error_code(),
+            "AccessDeniedException",
+            "case \"a well-formed absent cluster\"/{}: a cluster ARN of this account must \
+             pass the gate, got {} {}",
+            operation.name,
+            served.status,
+            served.body
+        );
 
         let denied = emulator
             .call(

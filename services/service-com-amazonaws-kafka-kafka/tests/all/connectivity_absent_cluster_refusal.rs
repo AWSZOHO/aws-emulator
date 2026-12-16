@@ -4,15 +4,17 @@
 //! cluster ARN this endpoint holds no cluster for, driven end to end over the same
 //! `MultiServiceRouter` the emulator serves from (the shared `kafka_harness`).
 //!
-//! RULE under test: CONFIGURING the surface clients reach the brokers over — public
-//! access and multi-VPC private connectivity — is a call the TARGET cluster's own
-//! resource-based policy grants, and that document lives ON the cluster, so an ARN
-//! this endpoint resolves no cluster under carries nothing the call could rest on:
-//! it reaches no grant and is refused by the IAM layer (HTTP 403
-//! `AccessDeniedException`, the sentence naming the calling principal, the action and
-//! the ARN as submitted, closing on the clause for a decision no resource-based
-//! policy allowed, and no member at fault) rather than being told whether the cluster
-//! is there. An ARN of ANOTHER ACCOUNT reaches no grant for the same reason.
+//! RULE under test: a call on a cluster of the CALLER'S OWN account rests on that
+//! caller's own identity-based documents, which are in force whether or not the
+//! cluster exists, so an operation that MODELS the not-found refusal reports a
+//! well-formed cluster ARN this endpoint resolves no cluster under as the absence it
+//! is — HTTP 404 `NotFoundException`, the service's one fixed not-found sentence, and
+//! the member that carried the reference named in `invalidParameter`. Configuring the
+//! surface clients reach the brokers over is such an operation (its modelled error set
+//! declares `NotFoundException` at 404 and no authorization code at all), so it
+//! answers that absence and the cluster's own reader agrees with it. The
+//! authorization refusal is kept for a target nothing this endpoint holds could grant
+//! a call over: an ARN of ANOTHER ACCOUNT.
 //!
 //! The rows differ along what the rule generalises over: the way this endpoint comes
 //! to hold no cluster under the submitted ARN (a name never created, an ARN of the
@@ -21,15 +23,15 @@
 //! cluster's own ARN seen from another region's endpoint), and the BODY the request
 //! carries (each connectivity member the operation can change, a version token the
 //! cluster would refuse, and a body naming nothing to change at all), since the
-//! target is decided before every member of the body.
+//! target is resolved before every member of the body.
 //!
 //! The boundaries are pinned too: a value that is no cluster ARN at all is left to
-//! the operation's own parameter refusal (HTTP 400), the MANAGEMENT of a client
-//! connection made over that same surface reaches no grant for the same ARNs, a
-//! mutation of the cluster's BROKERS rests on the CALLER's own identity-based
-//! documents — which hold whether or not the cluster is there — and so reports those
-//! same ARNs as the absence they are, as the cluster's own reader does, and the
-//! cluster this endpoint DOES hold has its connectivity update accepted and applied.
+//! the operation's own parameter refusal (HTTP 400), a mutation of the cluster's
+//! BROKERS and the cluster's own reader report those same ARNs identically, the
+//! MANAGEMENT of a client connection made over the multi-VPC surface — the one
+//! cluster-scoped call whose model declares no not-found refusal at all — keeps the
+//! authorization refusal, and the cluster this endpoint DOES hold has its
+//! connectivity update accepted and applied.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::authorization::caller_principal;
@@ -208,9 +210,9 @@ fn other_cluster_mutations(version: &str) -> Vec<(&'static str, &'static str, &'
     ]
 }
 
-/// RULE: a connectivity mutation handed a well-formed cluster ARN this endpoint holds
-/// no cluster for reaches no grant — whatever the body carries and however the
-/// endpoint came to hold no cluster under it.
+/// RULE: a connectivity mutation handed a well-formed cluster ARN of the caller's own
+/// account that this endpoint holds no cluster for reports the absence — whatever the
+/// body carries and however the endpoint came to hold no cluster under it.
 #[tokio::test]
 async fn an_absent_cluster_is_reported_absent_by_a_connectivity_mutation() {
     let emulator = Emulator::new();
@@ -279,13 +281,14 @@ async fn an_absent_cluster_is_reported_absent_by_a_connectivity_mutation() {
     for (case, target, region) in &targets {
         for (body_case, body) in connectivity_bodies(&version) {
             let reply = update_connectivity_in(&emulator, region, target, &body).await;
-            assert_refused_as_unauthorized(&reply, &format!("{case}/{body_case}"), target);
+            assert_reported_absent(&reply, &format!("{case}/{body_case}"));
         }
     }
 
-    // The same rule on the ACCOUNT dimension: the same ARN forms in an account this
-    // emulator does not serve carry no document of this endpoint's either, so they
-    // reach no grant in exactly the same words.
+    // The OTHER side of the rule, on the ACCOUNT dimension: nothing this endpoint
+    // holds carries a policy over a resource of an account it does not serve, so the
+    // same ARN forms there reach no grant at all and are refused as unauthorized
+    // rather than reported as absent.
     for (case, target, region) in &targets {
         let foreign = target.replace(ACCOUNT, OTHER_ACCOUNT);
         let reply = update_connectivity_in(
@@ -330,11 +333,11 @@ async fn an_absent_cluster_is_reported_absent_by_a_connectivity_mutation() {
         );
     }
 
-    // CONTROL (the boundary beside the rule): a mutation of the cluster's BROKERS, and
-    // the management of a client connection made over the client-connectivity surface,
-    // pin the two classes apart — the first rests on the CALLER's own documents and so
-    // reports the same ARNs as absent, the second rests on the target cluster's own and
-    // so reaches no grant.
+    // CONTROL (the boundary beside the rule): a mutation of the cluster's BROKERS
+    // answers these same ARNs exactly as the connectivity mutation above does, while
+    // the management of a client connection made over the multi-VPC surface — whose
+    // own modelled error set declares no not-found refusal at all, so reporting the
+    // absence is not an answer within its contract — keeps the authorization refusal.
     for (case, target, region) in &targets {
         for (operation, method, suffix, body) in other_cluster_mutations(&version) {
             let reply = emulator

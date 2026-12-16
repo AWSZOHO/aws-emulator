@@ -9,12 +9,11 @@
 //! nothing about the decision waits on its existence and an operation that models the
 //! not-found refusal reports a well-formed reference this endpoint holds no resource
 //! under as the absence it is: HTTP 404 `NotFoundException`, the service's one fixed
-//! sentence, and the input member that carried the reference in `invalidParameter`. The
+//! sentence, and the input member that carried the reference in `invalidParameter` — the
+//! call that configures the surface CLIENTS REACH the cluster through included. The
 //! authorization refusal is for a target nothing this endpoint holds can grant: an
 //! ARN of ANOTHER account, which only a document attached to that account's own resource
-//! could allow — and a call over the surface CLIENTS REACH the cluster through, which
-//! rests on that same kind of document and so is not among rule 1's operations
-//! (`connectivity_absent_cluster_refusal` owns it).
+//! could allow.
 //!
 //! RULE 2 — the REPLICATOR surface states every refusal it makes about one of its own
 //! parameters behind the `Invalid parameter <member>: ` framing: a `CurrentVersion` the
@@ -207,6 +206,17 @@ fn cluster_calls() -> Vec<ClusterCall> {
             method: "DELETE",
             uri: |arn| format!("/v1/clusters/{}", pct(arn)),
             body: None,
+        },
+        ClusterCall {
+            // The call that configures the surface a cluster's CLIENTS reach it over,
+            // which models the same not-found refusal as the rows above.
+            operation: "UpdateConnectivity",
+            method: "PUT",
+            uri: |arn| format!("/v1/clusters/{}/connectivity", pct(arn)),
+            body: Some(json!({
+                "currentVersion": VERSION_TOKEN,
+                "connectivityInfo": { "publicAccess": { "type": "SERVICE_PROVIDED_EIPS" } },
+            })),
         },
     ]
 }

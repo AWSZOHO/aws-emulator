@@ -287,18 +287,15 @@ fn cluster_calls() -> Vec<ClusterCall> {
                 "targetKafkaVersion": "3.7.x",
             })),
         ),
-        ClusterCall {
-            only_a_cluster_policy_can_grant: true,
-            ..ClusterCall::control(
-                "UpdateConnectivity",
-                "PUT",
-                "/connectivity",
-                Some(json!({
-                    "currentVersion": "K3AEGXETSR30VB",
-                    "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
-                })),
-            )
-        },
+        ClusterCall::control(
+            "UpdateConnectivity",
+            "PUT",
+            "/connectivity",
+            Some(json!({
+                "currentVersion": "K3AEGXETSR30VB",
+                "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
+            })),
+        ),
         ClusterCall::control(
             "UpdateSecurity",
             "PATCH",
@@ -505,9 +502,8 @@ async fn the_decision_precedes_body_validation() {
 ///
 /// A call whose grant can rest on the target cluster's own resource-based policy
 /// (`only_a_cluster_policy_can_grant`) is outside this reading and is asserted
-/// elsewhere (`vpc_connection_target_resolution.rs`,
-/// `connectivity_absent_cluster_refusal.rs`): that document lives on the cluster,
-/// so a value that stands for no cluster resource reaches no grant whichever
+/// elsewhere (`vpc_connection_target_resolution.rs`): that document lives on the
+/// cluster, so a value that stands for no cluster resource reaches no grant whichever
 /// account its ARN names.
 #[tokio::test]
 async fn a_cluster_arn_of_the_callers_own_account_is_never_denied() {

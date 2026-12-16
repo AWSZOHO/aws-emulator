@@ -340,12 +340,13 @@ fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &s
     );
 }
 
-/// RULE 2: a mutation of a cluster's client-connectivity surface reaches no grant for a
-/// well-formed cluster ARN this endpoint holds no cluster for — whichever way it comes to
-/// hold none and whatever the body carries, the document that grants such a call living
-/// ON the cluster — while a mutation of the cluster's BROKERS, which rests on the
-/// caller's own documents, reports the same target as the absence it is, and the cluster
-/// this endpoint DOES hold has the same call accepted.
+/// RULE 2: a mutation of a cluster's client-connectivity surface reports a well-formed
+/// cluster ARN of the caller's OWN account that this endpoint holds no cluster for as the
+/// absence it is — whichever way it comes to hold none and whatever the body carries,
+/// the grant for a call on that account's own cluster resting on the caller's own
+/// documents — exactly as a mutation of the cluster's BROKERS and the cluster's own
+/// reader do; the same ARN in an account this emulator does not serve reaches no grant
+/// instead, and the cluster this endpoint DOES hold has the same call accepted.
 #[tokio::test]
 async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
     let emulator = Emulator::new();
@@ -446,7 +447,14 @@ async fn a_connectivity_mutation_of_an_absent_cluster_reports_the_absence() {
         for (body_case, body) in &bodies {
             let reply = update_connectivity_in(&emulator, region, target, body).await;
             let case = format!("{target_case}/{body_case}");
-            assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
+            // An ARN of another ACCOUNT is allowed by nothing this account holds, and
+            // only a document attached to that account's own cluster could allow it, so
+            // that one reaches no grant rather than being reported as absent.
+            if *target_case == "another-account" {
+                assert_reaches_no_grant(&reply, &case, "kafka:UpdateConnectivity", target);
+            } else {
+                assert_reported_absent(&reply, &case, "clusterArn", target, RESOURCE_NOT_FOUND);
+            }
         }
 
         // The other end of the generalisation: a call on the cluster's BROKERS rests on
