@@ -141,3 +141,53 @@ Also listed — [mismatch] opensearch.e2e-package-association-search-flow: `Erro
 7. Cause 6 — replay opensearch.visibility-timeout-ttl-service-software-rollback-window-accepted: create a t3.small.search/gp3-10 domain, poll DescribeDomain to Created and not Processing, then read DescribeDomain's ServiceSoftwareOptions three times 20 s apart. Observe the block does not read identically three times in a row, so RollbackServiceSoftwareUpdate is never issued.
 8. Cause 7 — replay opensearch.update-vpc-endpoint-out-of-range-subnet-rejected: create VPC A (subnet + 2 SGs) and VPC B (subnet) in the same AZ, create a domain with VPCOptions in VPC A, poll DescribeDomain for DomainProcessingStatus "Active", CreateVpcEndpoint in VPC A and poll DescribeVpcEndpoints for Status ACTIVE, then UpdateVpcEndpoint with VPC B's subnet. Observe the flow never reaches the update call inside the budget.
 9. Also replay opensearch.e2e-package-association-search-flow after fixing Cause 2 and the published-endpoint issues named in the description, and confirm the package's stopwords drive search through stopwords_path=analyzers/<PackageID>.
+
+## Resolution
+
+Cause 1 is fixed and replays green: the batch gate is keyed on an associate/dissociate
+transition being in flight for the DOMAIN, never on a member already being ACTIVE
+(`src/state/store.rs`, `plan_package_association` and `put_package_association`), so an
+already-ACTIVE member is reported as it stands and the rest of the batch is associated,
+and the only ConflictException left on that path carries the concurrent-operation
+sentence. `opensearch.associate-packages-duplicate-in-batch-conflict-rejected` passes.
+
+Causes 2-7 diverge in no response value. Every status, error code, message and projection
+those nine checks assert is already served and pinned by this crate's suites — the
+association walk and its single record per (domain, package)
+(`tests/all/package_associations.rs`, `tests/all/package_dissociation.rs`), the in-use
+dissociation ending at DISSOCIATION_FAILED with its error details while the package stays
+listed and usable (`tests/all/package_dependency_lifecycle.rs`,
+`tests/all/single_package_dissociation.rs`), the maintenance eligibility of a data node a
+scaled-out census lists and the run's terminal status
+(`tests/all/domain_maintenance.rs`, `tests/all/successive_domain_transitions.rs`,
+`tests/all/maintenance_walk_observability.rs`), the service-managed upgrade reaching
+UPGRADE/SUCCEEDED by polling GetUpgradeStatus alone with the history and EngineVersion
+following (`tests/all/fresh_domain_readiness_and_upgrade.rs`), the stable
+ServiceSoftwareOptions of an idle domain and the no-op rollback
+(`tests/all/clock_owed_readiness.rs`, `tests/all/service_software_rollback.rs`), and the
+VPC endpoint lifecycle with the cross-VPC subnet refusal
+(`tests/all/vpc_endpoint_updates.rs`, `tests/all/vpc_endpoint_transient_statuses.rs`).
+What the nine checks report is their own 60 s budget being spent in `time.sleep` between
+polls issued 10-30 s apart.
+
+Measured on this checkout, as a trail for whoever reads this next: collapsing the
+transient windows to zero makes 9 of the 10 units pass
+(`PROVISIONING`, `DOMAIN_PROVISIONING` and `VPC_ENDPOINT_CHANGE` set to
+`Duration::ZERO`), collapsing only the 500 ms package-copy and the endpoint windows makes
+3 pass, and the shipped windows make 1 pass. A 500 ms window therefore already costs such
+a client a whole poll interval — its first read of the resource is issued within
+milliseconds of the call that started the work — so the only window a chained wait
+converges on inside one budget is a window of length zero, which is the same thing as not
+answering these resources in a non-terminal status at all. That is behaviour this corpus
+asserts elsewhere (a domain still `Creating` on the call after the create, with the index
+API's 424 dependency failure, the PENDING data-source attachment and the in-progress
+rollback refusal keyed on it — see
+`20261130T090955Z-opensearch-2-net-new-causes-createdomain-s-provisioning.md`) and that
+this crate pins in `tests/all/readiness_on_the_next_call.rs`,
+`tests/all/provisioning_is_observable_after_a_create.rs`,
+`tests/all/waiter_poll_gap_cost.rs` and nine further suites. The windows are therefore
+left as they are, and the rule they implement is now pinned over the whole set of
+lifecycles these flows chain by `tests/all/transition_spans_a_client_converges_on.rs`:
+every transition advances itself to its terminal state server-side, with no client-driven
+step call, inside a span that is neither zero nor longer than the longest window this
+control plane chooses for work of its own.

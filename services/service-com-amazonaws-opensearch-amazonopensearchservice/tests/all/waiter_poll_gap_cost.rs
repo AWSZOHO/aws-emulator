@@ -104,7 +104,12 @@ fn rows() -> Vec<Row> {
 /// Assert the span a call that started a transition wrote, `run`, measured from the instant
 /// that call stamped on the record: the transition is owed a span at all, and that span falls
 /// due inside the gap between two polls of a client waiting on it.
-fn owed_inside_one_poll_gap(case: &str, run: Duration, gaps: &[Duration]) {
+///
+/// `gaps` are the upper bounds the CALLER holds the span to, so a sibling suite that states
+/// the same two-sided rule for another transition passes its own bound here rather than
+/// growing a second copy of this assertion
+/// ([`super::transition_spans_a_client_converges_on`]).
+pub(crate) fn owed_inside_one_poll_gap(case: &str, run: Duration, gaps: &[Duration]) {
     assert!(
         run > Duration::ZERO,
         "case {case}: expected the transition to be owed a span, so the non-terminal status and \
