@@ -472,8 +472,8 @@ async fn a_patch_baseline_run_reports_the_compliance_of_the_node() {
              {report}"
         );
         assert!(
-            states(&patches).iter().all(|state| state == "MISSING"),
-            "case {case:?}: every row of a scan that found nothing installed is MISSING, got \
+            states(&patches).iter().all(|state| state == "Missing"),
+            "case {case:?}: every row of a scan that found nothing installed is Missing, got \
              {:?}",
             states(&patches)
         );
@@ -532,13 +532,13 @@ async fn an_install_run_installs_the_approved_patches() {
         (
             "an install that may reboot",
             json!({ "Operation": ["Install"] }),
-            "INSTALLED",
+            "Installed",
             "InstalledCount",
         ),
         (
             "an install that may not reboot",
             json!({ "Operation": ["Install"], "RebootOption": ["NoReboot"] }),
-            "INSTALLED_PENDING_REBOOT",
+            "InstalledPendingReboot",
             "InstalledPendingRebootCount",
         ),
     ];
@@ -585,7 +585,7 @@ async fn an_install_run_installs_the_approved_patches() {
         );
         assert_eq!(
             installed["LastNoRebootInstallOperationTime"].is_null(),
-            *expected_state == "INSTALLED",
+            *expected_state == "Installed",
             "case {case:?}: only a run that may not reboot records a no-reboot install, got \
              {installed}"
         );
@@ -629,7 +629,7 @@ async fn an_install_run_installs_the_approved_patches() {
             &router,
             case,
             LINUX,
-            &json!([{ "Key": "State", "Values": ["FAILED"] }]),
+            &json!([{ "Key": "State", "Values": ["Failed"] }]),
         )
         .await;
         assert!(
@@ -860,7 +860,7 @@ async fn the_refusals_and_the_boundary_of_a_patch_run() {
     assert_eq!(
         i64::try_from(
             rows.iter()
-                .filter(|row| row["State"].as_str() == Some("MISSING"))
+                .filter(|row| row["State"].as_str() == Some("Missing"))
                 .count()
         )
         .unwrap_or(i64::MAX),
@@ -945,7 +945,7 @@ async fn the_non_compliant_counts_count_only_what_the_baseline_wants_installed()
                 },
                 "RejectedPatches": rejected,
             }),
-            "NOT_APPLICABLE",
+            "NotApplicable",
         ),
         (
             "a rule whose approval window has not passed",
@@ -965,7 +965,7 @@ async fn the_non_compliant_counts_count_only_what_the_baseline_wants_installed()
                     }],
                 },
             }),
-            "NOT_APPLICABLE",
+            "NotApplicable",
         ),
     ];
 

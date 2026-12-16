@@ -75,28 +75,30 @@ const BUILT_NOW_IMAGE_NAME: &str = "al2023-ami-built-by-this-case-x86_64";
 const RUNNING: &str = "running";
 
 /// The pairs that have to agree between the two patch reads: each modelled
-/// `PatchComplianceDataState` value a record carries, and the counter of `InstancePatchState`
-/// that is the summary of exactly those records
+/// `PatchComplianceDataState` state a record carries — named by the camel-case spelling the
+/// `State` filter of `DescribeInstancePatches` gives as its sample values — and the counter of
+/// `InstancePatchState` that is the summary of exactly those records
 /// (`smithy_query(query="shape",shape="PatchComplianceDataState")`,
+/// `smithy_query(query="doc",shape="DescribeInstancePatchesRequest",member="Filters")`,
 /// `smithy_query(query="shape",shape="InstancePatchState")`).
 const TALLIED: &[(&str, &str)] = &[
-    ("INSTALLED", "InstalledCount"),
-    ("INSTALLED_OTHER", "InstalledOtherCount"),
-    ("INSTALLED_PENDING_REBOOT", "InstalledPendingRebootCount"),
-    ("INSTALLED_REJECTED", "InstalledRejectedCount"),
-    ("MISSING", "MissingCount"),
-    ("NOT_APPLICABLE", "NotApplicableCount"),
-    ("FAILED", "FailedCount"),
-    ("AVAILABLE_SECURITY_UPDATE", "AvailableSecurityUpdateCount"),
+    ("Installed", "InstalledCount"),
+    ("InstalledOther", "InstalledOtherCount"),
+    ("InstalledPendingReboot", "InstalledPendingRebootCount"),
+    ("InstalledRejected", "InstalledRejectedCount"),
+    ("Missing", "MissingCount"),
+    ("NotApplicable", "NotApplicableCount"),
+    ("Failed", "FailedCount"),
+    ("AvailableSecurityUpdate", "AvailableSecurityUpdateCount"),
 ];
 
 /// The states that say the patch IS on the machine, which is what the node's own package
 /// database decides (`state::instance_patches::INSTALLED_STATES`).
 const INSTALLED_STATES: &[&str] = &[
-    "INSTALLED",
-    "INSTALLED_OTHER",
-    "INSTALLED_PENDING_REBOOT",
-    "INSTALLED_REJECTED",
+    "Installed",
+    "InstalledOther",
+    "InstalledPendingReboot",
+    "InstalledRejected",
 ];
 
 /// Look again until Amazon EC2 reports `instance_id` as [`RUNNING`], so it can be imaged.

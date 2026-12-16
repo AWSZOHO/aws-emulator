@@ -134,36 +134,47 @@ pub fn instance_patch_page_size(max_results: Option<i32>) -> Result<usize, Strin
 }
 
 /// "The patch successfully installed on the managed node" — one of the modelled
-/// `PatchComplianceDataState` values (`crate::ops::types::PATCH_COMPLIANCE_DATA_STATE_VALUES`).
-pub const STATE_INSTALLED: &str = "INSTALLED";
+/// `PatchComplianceDataState` states, in the spelling that state is CARRIED in.
+///
+/// The model's enum lists the state SYMBOLS
+/// (`crate::ops::types::PATCH_COMPLIANCE_DATA_STATE_VALUES`:
+/// `INSTALLED`, `INSTALLED_OTHER`, …) and pins no spelling for the value itself; the value a
+/// state is named by is the camel-case spelling of that symbol, which is what the only place
+/// the model writes such a value out gives — the sample values of the `State` key of this
+/// read's own filters, "`Installed` | `InstalledOther` | `InstalledPendingReboot`"
+/// (`DescribeInstancePatchesRequest$Filters`). One spelling is held here for both directions:
+/// a state is reported under the name a filter narrows by, so a caller that reads a state and
+/// filters by it reaches the very rows it read.
+pub const STATE_INSTALLED: &str = "Installed";
 
-/// The patch is installed on the node but is not one the baseline defines (same vocabulary).
-pub const STATE_INSTALLED_OTHER: &str = "INSTALLED_OTHER";
+/// The patch is installed on the node but is not one the baseline defines (same vocabulary
+/// and the same spelling rule).
+pub const STATE_INSTALLED_OTHER: &str = "InstalledOther";
 
 /// The patch is installed and the node has not been rebooted since, which is what completes
 /// the installation (same vocabulary).
-pub const STATE_INSTALLED_PENDING_REBOOT: &str = "INSTALLED_PENDING_REBOOT";
+pub const STATE_INSTALLED_PENDING_REBOOT: &str = "InstalledPendingReboot";
 
 /// The patch is installed and the baseline now rejects it: "patches with a status of
 /// `INSTALLED_REJECTED` were typically installed before they were added to a
-/// `RejectedPatches` list" (`DescribePatchGroupState`).
-pub const STATE_INSTALLED_REJECTED: &str = "INSTALLED_REJECTED";
+/// `RejectedPatches` list" (`DescribePatchGroupState`, naming the state by its symbol).
+pub const STATE_INSTALLED_REJECTED: &str = "InstalledRejected";
 
 /// The baseline approves the patch and the node does not hold it (same vocabulary).
-pub const STATE_MISSING: &str = "MISSING";
+pub const STATE_MISSING: &str = "Missing";
 
 /// The patch is one the baseline defines that is not to be installed on this node (same
 /// vocabulary).
-pub const STATE_NOT_APPLICABLE: &str = "NOT_APPLICABLE";
+pub const STATE_NOT_APPLICABLE: &str = "NotApplicable";
 
 /// "The patch wasn't installed on the managed node" because the installation failed (same
 /// vocabulary). Nothing here fails an installation, so no row carries it; the count of the
 /// rows that do is what the high-level report's `FailedCount` is.
-pub const STATE_FAILED: &str = "FAILED";
+pub const STATE_FAILED: &str = "Failed";
 
 /// The patch is a security update that is available and not approved by the baseline (same
 /// vocabulary), which is what `AvailableSecurityUpdateCount` counts.
-pub const STATE_AVAILABLE_SECURITY_UPDATE: &str = "AVAILABLE_SECURITY_UPDATE";
+pub const STATE_AVAILABLE_SECURITY_UPDATE: &str = "AvailableSecurityUpdate";
 
 /// The states that say the patch IS on the node, which is what makes a later run report it
 /// installed rather than missing ([`PatchComplianceRow::is_installed`]).
