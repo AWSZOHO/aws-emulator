@@ -222,12 +222,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::names_no_single_entity`); anything else it cannot use carries
         // the sentence the simulator words that refusal with, which names the value the
         // request supplied — the same one `SimulatePrincipalPolicy` answers for the
-        // principal it reads policies for.
+        // principal it reads policies for, including an ARN naming an identity past a
+        // published length, which names no identity that could exist
+        // (`crate::state::entity_arn_names_no_identity`).
         let principal_refusal = if crate::state::names_no_single_entity(&input.policy_source_arn) {
             Some(crate::state::entity_arn_not_one_entity_message(
                 &input.policy_source_arn,
             ))
-        } else if crate::state::parse_entity_arn(&input.policy_source_arn).is_none() {
+        } else if crate::state::entity_arn_names_no_identity(&input.policy_source_arn) {
             Some(crate::state::arn_not_provided_message(
                 &input.policy_source_arn,
             ))

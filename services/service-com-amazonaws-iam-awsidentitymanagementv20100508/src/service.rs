@@ -118,9 +118,20 @@
 //! shared management-event recorder ([`management_events`]), so each served call is
 //! recorded in the account's event history where CloudTrail's `LookupEvents` reports it —
 //! one code path for every operation rather than a recording written into each handler.
+//!
+//! ## The one clause the refusal hook cannot state
+//!
+//! A member whose clause QUOTES the value the request carried needs that value, and the
+//! refusal hook is handed the violations alone — where the framework's walk has already
+//! elided a long one. Those operations are served behind the shared wrapper that restores it
+//! (`::service_common::quoted_refusals`), which asks this same hook over the restored
+//! violations, so the wording stays here and only the value the clause quotes comes from the
+//! request ([`management_events`] mounts it).
 
 pub mod management_events;
 mod element_clauses;
+#[cfg(test)]
+mod quoted_submitted_values;
 mod refusal_clauses;
 
 use aws_smithy_runtime_api::http::Request as RtRequest;

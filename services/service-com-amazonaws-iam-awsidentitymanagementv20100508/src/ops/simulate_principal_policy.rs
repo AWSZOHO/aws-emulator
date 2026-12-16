@@ -339,13 +339,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // member that must name one thing reads one
         // (`crate::state::names_no_single_entity`); anything else it cannot use is stated
         // in the sentence the simulator words that refusal with, which names the value the
-        // request supplied (`crate::state::arn_not_provided_message`).
+        // request supplied (`crate::state::arn_not_provided_message`) — including an ARN
+        // naming an identity past a published length, which names no identity that could
+        // exist (`crate::state::entity_arn_names_no_identity`).
         if crate::state::names_no_single_entity(&input.policy_source_arn) {
             return Err(invalid_input(
                 crate::state::entity_arn_not_one_entity_message(&input.policy_source_arn),
             ));
         }
-        if crate::state::parse_entity_arn(&input.policy_source_arn).is_none() {
+        if crate::state::entity_arn_names_no_identity(&input.policy_source_arn) {
             return Err(invalid_input(crate::state::arn_not_provided_message(
                 &input.policy_source_arn,
             )));
@@ -362,7 +364,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::entity_arn_not_one_entity_message(caller_arn),
                 ));
             }
-            if crate::state::parse_entity_arn(caller_arn).is_none() {
+            if crate::state::entity_arn_names_no_identity(caller_arn) {
                 return Err(invalid_input(crate::state::arn_not_provided_message(
                     caller_arn,
                 )));

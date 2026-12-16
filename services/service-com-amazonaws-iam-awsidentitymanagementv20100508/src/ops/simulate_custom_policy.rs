@@ -319,14 +319,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // name one thing reads one (`crate::state::names_no_single_entity`); anything else
         // carries the sentence the simulator words that refusal with, which names the
         // value the request supplied — the same one `SimulatePrincipalPolicy` answers for
-        // the principal it is handed.
+        // the principal it is handed, and the same reading of what names ONE identity,
+        // published lengths included (`crate::state::entity_arn_names_no_identity`).
         if let Some(caller_arn) = input.caller_arn.as_deref() {
             if crate::state::names_no_single_entity(caller_arn) {
                 return Err(invalid_input(
                     crate::state::entity_arn_not_one_entity_message(caller_arn),
                 ));
             }
-            if crate::state::parse_entity_arn(caller_arn).is_none() {
+            if crate::state::entity_arn_names_no_identity(caller_arn) {
                 return Err(invalid_input(crate::state::arn_not_provided_message(
                     caller_arn,
                 )));

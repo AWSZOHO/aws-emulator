@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{ManagementEventLog, RecordedSession, ServedApiCall};
+use service_common::quoted_refusals::QuotedRefusals;
 use service_common::xml_carriage_returns::XmlCarriageReturns;
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
@@ -375,6 +376,44 @@ macro_rules! audited {
     }};
 }
 
+/// Serve one operation of this service audited, exactly as [`audited`] does, behind ONE more
+/// wrapper: the shared layer that restores the value half of a constraint clause the
+/// framework's own walk ELIDED (`service_common::quoted_refusals`), so a clause quotes the
+/// value the request carried however long it was.
+///
+/// It is for the rows whose input carries a member whose clause QUOTES that value
+/// ([`crate::state::clause_quotes_the_submitted_value`]): the walk stores a byte-bounded
+/// prefix plus `... [<n> bytes]` on the violation, which is wire text AWS never emits, and
+/// `Service::override_refusal` is handed the violations alone, so only a layer holding the
+/// request can restore it. The WORDING stays this service's — the shared wrapper hands the
+/// restored violations straight back to [`super::stated_refusal`] through that same seam, so
+/// a clause about any other member of these operations keeps the value-free text this service
+/// states for it. The narrow mode is the one that restores ONLY an elided value and leaves a
+/// collection's own summary and a withheld value exactly as the walk wrote them.
+///
+/// The audited call stays INSIDE the wrapper ([`AuditedTable::serve_behind`]), so a record
+/// still reports the operation's own input and outcome, and the wire's own writer
+/// ([`XmlCarriageReturns`]) stays outside both, so a refusal it states reaches the client
+/// through the writer every other response of this service does.
+macro_rules! audited_quoting_the_submitted_value {
+    (
+        $table:expr, $engine:expr,
+        $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
+    ) => {{
+        $(
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                $kind(),
+                |audited, _| {
+                    XmlCarriageReturns::new(QuotedRefusals::over_restoring_elided_values::<
+                        crate::ops::$module::$operation<Eng>,
+                    >(::std::boxed::Box::new(audited)))
+                },
+            );
+        )*
+    }};
+}
+
 /// Every operation this service serves, each constructed from the shared engine and served
 /// behind the audit recorder.
 ///
@@ -478,7 +517,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         get_account_properties::GetAccountProperties => reports,
         get_account_summary::GetAccountSummary => reports,
         get_context_keys_for_custom_policy::GetContextKeysForCustomPolicy => reports,
-        get_context_keys_for_principal_policy::GetContextKeysForPrincipalPolicy => reports,
         get_credential_report::GetCredentialReport => reports,
         get_delegation_request::GetDelegationRequest => reports,
         get_group::GetGroup => reports,
@@ -567,7 +605,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         set_default_policy_version::SetDefaultPolicyVersion => mutates,
         set_security_token_service_preferences::SetSecurityTokenServicePreferences => mutates,
         simulate_custom_policy::SimulateCustomPolicy => reports,
-        simulate_principal_policy::SimulatePrincipalPolicy => reports,
         tag_instance_profile::TagInstanceProfile => mutates,
         tag_mfa_device::TagMFADevice => mutates,
         tag_open_id_connect_provider::TagOpenIDConnectProvider => mutates,
@@ -608,6 +645,15 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         upload_server_certificate::UploadServerCertificate => mutates,
         upload_signing_certificate::UploadSigningCertificate => mutates,
         upload_ssh_public_key::UploadSSHPublicKey => mutates,
+    );
+    // The two operations addressed by a `PolicySourceArn`, the member whose clause quotes the
+    // value the request carried: both report state, exactly as their rows above would have
+    // said, and both are audited the same way — only the layer that words a refusal of their
+    // input differs.
+    audited_quoting_the_submitted_value!(
+        table, engine,
+        get_context_keys_for_principal_policy::GetContextKeysForPrincipalPolicy => reports,
+        simulate_principal_policy::SimulatePrincipalPolicy => reports,
     );
     table.finish()
 }

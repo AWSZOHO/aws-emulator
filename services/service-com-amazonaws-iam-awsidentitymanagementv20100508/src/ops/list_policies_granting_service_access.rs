@@ -196,10 +196,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Arn: ` and ` is not supported.` around the value the request supplied
         // (`crate::state::entity_arn_unsupported_message`) — not the one the simulator's
         // members answer: IAM words that refusal per operation, and which sentence a
-        // caller sees is part of the wire contract of the operation it called.
+        // caller sees is part of the wire contract of the operation it called. WHICH
+        // values name no identity is the one reading every such member takes, published
+        // identifier lengths included (`crate::state::entity_arn_names_no_identity`).
         let arn_refusal = if crate::state::names_no_single_entity(&input.arn) {
             Some(crate::state::entity_arn_not_one_entity_message(&input.arn))
-        } else if crate::state::parse_entity_arn(&input.arn).is_none() {
+        } else if crate::state::entity_arn_names_no_identity(&input.arn) {
             Some(crate::state::entity_arn_unsupported_message(&input.arn))
         } else {
             None

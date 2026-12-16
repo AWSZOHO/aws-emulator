@@ -4,13 +4,15 @@
 //! refuses a value outside one with.
 //!
 //! IAM answers one fixed sentence for a form, where the model-level constraint walk states
-//! one clause per broken constraint and echoes the value. Two readings of that:
+//! one clause per broken constraint and echoes the value. Three readings of that:
 //! [`super::MEMBER_FORMAT_REFUSALS`] names the members whose refusal is one sentence, with
-//! the constraint classes that sentence answers for, and [`pattern_refusal`] here answers for
+//! the constraint classes that sentence answers for; [`pattern_refusal`] here answers for
 //! a value outside the published PATTERN of the shape a member targets, naming that member,
 //! while the member's LENGTH stays the walk's own clause — each of these sentences states a
-//! form and no length. Both are read by [`crate::service`], where a refusal raised before any
-//! handler ran is worded.
+//! form and no length; and [`clause_quotes_the_submitted_value`] names the members whose
+//! walk clause quotes the value the request supplied, where every other member's states the
+//! member and the requirement alone. All three are read by [`crate::service`], where a
+//! refusal raised before any handler ran is worded.
 
 #[allow(unused_imports)]
 use super::*;
@@ -77,6 +79,39 @@ const PATTERN_REFUSALS: &[(&str, &str)] = &[
 /// (`tests/all/validation_error_clauses.rs` reads that back across the operations that take
 /// this one).
 const WALK_TAKEN_MEMBERS: &[&str] = &["instanceProfileName"];
+
+/// The input members whose model-level clause QUOTES the value the request supplied —
+/// `Value '<the value>' at '<member>' failed to satisfy constraint: …`, the clause the
+/// framework writes — where every other member's states the member and the requirement alone.
+///
+/// Which half a clause carries is per member, exactly as which members IAM takes itself is
+/// ([`WALK_TAKEN_MEMBERS`]), and only a recorded refusal shows it: the member a simulation
+/// names the principal whose policies it reads by (`SimulatePrincipalPolicy`,
+/// `GetContextKeysForPrincipalPolicy`) is recorded refused with the value quoted, where
+/// `maxSessionDuration`, `description`, `roleName`, `pathPrefix` and every other recorded
+/// refusal of this service states no value at all.
+///
+/// SOURCE, for adding a member: AWS's own refusal of a value outside one of that member's
+/// declared constraints, showing the submitted value inside the clause. A member nobody has
+/// such a recording for is absent and states the value-free clause this service words every
+/// other one with (`tests/all/range_refusal_wording.rs`,
+/// `tests/all/validation_error_clauses.rs` read those back).
+///
+/// The member is named by the path a refusal names it by (lowerCamel, as
+/// `aws_smithy_schema_server::constraints::path::member` builds it), so ONE entry answers for
+/// every operation that carries that member.
+const VALUE_QUOTING_MEMBERS: &[&str] = &["policySourceArn"];
+
+/// Whether the clause the model-level walk states for the member `path` names QUOTES the
+/// value the request supplied ([`VALUE_QUOTING_MEMBERS`]).
+///
+/// The LAST path segment names the member, the way every other reading of a clause's path in
+/// this crate takes it ([`pattern_refusal`], [`super::member_format_refusal`]).
+pub fn clause_quotes_the_submitted_value(path: &str) -> bool {
+    path.split('.')
+        .next_back()
+        .is_some_and(|member| VALUE_QUOTING_MEMBERS.contains(&member))
+}
 
 /// AWS's sentence for a value that broke the `@pattern` `pattern` on the member `path`
 /// names, or `None` when IAM states no sentence of its own for that pattern — or states one

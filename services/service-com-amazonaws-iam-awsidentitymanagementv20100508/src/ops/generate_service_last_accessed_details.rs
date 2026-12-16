@@ -205,10 +205,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // generate information about when the resource was last used": a value that is
         // none of those four ARNs names nothing a report can be generated for, which is
         // an invalid input rather than a missing entity — the separation
-        // `ListPoliciesGrantingServiceAccess` makes for the ARN it is addressed by.
-        if crate::state::parse_entity_arn(&input.arn).is_none()
-            && crate::state::parse_policy_arn(&input.arn).is_none()
-        {
+        // `ListPoliciesGrantingServiceAccess` makes for the ARN it is addressed by. A
+        // value whose identifier is past the length IAM publishes for the resource it
+        // names is one of those: it names no identity
+        // (`crate::state::entity_arn_names_no_identity`) and no policy
+        // (`crate::state::policy_arn_identifier_past_published_length`) that could exist.
+        let names_an_identity = !crate::state::entity_arn_names_no_identity(&input.arn);
+        let names_a_policy = crate::state::parse_policy_arn(&input.arn).is_some()
+            && !crate::state::policy_arn_identifier_past_published_length(&input.arn);
+        if !names_an_identity && !names_a_policy {
             return Err(
                 GenerateServiceLastAccessedDetailsErrorModeled::InvalidInputException(
                     InvalidInputException {

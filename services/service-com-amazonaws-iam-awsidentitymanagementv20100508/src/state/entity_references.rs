@@ -3,9 +3,11 @@
 //! The sentences IAM refuses a value it cannot read as the ONE thing a member must name
 //! with — an IAM identity, or the account a simulation's resources belong to.
 //!
-//! One concern, held in one place: the question every such member asks of its value
-//! ([`names_no_single_entity`]) and the three measured sentences the operations taking one
-//! state their refusal in, so no two of them word the same refusal two ways.
+//! One concern, held in one place: the two questions every such member asks of its value —
+//! whether it stands for a SET of names ([`names_no_single_entity`]) and whether it names an
+//! identity that could exist at all ([`entity_arn_names_no_identity`]) — and the three
+//! measured sentences the operations taking one state their refusal in, so no two of them
+//! word the same refusal two ways.
 
 #[allow(unused_imports)]
 use super::*;
@@ -33,8 +35,10 @@ pub fn names_no_single_entity(value: &str) -> bool {
 /// the request: ` followed by the value the request supplied.
 ///
 /// Measured wording, and it is the simulator's sentence for every value it cannot use for
-/// such a member — whether nothing of the value reads as an ARN or the ARN names another
-/// resource — so the operations reading a principal or a simulated caller
+/// such a member — whether nothing of the value reads as an ARN, the ARN names another
+/// resource, or it names an identity past a published length
+/// ([`entity_arn_names_no_identity`]) — so the operations reading a principal or a simulated
+/// caller
 /// (`SimulatePrincipalPolicy`, `SimulateCustomPolicy`,
 /// `GetContextKeysForPrincipalPolicy`) cannot word that refusal two ways. The operations
 /// outside that family word their own
@@ -54,6 +58,53 @@ pub fn entity_arn_not_one_entity_message(value: &str) -> String {
     format!("Invalid Entity Arn: {value} does not clearly define entity type and name.")
 }
 
+/// The longest friendly NAME the ARN of an IAM USER can carry: `userNameType`, len 1..64
+/// (`smithy_query(query="shape", shape="userNameType")`), which is the name the last segment
+/// of the ARN's resource states ([`parse_entity_arn`]).
+const MAX_USER_NAME_CHARACTERS: usize = 64;
+
+/// The longest friendly NAME the ARN of an IAM GROUP can carry: `groupNameType`, len 1..128
+/// (`smithy_query(query="shape", shape="groupNameType")`).
+const MAX_GROUP_NAME_CHARACTERS: usize = 128;
+
+/// The longest PATH the ARN of an IAM identity can carry, counted with the `/` that opens and
+/// closes it: `pathType`, len 1..512 (`smithy_query(query="shape", shape="pathType")`), the
+/// form `/` by itself satisfies at its minimum.
+const MAX_ENTITY_PATH_CHARACTERS: usize = 512;
+
+/// The longest friendly name an identity of `kind` can be held under, each from the shape
+/// the model declares that kind's name as ([`MAX_USER_NAME_CHARACTERS`],
+/// [`MAX_GROUP_NAME_CHARACTERS`], [`MAX_ROLE_NAME_CHARACTERS`]). The three differ, so the
+/// length an ARN's identifier is read against is the one published for the kind the ARN
+/// names.
+fn max_entity_name_characters(kind: EntityKind) -> usize {
+    match kind {
+        EntityKind::User => MAX_USER_NAME_CHARACTERS,
+        EntityKind::Group => MAX_GROUP_NAME_CHARACTERS,
+        EntityKind::Role => MAX_ROLE_NAME_CHARACTERS,
+    }
+}
+
+/// Whether `value` names NO ONE IAM identity: it cannot be read as a user's, a group's or a
+/// role's ARN at all ([`parse_entity_arn`]), or it states an identifier past the length IAM
+/// publishes for the kind of identity it names — a friendly name past
+/// [`max_entity_name_characters`] or a path past [`MAX_ENTITY_PATH_CHARACTERS`].
+///
+/// The question every member that must name one identity asks of its value, after the one
+/// about a value standing for a SET of names ([`names_no_single_entity`]). An ARN's own
+/// member bound (`arnType`, 20..2048) is about the ARN as a STRING and is taken by the
+/// model-level walk; this is about the identity the ARN addresses, which is held under a path
+/// and a friendly name with published lengths of their own — so an ARN stating a longer one
+/// names no identity that could ever exist, and is not an identity that happens to be
+/// missing. The same reading a managed policy's ARN is taken by before any lookup
+/// ([`policy_arn_identifier_past_published_length`]).
+pub fn entity_arn_names_no_identity(value: &str) -> bool {
+    parse_entity_arn(value).is_none_or(|parsed| {
+        parsed.name.chars().count() > max_entity_name_characters(parsed.kind)
+            || parsed.path.chars().count() > MAX_ENTITY_PATH_CHARACTERS
+    })
+}
+
 /// How `ListPoliciesGrantingServiceAccess` refuses an `Arn` naming no identity whose
 /// policies it could list: the fixed text `Invalid Entity Arn: ` and ` is not supported.`
 /// around the value the request supplied.
@@ -62,4 +113,112 @@ pub fn entity_arn_not_one_entity_message(value: &str) -> String {
 /// sentence the simulator's members carry instead.
 pub fn entity_arn_unsupported_message(value: &str) -> String {
     format!("Invalid Entity Arn: {value} is not supported.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An identity ARN of this account, under `path`, naming an identity of `kind` whose
+    /// friendly name is `characters` long.
+    fn entity_arn(kind: EntityKind, path: &str, characters: usize) -> String {
+        format!(
+            "arn:aws:iam::{}:{}{path}{}",
+            ::engine::emulator_account_id(),
+            kind.resource_type(),
+            "n".repeat(characters)
+        )
+    }
+
+    /// RULE: an identity ARN's identifier is its path and its friendly name, each inside the
+    /// length IAM publishes for the KIND of identity it names; a value past either published
+    /// length names no identity that could exist, whatever else about the ARN is well formed.
+    #[test]
+    fn an_identifier_past_a_published_length_names_no_identity() {
+        // Rows: each identity kind at its own published name length and one past it (the
+        // three lengths differ, which is what makes the kind part of the reading), a name
+        // under a path, the path itself at and past its published length, and the two values
+        // this reading answers `true` for on their own — a value that is no ARN and an ARN
+        // naming another resource type.
+        let path_of = |characters: usize| format!("/{}/", "p".repeat(characters - 2));
+        let rows: Vec<(String, String, bool)> = vec![
+            (
+                "a user name at the published maximum".to_string(),
+                entity_arn(EntityKind::User, "/", MAX_USER_NAME_CHARACTERS),
+                false,
+            ),
+            (
+                "a user name one past the published maximum".to_string(),
+                entity_arn(EntityKind::User, "/", MAX_USER_NAME_CHARACTERS + 1),
+                true,
+            ),
+            (
+                "a user name far past the published maximum".to_string(),
+                entity_arn(EntityKind::User, "/", MAX_USER_NAME_CHARACTERS * 30),
+                true,
+            ),
+            (
+                "a group name at the published maximum".to_string(),
+                entity_arn(EntityKind::Group, "/", MAX_GROUP_NAME_CHARACTERS),
+                false,
+            ),
+            (
+                "a group name one past the published maximum".to_string(),
+                entity_arn(EntityKind::Group, "/", MAX_GROUP_NAME_CHARACTERS + 1),
+                true,
+            ),
+            (
+                "a role name at the published maximum".to_string(),
+                entity_arn(EntityKind::Role, "/", MAX_ROLE_NAME_CHARACTERS),
+                false,
+            ),
+            (
+                "a role name one past the published maximum".to_string(),
+                entity_arn(EntityKind::Role, "/", MAX_ROLE_NAME_CHARACTERS + 1),
+                true,
+            ),
+            (
+                "a role name past the GROUP maximum but inside its own".to_string(),
+                entity_arn(EntityKind::Group, "/", MAX_ROLE_NAME_CHARACTERS + 1),
+                false,
+            ),
+            (
+                "a user name under a path, one past the published maximum".to_string(),
+                entity_arn(EntityKind::User, "/eng/west/", MAX_USER_NAME_CHARACTERS + 1),
+                true,
+            ),
+            (
+                "a path at the published maximum".to_string(),
+                entity_arn(EntityKind::User, &path_of(MAX_ENTITY_PATH_CHARACTERS), 1),
+                false,
+            ),
+            (
+                "a path one past the published maximum".to_string(),
+                entity_arn(EntityKind::User, &path_of(MAX_ENTITY_PATH_CHARACTERS + 1), 1),
+                true,
+            ),
+            (
+                "a value that is no ARN at all".to_string(),
+                "n".repeat(MAX_USER_NAME_CHARACTERS),
+                true,
+            ),
+            (
+                "an ARN naming another resource type".to_string(),
+                format!(
+                    "arn:aws:iam::{}:policy/readable",
+                    ::engine::emulator_account_id()
+                ),
+                true,
+            ),
+        ];
+        for (case, value, names_no_identity) in rows {
+            assert_eq!(
+                entity_arn_names_no_identity(&value),
+                names_no_identity,
+                "case {case:?}: expected names_no_identity: {names_no_identity}, got the \
+                 opposite for a value of {} characters",
+                value.chars().count()
+            );
+        }
+    }
 }

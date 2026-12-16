@@ -11,7 +11,10 @@
 //! * the VALUE half is dropped. A refusal of IAM's states the member and the requirement and
 //!   nothing the request carried — for a value outside a declared bound, and, for a member of
 //!   the input ITSELF, outside an enumerated set or outside its `@pattern`; and for a SCALAR
-//!   member that was absent;
+//!   member that was absent. The members whose clause AWS DOES quote the submitted value in
+//!   are named per member, where the other per-member readings of a refusal live
+//!   ([`crate::state::clause_quotes_the_submitted_value`]), and keep the framework's clause
+//!   whole;
 //! * a `@pattern` requirement on a member of the input ITSELF quotes the expression the way
 //!   AWS publishes one for a member: without the pair of anchors the model writes around a
 //!   whole-value expression ([`::service_common::validation::unanchored`]). The CHECK still
@@ -295,18 +298,27 @@ fn enum_clause(violation: &Violation, allowed: &[String]) -> Option<String> {
 
 /// How IAM states the clause for `violation`.
 ///
-/// Each class is restated by the rule the module docs state for it; a class none of them
-/// covers — a repeated element of a `@uniqueItems` collection — keeps the framework's own
-/// clause, and so does any clause the restating could not read the value half out of, so a
-/// renderer that worded that half differently loses the restatement rather than the clause.
-///
 /// A constraint one of a list's ELEMENTS broke is stated at the LIST member, over the
 /// element shape's whole declared set, whichever constraint the element broke
 /// ([`super::element_clauses`]) — so that grouping is asked FIRST, before the per-class
 /// rules below, which state a clause about the element itself.
+///
+/// A member whose clause QUOTES the value the request supplied
+/// ([`crate::state::clause_quotes_the_submitted_value`]) keeps the framework's clause whole —
+/// value half included — since that is the clause AWS states for it; a member that supplied no
+/// value at all is not one of those, whatever its name, because there is nothing to quote.
+/// Every other class is restated by the rule the module docs state for it; a class none of
+/// them covers — a repeated element of a `@uniqueItems` collection — keeps the framework's own
+/// clause, and so does any clause the restating could not read the value half out of, so a
+/// renderer that worded that half differently loses the restatement rather than the clause.
 pub(super) fn stated_clause(violation: &Violation) -> String {
     if let Some(grouped) = super::element_clauses::stated_clause(violation) {
         return grouped;
+    }
+    if !matches!(violation.kind, ViolationKind::MissingRequiredMember)
+        && crate::state::clause_quotes_the_submitted_value(&violation.path)
+    {
+        return violation.message();
     }
     let stated = match &violation.kind {
         ViolationKind::MissingRequiredMember => absent_member_clause(violation),
