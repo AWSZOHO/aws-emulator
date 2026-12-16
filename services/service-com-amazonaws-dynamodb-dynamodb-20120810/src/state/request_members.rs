@@ -182,13 +182,16 @@ pub const EMPTY_ATTRIBUTE_NAME_MESSAGE: &str = "Empty attribute name";
 
 /// The sentence ONE attribute name earns, or `None` for a name an attribute can be held at.
 ///
-/// The two rules a name is held to, in one place so every member that carries one — an item's
-/// own attribute, a key of a map nested inside a value, the key of a legacy condition map,
-/// the name of a legacy per-attribute update, the key of a map a statement binds — is held to
-/// both: a name is at most [`MAX_ATTRIBUTE_NAME_BYTES`] bytes long
+/// The two rules a name a request STORES an attribute under is held to, in one place so every
+/// member that carries one — an item's own attribute, a key of a map nested inside a stored
+/// value, the name of a legacy per-attribute update, the key of a map a statement binds — is
+/// held to both: a name is at most [`MAX_ATTRIBUTE_NAME_BYTES`] bytes long
 /// ([`attribute_name_too_large_message`]) and is never empty
 /// ([`EMPTY_ATTRIBUTE_NAME_MESSAGE`]). Length is counted in BYTES, the unit the bound is
 /// stated in.
+///
+/// A name the request only COMPARES against keeps the bound and not the non-emptiness
+/// ([`compared_attribute_name_refusal`] says why).
 ///
 /// The ENVELOPE the sentence is stated in follows the member the request carried the name in
 /// rather than the name itself, so it is the caller's to add: a member a single-item write
@@ -198,5 +201,25 @@ pub fn attribute_name_refusal(name: &str) -> Option<String> {
     if name.is_empty() {
         return Some(EMPTY_ATTRIBUTE_NAME_MESSAGE.to_string());
     }
+    compared_attribute_name_refusal(name)
+}
+
+/// The sentence ONE attribute name a request only NAMES — never stores an attribute under —
+/// earns, or `None` for a name that member admits.
+///
+/// Only the BOUND, because only the bound is a rule of the name itself: the model declares
+/// `@length` 0..65535 on the shape every member carrying an attribute name targets
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeName")`), so the name
+/// of no bytes is INSIDE that bound. What that name cannot do is hold a stored attribute,
+/// which is why a request WRITING at it is refused ([`EMPTY_ATTRIBUTE_NAME_MESSAGE`], stated
+/// by [`attribute_name_refusal`]) while a request that merely compares against it is served:
+/// no item carries an attribute of that name, so the comparison simply does not match and the
+/// read answers the items it found.
+///
+/// The positions held to this rule are the ones a READ's FILTER names an attribute in — the
+/// key of the legacy filter map, and the keys of a map a filter expression's bound value
+/// carries — where nothing is written at the name at all. Length is counted in BYTES, the unit
+/// the bound is stated in, exactly as for a stored name.
+pub fn compared_attribute_name_refusal(name: &str) -> Option<String> {
     (name.len() > MAX_ATTRIBUTE_NAME_BYTES).then(|| attribute_name_too_large_message(None))
 }

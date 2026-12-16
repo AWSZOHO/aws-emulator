@@ -84,11 +84,13 @@ pub(super) fn attribute_value_list_without_comparator(name: &str) -> RequestErro
 /// rules, exactly as a value a write stores or an expression binds is held to them.
 ///
 /// The rules belong to the value's TYPE and to this service's own ceilings on the work
-/// one value can ask for ([`check_attribute_value`] — the documented nesting depth, the
-/// item ceiling, the members a collection may carry, the numeric domain and the set
+/// one value can ask for ([`check_compared_attribute_value`] — the documented nesting depth,
+/// the item ceiling, the members a collection may carry, the numeric domain and the set
 /// rules), so they hold wherever a request carries a value: an `Expected` entry's
 /// `Value` or `AttributeValueList`, and a `ScanFilter`/`QueryFilter` entry's
-/// `AttributeValueList`, are values a request carries like any other.
+/// `AttributeValueList`, are values a request carries like any other. A condition only
+/// COMPARES, so the attribute names it carries — the name its entry is keyed by, and the keys
+/// of any map inside the value — are held to the bound alone.
 ///
 /// The clause is stated in the form every refusal about a legacy condition entry is stated
 /// in ([`legacy_parameter_refusal`]), whichever member the map arrived in.
@@ -96,7 +98,7 @@ pub fn check_legacy_condition_values<'v>(
     values: impl Iterator<Item = (&'v str, &'v AttributeValue)>,
 ) -> Result<(), RequestError> {
     for (name, value) in values {
-        check_attribute_value(name, value).map_err(without_envelope)?;
+        check_compared_attribute_value(name, value).map_err(without_envelope)?;
     }
     Ok(())
 }
@@ -584,13 +586,15 @@ pub fn check_legacy_conditions(
         )));
     }
     // The attribute NAME each entry is keyed by is the name an item is read at, so it is
-    // held to the rules an attribute name is held to: the model declares the bound on the
-    // shape the key targets, and no walk ahead of this reader can state it, because the
-    // validating walk reports a map's KEY as a segment of the path it names a violation under
-    // rather than as a value of its own ([`carried_attribute_name_refusal`], the same rules
-    // over the keys a VALUE nests).
+    // held to the rules such a name is held to: the model declares the bound on the shape
+    // the key targets (`@length` 0..65535), and no walk ahead of this reader can state it,
+    // because the validating walk reports a map's KEY as a segment of the path it names a
+    // violation under rather than as a value of its own. A filter only COMPARES against the
+    // name — nothing is stored at it — so the bound is the whole rule
+    // ([`compared_attribute_name_refusal`]): a name no item carries matches nothing, and the
+    // read answers the items it walked.
     for name in conditions.keys() {
-        if let Some(message) = attribute_name_refusal(name) {
+        if let Some(message) = compared_attribute_name_refusal(name) {
             return Err(RequestError::Validation(message));
         }
     }

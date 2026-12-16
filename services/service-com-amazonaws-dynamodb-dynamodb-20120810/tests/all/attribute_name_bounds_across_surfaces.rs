@@ -3,16 +3,23 @@
 //! WHAT a request may name an ATTRIBUTE: every member whose key or map key is an attribute
 //! name is held to one rule, whichever operation carried it.
 //!
-//! RULE: an attribute name is at most [`MAX_ATTRIBUTE_NAME_BYTES`] bytes long and is never
-//! empty — the bound is the one the model declares on the shape every member carrying a name
-//! targets (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeName")` gives
-//! `@length` 0..65535), and a name of no bytes names no attribute at all. A request carrying
-//! one is refused `ValidationException` (HTTP 400) with the sentence for the rule it broke —
-//! the bound's own sentence, which states the first size that is too large, or `Empty
-//! attribute name` — and nothing is written. Where the member the name arrived in is one a
-//! single-item WRITE states its intent through, the sentence carries the counting envelope
+//! RULE: an attribute name is at most [`MAX_ATTRIBUTE_NAME_BYTES`] bytes long — the bound the
+//! model declares on the shape every member carrying a name targets
+//! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeName")` gives
+//! `@length` 0..65535) — and, where the request would STORE an attribute under the name, is
+//! never empty, because nothing can be held at a name of no bytes. A request breaking either
+//! is refused `ValidationException` (HTTP 400) with the sentence for the rule it broke — the
+//! bound's own sentence, which states the first size that is too large, or `Empty attribute
+//! name` — and nothing is written. Where the member the name arrived in is one a single-item
+//! WRITE states its intent through, the sentence carries the counting envelope
 //! (`1 validation error detected: `); a member a READ narrows its result with, and a
-//! statement the PartiQL surface answers for, states it bare.
+//! statement the PartiQL surface answers for, states the sentence bare.
+//!
+//! A name a request only COMPARES against — the key of a read's legacy filter map, and a map
+//! key inside a value such a filter compares — stores nothing at the name, so the empty name
+//! is inside the bound the model declares and the read is SERVED: no item carries an
+//! attribute of that name, so the filter matches nothing. Those rows are driven here beside
+//! the stored ones, so the difference is visible rather than silent.
 //!
 //! The rows are a TABLE spanning what the rule generalises over: the position the name sits
 //! in (an item's own attribute, the key of a map nested inside a value, the key of a legacy
@@ -128,14 +135,17 @@ async fn table(router: &MultiServiceRouter) {
 }
 
 /// Every surface one name is driven through: the case, the operation, the envelope that
-/// surface states its sentence in, and the request carrying `name`.
-fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, Value)> {
+/// surface states its sentence in, the request carrying `name`, and whether the request only
+/// COMPARES against the name instead of storing an attribute under it — which is what decides
+/// whether the EMPTY name is refused at all.
+fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, Value, bool)> {
     vec![
         (
             "an item's own attribute".to_string(),
             "PutItem",
             ENVELOPE,
             json!({"TableName": TABLE, "Item": {"pk": {"S": key}, name: {"S": "v"}}}),
+            false,
         ),
         (
             "the key of a map nested in an item".to_string(),
@@ -143,6 +153,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
             ENVELOPE,
             json!({"TableName": TABLE,
                    "Item": {"pk": {"S": key}, "doc": {"M": {name: {"S": "v"}}}}}),
+            false,
         ),
         (
             "a legacy per-attribute update's name".to_string(),
@@ -150,6 +161,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
             ENVELOPE,
             json!({"TableName": TABLE, "Key": {"pk": {"S": key}},
                    "AttributeUpdates": {name: {"Action": "PUT", "Value": {"S": "v"}}}}),
+            false,
         ),
         (
             "the key of a map a legacy update writes".to_string(),
@@ -158,6 +170,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
             json!({"TableName": TABLE, "Key": {"pk": {"S": key}},
                    "AttributeUpdates": {"doc": {"Action": "PUT",
                                                 "Value": {"M": {name: {"S": "v"}}}}}}),
+            false,
         ),
         (
             "a legacy scan filter's key".to_string(),
@@ -166,6 +179,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
             json!({"TableName": TABLE,
                    "ScanFilter": {name: {"ComparisonOperator": "EQ",
                                          "AttributeValueList": [{"S": "v"}]}}}),
+            true,
         ),
         (
             "the key of a map a legacy scan filter compares against".to_string(),
@@ -174,6 +188,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
             json!({"TableName": TABLE,
                    "ScanFilter": {"doc": {"ComparisonOperator": "EQ",
                                           "AttributeValueList": [{"M": {name: {"S": "v"}}}]}}}),
+            true,
         ),
         (
             "a legacy query filter's key".to_string(),
@@ -184,6 +199,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
                                             "AttributeValueList": [{"S": key}]}},
                    "QueryFilter": {name: {"ComparisonOperator": "EQ",
                                           "AttributeValueList": [{"S": "v"}]}}}),
+            true,
         ),
         (
             "the key of a map a statement binds as a parameter".to_string(),
@@ -191,6 +207,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
             "",
             json!({"Statement": format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': ?, 'doc': ?}}"),
                    "Parameters": [{"S": key}, {"M": {name: {"S": "v"}}}]}),
+            false,
         ),
         (
             "the key of a map a transaction's statement binds".to_string(),
@@ -199,6 +216,7 @@ fn surfaces(name: &str, key: &str) -> Vec<(String, &'static str, &'static str, V
             json!({"TransactStatements": [
                 {"Statement": format!("INSERT INTO \"{TABLE}\" VALUE {{'pk': ?, 'doc': ?}}"),
                  "Parameters": [{"S": key}, {"M": {name: {"S": "v"}}}]}]}),
+            false,
         ),
     ]
 }
@@ -209,8 +227,24 @@ async fn a_name_outside_the_bound_is_refused_on_every_surface_that_carries_one()
     table(&router).await;
 
     for (at, bad) in bad_names().into_iter().enumerate() {
-        for (position, operation, envelope, request) in surfaces(&bad.name, &format!("k{at}")) {
+        for (position, operation, envelope, request, compares_only) in
+            surfaces(&bad.name, &format!("k{at}"))
+        {
             let case = format!("{}: {position} ({operation})", bad.case);
+            // A name the request only COMPARES against stores nothing, so the one length the
+            // model admits that no stored name may take — no bytes at all — is served there:
+            // no item carries an attribute of that name, so the read answers no match.
+            if compares_only && bad.name.is_empty() {
+                let (status, answered) = call(&router, operation, request).await;
+                assert_eq!(
+                    (status, answered["Count"].clone()),
+                    (200, json!(0)),
+                    "case {case:?}: a name the request only compares against is admitted at \
+                     every length the model declares, got {status} with {head:?}",
+                    head = head_of(&answered.to_string())
+                );
+                continue;
+            }
             let stated = refusal(&router, &case, operation, request).await;
             let expected = format!("{envelope}{}", bad.sentence);
             assert_eq!(

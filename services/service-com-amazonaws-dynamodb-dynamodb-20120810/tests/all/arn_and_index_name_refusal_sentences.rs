@@ -9,12 +9,17 @@
 //! 1. A member whose value this service RESOLVES as an ARN of one resource kind (a backup, an
 //!    export, a table) is refused `ValidationException` (HTTP 400) with that resolution's own
 //!    FIXED sentence — `Invalid Backup ARN`, `Invalid Export ARN`, and `Invalid TableArn:
-//!    Invalid Table ARN` for the member that takes a table's ARN alone — whatever way the
-//!    value failed: at every length, the `@length` bound the model declares on the member
-//!    included, and however the value fails to name a resource of this endpoint. No `<N>
-//!    validation error(s) detected: ` envelope, no member path, nothing of the value echoed.
-//!    A WELL-FORMED, in-scope ARN naming nothing is the lookup miss each operation models
-//!    instead, so the sentence is about the value's FORM and nothing else.
+//!    Invalid Table ARN` for the member that takes a table's ARN alone — whatever way a value
+//!    it CARRIES failed: at every length the member admits, the `@length` maximum the model
+//!    declares on it included, and however the value fails to name a resource of this
+//!    endpoint. No `<N> validation error(s) detected: ` envelope, no member path, nothing of
+//!    the value echoed. A WELL-FORMED, in-scope ARN naming nothing is the lookup miss each
+//!    operation models instead, so the sentence is about the value's FORM and nothing else.
+//!    The member that takes a TABLE's ARN carries NOTHING at no characters at all, which is
+//!    the one value its declared `@length` minimum turns down
+//!    (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableArn")` gives `@length`
+//!    1..1024): there is no ARN text to resolve, so that minimum answers for it as the
+//!    validating walk's own clause, which is the one length this rule does not cover.
 //! 2. The last segment of a backup's ARN is a backup ID — the instant the backup was
 //!    requested, a hyphen and a hexadecimal suffix, the form `CreateBackup` mints — so a
 //!    value of any other shape names no backup that could ever exist and earns rule 1's
@@ -159,7 +164,7 @@ async fn an_arn_addressed_member_is_refused_by_its_own_sentence_at_every_length(
             "a TableArn",
             TABLE_ARN_ADDRESSED,
             INVALID_TABLE_ARN,
-            &[0, 1, 2, 500, 1024, 1025],
+            &[1, 2, 500, 1024, 1025],
         ),
     ];
 
@@ -175,6 +180,24 @@ async fn an_arn_addressed_member_is_refused_by_its_own_sentence_at_every_length(
                 );
             }
         }
+    }
+
+    // The one length the resolution does NOT answer for: a member that carries no characters
+    // at all carries no ARN to resolve, and no characters is the one value the `@length`
+    // minimum the member declares turns down — so the clause about that minimum is what the
+    // request earns, with the member path the validating walk reports and the empty value
+    // quoted.
+    let empty_table_arn = format!(
+        "1 validation error detected: Value '' at 'tableArn' failed to satisfy constraint: {}",
+        "Member must have length greater than or equal to 1"
+    );
+    for operation in TABLE_ARN_ADDRESSED {
+        let case = "a TableArn of no characters";
+        let stated = refusal(&router, case, operation, addressing(operation, "")).await;
+        assert_eq!(
+            stated, empty_table_arn,
+            "case {case:?} ({operation}): expected the declared minimum's clause, got {stated:?}"
+        );
     }
 }
 

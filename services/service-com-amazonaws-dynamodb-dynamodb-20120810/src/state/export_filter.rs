@@ -201,6 +201,25 @@ fn invalid_key_condition_operator(operator: &str) -> RequestError {
     ))
 }
 
+/// One refusal of the criteria stated under the opening this surface states its OWN request
+/// refusals with ([`INVALID_REQUEST_PREFIX`]).
+///
+/// The values the criteria compare against are read by this surface's own code — the rules
+/// belong to the value, but the sentence belongs to the surface that found it — so a request
+/// refused over one of them is told so the way this surface tells a caller anything about its
+/// request, exactly as the criteria's own clauses are
+/// ([`filter_key_attribute_refusal`], [`invalid_key_condition_operator`],
+/// [`filter_entry_too_long`]). A refusal the request VALIDATOR raised ahead of this surface
+/// keeps that walk's own wording, because it is not this surface that worded it.
+fn stated_by_this_surface(error: RequestError) -> RequestError {
+    match error {
+        RequestError::Validation(message) => {
+            RequestError::Validation(format!("{INVALID_REQUEST_PREFIX}{message}"))
+        }
+        other => other,
+    }
+}
+
 /// How this surface refuses an entry of the expression attribute map that is too long.
 ///
 /// AWS's own sentence for that defect ([`SUBSTITUTION_KEY_TOO_LONG_CLAUSE`]), stated under the
@@ -325,7 +344,7 @@ impl StatedExportFilter {
         let values = stated.expression_attribute_values.as_ref();
         check_filter_expression_attribute_map(stated)?;
         for (placeholder, value) in values.iter().copied().flatten() {
-            check_bare_substituted_value(placeholder, value)?;
+            check_bare_substituted_value(placeholder, value).map_err(stated_by_this_surface)?;
         }
         check_substitution_total(values).map_err(unenveloped)?;
         // The filter over the items: the one both reads of this service state, which is

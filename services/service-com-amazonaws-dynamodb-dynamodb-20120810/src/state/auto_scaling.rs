@@ -566,6 +566,25 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
         Ok(table)
     }
 
+    /// Whether the GLOBAL TABLE one replica auto scaling request addresses is there at all,
+    /// or the refusal a name that is not a global table's earns
+    /// ([`Self::auto_scaling_global_table`]).
+    ///
+    /// Public because the UPDATE asks it BEFORE the one refusal of its own that is not a fact
+    /// of the request: a role the request asks the scaling to be performed under is a role
+    /// this service would have to PASS to the scaling service for the addressed replication
+    /// group, so there is nothing to pass it for until that group is found — the resource a
+    /// request addresses outranks whatever a call made ON it would have answered. The rules
+    /// the REQUEST alone decides are asked ahead of both
+    /// ([`check_auto_scaling_policy_updates`]).
+    pub fn check_auto_scaling_global_table(
+        &self,
+        region: &str,
+        name: &str,
+    ) -> Result<(), RequestError> {
+        self.auto_scaling_global_table(region, name).map(|_| ())
+    }
+
     /// The Regions one table's auto scaling settings span: the Region of the addressed
     /// table, which is a replica of the group itself, and every Region its replication
     /// group records beside it ([`Table::replicas`]).

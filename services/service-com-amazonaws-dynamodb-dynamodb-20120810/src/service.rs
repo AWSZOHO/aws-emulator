@@ -835,6 +835,37 @@ fn masks_other_members_with_the_selector(operation: &str) -> bool {
         .is_ok()
 }
 
+/// The operations whose refusals are NOT AGGREGATED: a refusal about one member states that
+/// member's clause BARE, outside the `<N> validation error(s) detected: ` envelope every other
+/// operation of this service counts its clauses in.
+///
+/// The VECTOR search is such an operation: its refusal of an index name outside the pattern the
+/// member declares (`smithy_query(query="operation", operation="SearchVectors")` gives
+/// `IndexName` required, `@length` 3..255, `@pattern ^[a-zA-Z0-9_.-]+$`) is the constraint
+/// sentence with no count in front of it, and so is its refusal of the capacity-report member
+/// ([`BARE_ENUM_MEMBERS`]) and of a member the request carries no value for, which that
+/// surface's own body reader words ([`BODY_READER_OPERATIONS`]) — three refusal classes, none
+/// of them counted. Nothing about the model distinguishes this surface: the same `@pattern` on
+/// the same member name is counted by the reads that narrow their result by an index
+/// (`tests/all/validation_message_wording.rs` pins `Value 'bad name!' at 'indexName' …` inside
+/// the envelope), so this list is the only place the difference is recorded, and an operation
+/// later observed to state its clauses bare needs its own entry here.
+///
+/// Only for a refusal that states ONE clause, because that is the refusal this is recorded for;
+/// the envelope's whole purpose is to count several, so a refusal about several members keeps
+/// it.
+///
+/// Sorted, which [`states_refusals_unaggregated`] relies on for `binary_search` and
+/// `unaggregated_refusal_operations_are_sorted` pins.
+const UNAGGREGATED_REFUSAL_OPERATIONS: &[&str] = &["SearchVectors"];
+
+/// Whether `operation` states such a clause bare.
+fn states_refusals_unaggregated(operation: &str) -> bool {
+    UNAGGREGATED_REFUSAL_OPERATIONS
+        .binary_search(&operation)
+        .is_ok()
+}
+
 /// The operations whose request body is read by a reader that words an absent member as
 /// its OWN failure to read one — the member it ran out of, and where in the body the read
 /// stopped ([`crate::state::missing_field_message`]) — rather than as this service's
@@ -931,9 +962,9 @@ fn holds_table_name_to_its_form(operation: &str) -> bool {
     TABLE_NAME_FORM_OPERATIONS.binary_search(&operation).is_ok()
 }
 
-/// The operations whose refusal of a table-naming member too short to name a table at all is
-/// this service's OWN check of that selector ([`unusable_table_name_clause`]) rather than the
-/// request validator's clauses about the form a table NAME takes.
+/// The operations whose refusal of a table-naming member OUTSIDE THE BOUND THAT MEMBER
+/// DECLARES is this service's OWN check of that selector ([`unusable_table_name_clause`])
+/// rather than the request validator's clauses about the form a table NAME takes.
 ///
 /// Two refusals are observed for the same value, and the operation being served is what
 /// decides which one is stated. The operations below answer the selector check — the member
@@ -979,6 +1010,38 @@ fn states_unusable_table_name_clause(operation: &str) -> bool {
     UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS
         .binary_search(&operation)
         .is_ok()
+}
+
+/// The operations whose selector check answers a table-naming member past the MAXIMUM that
+/// member declares as well as one below its minimum — the same clause, the member as the model
+/// spells it on the wire with nothing echoed ([`unusable_table_name_clause`]).
+///
+/// The keyed READ is such an operation: a name past the 1024 characters the member declares
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableArn")`) is answered `Value
+/// at 'TableName' …`, with the bound and nothing of the name it refused — the words that check
+/// states, exactly as it states the floor.
+///
+/// Every other operation of the selector group states the WALK's own clause for a value past
+/// that maximum — the lowerCamel path with the whole submitted value quoted. Two members of
+/// that very group are observed answering it that way: the table DESCRIBE
+/// (`tests/all/table_arn_resource_name_refusals.rs` drives an ARN past the member's own
+/// ceiling) and the table DELETE (`tests/all/delete_table_arn_segment_ladder.rs` climbs the
+/// same ladder), both of which answer the FLOOR with the selector check like the keyed read —
+/// so the end of the bound a given operation answers that way cannot be read off the group,
+/// and `tests/all/refusal_wording_for_declared_bounds_and_arn_kinds.rs` reads the quoted form
+/// back over the operations outside it. Nothing
+/// about the model distinguishes them — the same member, the same target shape, the same
+/// `@length` 1..1024 — so this list is the only place the difference is recorded, and an
+/// operation later observed to answer the ceiling with the selector check needs its own entry
+/// here.
+///
+/// Sorted, which [`states_the_selector_ceiling`] relies on for `binary_search` and
+/// `selector_ceiling_operations_are_sorted` pins.
+const SELECTOR_CEILING_OPERATIONS: &[&str] = &["GetItem"];
+
+/// Whether `operation`'s selector check answers the member's declared maximum too.
+fn states_the_selector_ceiling(operation: &str) -> bool {
+    SELECTOR_CEILING_OPERATIONS.binary_search(&operation).is_ok()
 }
 
 /// The REQUIRED TAG LISTS of that same surface, each as the member path the validating walk
@@ -1097,6 +1160,16 @@ const PUBLISHED_ENUM_ORDERS: &[&[&str]] = &[
     // `tests/all/enum_refusal_envelope.rs` and `tests/all/enum_value_set_order.rs` read the
     // set and the envelope back together over a local and a global index declaration.
     &["ALL", "INCLUDE", "KEYS_ONLY"],
+    // `ImportTable$InputFormat`, the format an import reads its source objects in, which the
+    // model declares as `DYNAMODB_JSON ION CSV` (`smithy_query(query="shape",
+    // shape="com.amazonaws.dynamodb#InputFormat")`), while the service's refusals state the
+    // same three in this one.
+    &["CSV", "ION", "DYNAMODB_JSON"],
+    // `ImportTable$InputCompressionType`, the compression an import reads its source objects
+    // under, which the model declares as `GZIP ZSTD NONE` (`smithy_query(query="shape",
+    // shape="com.amazonaws.dynamodb#InputCompressionType")`), while the service's refusals
+    // state the same three in this one.
+    &["ZSTD", "NONE", "GZIP"],
     // `ConditionalOperator`, the legacy member that combines the entries of a condition map,
     // which the model declares as `AND OR`
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#ConditionalOperator")`),
@@ -1469,6 +1542,14 @@ struct ClauseForms {
     /// Whether this operation refuses a table-naming member outside the bound that member
     /// declares on that member ALONE ([`SELECTOR_MASKS_OTHER_MEMBERS`]).
     selector_masks_other_members: bool,
+    /// Whether this operation states the clause of a refusal about ONE member bare, outside
+    /// the `<N> validation error(s) detected: ` envelope that counts clauses
+    /// ([`UNAGGREGATED_REFUSAL_OPERATIONS`]).
+    states_refusals_unaggregated: bool,
+    /// Whether this operation's own check of the table-naming selector answers a value past
+    /// the MAXIMUM that member declares as well as one below its minimum
+    /// ([`SELECTOR_CEILING_OPERATIONS`]).
+    states_the_selector_ceiling: bool,
 }
 
 impl ClauseForms {
@@ -1543,6 +1624,8 @@ fn clause_forms(operation: &str) -> ClauseForms {
     let required = required_parameters(operation);
     let masks_the_name_form = masks_the_name_form(operation);
     let selector_masks_other_members = masks_other_members_with_the_selector(operation);
+    let states_refusals_unaggregated = states_refusals_unaggregated(operation);
+    let states_the_selector_ceiling = states_the_selector_ceiling(operation);
     CLAUSE_FORMS
         .iter()
         .find(|(named, _, _)| *named == operation)
@@ -1554,6 +1637,8 @@ fn clause_forms(operation: &str) -> ClauseForms {
                 required,
                 masks_the_name_form,
                 selector_masks_other_members,
+                states_refusals_unaggregated,
+                states_the_selector_ceiling,
             },
             |(_, stated, otherwise)| ClauseForms {
                 stated: *stated,
@@ -1562,6 +1647,8 @@ fn clause_forms(operation: &str) -> ClauseForms {
                 required,
                 masks_the_name_form,
                 selector_masks_other_members,
+                states_refusals_unaggregated,
+                states_the_selector_ceiling,
             },
         )
 }
@@ -1728,6 +1815,14 @@ fn served_states_unusable_table_name_clause() -> bool {
     SERVED_SELECTOR_CHECK
         .try_with(|selector| *selector)
         .unwrap_or(false)
+}
+
+/// Whether the operation this task is serving states the clause of a refusal about one member
+/// bare, outside the counting envelope ([`UNAGGREGATED_REFUSAL_OPERATIONS`]). Absent
+/// altogether is a refusal raised outside an operation's run, which states the envelope — the
+/// answer every operation that list does not name gives.
+fn served_states_unaggregated_refusals() -> bool {
+    served_clause_form().states_refusals_unaggregated
 }
 
 /// The clauses the `TableName` of the request this task is serving earns for breaking the
@@ -2536,7 +2631,8 @@ fn masking_violation(violations: &[Violation]) -> Option<&Violation> {
 ///
 /// A resolution whose rule answers for only SOME of the values the member can carry leaves
 /// the rest to the clause the walk states — [`Self::refusal`] answers `None` for them
-/// ([`Self::RestoreSourceTableArn`] is the one such member).
+/// ([`Self::RestoreSourceTableArn`] is the one such member), and so does a member that
+/// carries NO value at all to resolve ([`Self::resolves`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SelfWordedMember {
     /// An ARN naming a BACKUP, resolved by `crate::state::check_backup_arn`.
@@ -2636,9 +2732,35 @@ fn self_worded_member(path: &str) -> Option<SelfWordedMember> {
 }
 
 impl SelfWordedMember {
+    /// Whether this member's own resolution is what answers for `submitted`, or the bound the
+    /// MODEL declares on the member answers instead.
+    ///
+    /// The member that takes a TABLE's ARN and nothing else resolves the TEXT the request
+    /// sent: it reads the `arn:` prefix, the fields behind it and the table they name. A
+    /// request that carries NO characters for it sent no such text — and the value of no
+    /// characters is the one value that member's declared `@length` minimum turns down
+    /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableArn")` gives `@length`
+    /// 1..1024) — so what refuses it is that declared minimum, stated as the validating walk's
+    /// own clause about the member. Every value the member CAN carry reaches the resolution,
+    /// which is what words its refusal.
+    ///
+    /// Only that member, because the other ARN-resolved members are observed to state their
+    /// resolution's sentence for a value of no characters too
+    /// (`tests/all/arn_and_index_name_refusal_sentences.rs` reads the table member's rows back
+    /// beside the backup and export members', `tests/all/bulk_operation_management.rs` the
+    /// bulk-operation member and `tests/all/restore_source_table_arn_is_read_as_an_arn.rs` the
+    /// restore's source) — one kind of member, two readings, which is why the difference is
+    /// recorded per member here rather than derived from the ARN rule they share.
+    fn resolves(&self, submitted: &str) -> bool {
+        !submitted.is_empty() || !matches!(self, Self::TableArn)
+    }
+
     /// The whole message the refusal of this member carries: the sentence that member's own
     /// resolution words for `submitted`, over the member path the walk reported it at.
     fn refusal(&self, submitted: &str) -> Option<String> {
+        if !self.resolves(submitted) {
+            return None;
+        }
         match self {
             Self::BackupArn => Some(crate::state::INVALID_BACKUP_ARN_MESSAGE.to_string()),
             Self::ExportArn => Some(crate::state::INVALID_EXPORT_ARN_MESSAGE.to_string()),
@@ -2812,9 +2934,10 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
             return Some(crate::state::missing_parameter_message(&absent));
         }
     }
-    // A request whose table-name member states no name at all names no table to address, and
-    // on the operations that answer that check with this service's own selector sentence that
-    // one clause is the whole refusal ([`unusable_table_name_clause`]).
+    // A request whose table-name member carries a value outside the bound that member
+    // declares names no table to address, and on the operations that answer that check with
+    // this service's own selector sentence that one clause is the whole refusal
+    // ([`unusable_table_name_clause`]).
     if let Some(clause) = unusable_table_name_clause(violations) {
         return crate::state::validation_message([clause]);
     }
@@ -2923,10 +3046,12 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // by the operations that state such a clause bare ([`BARE_CLAUSE_OPERATIONS`]), and
     // inside the envelope by every other operation. Anything else — a bound the
     // validating walk found, or several members at once — is stated inside the envelope
-    // whichever operation was served.
+    // whichever operation was served, EXCEPT on the operations whose refusals are not
+    // aggregated at all ([`UNAGGREGATED_REFUSAL_OPERATIONS`]).
     if let [clause] = clauses.as_slice() {
         if (all_service_checked_enums(violations) && served_states_clause_bare())
             || all_bare_enum_members(violations, &enums.bare)
+            || served_states_unaggregated_refusals()
         {
             return Some(clause.clone());
         }
@@ -2949,9 +3074,11 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
 ///
 /// The member's declared CEILING is the half the form has nothing to say about, because the
 /// longest value the member can carry is an ARN: a value past the 1024 characters it declares
-/// is refused by that bound and keeps the walk's own clause about it, exactly as the
-/// per-element table-naming members of the transactional surfaces do
-/// (`tests/all/transaction_slot_member_paths.rs`), and the 255 characters a NAME may carry is
+/// is refused by that bound rather than by the form — as the walk's own clause about the member
+/// on the operations outside the selector group, exactly as the per-element table-naming members
+/// of the transactional surfaces do (`tests/all/transaction_slot_member_paths.rs`), and as this
+/// service's own check of the selector on the operations inside it
+/// ([`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`]) — and the 255 characters a NAME may carry is
 /// diagnosed by the handler that resolved one.
 ///
 /// The member's declared MINIMUM is the other half the form has nothing to say about on the
@@ -2968,8 +3095,9 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
 ///
 /// The one refusal this does not reach is the one that states a single clause and masks the
 /// rest: on the operations that answer this service's own check of that selector
-/// ([`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`]), a table-name member too short to name a table
-/// at all names NO table, which is answered before this ([`unusable_table_name_clause`]).
+/// ([`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`]), a table-name member outside the bound that
+/// member declares names NO table, which is answered before this
+/// ([`unusable_table_name_clause`]).
 fn stating_the_table_name_form(reported: &[&Violation]) -> Vec<Violation> {
     let form = served_table_name_form_violations();
     if form.is_empty() {
@@ -3064,7 +3192,13 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
     // SCHEMA's clauses first — so one over-long attribute name, which breaks a bound in both
     // lists, is reported under the key schema before the definitions. Named by the two LIST
     // members, so a clause about one of their elements is ordered by the list it belongs to
-    // whichever position and member inside the element it is about.
+    // whichever position and member inside the element it is about — and wherever the
+    // declaration stands, the table-creation parameters an IMPORT declares its table with
+    // included, where the two lists are reported under
+    // `tableCreationParameters.globalSecondaryIndexes.<i>.member.keySchema…` and
+    // `tableCreationParameters.attributeDefinitions.<i>.member.attributeName`
+    // (`smithy_query(query="shape",
+    // shape="com.amazonaws.dynamodb#TableCreationParameters")` declares the same two lists).
     &["keySchema", "attributeDefinitions"],
 ];
 
@@ -3238,9 +3372,11 @@ fn sibling_in(order: &[&str], violation: &Violation) -> Option<(String, usize)> 
 /// Where `violation`'s member sits in `order`, or `None` for a member it does not name.
 ///
 /// A clause's member is its whole PATH where the order names paths, and otherwise the
-/// top-level member the path starts at: an order over the input's own members decides
-/// where a clause about one of their elements goes too, because the element is reported
-/// under that member (`globalSecondaryIndexes.1.member.indexName`).
+/// FIRST segment of the path the order names: an order over a structure's own members
+/// decides where a clause about one of their elements goes too, because the element is
+/// reported under that member (`globalSecondaryIndexes.1.member.indexName`), and it decides
+/// it wherever that structure stands — at the top of an input, or nested inside another
+/// member of it (`tableCreationParameters.attributeDefinitions.2.member.attributeName`).
 ///
 /// Over any slice of member names, because an order comes from two places: a table written
 /// out here, and the one read off the served input's generated schema
@@ -3251,8 +3387,9 @@ fn at_in<S: AsRef<str>>(order: &[S], violation: &Violation) -> Option<usize> {
         .iter()
         .position(|member| member.as_ref() == path)
         .or_else(|| {
-            let top = path.split('.').next()?;
-            order.iter().position(|member| member.as_ref() == top)
+            path.split('.').find_map(|segment| {
+                order.iter().position(|member| member.as_ref() == segment)
+            })
         })
 }
 
@@ -3277,12 +3414,12 @@ fn at_in<S: AsRef<str>>(order: &[S], violation: &Violation) -> Option<usize> {
 const SERVICE_REQUIRED_MEMBERS: &[&str] = &[crate::state::TABLE_NAME_MEMBER_PATH];
 
 /// The clause a request that NAMES NO TABLE is refused with, and the only clause such a
-/// refusal states — or `None` when the request's table-name member carries a value long
-/// enough to name one, carries no value at all, or stands in a request the reader could not
+/// refusal states — or `None` when the request's table-name member carries a value the member
+/// itself can hold, carries no value at all, or stands in a request the reader could not
 /// build.
 ///
-/// The table name is the whole SELECTOR a request addresses a table by, so a value too short
-/// for the member to name one leaves the request pointed at nothing: this service's own check
+/// The table name is the whole SELECTOR a request addresses a table by, so a value outside the
+/// bound that member declares leaves the request pointed at nothing: this service's own check
 /// of that selector answers for it, with the member named as the model spells it on the wire
 /// and NOTHING echoed — the words that check states, exactly as the created table's own name
 /// form ([`TABLE_NAME_FORM_OPERATIONS`]) and the enums this service checks itself
@@ -3290,9 +3427,17 @@ const SERVICE_REQUIRED_MEMBERS: &[&str] = &[crate::state::TABLE_NAME_MEMBER_PATH
 /// reported beside it: the remaining field checks are not reached at all once the request
 /// names no table.
 ///
+/// EITHER end of that bound, because either end leaves the same request: the one value below
+/// the declared minimum is the name of no characters, and a value past the declared maximum is
+/// longer than the longest thing the member can carry — an ARN (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TableArn")` gives `@length` 1..1024) — so neither addresses a
+/// table and both are answered by the one check of that selector. The 255 characters a bare
+/// NAME may carry is NOT this bound: a value the member admits is held to the form a name takes
+/// ([`stating_the_table_name_form`]), whose clauses quote the submitted name.
+///
 /// Only for the operations that answer that check ([`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`]).
 /// Every other operation's refusal of the same value is the request validator's own, which
-/// states every rule of the table-name form the value broke rather than the minimum the
+/// states every rule of the table-name form the value broke rather than the bound the
 /// ARN-accepting member declares — so this returns `None` for them and the clauses the
 /// validator states are built from the form ([`stating_the_table_name_form`]).
 ///
@@ -3311,9 +3456,14 @@ fn unusable_table_name_clause(violations: &[Violation]) -> Option<String> {
     {
         return None;
     }
+    let ceiling = served_clause_form().states_the_selector_ceiling;
     let violation = violations.iter().find(|violation| {
         violation.path == crate::state::TABLE_NAME_MEMBER_PATH
-            && matches!(violation.kind, ViolationKind::MinLength(_))
+            && match violation.kind {
+                ViolationKind::MinLength(_) => true,
+                ViolationKind::MaxLength(_) => ceiling,
+                _ => false,
+            }
     })?;
     Some(crate::state::constraint_clause(
         &wire_member_path(&violation.path),
@@ -3834,14 +3984,17 @@ mod tests {
         checks_its_own_members, clause_forms, holds_table_name_to_its_form,
         masks_other_members_with_the_selector, masks_the_name_form,
         reads_body_with_its_own_reader, served_clause_form, stated_enum_order,
-        states_absent_member_as_clause, states_sentence_in_the_envelope,
-        states_service_checked_clause_bare, states_unusable_table_name_clause, ClauseForm,
+        states_absent_member_as_clause, states_refusals_unaggregated,
+        states_sentence_in_the_envelope,
+        states_service_checked_clause_bare, states_the_selector_ceiling,
+        states_unusable_table_name_clause, ClauseForm,
         ATTRIBUTES_TO_GET_MEMBER,
         BARE_CLAUSE_OPERATIONS,
         BODY_READER_OPERATIONS, CLAUSE_FORMS, ENVELOPED_SENTENCE_OPERATIONS,
         FORM_MASKED_BY_AN_ABSENCE,
-        PUBLISHED_ENUM_ORDERS, SELECTOR_MASKS_OTHER_MEMBERS, SELF_CHECKED_MEMBER_OPERATIONS,
-        TABLE_NAME_FORM_OPERATIONS,
+        PUBLISHED_ENUM_ORDERS, SELECTOR_CEILING_OPERATIONS, SELECTOR_MASKS_OTHER_MEMBERS,
+        SELF_CHECKED_MEMBER_OPERATIONS,
+        TABLE_NAME_FORM_OPERATIONS, UNAGGREGATED_REFUSAL_OPERATIONS,
         UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS, VALIDATOR_NULL_CLAUSE_OPERATIONS,
     };
 
@@ -4154,6 +4307,69 @@ mod tests {
                 !states_unusable_table_name_clause(operation),
                 "case {operation:?}: expected the validator's clauses, got this service's own \
                  selector check"
+            );
+        }
+    }
+
+    #[test]
+    fn selector_ceiling_operations_are_sorted() {
+        let mut sorted = SELECTOR_CEILING_OPERATIONS.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            SELECTOR_CEILING_OPERATIONS,
+            sorted.as_slice(),
+            "case the selector-ceiling list: expected it sorted for `binary_search`, got \
+             {SELECTOR_CEILING_OPERATIONS:?}"
+        );
+        for operation in SELECTOR_CEILING_OPERATIONS {
+            assert!(
+                states_the_selector_ceiling(operation)
+                    && clause_forms(operation).states_the_selector_ceiling,
+                "case {operation:?}: expected the selector check to answer the member's \
+                 declared maximum, got the walk's clause"
+            );
+            assert!(
+                states_unusable_table_name_clause(operation),
+                "case {operation:?}: an operation that answers the ceiling with the selector \
+                 check answers its floor with it too"
+            );
+        }
+        // The operations of the selector group whose refusal of a value past that maximum is
+        // the walk's own clause, with the submitted value quoted.
+        for operation in ["DeleteTable", "DescribeTable", "PutItem", "Query", "Scan"] {
+            assert!(
+                !states_the_selector_ceiling(operation)
+                    && !clause_forms(operation).states_the_selector_ceiling,
+                "case {operation:?}: expected the walk's clause for the member's declared \
+                 maximum, got the selector check"
+            );
+        }
+    }
+
+    #[test]
+    fn unaggregated_refusal_operations_are_sorted() {
+        let mut sorted = UNAGGREGATED_REFUSAL_OPERATIONS.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            UNAGGREGATED_REFUSAL_OPERATIONS,
+            sorted.as_slice(),
+            "case the unaggregated-refusal list: expected it sorted for `binary_search`, got \
+             {UNAGGREGATED_REFUSAL_OPERATIONS:?}"
+        );
+        for operation in UNAGGREGATED_REFUSAL_OPERATIONS {
+            assert!(
+                states_refusals_unaggregated(operation)
+                    && clause_forms(operation).states_refusals_unaggregated,
+                "case {operation:?}: expected the clause stated bare, got the counting envelope"
+            );
+        }
+        // The operations that count the clause of a refusal about one member in the envelope,
+        // the reads that narrow their result by an index among them.
+        for operation in ["CreateTable", "GetItem", "ImportTable", "Query", "Scan"] {
+            assert!(
+                !states_refusals_unaggregated(operation)
+                    && !clause_forms(operation).states_refusals_unaggregated,
+                "case {operation:?}: expected the counting envelope, got the clause bare"
             );
         }
     }

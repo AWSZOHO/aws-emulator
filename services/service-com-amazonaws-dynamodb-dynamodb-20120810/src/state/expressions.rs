@@ -2648,6 +2648,34 @@ pub fn check_attribute_value(name: &str, value: &AttributeValue) -> Result<(), R
     Ok(())
 }
 
+/// The same limits for a value one LEGACY CONDITION compares a stored one against, under the
+/// attribute name that condition is keyed by.
+///
+/// Every rule is [`check_attribute_value`]'s. What differs is the rule the NAMES are held to:
+/// a condition states what must already be true of the stored item, so neither the name the
+/// entry is keyed by nor a key of a map inside the value it compares is a name this request
+/// writes an attribute at — they are held to the bound the model declares and not to the
+/// non-emptiness a STORED name keeps ([`compared_attribute_name_refusal`] states why). The
+/// item ceiling still binds: no one value can be larger than the item it is compared against.
+pub fn check_compared_attribute_value(
+    name: &str,
+    value: &AttributeValue,
+) -> Result<(), RequestError> {
+    check_value_within_the_limits_named(
+        name,
+        value,
+        nesting_levels_exceeded,
+        DuplicateCollectionForm::default(),
+        compared_attribute_name_refusal,
+    )?;
+    if attribute_value_size(value) > MAX_ITEM_SIZE_BYTES {
+        return Err(RequestError::Validation(
+            ITEM_SIZE_EXCEEDED_MESSAGE.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// The same limits for a value a WRITE carries — an attribute of the item it stores, or the
 /// key it addresses the item it writes.
 pub fn check_written_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
@@ -2699,9 +2727,28 @@ fn check_value_within_the_limits(
     nesting: fn() -> RequestError,
     collection: DuplicateCollectionForm,
 ) -> Result<(), RequestError> {
+    check_value_within_the_limits_named(
+        name,
+        value,
+        nesting,
+        collection,
+        attribute_name_refusal,
+    )
+}
+
+/// The same limits, over the rule the names this value carries are held to: the rule for a
+/// name an attribute is STORED under ([`attribute_name_refusal`]), or the rule for one the
+/// request only compares against ([`compared_attribute_name_refusal`]).
+fn check_value_within_the_limits_named(
+    name: &str,
+    value: &AttributeValue,
+    nesting: fn() -> RequestError,
+    collection: DuplicateCollectionForm,
+    name_rule: fn(&str) -> Option<String>,
+) -> Result<(), RequestError> {
     // The NAME first: a name no attribute can be stored under is refused before anything
     // about the value it was given, because the name is what the value would be held at.
-    if let Some(message) = carried_attribute_name_refusal(name, value) {
+    if let Some(message) = carried_attribute_name_refusal(name, value, name_rule) {
         return Err(refused(message));
     }
     if attribute_depth_exceeds(value, MAX_ATTRIBUTE_DEPTH) {
@@ -2717,7 +2764,9 @@ fn check_value_within_the_limits(
 /// The sentence a name THIS REQUEST carried earns — in `name` itself or in any MAP KEY the
 /// value nests — or `None` when every one of them is a name an attribute can be held at.
 ///
-/// The rules are [`attribute_name_refusal`]'s, one bound and one non-emptiness, and this is
+/// The rules are `name_rule`'s — both of them for a name an attribute is STORED under
+/// ([`attribute_name_refusal`]), the bound alone for one the request only compares against
+/// ([`compared_attribute_name_refusal`]) — and this is
 /// where every name a VALUE carries reaches them: the model declares the bound on the shape
 /// every member carrying an attribute name targets (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#AttributeName")`), and the framework's validating walk
@@ -2729,8 +2778,12 @@ fn check_value_within_the_limits(
 /// of them rather than one check per member.
 ///
 /// The walk is ITERATIVE, over an explicit stack, for the reason [`value_members`] gives.
-fn carried_attribute_name_refusal(name: &str, value: &AttributeValue) -> Option<String> {
-    if let Some(message) = attribute_name_refusal(name) {
+fn carried_attribute_name_refusal(
+    name: &str,
+    value: &AttributeValue,
+    name_rule: fn(&str) -> Option<String>,
+) -> Option<String> {
+    if let Some(message) = name_rule(name) {
         return Some(message);
     }
     let mut pending = vec![value];
@@ -2739,7 +2792,7 @@ fn carried_attribute_name_refusal(name: &str, value: &AttributeValue) -> Option<
             AttributeValue::L(values) => pending.extend(values.iter()),
             AttributeValue::M(entries) => {
                 for (key, held) in entries {
-                    if let Some(message) = attribute_name_refusal(key) {
+                    if let Some(message) = name_rule(key) {
                         return Some(message);
                     }
                     pending.push(held);
@@ -2780,11 +2833,24 @@ pub fn check_substituted_value(name: &str, value: &AttributeValue) -> Result<(),
 
 /// The same limits for a value an expression of a READ binds, stated as its own sentence
 /// ([`check_bare_attribute_value`] is where that split is explained).
+///
+/// A value a read BINDS is a value its filter compares a stored one against, so the attribute
+/// names the value carries inside it — the keys of a map it holds — are names nothing is
+/// written at: they are held to the bound alone
+/// ([`compared_attribute_name_refusal`] states why), while the same value bound by a WRITE's
+/// expression, which an update can store whole, keeps the rule a stored name is held to.
 pub fn check_bare_substituted_value(
     name: &str,
     value: &AttributeValue,
 ) -> Result<(), RequestError> {
-    check_substituted_value(name, value).map_err(without_envelope)
+    check_value_within_the_limits_named(
+        name,
+        value,
+        nesting_levels_exceeded,
+        DuplicateCollectionForm::default(),
+        compared_attribute_name_refusal,
+    )
+    .map_err(without_envelope)
 }
 
 /// Hold one request's `ExpressionAttributeValues` to the cap on what the member may

@@ -168,12 +168,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::check_auto_scaling_policy_updates`]) — a fact of the REQUEST, so it
         // is settled before the global table the request addresses is looked up.
         crate::state::check_auto_scaling_policy_updates(&name, &input).map_err(lift)?;
+        // WHO this request speaks for, read before the store is locked for the same reason:
+        // a control-plane call on a table is authorized exactly as a read or a write of its
+        // items is.
+        let scaling_caller = crate::state::request_caller(&*self.engine, ctx);
+
+        let mut store = state.lock();
+        // Whatever the clock already owes the group is materialised before the update is
+        // applied, so a replica whose create has fallen due is one this request can scale
+        // and a table whose delete has is one it cannot.
+        store.apply_due_transitions(now);
+        // The GLOBAL TABLE this request addresses, looked up before anything a call made ON
+        // that group would have answered: a name no replication group answers to is the miss
+        // this operation models ([`crate::state::global_table_not_found`]), whatever else the
+        // request asked for. Only the facts of the REQUEST are settled ahead of it (above).
+        store
+            .check_auto_scaling_global_table(&region, &name)
+            .map_err(lift)?;
+        // A caller the policies in force do not let scale this table is refused before
+        // anything is written ([`crate::state::authorization`]). Asked of a table this store
+        // HOLDS: a name it holds none under is refused by the lookup above, in that
+        // operation's own vocabulary.
+        if let Ok(table) = store.table(&region, &name) {
+            if let Some(denial) = crate::state::authorization::control_denial(
+                &scaling_caller,
+                table,
+                "dynamodb:UpdateTableReplicaAutoScaling",
+                now,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+            }
+        }
         // A replica's capacities are scaled through this service's own service-linked role.
         // A request that names a role of its own asks for that role to be PASSED to the
         // scaling service, which the role carrying the call there must be authorized to do,
         // so the authorization failure that pass earns is what the request is answered with
         // ([`crate::state::unpassable_auto_scaling_role`]) — relayed as the scaling service
-        // worded it, naming the replication group it was attempted for.
+        // worded it, naming the replication group it was attempted for. The pass is attempted
+        // FOR the addressed group, so it is answered only once that group has been found.
         if let Some(role_arn) = crate::state::unpassable_auto_scaling_role(&input) {
             // The audit record for the attempt that changed nothing, as the served call
             // leaves one for what it changed: who asked, what was addressed and that the
@@ -188,30 +220,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(
                 crate::state::auto_scaling_role_pass_denied(&name, &role_arn),
             ));
-        }
-        // WHO this request speaks for, read before the store is locked for the same reason:
-        // a control-plane call on a table is authorized exactly as a read or a write of its
-        // items is.
-        let scaling_caller = crate::state::request_caller(&*self.engine, ctx);
-
-        let mut store = state.lock();
-        // Whatever the clock already owes the group is materialised before the update is
-        // applied, so a replica whose create has fallen due is one this request can scale
-        // and a table whose delete has is one it cannot.
-        store.apply_due_transitions(now);
-        // A caller the policies in force do not let scale this table is refused before
-        // anything is written ([`crate::state::authorization`]). Asked of a table this store
-        // HOLDS: a name it holds none under is refused by the update below, in that
-        // operation's own vocabulary.
-        if let Ok(table) = store.table(&region, &name) {
-            if let Some(denial) = crate::state::authorization::control_denial(
-                &scaling_caller,
-                table,
-                "dynamodb:UpdateTableReplicaAutoScaling",
-                now,
-            ) {
-                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
-            }
         }
         store
             .apply_replica_auto_scaling(&region, &name, &input)
