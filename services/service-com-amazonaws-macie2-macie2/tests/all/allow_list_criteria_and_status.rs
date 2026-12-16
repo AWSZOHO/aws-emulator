@@ -576,8 +576,11 @@ async fn an_accepted_create_is_stored_and_read_back() {
     }
 
     // A read of an id the region holds no list under is refused, whatever it
-    // looks like.
-    for case in ["aaaaaaaaaaaaaaaaaaaaaa", "not-an-id", ""] {
+    // looks like. Every id here is of the form an allow list's id takes: one
+    // OUTSIDE that form is a malformed request rather than an unheld id, and is
+    // refused 400 before the store is asked anything, which
+    // `crate::service::request_line_tests` pins.
+    for case in ["aaaaaaaaaaaaaaaaaaaaaa", "zyxwvutsrq9876543210aa", ""] {
         let (status, body) = aws.get(case).await;
         if case.is_empty() {
             // An empty id addresses the collection, not a list.
@@ -733,7 +736,11 @@ async fn the_enumeration_pages_and_resumes_from_its_own_token() {
     }
     expected.sort();
 
-    for page_size in [1_usize, 2, 5, 25] {
+    // The page sizes are the floor, two in between, and the ceiling the
+    // operation documents for its `maxResults` (10); a size past that ceiling
+    // is refused rather than paged, which
+    // `crate::service::request_line_tests` pins.
+    for page_size in [1_usize, 2, 5, 10] {
         let mut names: Vec<String> = Vec::new();
         let mut query = format!("?maxResults={page_size}");
         loop {

@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! What this service does with a value a request binds to its REQUEST LINE,
+//! end to end through the production router.
+//!
+//! The rule under test: a value bound to the request line — an `@httpLabel`
+//! path segment, an `@httpQuery` parameter — is read against the form its own
+//! documentation states BEFORE any handler consults this account's Macie state,
+//! and a value outside that form is refused 400 `ValidationException` naming the
+//! member and quoting what the request sent. Whether Macie is enabled makes no
+//! difference to such a request: it was never a request this service could act
+//! on, so every case below runs against an emulator with no session and against
+//! one where Macie is enabled, and both must answer the same refusal.
+//!
+//! Its companion rule, which is what makes the ordering observable: the
+//! DOCUMENTED value of each of those members clears validation, so the same call
+//! spelled legally is refused for some other reason (no Macie session) or
+//! served.
+
+use super::test_emulator::{call, emulator, enable, error_code, error_message};
+
+/// The region every case signs for.
+const REGION: &str = "us-west-2";
+
+/// How the service refuses a call made before anything enabled Macie in the
+/// region it addresses. Written out here rather than read from the crate, so
+/// this expectation can fail.
+const NOT_ENABLED_MESSAGE: &str = "Macie is not enabled.";
+
+/// The modelled error a malformed request earns (`@httpError(400)`).
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The modelled error a call made without a Macie session earns
+/// (`@httpError(403)`).
+const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+
+/// One call, as a case makes it.
+struct Call {
+    case: &'static str,
+    method: &'static str,
+    uri: String,
+    body: &'static str,
+}
+
+/// An edit body carrying the members `UpdateAllowList` requires, so what the
+/// request is refused for is the id in its path rather than its body.
+const EDIT_BODY: &str = r#"{"name":"edited","criteria":{"regex":"[0-9]+"}}"#;
+
+/// The grammar of an allow list's id, as a clause quotes the expression
+/// (`GetAllowListResponse$id` is `^[a-z0-9]{22}$`).
+const ALLOW_LIST_ID_PATTERN: &str = "[a-z0-9]{22}";
+
+/// The requirements an account id has to satisfy, in the order a clause states
+/// them: twelve characters at most, twelve at least, and digits.
+const ACCOUNT_ID_REQUIREMENTS: &str = "Member must have length less than or equal to 12, \
+                                       Member must have length greater than or equal to 12, \
+                                       Member must satisfy regular expression pattern: [0-9]*";
+
+/// The clause a value outside a member's documented pattern earns, as AWS words
+/// one: the envelope, the value as sent, the member it sat at, and the
+/// expression it had to satisfy. Written out here rather than read from the
+/// crate.
+fn pattern_clause(value: &str, member: &str, pattern: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: {pattern}"
+    )
+}
+
+/// The clause a number above a member's documented ceiling earns.
+fn ceiling_clause(value: &str, member: &str, ceiling: usize) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: Member must have value less than or equal to {ceiling}"
+    )
+}
+
+/// The clause a list whose ENTRIES break their constraints earns: stated at the
+/// list's own member, quoting the list as sent, with the whole set of
+/// requirements an entry has to satisfy nested inside it.
+fn entry_clause(rendered_list: &str, member: &str, requirements: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{rendered_list}' at '{member}' failed to satisfy \
+         constraint: Member must satisfy constraint: [{requirements}]"
+    )
+}
+
+/// The sentence a query value that could not be read as the Boolean its member
+/// documents earns.
+fn unconvertible_boolean(value: &str) -> String {
+    format!("'{value}' can not be converted to Boolean")
+}
+
+/// Every malformed request-line value, with the refusal it earns.
+///
+/// The rows span what the rule generalises over: the KIND of binding (a path
+/// label and a query parameter), the KIND of form (a pattern, a Boolean's two
+/// words, a numeric ceiling, a per-entry constraint on a list), the operations
+/// each member is bound to, and — for every form — several spellings of a value
+/// outside it, including spellings the issue did not cite.
+fn malformed() -> Vec<(Call, String)> {
+    // The ids are 22 characters with one uppercase letter, 22 lowercase with a
+    // character an id may not carry, and lengths either side of 22 — each
+    // outside the grammar for a different reason.
+    let bad_ids = [
+        "ABCDEFGHIJ0123456789ZZ",
+        "zyxwvutsrq9876543210aA",
+        "zyxwvutsrq-876543210aa",
+        "zyxwvutsrq9876543210a",
+        "zyxwvutsrq9876543210aaa",
+        "nosuchlist",
+    ];
+    let mut rows: Vec<(Call, String)> = Vec::new();
+    for id in bad_ids {
+        let clause = pattern_clause(id, "id", ALLOW_LIST_ID_PATTERN);
+        rows.push((
+            Call {
+                case: "GetAllowList with an id outside the grammar",
+                method: "GET",
+                uri: format!("/allow-lists/{id}"),
+                body: "",
+            },
+            clause.clone(),
+        ));
+        rows.push((
+            Call {
+                case: "DeleteAllowList with an id outside the grammar",
+                method: "DELETE",
+                uri: format!("/allow-lists/{id}"),
+                body: "",
+            },
+            clause.clone(),
+        ));
+        rows.push((
+            Call {
+                case: "UpdateAllowList with an id outside the grammar",
+                method: "PUT",
+                uri: format!("/allow-lists/{id}"),
+                body: EDIT_BODY,
+            },
+            clause,
+        ));
+    }
+
+    // A value that is neither of a Boolean's two words, at each member
+    // documented as one.
+    for asked in ["sometimes", "1", "yes", "0", "maybe"] {
+        rows.push((
+            Call {
+                case: "DeleteAllowList with a non-Boolean ignoreJobChecks",
+                method: "DELETE",
+                uri: format!("/allow-lists/zyxwvutsrq9876543210aa?ignoreJobChecks={asked}"),
+                body: "",
+            },
+            unconvertible_boolean(asked),
+        ));
+        rows.push((
+            Call {
+                case: "ListMembers with a non-Boolean onlyAssociated",
+                method: "GET",
+                uri: format!("/members?onlyAssociated={asked}"),
+                body: "",
+            },
+            unconvertible_boolean(asked),
+        ));
+    }
+
+    // A page size past the ceiling `ListAllowLists` documents (10): one past it,
+    // and every larger size the shared `MaxResults` range still admits.
+    for asked in [11, 12, 24, 25] {
+        rows.push((
+            Call {
+                case: "ListAllowLists with a page size past its ceiling",
+                method: "GET",
+                uri: format!("/allow-lists?maxResults={asked}"),
+                body: "",
+            },
+            ceiling_clause(&asked.to_string(), "maxResults", 10),
+        ));
+    }
+
+    // An `accountIds` entry that is not twelve digits: a stray character, too
+    // few digits, too many, and a well-formed entry beside a malformed one — the
+    // clause is about the member, so it quotes the whole list as sent.
+    for (rendered, query) in [
+        ("[11112222333x]", "accountIds=11112222333x"),
+        ("[11112222333]", "accountIds=11112222333"),
+        ("[1111222233334]", "accountIds=1111222233334"),
+        ("[1111-2222-333]", "accountIds=1111-2222-333"),
+        (
+            "[111122223333, x11112222333]",
+            "accountIds=111122223333&accountIds=x11112222333",
+        ),
+    ] {
+        rows.push((
+            Call {
+                case: "ListAutomatedDiscoveryAccounts with an entry that is not an account id",
+                method: "GET",
+                uri: format!("/automated-discovery/accounts?{query}"),
+                body: "",
+            },
+            entry_clause(rendered, "accountIds", ACCOUNT_ID_REQUIREMENTS),
+        ));
+    }
+
+    rows
+}
+
+/// The documented value of each of those members, spelled legally: the same
+/// calls, which validation has nothing to say about.
+fn well_formed() -> Vec<Call> {
+    let mut rows: Vec<Call> = vec![
+        Call {
+            case: "GetAllowList with a well-formed id",
+            method: "GET",
+            uri: "/allow-lists/zyxwvutsrq9876543210aa".to_string(),
+            body: "",
+        },
+        Call {
+            case: "UpdateAllowList with a well-formed id",
+            method: "PUT",
+            uri: "/allow-lists/zyxwvutsrq9876543210aa".to_string(),
+            body: EDIT_BODY,
+        },
+        Call {
+            case: "ListAllowLists at the documented ceiling",
+            method: "GET",
+            uri: "/allow-lists?maxResults=10".to_string(),
+            body: "",
+        },
+        Call {
+            case: "ListAllowLists at the documented floor",
+            method: "GET",
+            uri: "/allow-lists?maxResults=1".to_string(),
+            body: "",
+        },
+        Call {
+            case: "ListAutomatedDiscoveryAccounts naming an account id",
+            method: "GET",
+            uri: "/automated-discovery/accounts?accountIds=111122223333".to_string(),
+            body: "",
+        },
+    ];
+    // Both words of a Boolean, in the spellings a caller sends them in.
+    for asked in ["true", "false", "TRUE", "False"] {
+        rows.push(Call {
+            case: "DeleteAllowList with a Boolean ignoreJobChecks",
+            method: "DELETE",
+            uri: format!("/allow-lists/zyxwvutsrq9876543210aa?ignoreJobChecks={asked}"),
+            body: "",
+        });
+        rows.push(Call {
+            case: "ListMembers with a Boolean onlyAssociated",
+            method: "GET",
+            uri: format!("/members?onlyAssociated={asked}"),
+            body: "",
+        });
+    }
+    rows
+}
+
+/// A malformed request-line value is refused 400 `ValidationException` with the
+/// clause its member earns — whether or not Macie is enabled in the region the
+/// request addresses, because the form of a value is settled before anything
+/// about a session is consulted.
+#[tokio::test]
+async fn a_malformed_request_line_value_is_refused_whether_or_not_macie_is_enabled() {
+    for enabled in [false, true] {
+        let router = emulator();
+        if enabled {
+            enable(&router, REGION).await;
+        }
+        for (made, expected) in malformed() {
+            let case = format!("{} with Macie enabled == {enabled}", made.case);
+            let (status, reply) = call(&router, REGION, made.method, &made.uri, made.body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: {} {} must answer 400, got {status} with {reply:?}",
+                made.method, made.uri
+            );
+            assert_eq!(
+                error_code(&reply),
+                VALIDATION_EXCEPTION,
+                "case {case:?}: {} {} expected {VALIDATION_EXCEPTION}, got {reply:?}",
+                made.method,
+                made.uri
+            );
+            assert_eq!(
+                error_message(&reply),
+                expected,
+                "case {case:?}: {} {} expected {expected:?}, got {:?}",
+                made.method,
+                made.uri,
+                error_message(&reply)
+            );
+        }
+    }
+}
+
+/// The documented value of each of those members clears validation: with no
+/// Macie session the same call is refused 403 for the session instead, and with
+/// Macie enabled it is never a `ValidationException` at all.
+#[tokio::test]
+async fn the_documented_value_of_each_member_clears_validation() {
+    let without_session = emulator();
+    for made in well_formed() {
+        let (status, reply) = call(
+            &without_session,
+            REGION,
+            made.method,
+            &made.uri,
+            made.body,
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "case {:?}: {} {} must reach the session gate, got {status} with {reply:?}",
+            made.case, made.method, made.uri
+        );
+        assert_eq!(
+            error_code(&reply),
+            ACCESS_DENIED_EXCEPTION,
+            "case {:?}: {} {} expected {ACCESS_DENIED_EXCEPTION}, got {reply:?}",
+            made.case,
+            made.method,
+            made.uri
+        );
+        assert_eq!(
+            error_message(&reply),
+            NOT_ENABLED_MESSAGE,
+            "case {:?}: {} {} expected {NOT_ENABLED_MESSAGE:?}, got {:?}",
+            made.case,
+            made.method,
+            made.uri,
+            error_message(&reply)
+        );
+    }
+
+    let enabled = emulator();
+    enable(&enabled, REGION).await;
+    for made in well_formed() {
+        let (status, reply) = call(&enabled, REGION, made.method, &made.uri, made.body).await;
+        assert_ne!(
+            error_code(&reply),
+            VALIDATION_EXCEPTION,
+            "case {:?}: {} {} must clear validation once Macie is enabled, \
+             got {status} with {reply:?}",
+            made.case,
+            made.method,
+            made.uri
+        );
+    }
+}

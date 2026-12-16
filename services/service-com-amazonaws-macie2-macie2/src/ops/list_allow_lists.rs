@@ -153,6 +153,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
 
+        // `maxResults` travels in the request line, so the ceiling this
+        // operation documents for it is applied before anything about this
+        // account's Macie state is consulted. The shape the member targets is
+        // shared and its modelled range is wider than this read's own page, so
+        // the ceiling is not one the boundary validator can derive; a request
+        // asking for a larger page is refused rather than silently served a
+        // smaller one, which is what a caller that trusts the page size it
+        // asked for needs.
+        if let Some(refusal) = input.max_results.and_then(|asked| {
+            crate::state::over_ceiling_refusal(
+                crate::state::MAX_RESULTS_MEMBER,
+                asked,
+                crate::state::allow_lists::MAX_ALLOW_LIST_PAGE_SIZE,
+            )
+        }) {
+            return Err(ListAllowListsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
         let state = store.lock();
         if state.session(&region).is_none() {
             return Err(ListAllowListsErrorModeled::AccessDeniedException(
@@ -181,9 +204,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // `maxResults` carries a modelled range of 1 to 25, so the boundary
-        // validator has already refused anything outside it; a request naming
-        // none takes the page that range caps this read at.
+        // Every page size past this operation's ceiling was refused above, so
+        // what is left is a size this read can serve; a request naming none
+        // takes the page the operation documents as its largest.
         let page_size = match input.max_results {
             Some(requested) if requested > 0 => usize::try_from(requested)
                 .unwrap_or(crate::state::allow_lists::MAX_ALLOW_LIST_PAGE_SIZE)

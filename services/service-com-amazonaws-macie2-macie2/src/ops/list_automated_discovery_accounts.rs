@@ -168,6 +168,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it addresses.
         let region = crate::state::request_region(ctx);
 
+        // `accountIds` travels in the request line, so what each entry has to
+        // be — and how many entries one call may name — is settled before
+        // anything about this account's Macie state is consulted. The member
+        // targets a list of unconstrained strings, so neither size nor form is
+        // a bound the boundary validator can derive.
+        //
+        // The size first: "for as many as 50 accounts", so a request naming
+        // more accounts than one call may ask about is refused rather than
+        // silently truncated — and nothing past that count is ever rendered
+        // into the clause below.
+        if let Some(ids) = input.account_ids.as_deref() {
+            if ids.len() > crate::state::MAX_LISTED_AUTOMATED_DISCOVERY_ACCOUNT_IDS {
+                return Err(
+                    ListAutomatedDiscoveryAccountsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(crate::state::too_many_account_ids_message(ids)),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // Then the form: "The Amazon Web Services account ID for each
+            // account", which is twelve digits, so an entry that is not one
+            // names no account anywhere and is refused rather than quietly
+            // matching nothing.
+            if let Some(refusal) =
+                crate::state::account_ids_refusal(crate::state::ACCOUNT_IDS_MEMBER, ids)
+            {
+                return Err(
+                    ListAutomatedDiscoveryAccountsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(refusal),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         let state = store.lock();
         if state.session(&region).is_none() {
             // Nothing has enabled Macie in this region, so this account
@@ -182,29 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // "The Amazon Web Services account ID for each account, for as many as
-        // 50 accounts": a request naming more accounts than one call may ask
-        // about is refused rather than silently truncated.
+        // Every account the request named is an account id of the right form
+        // and there are no more of them than one call may ask about, both
+        // settled above; what is left is which accounts the read is about.
+        // "To retrieve the status for all the accounts in an organization, omit
+        // this parameter" — which a parameter naming no account is.
         let requested: Option<::std::collections::BTreeSet<&str>> =
             match input.account_ids.as_deref() {
-                Some(ids) if !ids.is_empty() => {
-                    if ids.len() > crate::state::MAX_LISTED_AUTOMATED_DISCOVERY_ACCOUNT_IDS {
-                        return Err(
-                            ListAutomatedDiscoveryAccountsErrorModeled::ValidationException(
-                                ValidationException {
-                                    message: Some(
-                                        crate::state::too_many_account_ids_message(ids),
-                                    ),
-                                },
-                            )
-                            .into(),
-                        );
-                    }
-                    Some(ids.iter().map(String::as_str).collect())
-                }
-                // "To retrieve the status for all the accounts in an
-                // organization, omit this parameter" — which a parameter
-                // naming no account is.
+                Some(ids) if !ids.is_empty() => Some(ids.iter().map(String::as_str).collect()),
                 _ => None,
             };
 

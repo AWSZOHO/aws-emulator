@@ -172,6 +172,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
 
+        // The id travels in the request line, so its form is settled before
+        // anything about this account's Macie state is consulted: an id outside
+        // the grammar an allow list's id is spelled in names no list in any
+        // region, enabled or not.
+        if let Some(refusal) = crate::state::allow_list_id_refusal(&input.id) {
+            return Err(GetAllowListErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
         // The stored record is taken out from under the lock, because the
         // status below is derived by asking the object store — a call this read
         // must not hold the store's lock across.

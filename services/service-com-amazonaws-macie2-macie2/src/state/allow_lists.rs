@@ -42,10 +42,12 @@ pub const ALLOW_LIST_RESOURCE_TYPE: &str = "allow-list";
 pub const MAX_ALLOW_LISTS: usize = 10_000;
 
 /// The most allow lists one `ListAllowLists` response carries, which is also
-/// the page a request naming no `maxResults` gets: that operation's
-/// `maxResults` carries a modelled range of 1 to 25, so 25 is the page the
-/// service itself bounds this read to.
-pub const MAX_ALLOW_LIST_PAGE_SIZE: usize = 25;
+/// the page a request naming no `maxResults` gets and the ceiling a request
+/// naming a larger one is refused against: the operation documents a valid
+/// range of 1 to 10 for its `maxResults`, below the range of the `MaxResults`
+/// shape that member shares with every other paginated read of this service
+/// (1 to 25), so the ceiling is this operation's own rather than the shape's.
+pub const MAX_ALLOW_LIST_PAGE_SIZE: usize = 10;
 
 /// The `AllowListStatusCode` of a list whose criteria Macie can access and use:
 /// "OK - Macie can retrieve and parse the contents of the object." An entry of

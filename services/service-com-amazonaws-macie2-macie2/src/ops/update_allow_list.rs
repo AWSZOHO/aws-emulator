@@ -167,6 +167,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
 
+        // The id travels in the request line, so its form is settled first of
+        // all — before the body is read and before anything about this
+        // account's Macie state is consulted: an id outside the grammar an
+        // allow list's id is spelled in names no list in any region.
+        if let Some(refusal) = crate::state::allow_list_id_refusal(&input.id) {
+            return Err(UpdateAllowListErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
         // The criteria have to specify exactly one criterion, the same rule a
         // create is held to and one no modelled constraint can express.
         let criterion = match crate::state::AllowListCriterion::from_modeled(&input.criteria) {

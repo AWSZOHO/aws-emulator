@@ -55,6 +55,11 @@ pub(crate) mod test_emulator;
 #[cfg(test)]
 mod tests;
 
+/// What this service does with a value bound to the REQUEST LINE whose
+/// documented form the model does not declare, end to end.
+#[cfg(test)]
+mod request_line_tests;
+
 /// A route of this service whose operation declares a `@required`
 /// `@httpQuery` parameter, and the input member that carries it.
 ///

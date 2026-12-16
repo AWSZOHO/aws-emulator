@@ -170,6 +170,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
 
+        // "By default, the response includes only current member accounts. To
+        // include all accounts, set this value to false." The member travels in
+        // the request line and targets a string the model constrains in no way,
+        // so the conversion to the Boolean it documents is this handler's, and
+        // it is made before anything about this account's Macie state is
+        // consulted: a value that is neither word is not a Boolean, and a
+        // filter nobody can read is refused rather than reinterpreted as the
+        // default. An absent member keeps that default.
+        let only_associated = match input.only_associated.as_deref() {
+            Some(asked) => match crate::state::boolean_query_value(asked) {
+                Ok(flag) => flag,
+                Err(refusal) => {
+                    return Err(ListMembersErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(refusal),
+                        },
+                    )
+                    .into())
+                }
+            },
+            None => true,
+        };
+
         let state = store.lock();
         if state.session(&region).is_none() {
             return Err(ListMembersErrorModeled::AccessDeniedException(
@@ -207,13 +230,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .min(crate::state::MAX_MEMBER_PAGE_SIZE),
             _ => crate::state::MAX_MEMBER_PAGE_SIZE,
         };
-
-        // "By default, the response includes only current member accounts. To
-        // include all accounts, set this value to false."
-        let only_associated = input
-            .only_associated
-            .as_deref()
-            .is_none_or(|requested| !requested.eq_ignore_ascii_case("false"));
 
         // A current member account is one whose membership is established and
         // still live; an account this administrator merely has a record of —

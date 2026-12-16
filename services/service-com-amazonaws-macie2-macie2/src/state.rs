@@ -85,6 +85,9 @@ pub mod allow_list_criteria;
 /// The ONE wording of a refusal earned by a request member carrying more
 /// elements than its documentation admits.
 pub mod constraint_refusal;
+/// How a value bound to the REQUEST LINE — a path label, a query parameter — is
+/// read and, when its documented form says it is not a value at all, refused.
+pub mod request_syntax;
 /// The ONE bounded compile of a regular expression a caller sent, which both
 /// the custom-data-identifier refusal and an allow list's status rest on.
 pub mod bounded_pattern;
@@ -110,6 +113,7 @@ pub mod resource_profiles;
 pub use allow_lists::{AllowList, AllowListCriterion};
 pub use constraint_refusal::*;
 pub use invitations::*;
+pub use request_syntax::*;
 pub use resource_profiles::*;
 pub use tagging::{missing_parameter_message, reported_tag_map, TAG_KEYS_PARAMETER};
 

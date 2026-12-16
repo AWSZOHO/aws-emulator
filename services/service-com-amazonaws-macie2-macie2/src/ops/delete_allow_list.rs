@@ -156,15 +156,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
 
+        // Both members of this request travel in the request line, so both are
+        // read before anything about this account's Macie state is consulted.
+        // The id first, as the route spells it first: an id outside the grammar
+        // an allow list's id is spelled in names no list in any region.
+        if let Some(refusal) = crate::state::allow_list_id_refusal(&input.id) {
+            return Err(DeleteAllowListErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+
         // "To skip these checks and delete the list, set this value to true. To
         // delete the list only if no active jobs are configured to use it, set
-        // this value to false." The member is a string, so the override is the
-        // one value the doc names; every other value, and the absent member,
-        // leave the checks in place, which is the documented default.
-        let skip_job_checks = input
-            .ignore_job_checks
-            .as_deref()
-            .is_some_and(|asked| asked.trim().eq_ignore_ascii_case("true"));
+        // this value to false." The member is a string the model constrains in
+        // no way, so the conversion to the Boolean it documents is this
+        // handler's: a value that is neither word is not a Boolean, and a
+        // destructive flag nobody can read is refused rather than reinterpreted
+        // as the default. An absent member leaves the checks in place, which is
+        // what the doc states the default is.
+        let skip_job_checks = match input.ignore_job_checks.as_deref() {
+            Some(asked) => match crate::state::boolean_query_value(asked) {
+                Ok(flag) => flag,
+                Err(refusal) => {
+                    return Err(DeleteAllowListErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(refusal),
+                        },
+                    )
+                    .into())
+                }
+            },
+            None => false,
+        };
 
         let mut state = store.lock();
         if state.session(&region).is_none() {
