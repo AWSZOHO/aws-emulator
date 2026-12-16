@@ -120,6 +120,10 @@ pub mod auto_scaling_processes;
 /// selects on.
 pub mod ec2_tag_filter_gate;
 
+/// How a deployment group's instance selection is REPORTED: the one place a
+/// stored tag-filter list becomes the member a read answers with.
+pub mod instance_selection;
+
 /// The SHA256 digest of a revision that carries its content inline: the one place
 /// that digest is computed, where such a revision is recorded.
 pub mod revision_digest;
@@ -825,6 +829,32 @@ pub const AT_LEAST_ONE_DEPLOYMENT_GROUP_NAME_MISSING: &str =
 /// [`APPLICATION_NAME_MISSING`]; CodeDeploy abbreviates the resource to
 /// "Config" in this one sentence.
 pub const DEPLOYMENT_CONFIG_NAME_MISSING: &str = "Deployment Config name is missing";
+
+/// `InvalidDeploymentConfigNameException` (HTTP 400): the fixed sentence for a
+/// deployment configuration name carrying a character outside the set
+/// `DeploymentConfigName`'s modelled pattern admits (`^[A-Za-z0-9+=,.@_-]*$`).
+///
+/// The character set is judged as the name's own fact, exactly as
+/// [`APPLICATION_NAME_INVALID_CHARACTERS`] and
+/// [`DEPLOYMENT_GROUP_NAME_INVALID_CHARACTERS`] state it for the other two kinds
+/// of name, with the resource abbreviated to "Config" as
+/// [`DEPLOYMENT_CONFIG_NAME_MISSING`] abbreviates it.
+pub const DEPLOYMENT_CONFIG_NAME_INVALID_CHARACTERS: &str =
+    "Deployment Config name contains invalid characters.";
+
+/// `InvalidDeploymentConfigNameException` (HTTP 400): the sentence for a
+/// deployment configuration name longer than `DeploymentConfigName`'s modelled
+/// maximum, which is the figure the sentence states — taken from the constraint
+/// the value failed rather than written out, so model and message cannot
+/// disagree.
+///
+/// CodeDeploy states the LIMIT names of this kind have rather than echoing the
+/// name back, exactly as [`application_name_too_long_message`] and
+/// [`deployment_group_name_too_long_message`] do; this sentence spells the
+/// resource out and carries no trailing period.
+pub fn deployment_config_name_too_long_message(max: i64) -> String {
+    format!("Deployment configuration names have a maximum length of {max}")
+}
 
 /// `DeploymentIdRequiredException` (HTTP 400). See [`APPLICATION_NAME_MISSING`].
 pub const DEPLOYMENT_ID_MISSING: &str = "DeploymentId is required";
@@ -4677,13 +4707,22 @@ pub fn deployment_group_info(
         deployment_group_id: Some(group.deployment_group_id.clone()),
         deployment_group_name: Some(group.deployment_group_name.clone()),
         deployment_config_name: Some(group.deployment_config_name.clone()),
-        // The group's instance-selection and trigger lists are reported as the
-        // lists the group HOLDS, empty included: a request that sent one empty
-        // and a request that omitted it gave the group the same thing, so they
-        // read back the same way and a client can index the member instead of
-        // handling absent and empty separately.
-        ec2_tag_filters: Some(group.ec2_tag_filters.clone()),
-        on_premises_instance_tag_filters: Some(group.on_premises_instance_tag_filters.clone()),
+        // The group's trigger and Auto Scaling lists are reported as the lists
+        // the group HOLDS, empty included: a request that sent one empty and a
+        // request that omitted it gave the group the same thing, so they read
+        // back the same way and a client can index the member instead of
+        // handling absent and empty separately. A tag-filter list is reported
+        // the same way EXCEPT where the group states that fleet's selection as a
+        // tag set instead, which leaves it holding no filter list at all; see
+        // [`instance_selection`].
+        ec2_tag_filters: instance_selection::reported_filters(
+            &group.ec2_tag_filters,
+            group.ec2_tag_set.is_some(),
+        ),
+        on_premises_instance_tag_filters: instance_selection::reported_filters(
+            &group.on_premises_instance_tag_filters,
+            group.on_premises_tag_set.is_some(),
+        ),
         auto_scaling_groups: Some(
             group
                 .auto_scaling_groups

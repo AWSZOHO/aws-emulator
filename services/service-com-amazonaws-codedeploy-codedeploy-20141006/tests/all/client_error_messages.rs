@@ -822,26 +822,26 @@ async fn a_value_the_service_will_not_accept_keeps_the_clause_naming_it() {
     let emulator = Emulator::new();
     seeded_group(&emulator, "invalid-values", "Server").await;
 
-    let long_name = "n".repeat(101);
     // Rows span the refusal kinds a present value can fail that no error shape
-    // owns a sentence for: the pattern of a member whose error states no sentence
-    // of its own, a length maximum, and an enum's value set. A DEPLOYMENT GROUP
-    // name is not one of them — that error owns the sentence for the character set
-    // and the one stating the limit, asserted in
-    // `refusal_sentences_for_required_inputs` and `refusal_classification_order` —
-    // so the rows below carry members whose errors do not.
+    // owns a sentence for: an enum's value set, on members of different
+    // operations. A DEPLOYMENT GROUP, APPLICATION or DEPLOYMENT CONFIGURATION
+    // name is not one of them — those errors own the sentence for the character
+    // set and the one stating the limit, asserted in
+    // `refusal_sentences_for_required_inputs`, `refusal_classification_order` and
+    // `crate::update_deployment_group_refusal_sentences` — so the rows below carry
+    // members whose errors do not.
     let cases: Vec<(&str, Value, &str, &str)> = vec![
         (
-            "GetDeploymentConfig",
-            json!({"deploymentConfigName": "has spaces"}),
-            "InvalidDeploymentConfigNameException",
-            "deploymentConfigName",
+            "ListDeployments",
+            json!({"applicationName": "invalid-values", "includeOnlyStatuses": ["Bogus"]}),
+            "InvalidDeploymentStatusException",
+            "includeOnlyStatuses",
         ),
         (
-            "GetDeploymentConfig",
-            json!({"deploymentConfigName": long_name}),
-            "InvalidDeploymentConfigNameException",
-            "deploymentConfigName",
+            "ListDeploymentInstances",
+            json!({"deploymentId": "d-0", "instanceStatusFilter": ["Bogus"]}),
+            "InvalidInstanceStatusException",
+            "instanceStatusFilter",
         ),
         (
             "CreateApplication",

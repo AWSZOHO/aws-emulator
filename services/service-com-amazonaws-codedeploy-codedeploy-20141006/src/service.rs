@@ -183,6 +183,27 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         )),
         Some(("InvalidDeploymentGroupNameException", None)),
     ),
+    // `UpdateDeploymentGroup`'s two group names: the one that identifies the
+    // group and the rename target. Both carry a `DeploymentGroupName`
+    // (`smithy_query(query="operation",operation="UpdateDeploymentGroup")`), and
+    // that operation models the same pair of codes for them as the
+    // single-resource member above.
+    (
+        "currentDeploymentGroupName",
+        Some((
+            "DeploymentGroupNameRequiredException",
+            crate::state::DEPLOYMENT_GROUP_NAME_MISSING,
+        )),
+        Some(("InvalidDeploymentGroupNameException", None)),
+    ),
+    (
+        "newDeploymentGroupName",
+        Some((
+            "DeploymentGroupNameRequiredException",
+            crate::state::DEPLOYMENT_GROUP_NAME_MISSING,
+        )),
+        Some(("InvalidDeploymentGroupNameException", None)),
+    ),
     (
         "deploymentConfigName",
         Some((
@@ -307,6 +328,11 @@ const REFUSAL_CODES: &[(&str, AbsentAnswer, InvalidAnswer)] = &[
         )),
         Some(("InvalidRevisionException", None)),
     ),
+    (
+        "deploymentStyle",
+        None,
+        Some(("InvalidDeploymentStyleException", None)),
+    ),
     // Value-set members: a refusal can only ever be "not one of the values".
     (
         "computePlatform",
@@ -398,12 +424,61 @@ const APPLICATION_NAME_MEMBERS: &[&str] =
     &["applicationName", "applicationNames", "newApplicationName"];
 
 /// Every member of this service that carries a DEPLOYMENT GROUP NAME and is
-/// answered from [`REFUSAL_CODES`]: the single-resource member and the batch
-/// reader's list, both refused with `InvalidDeploymentGroupNameException`. As
+/// answered from [`REFUSAL_CODES`]: the single-resource member, the batch
+/// reader's list, and the update's current name and rename target, all refused
+/// with `InvalidDeploymentGroupNameException`. As
 /// with [`APPLICATION_NAME_MEMBERS`], the sentences [`invalid_sentence`] states
 /// for them are about the KIND of name rather than about the member, so none of
 /// them depends on which operation was called.
-const DEPLOYMENT_GROUP_NAME_MEMBERS: &[&str] = &["deploymentGroupName", "deploymentGroupNames"];
+const DEPLOYMENT_GROUP_NAME_MEMBERS: &[&str] = &[
+    "deploymentGroupName",
+    "deploymentGroupNames",
+    "currentDeploymentGroupName",
+    "newDeploymentGroupName",
+];
+
+/// Every member of this service that carries a DEPLOYMENT CONFIGURATION NAME,
+/// refused with `InvalidDeploymentConfigNameException`. As with the two kinds of
+/// name above, the sentence [`invalid_sentence`] states for it is about the KIND
+/// of name rather than about the member or the operation.
+const DEPLOYMENT_CONFIG_NAME_MEMBERS: &[&str] = &["deploymentConfigName"];
+
+/// The member of this service whose value is a DEPLOYMENT STYLE: a structure
+/// whose two members each carry an enumerated value
+/// (`smithy_query(query="shape",shape="DeploymentStyle")`). A value outside
+/// either member's value set is a style CodeDeploy cannot run, which is what
+/// `InvalidDeploymentStyleException` states.
+const DEPLOYMENT_STYLE_MEMBER: &str = "deploymentStyle";
+
+/// The `InvalidDeploymentStyleException` sentence for a style member whose value
+/// is outside its modelled value set: the member named in prose, then the values
+/// that member admits.
+///
+/// Both parts are DERIVED — the member from the violated path, the values from
+/// the constraint the value failed — so the sentence cannot name a member or a
+/// value the model does not, and the member the style stated is not echoed back.
+fn invalid_deployment_style(path: &str, allowed: &[String]) -> String {
+    let member = path.split('.').next_back().unwrap_or(path);
+    format!("{} can only be {}", prose_member(member), allowed.join(" or "))
+}
+
+/// A lowerCamel member name as a sentence names it: the first letter
+/// capitalised, and every later word of the name separated by a space
+/// (`deploymentType` -> "Deployment type").
+fn prose_member(member: &str) -> String {
+    let mut prose = String::with_capacity(member.len() + 1);
+    for (index, character) in member.chars().enumerate() {
+        match character {
+            upper if upper.is_uppercase() && index > 0 => {
+                prose.push(' ');
+                prose.extend(upper.to_lowercase());
+            }
+            first if index == 0 => prose.extend(first.to_uppercase()),
+            other => prose.push(other),
+        }
+    }
+    prose
+}
 
 /// The sentence a member's `Invalid…Exception` owns for the particular
 /// constraint the value failed, or `None` to keep the clause the framework built
@@ -415,9 +490,11 @@ const DEPLOYMENT_GROUP_NAME_MEMBERS: &[&str] = &["deploymentGroupName", "deploym
 /// about the limit — rather than echoing the value and the constraint
 /// expression. A constraint no sentence is written for here keeps that clause,
 /// which names the member and what it failed.
-fn invalid_sentence(member: &str, kind: &ViolationKind) -> Option<String> {
+fn invalid_sentence(path: &str, kind: &ViolationKind) -> Option<String> {
+    let member = path.split('.').next()?;
     let application_name = APPLICATION_NAME_MEMBERS.contains(&member);
     let deployment_group_name = DEPLOYMENT_GROUP_NAME_MEMBERS.contains(&member);
+    let deployment_config_name = DEPLOYMENT_CONFIG_NAME_MEMBERS.contains(&member);
     match kind {
         ViolationKind::Pattern(_) if application_name => {
             Some(crate::state::APPLICATION_NAME_INVALID_CHARACTERS.to_string())
@@ -425,11 +502,20 @@ fn invalid_sentence(member: &str, kind: &ViolationKind) -> Option<String> {
         ViolationKind::Pattern(_) if deployment_group_name => {
             Some(crate::state::DEPLOYMENT_GROUP_NAME_INVALID_CHARACTERS.to_string())
         }
+        ViolationKind::Pattern(_) if deployment_config_name => {
+            Some(crate::state::DEPLOYMENT_CONFIG_NAME_INVALID_CHARACTERS.to_string())
+        }
         ViolationKind::MaxLength(max) if application_name => {
             Some(crate::state::application_name_too_long_message(*max))
         }
         ViolationKind::MaxLength(max) if deployment_group_name => {
             Some(crate::state::deployment_group_name_too_long_message(*max))
+        }
+        ViolationKind::MaxLength(max) if deployment_config_name => {
+            Some(crate::state::deployment_config_name_too_long_message(*max))
+        }
+        ViolationKind::EnumValue(allowed) if member == DEPLOYMENT_STYLE_MEMBER => {
+            Some(invalid_deployment_style(path, allowed))
         }
         _ => None,
     }
@@ -477,7 +563,7 @@ fn refusal_answer(violation: &Violation) -> Option<RefusalAnswer> {
     let (code, sentence) = (*for_invalid)?;
     // The error's own sentence for the constraint this value failed, where it
     // has one.
-    if let Some(owned) = invalid_sentence(member, &violation.kind) {
+    if let Some(owned) = invalid_sentence(&violation.path, &violation.kind) {
         return Some(RefusalAnswer {
             code,
             sentence: Some(owned),

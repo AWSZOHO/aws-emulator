@@ -346,7 +346,10 @@ async fn an_update_replaces_only_the_members_it_names() {
             &[
                 ("ec2TagSet.ec2TagSetList.0.0.Key", json!("group-0")),
                 ("ec2TagSet.ec2TagSetList.1.0.Key", json!("group-1")),
-                ("ec2TagFilters", json!([])),
+                // The group now states this fleet's selection as a tag set, so
+                // it holds no filter list for it and the member is absent
+                // (`crate::deployment_group_selection_form`).
+                ("ec2TagFilters", Value::Null),
             ],
         ),
         (
@@ -357,7 +360,7 @@ async fn an_update_replaces_only_the_members_it_names() {
                     "onPremisesTagSet.onPremisesTagSetList.0.0.Key",
                     json!("group-0"),
                 ),
-                ("onPremisesInstanceTagFilters", json!([])),
+                ("onPremisesInstanceTagFilters", Value::Null),
             ],
         ),
         (
