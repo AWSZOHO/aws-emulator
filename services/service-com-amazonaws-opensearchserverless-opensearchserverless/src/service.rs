@@ -28,9 +28,10 @@
 //!   reports. See
 //!   "How this service reports a @pattern".
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. This service restates one thing there: a `@pattern`
-//!   clause names the regex without the trait's anchors. See the inline note on
-//!   that method for how to reword.
+//!   before any handler ran. This service restates two things there: a `@pattern`
+//!   clause names the regex without the trait's anchors, and the clauses of ONE member
+//!   are stated with that member's expression ahead of its bounds
+//!   ([`stated_violations`]). See the inline note on that method for how to reword.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -46,6 +47,18 @@
 //! the member, which is the model's trait without its `^`/`$` anchors
 //! ([`as_reported`]) — except for a collection name, whose validator reports a character
 //! class the public trait does not carry ([`COLLECTION_NAME_REPORTED_PATTERN`]).
+//!
+//! # The order this service states a member's clauses in
+//!
+//! A member that breaks SEVERAL of its requirements is refused with one clause per broken
+//! requirement, and this endpoint states the EXPRESSION the value had to match ahead of the
+//! bounds on it — the expression is the shape of the value and a length bound is a measure of
+//! it — with the members themselves left where the validating walk found them. The order is
+//! the tree's one derivation of it
+//! (`service_common::validation_message::in_pattern_first_order`), applied in
+//! [`stated_violations`] after the clauses are reworded and before the envelope is rendered,
+//! so only the ORDER changes: every clause, its member path and its requirement stay the
+//! framework's.
 //!
 //! Which member a violation belongs to is `(operation, member path)`: `CollectionName`,
 //! `CollectionGroupName` and `PolicyName` all declare the SAME trait and all sit at the
@@ -202,6 +215,29 @@ fn is_collection_name(operation: &str, path: &str) -> bool {
         .any(|(_, positions)| positions.iter().any(|position| position.holds(path)))
 }
 
+/// Every violation of ONE refusal as this service STATES it: each clause reworded for the
+/// operation ([`as_reported_by`], or [`as_reported`] where the seam holds no operation), then
+/// the clauses of each member put in the order this endpoint states them — the expression the
+/// value had to match ahead of the bounds on it, with the members left where the validating
+/// walk found them.
+///
+/// The order is the tree's one derivation of it
+/// (`service_common::validation_message::in_pattern_first_order`); only the order changes, so
+/// a clause stated here cannot drift from the clause the framework words.
+fn stated_violations(operation: Option<&str>, violations: &[Violation]) -> Vec<Violation> {
+    let reworded: Vec<Violation> = violations
+        .iter()
+        .map(|violation| match operation {
+            Some(operation) => as_reported_by(operation, violation),
+            None => as_reported(violation),
+        })
+        .collect();
+    ::service_common::validation_message::in_pattern_first_order(&reworded)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
 /// A boundary violation of `operation` as this service STATES it: [`as_reported`], plus the
 /// one member whose reported class is not its trait's — a collection name, reported as
 /// [`COLLECTION_NAME_REPORTED_PATTERN`].
@@ -289,11 +325,12 @@ fn operation_stated_refusal<O: Operation>(
     drop(deserializer);
 
     let violations = constraints::validate(&input, O::INPUT_SCHEMA);
-    let stated: Vec<Violation> = violations
-        .iter()
-        .map(|violation| as_reported_by(O::NAME, violation))
-        .collect();
-    if stated == violations.iter().map(as_reported).collect::<Vec<Violation>>() {
+    let stated = stated_violations(Some(O::NAME), &violations);
+    // Nothing for this wrapper to answer when knowing the operation changes no clause: the
+    // request then goes to the generated sequence, whose refusal seam states the very same
+    // violations through `override_refusal` — the same rewording and the same clause order,
+    // minus the one fact only an operation-scoped wrapper has.
+    if stated == stated_violations(None, &violations) {
         return None;
     }
     let chosen = Refused {
@@ -571,15 +608,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this service
-        // reword it. This service restates exactly one thing: a `@pattern` clause names
-        // the regex without the trait's anchors, the way the aoss endpoint does (see
-        // [`as_reported`]). Everything else — the envelope, the clause order, the error
-        // code — stays the framework's, and a refusal carrying no pattern violation keeps
-        // the framework's own wording by answering `None`.
+        // reword it. This service restates two things: a `@pattern` clause names the regex
+        // without the trait's anchors, the way the aoss endpoint does (see
+        // [`as_reported`]), and one member's clauses run expression-first (see
+        // [`stated_violations`]). Everything else — the envelope, the error code, the
+        // members' own order — stays the framework's, and a refusal this service states
+        // exactly as the framework does keeps the framework's own wording by answering
+        // `None`.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
-        let restated: Vec<Violation> = violations.iter().map(as_reported).collect();
+        let restated = stated_violations(None, violations);
         if restated == *violations {
             return None;
         }
