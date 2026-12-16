@@ -44,6 +44,7 @@ use service_com_amazonaws_appconfigdata_appconfigdata::state::{
     MAX_SESSIONS,
 };
 use service_com_amazonaws_appconfigdata_appconfigdata::EmulatedService;
+use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state::ComAmazonawsStsAwssecuritytokenservicev20110615State;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// A SigV4 `Authorization` header whose credential scope names the `appconfig`
@@ -129,6 +130,17 @@ impl Emulator {
     ) -> engine::ServiceState<ComAmazonawsAppconfigAmazonappconfigState> {
         self.engine
             .state::<ComAmazonawsAppconfigAmazonappconfigState>()
+    }
+
+    /// The store the identity gate takes the guard of while it resolves WHO is calling
+    /// (`state::identity_authorization`), which is the token service's own: held by a test
+    /// that needs a call parked inside that gate, where it holds no guard of this
+    /// service's session store.
+    pub(crate) fn caller_resolution_store(
+        &self,
+    ) -> engine::ServiceState<ComAmazonawsStsAwssecuritytokenservicev20110615State> {
+        self.engine
+            .state::<ComAmazonawsStsAwssecuritytokenservicev20110615State>()
     }
 
     pub(crate) async fn send(

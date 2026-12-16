@@ -33,10 +33,11 @@
 //!   been reclaimed, and `Corrupted` stays reserved for a value the service cannot
 //!   recognise at all. So no amount of unrelated traffic — another client minting a
 //!   session, another session polling — changes the answer a given token earns, and that
-//!   holds for every lookup one call makes: a poll reads two stores and takes them one at
-//!   a time, so it resolves the token it was given again under the guard its rotation is
-//!   recorded under, and an entry swept while it was reading the control plane must not
-//!   move the verdict.
+//!   holds for every lookup one call makes: a poll reads other services' stores and takes
+//!   them one at a time, so it resolves the token it was given again under each guard of
+//!   its own store that it takes, asking the clock as it stands under THAT guard, and an
+//!   entry swept while it was reading another store — the identity gate's, or the control
+//!   plane it serves from — must not move the verdict.
 //!
 //! The one input no operation takes is the passage of time, so a token's expiry instant
 //! is moved in the session store rather than waited out: the answer the handler computes
@@ -1340,18 +1341,19 @@ async fn a_token_swept_while_its_own_poll_is_in_flight_is_still_expired() {
     }
 }
 
-/// Which side of the in-flight poll's OWN reading of the clock the token's lifetime runs
-/// out on — the one dimension the rule generalises over, since nothing else about the two
-/// rows differs: either way the token is one this service minted, either way its lifetime
-/// is over by the time the rotation is taken, and either way the entry it resolved to was
-/// swept by another caller while the poll read the control plane.
+/// Which side of an instant the in-flight poll has ALREADY read the token's lifetime runs
+/// out on — one of the two dimensions the rule generalises over, since nothing else about
+/// the rows differs: either way the token is one this service minted, either way its
+/// lifetime is over by the time the poll takes its own store again, and either way the
+/// entry it resolved to was swept by another caller while the poll was parked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RanOut {
     /// Already run out when the poll read the clock, which is the side a lookup asked for
-    /// the poll's own instant can see.
+    /// an instant the poll read earlier can see.
     BeforeThePollReadTheClock,
-    /// Still running when the poll read the clock, and run out by the time the rotation is
-    /// taken: the side that is invisible to a lookup asked for the poll's instant.
+    /// Still running when the poll read the clock, and run out by the time the poll takes
+    /// its own store again: the side that is invisible to a lookup asked for an instant
+    /// read before the window opened.
     WhileThePollWasInFlight,
 }
 
@@ -1359,6 +1361,26 @@ const RAN_OUT_CASES: &[RanOut] = &[
     RanOut::BeforeThePollReadTheClock,
     RanOut::WhileThePollWasInFlight,
 ];
+
+/// Which of a poll's windows the lifetime runs out in — the other dimension.
+///
+/// A poll takes this service's session store, releases it, reads ANOTHER service's store
+/// with no guard of this one held, and takes its own again; and it does that twice over, so
+/// the rule has to hold at EVERY one of those windows and not only at the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Window {
+    /// Between the lookup that names the configuration the authorization decision is taken
+    /// against and the lookup that decides what the presented token is worth: the identity
+    /// gate runs in between, resolving WHO is calling out of the token service's store and
+    /// the policies in force on it out of IAM's.
+    TheIdentityGate,
+    /// Between the verdict about the token and the rotation that records the poll: the
+    /// control plane is read in between, which is the only thing that says which
+    /// configuration is in force.
+    TheControlPlaneRead,
+}
+
+const WINDOWS: &[Window] = &[Window::TheIdentityGate, Window::TheControlPlaneRead];
 
 /// How long after the window opens the token's lifetime runs out, for the row whose expiry
 /// has to land strictly AFTER an instant the in-flight poll has already read.
@@ -1377,11 +1399,12 @@ const RUNS_OUT_IN: Duration = Duration::from_millis(100);
 const PRESENTED_IN_FLIGHT: &[Presented] =
     &[Presented::InitialToken, Presented::TokenAServedPollMinted];
 
-/// A poll in flight resolves the token it was given again under the guard its rotation is
-/// recorded under, and that lookup is asked of the clock as it stands when the rotation is
-/// TAKEN — so whichever side of the poll's own reading of the clock the token's lifetime
-/// runs out on, a token this service minted earns the modelled `Expired` problem and never
-/// the `Corrupted` one reserved for a value it never minted.
+/// A poll in flight resolves the token it was given again under EVERY guard of its own
+/// store it takes, and each of those lookups is asked of the clock as it stands under that
+/// guard — so whichever window of the call the token's lifetime runs out in, and whichever
+/// side of an instant the poll has already read it runs out on, a token this service minted
+/// earns the modelled `Expired` problem and never the `Corrupted` one reserved for a value
+/// it never minted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lifetime_that_runs_out_while_a_poll_is_in_flight_is_expired_not_corrupted() {
     let emulator = Arc::new(Emulator::new());
@@ -1398,17 +1421,30 @@ async fn a_lifetime_that_runs_out_while_a_poll_is_in_flight_is_expired_not_corru
         )
         .await;
 
-    for ran_out in RAN_OUT_CASES.iter().copied() {
+    for (window, ran_out) in WINDOWS.iter().copied().flat_map(|window| {
+        RAN_OUT_CASES
+            .iter()
+            .copied()
+            .map(move |ran_out| (window, ran_out))
+    }) {
         for case in PRESENTED_IN_FLIGHT.iter().copied() {
-            let label = format!("{ran_out:?} presenting {case:?}");
+            let label = format!("{window:?}, {ran_out:?}, presenting {case:?}");
             let token = token_presented(&emulator, case, &hierarchy).await;
 
-            // Park the poll on the control-plane read, which it makes with no guard of the
-            // session store held: the guard is taken before the poll is dispatched, so the
-            // poll gets past its first lookup of the token — which finds it live — and no
-            // further until this test lets go of it.
+            // Park the poll on the store the window under test opens around, which it reads
+            // with no guard of the session store held: that store is held before the poll is
+            // dispatched, so the poll gets past the lookup of the token that precedes the
+            // read — which finds it live — and no further until this test lets go of it.
+            let identity_gate = emulator.caller_resolution_store();
             let control_plane = emulator.control_plane();
-            let parked = control_plane.lock();
+            let mut parked_in_the_gate = None;
+            let mut parked_on_the_control_plane = None;
+            match window {
+                Window::TheIdentityGate => parked_in_the_gate = Some(identity_gate.lock()),
+                Window::TheControlPlaneRead => {
+                    parked_on_the_control_plane = Some(control_plane.lock());
+                }
+            }
 
             let dispatched = Arc::new(AtomicBool::new(false));
             let polling = std::thread::spawn({
@@ -1430,20 +1466,20 @@ async fn a_lifetime_that_runs_out_while_a_poll_is_in_flight_is_expired_not_corru
                 dispatched.load(Ordering::SeqCst)
             });
             // Give the poll its turn on its own thread, looking again rather than waiting a
-            // fixed time: it cannot finish while this test holds the control-plane store,
-            // so this loop ends at its deadline with the poll parked on that read.
+            // fixed time: it cannot finish while this test holds the store it is parked on,
+            // so this loop ends at its deadline with the poll still inside the window.
             let settled = Instant::now() + SETTLING;
             while !polling.is_finished() && Instant::now() < settled {
                 std::thread::sleep(LOOK_AGAIN);
             }
             assert!(
                 !polling.is_finished(),
-                "case {label}: the poll must still be in flight, parked on the control-plane \
-                 read whose store this test is holding"
+                "case {label}: the poll must still be in flight, parked on the read whose \
+                 store this test is holding"
             );
 
-            // The window. Its opening is read AFTER the poll read its own instant, so an
-            // expiry placed past it is one the poll's instant cannot have reached.
+            // The window. Its opening is read AFTER every instant the poll has read so far,
+            // so an expiry placed past it is one no reading of the poll's can have reached.
             let window_opened = SystemTime::now();
             let ran_out_at = match ran_out {
                 RanOut::BeforeThePollReadTheClock => window_opened - RAN_OUT_SINCE,
@@ -1469,9 +1505,9 @@ async fn a_lifetime_that_runs_out_while_a_poll_is_in_flight_is_expired_not_corru
                 );
             }
 
-            // Let the parked poll run on into the lookup it makes under the guard its
-            // rotation is recorded under.
-            drop(parked);
+            // Let the parked poll run on into the next lookup it makes of its own store.
+            drop(parked_in_the_gate);
+            drop(parked_on_the_control_plane);
             let answered = polling.join().expect("the in-flight poll ran to completion");
             assert_expired(&answered, &label);
             assert_eq!(

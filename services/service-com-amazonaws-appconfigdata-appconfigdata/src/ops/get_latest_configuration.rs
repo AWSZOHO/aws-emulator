@@ -309,13 +309,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(session_store_unavailable());
         };
 
-        // The instant this poll was received, which the verdict about the presented token
-        // and the resolution of the configuration it is over are decided at. It is the
-        // instant THOSE decisions are taken; a decision this handler takes later, after it
-        // has released a store it took the guard of, reads the clock again (STEP 4), because
-        // what a token is worth is its own lifetime against the clock and the clock does not
-        // stop while a store is being read.
-        let now = std::time::SystemTime::now();
+        // This poll takes several decisions against the clock, and it takes them one at a
+        // time: it reads two stores and takes their guards one after another, releasing
+        // each before the next is taken. So there is no single instant "the poll" happens
+        // at, and this handler reads none: EVERY decision below reads the clock where that
+        // decision is TAKEN — under the guard it is taken under, where it is taken under
+        // one — and never carries an instant read before a guard this handler has since
+        // released. What a token is worth is its own lifetime against the clock, and which
+        // configuration is in force is what the control plane holds at the instant it is
+        // asked; the clock does not stop while another store is being read, so asking
+        // about an instant the clock has already moved past asks a question no caller
+        // presented, and two decisions of one call could then contradict each other about
+        // the same token.
         let token = input.configuration_token;
         // The Region this poll was signed for, which is the endpoint a configuration
         // profile's EXTERNAL source is resolved through: read the one way this pair of
@@ -353,7 +358,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // traffic performed in between.
         let addressed = {
             let store = state.lock();
-            match store.lookup_token(&token, now) {
+            // Read under the guard this decision is taken under, as every decision of this
+            // handler is (see the top of it).
+            let addressed_at = std::time::SystemTime::now();
+            match store.lookup_token(&token, addressed_at) {
                 crate::state::TokenLookup::Usable(session) => {
                     Some(crate::state::identity_authorization::configuration_addressed(
                         ctx.parts(),
@@ -399,6 +407,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // records its own mint resolved, which is what STEP 2 reads the control plane for.
         let session = {
             let state = state.lock();
+            // The instant this verdict is taken at, read under the guard that takes it.
+            // The guard STEP 0 took has been RELEASED in between and the identity gate ran
+            // with no guard of this store held — a window of real duration, during which
+            // the token's own lifetime may have run out and any other caller's mint may
+            // have swept the entry it resolved to. An entry is only ever swept by a caller
+            // whose OWN reading of the clock had already passed that entry's expiry, and
+            // that reading precedes this one, so a token swept inside the window has run
+            // out by this instant and earns the verdict its lifetime earns it — which an
+            // instant read before the release could not see, since by it the token was
+            // still live and the store no longer holds the entry that says so.
+            let verdict_at = std::time::SystemTime::now();
 
             // What the token is worth is asked of the store, which is the one place that
             // verdict is decided
@@ -410,7 +429,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `Expired` — even once the entry it resolved to
             // has been reclaimed, because which problem a refusal names is a property of
             // the token and not of what the store still happens to hold.
-            let session = match state.lookup_token(&token, now) {
+            let session = match state.lookup_token(&token, verdict_at) {
                 crate::state::TokenLookup::Usable(session) => session.clone(),
                 crate::state::TokenLookup::Expired => {
                     return Err(bad_configuration_token("Expired"))
@@ -442,7 +461,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 (required_minimum(&session), session.minted_by_poll_at)
             {
                 let minimum = std::time::Duration::from_secs(u64::from(minimum.unsigned_abs()));
-                let since_minted = now
+                let since_minted = verdict_at
                     .duration_since(minted_by_poll_at)
                     .unwrap_or(std::time::Duration::ZERO);
                 if since_minted < minimum {
@@ -488,6 +507,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // pointing at one, which is read for the SOURCE version the deployment recorded
         // (`crate::state::served_configuration`). Either way the bytes come out of
         // persisted state, in the Region this poll was signed for.
+        //
+        // "As it stands NOW" is the clock as it stands where this resolution is TAKEN,
+        // read here rather than carried from before the guard above was released: a
+        // rollout grows and a withdrawal falls due as the clock moves, so the version in
+        // force is the one in force at the instant the control plane is asked. This
+        // handler holds no guard of the control plane's store — the call below takes and
+        // releases it itself, as the one place that reads it — so the nearest point to
+        // that read this instant can be read at is the statement before it, with no guard
+        // taken or released in between.
+        let resolved_at = std::time::SystemTime::now();
         let Some(deployed) = crate::state::served_configuration(
             &*self.engine,
             &session.resolved,
@@ -496,7 +525,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &session.environment_identifier,
             &session.configuration_profile_identifier,
             session.rollout_bucket,
-            now,
+            resolved_at,
         ) else {
             return Err(control_plane_unavailable());
         };
@@ -523,7 +552,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // carries the deadline this poll found, or the one it records now if it is
                 // the first to find the triple withdrawn, so the chain converges on the
                 // refusal rather than renewing itself.
-                Err(unresolved) => match session.binding_in_force(now) {
+                Err(unresolved) => match session.binding_in_force(resolved_at) {
                     Some(bound) => Resolution::FromBinding(std::sync::Arc::clone(bound)),
                     // The withdrawal has fallen due, or the session was bound to no
                     // configuration at all: there is nothing to serve, so the poll is
