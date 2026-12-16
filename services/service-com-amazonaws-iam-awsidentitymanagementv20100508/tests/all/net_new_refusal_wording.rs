@@ -12,8 +12,7 @@
 //!    member's LENGTH is a separate requirement and keeps the model-level walk's own clause;
 //! 2. a `Marker` the service did not issue is refused with AWS's one fixed sentence,
 //!    `Invalid Marker.`, whichever collection was being paged, under the code IAM answers a
-//!    value it cannot accept with (`ValidationError`) where the operation models no
-//!    client-input error and under its modelled `InvalidInput` where it does;
+//!    value it cannot accept with (`ValidationError`);
 //! 3. a permissions-boundary DELETE on an entity that carries none refuses the missing SCOPE,
 //!    naming the principal by the unique id its own read reports (`Principal <id> does not
 //!    have scope`), while a name the account holds no USER under is `User <name> was not
@@ -369,8 +368,9 @@ struct MarkerCase {
     code: &'static str,
 }
 
-/// RULE 2: a `Marker` this service did not issue is refused with AWS's one fixed sentence,
-/// whichever collection the call pages and whichever code its own model gives the refusal.
+/// RULE 2: a `Marker` this service did not issue is refused with AWS's one fixed sentence
+/// under the query protocol's service-common validation fault, whichever collection the call
+/// pages.
 #[tokio::test]
 async fn a_marker_this_service_did_not_issue_is_refused_with_awss_fixed_sentence() {
     let router = router();
@@ -396,9 +396,9 @@ async fn a_marker_this_service_did_not_issue_is_refused_with_awss_fixed_sentence
     let policy_arn = format!("arn:aws:iam::{}:policy/marker-policy", account_id());
 
     // Rows span the collection being paged — an account-wide listing, a listing scoped to
-    // one entity, a tag listing and a policy's versions — and so both codes a refused
-    // marker is answered under: `ValidationError` where the operation models no
-    // client-input error, its modelled `InvalidInput` where it does.
+    // one entity, a tag listing and a policy's versions — and every one of them answers the
+    // refused marker with the query protocol's service-common validation fault, the code IAM
+    // answers a marker it did not issue with whichever collection was paged.
     let rows = vec![
         MarkerCase {
             action: "ListUsers",
@@ -438,17 +438,17 @@ async fn a_marker_this_service_did_not_issue_is_refused_with_awss_fixed_sentence
         MarkerCase {
             action: "ListAttachedUserPolicies",
             extra: vec![param("UserName", "marker-user")],
-            code: "InvalidInput",
+            code: VALUE_REFUSAL_CODE,
         },
         MarkerCase {
             action: "ListPolicyVersions",
             extra: vec![param("PolicyArn", &policy_arn)],
-            code: "InvalidInput",
+            code: VALUE_REFUSAL_CODE,
         },
         MarkerCase {
             action: "ListEntitiesForPolicy",
             extra: vec![param("PolicyArn", &policy_arn)],
-            code: "InvalidInput",
+            code: VALUE_REFUSAL_CODE,
         },
     ];
 

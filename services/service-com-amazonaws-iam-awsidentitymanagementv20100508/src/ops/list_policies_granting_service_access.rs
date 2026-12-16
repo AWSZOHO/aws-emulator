@@ -242,8 +242,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The page resumes strictly at the POSITION the marker names in the
         // namespaces this request asks about, so a token this service's encoding
-        // cannot have produced is refused as an "invalid … value … supplied for an
-        // input parameter" rather than read as the start of the list.
+        // cannot have produced is refused as a request-validation fault — the code IAM
+        // answers a marker it did not issue with — rather than read as the start of the
+        // list.
         let resume_at = match &input.marker {
             Some(marker) => match crate::state::decode_marker(
                 crate::state::MARKER_SCOPE_POLICIES_GRANTING_SERVICE_ACCESS,
@@ -253,14 +254,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 Some(position) => position,
                 None => {
-                    return Err(
-                        ListPoliciesGrantingServiceAccessErrorModeled::InvalidInputException(
-                            InvalidInputException {
-                                message: Some(crate::state::INVALID_MARKER.to_string()),
-                            },
-                        )
-                        .into(),
-                    )
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::INVALID_MARKER,
+                    ))
                 }
             },
             None => 0,

@@ -171,24 +171,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // addressed by `PolicyArn` uses. Every way a value can miss the form of a managed
         // policy's ARN — an identifier past the length IAM publishes for a policy, a value
         // that is not an ARN at all, an ARN naming another service or another resource type
-        // — is a FORM the member cannot take, refused with the code IAM answers a wrong
-        // form with, through the one decision the whole `PolicyArn` family shares
+        // — is a FORM the member cannot take, read through the one decision the whole
+        // `PolicyArn` family shares
         // (`crate::state::policy_arn_form_refusal`). This operation does not decide a
         // policy's ATTACHABILITY, so a value it cannot read as an ARN at all carries IAM's
         // generic parse failure, which quotes nothing of the value
         // (`crate::state::ARN_UNPARSEABLE`), while an ARN that reads and names another
         // service or resource type is named in the refusal (`crate::state::arn_not_valid`).
+        // The two readings are two CLASSES as well: a value IAM's ARN parser cannot read at
+        // all never reaches this service's own reading of the member, so it carries the query
+        // protocol's service-common validation fault, while an ARN that reads and names
+        // another resource failed that reading and is this operation's modelled "invalid …
+        // value … supplied for an input parameter".
         if let Some(refusal) = crate::state::policy_arn_form_refusal(
             &input.policy_arn,
             crate::state::PolicyArnWording::GenericParser,
         ) {
-            return Err(refusal);
+            return Err(refusal.answered(|message| {
+                ListPolicyVersionsErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(message),
+                })
+            }));
         }
 
         // The page resumes strictly after the POSITION the marker names in THIS
         // policy's version order, so a token this service did not issue while paging
-        // this policy's versions is refused as an "invalid … value … supplied for an
-        // input parameter" rather than read as "start again". A token that decodes but
+        // this policy's versions is refused as a request-validation fault — the code IAM
+        // answers a pagination marker it did not issue with — rather than read as "start
+        // again". A token that decodes but
         // names a version deleted since the previous page is NOT an error: paging
         // resumes from the position, and that version is simply no longer in it.
         let scope = crate::state::policy_versions_marker_scope(&input.policy_arn);
@@ -196,12 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(marker) => match crate::state::decode_marker(&scope, marker) {
                 Some(key) => Some(key),
                 None => {
-                    return Err(ListPolicyVersionsErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(crate::state::INVALID_MARKER.to_string()),
-                        },
-                    )
-                    .into())
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::INVALID_MARKER,
+                    ))
                 }
             },
             None => None,

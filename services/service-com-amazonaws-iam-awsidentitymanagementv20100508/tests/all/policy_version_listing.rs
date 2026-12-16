@@ -461,8 +461,8 @@ async fn a_marker_this_collection_did_not_issue_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {bogus:?}: the refusal must be InvalidInput: {body}"
+            "ValidationError",
+            "case {bogus:?}: the refusal must be ValidationError: {body}"
         );
     }
 
@@ -505,8 +505,11 @@ struct MissCase {
 
 /// RULE: an ARN naming no readable policy is refused by its KIND — an ARN naming no policy
 /// the service can report, the account's own or an entry of AWS's catalog, is the missing
-/// entity the modelled `NoSuchEntity` is for, and a value that is not a managed-policy ARN
-/// at all is a FORM the member cannot take, which IAM answers with its validation fault.
+/// entity the modelled `NoSuchEntity` is for, while a value that is not a managed-policy ARN
+/// at all is a FORM the member cannot take, answered under the class of the reading that
+/// rejected it: the service-common validation fault for a value IAM's ARN parser cannot read,
+/// the operation's modelled client-input error for an ARN naming another service or resource
+/// type.
 #[tokio::test]
 async fn an_arn_naming_no_readable_policy_is_refused_by_its_kind() {
     let (router, _engine) = router_with_engine();
@@ -549,25 +552,25 @@ async fn an_arn_naming_no_readable_policy_is_refused_by_its_kind() {
             name: "an ARN of another service",
             arn: "arn:aws:s3:::a-bucket-named-here".to_string(),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidInput",
         },
         MissCase {
             name: "an IAM ARN naming a role rather than a policy",
             arn: format!("arn:aws:iam::{account}:role/a-role-not-a-policy"),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidInput",
         },
         MissCase {
             name: "a managed-policy ARN carrying a region, which IAM's never do",
             arn: "arn:aws:iam:us-east-1:aws:policy/AdministratorAccess".to_string(),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidInput",
         },
         MissCase {
             name: "a managed-policy ARN with an empty path segment",
             arn: "arn:aws:iam::aws:policy//AdministratorAccess".to_string(),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidInput",
         },
     ];
 

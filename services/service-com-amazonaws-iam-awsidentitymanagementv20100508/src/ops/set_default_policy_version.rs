@@ -182,18 +182,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // taking a `PolicyArn` reads one with. Every way a value can miss the form of a
         // managed policy's ARN — an identifier past the length IAM publishes for a policy, a
         // value that is not an ARN at all, an ARN naming another service or another resource
-        // type — is a FORM the member cannot take, refused with the code IAM answers a wrong
-        // form with, through the one decision the whole `PolicyArn` family shares
+        // type — is a FORM the member cannot take, read through the one decision the whole
+        // `PolicyArn` family shares
         // (`crate::state::policy_arn_form_refusal`). This operation does not decide a
         // policy's ATTACHABILITY, so a value it cannot read as an ARN at all carries IAM's
         // generic parse failure, which quotes nothing of the value
         // (`crate::state::ARN_UNPARSEABLE`), while an ARN that reads and names another
         // service or resource type is named in the refusal (`crate::state::arn_not_valid`).
+        // The two readings are two CLASSES as well: a value IAM's ARN parser cannot read at
+        // all never reaches this service's own reading of the member, so it carries the query
+        // protocol's service-common validation fault, while an ARN that reads and names
+        // another resource failed that reading and is this operation's modelled "invalid …
+        // value … supplied for an input parameter".
         if let Some(refusal) = crate::state::policy_arn_form_refusal(
             &input.policy_arn,
             crate::state::PolicyArnWording::GenericParser,
         ) {
-            return Err(refusal);
+            return Err(refusal.answered(|message| {
+                SetDefaultPolicyVersionErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+            }));
         }
 
         // Which version is operative is part of a managed policy the ACCOUNT holds: an

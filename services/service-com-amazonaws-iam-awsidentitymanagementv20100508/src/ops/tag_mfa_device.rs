@@ -248,12 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The write is addressed exactly as every other call on a device is, so it reaches
         // the record `CreateVirtualMFADevice` stored and `ListMFADeviceTags` reports; a
         // serial the account holds no device under "referenced a resource entity that does
-        // not exist", in the one wording this crate gives that class
-        // (`crate::state::mfa_device_not_found_message`).
+        // not exist", in the wording the class of the VALUE earns it
+        // (`crate::state::addressed_mfa_device_absent_message`): the ARN rejection for a
+        // serial that is no device ARN at all, and the device-absent sentence for one the
+        // account simply holds no device under.
         let Some(device) = store.virtual_mfa_devices.get_mut(&input.serial_number) else {
             return Err(TagMFADeviceErrorModeled::NoSuchEntityException(
                 NoSuchEntityException {
-                    message: Some(crate::state::mfa_device_not_found_message(
+                    message: Some(crate::state::addressed_mfa_device_absent_message(
                         &input.serial_number,
                     )),
                 },

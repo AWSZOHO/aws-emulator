@@ -432,8 +432,8 @@ async fn a_marker_this_service_did_not_issue_for_these_tags_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {bogus:?}: expected InvalidInput, got {body}"
+            "ValidationError",
+            "case {bogus:?}: expected ValidationError, got {body}"
         );
     }
 
@@ -453,8 +453,8 @@ async fn a_marker_this_service_did_not_issue_for_these_tags_is_refused() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidInput",
-        "case {foreign:?}: expected InvalidInput, got {body}"
+        "ValidationError",
+        "case {foreign:?}: expected ValidationError, got {body}"
     );
 
     // And the provider's OWN marker resumes the walk: the page after it is the rest of

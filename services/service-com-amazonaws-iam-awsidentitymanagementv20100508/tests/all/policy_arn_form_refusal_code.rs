@@ -6,12 +6,16 @@
 //! The rule under test: a value supplied for a member that must name a managed policy
 //! (`PolicyArn`, `PermissionsBoundary`) and that cannot be read as a managed policy's ARN —
 //! `arn:<partition>:iam::<account>:policy/<path><name>`, with an empty region segment because
-//! IAM is global — is refused as a request-validation fault: HTTP 400 with the query
-//! protocol's service-common code `ValidationError`, never with one of the operation's
-//! modelled client-input errors (`InvalidInputException`, whose `awsQueryError` renders
-//! `InvalidInput`), which classify a value that DOES name a managed policy and then fails a
-//! rule of the account's own. The code, not only the sentence, is what a client branches on:
-//! an SDK maps the two to different exception types.
+//! IAM is global — is refused HTTP 400 under the class of the READING that rejected it. A
+//! value IAM's ARN parser cannot read at all (not an ARN, or an identifier past the length
+//! IAM publishes for a policy) never reaches the service's own reading of the member and
+//! carries the query protocol's service-common code `ValidationError`; an ARN that READS and
+//! names another service or another resource type failed that reading and carries the
+//! operation's modelled `InvalidInputException` (`awsQueryError` code `InvalidInput`). The
+//! operations that must decide a policy's ATTACHABILITY read the value before anything else
+//! can be said about it and answer BOTH readings with the validation fault. The code, not only
+//! the sentence, is what a client branches on: an SDK maps the two to different exception
+//! types.
 //!
 //! The table spans what the rule generalises over: the OPERATION the member arrives at (every
 //! operation of this service that takes one — the three attaches and the three detaches, the
@@ -36,12 +40,13 @@ use crate::user_lifecycle::{
     account_id, call, element, elements, error_code, router, router_with_engine,
 };
 
-/// The code the query protocol answers a request whose value is wrong for the member it was
-/// supplied for with, written out here rather than read from the implementation.
+/// The code the query protocol answers a request whose value its ARN parser cannot read with,
+/// written out here rather than read from the implementation.
 const FORM_REFUSAL_CODE: &str = "ValidationError";
 
 /// The code an operation's modelled `InvalidInputException` renders on this wire
-/// (`awsQueryError` code `InvalidInput`) — the code the refusals below must NOT carry.
+/// (`awsQueryError` code `InvalidInput`) — the code an ARN that READS and names another
+/// service or resource type carries, outside the attachability family.
 const MODELLED_INPUT_CODE: &str = "InvalidInput";
 
 /// A trust policy every role here needs to exist at all.
@@ -115,6 +120,18 @@ impl Member {
             arn_not_valid(value)
         } else {
             UNPARSEABLE_ARN.to_string()
+        }
+    }
+
+    /// The error CODE this operation refuses `value` under: the attachability family answers
+    /// every reading of the member with the service-common validation fault, while every
+    /// other operation answers an ARN that READS and names another resource with its own
+    /// modelled client-input error.
+    fn code(&self, is_arn: bool) -> &'static str {
+        if is_arn && !self.names_the_value {
+            MODELLED_INPUT_CODE
+        } else {
+            FORM_REFUSAL_CODE
         }
     }
 }
@@ -286,12 +303,14 @@ async fn fixtures(router: &MultiServiceRouter) -> String {
 }
 
 /// RULE: a value supplied for a member that must name a managed policy and that cannot be
-/// read as a managed policy's ARN is refused HTTP 400 with the query protocol's
-/// service-common `ValidationError`, and never with the operation's modelled `InvalidInput` —
-/// for every operation taking such a member and every way the value misses the form. The
-/// SENTENCE still goes by the operation and the reading: the operations deciding
-/// attachability name the value, and every other one states IAM's generic parse failure for a
-/// value that is no ARN at all.
+/// read as a managed policy's ARN is refused HTTP 400, under the class of the reading that
+/// rejected it — the query protocol's service-common `ValidationError` for a value IAM's ARN
+/// parser cannot read at all, and the operation's own modelled `InvalidInput` for an ARN that
+/// reads and names another service or resource type — for every operation taking such a
+/// member and every way the value misses the form. The operations deciding ATTACHABILITY read
+/// the value first and answer both readings with the validation fault. The SENTENCE still
+/// goes by the operation and the reading: those same operations name the value, and every
+/// other one states IAM's generic parse failure for a value that is no ARN at all.
 #[tokio::test]
 async fn a_value_that_is_no_managed_policy_arn_is_refused_as_a_validation_fault() {
     let router = router();
@@ -308,14 +327,10 @@ async fn a_value_that_is_no_managed_policy_arn_is_refused_as_a_validation_fault(
                 "case {case:?}: expected HTTP 400, got {status}: {body}"
             );
             let code = error_code(&body);
+            let expected_code = member.code(malformed.is_arn);
             assert_eq!(
-                code, FORM_REFUSAL_CODE,
-                "case {case:?}: expected {FORM_REFUSAL_CODE}, got {code:?}: {body}"
-            );
-            assert_ne!(
-                code, MODELLED_INPUT_CODE,
-                "case {case:?}: a wrong ARN form is not the operation's modelled \
-                 client-input error, got {code:?}: {body}"
+                code, expected_code,
+                "case {case:?}: expected {expected_code}, got {code:?}: {body}"
             );
             let expected = member.message(&malformed.value, malformed.is_arn);
             let message = element(&body, "Message");

@@ -1145,8 +1145,9 @@ async fn a_report_pages_through_its_services_and_entities_exactly_once() {
         );
     }
 
-    // A marker this service did not issue for THIS list is refused as an invalid input,
-    // rather than read as the start of it.
+    // A marker this service did not issue for THIS list is refused as a request-validation
+    // fault — the code IAM answers a pagination marker it did not issue with — rather than
+    // read as the start of it.
     let foreign = state::encode_marker(
         &state::service_last_accessed_marker_scope("another-job"),
         "s3",
@@ -1179,8 +1180,8 @@ async fn a_report_pages_through_its_services_and_entities_exactly_once() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {what:?}: expected InvalidInput, got {:?}: {body}",
+            "ValidationError",
+            "case {what:?}: expected ValidationError, got {:?}: {body}",
             error_code(&body)
         );
     }

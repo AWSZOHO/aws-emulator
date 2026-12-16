@@ -395,12 +395,15 @@ async fn a_value_that_addresses_no_policy_keeps_its_own_refusal() {
         (
             "a role ARN past the policy name's length",
             format!("arn:aws:iam::{}:role/{long_name}", account_id()),
-            VALUE_REFUSAL_CODE,
+            // An ARN that READS and names another resource type reached IAM's own reading of
+            // the member, which is the modelled client-input error rather than the
+            // service-common fault the unreadable values above carry.
+            "InvalidInput",
         ),
         (
             "a user ARN past the policy name's length",
             format!("arn:aws:iam::{}:user/{long_name}", account_id()),
-            VALUE_REFUSAL_CODE,
+            "InvalidInput",
         ),
     ];
     for (case, value, expected_code) in rows {

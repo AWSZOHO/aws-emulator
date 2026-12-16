@@ -413,9 +413,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The page resumes strictly after the POSITION the marker names, exactly as
         // this crate's list operations do, so a token this service's encoding cannot
-        // have produced is refused rather than read as the start of the results.
+        // have produced is refused rather than read as the start of the results — with
+        // the service-common validation fault every pagination marker of this service is
+        // refused under.
         let Some(resume_at) = simulation::resume_position(input.marker.as_deref()) else {
-            return Err(invalid_input(crate::state::INVALID_MARKER.to_string()));
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::INVALID_MARKER,
+            ));
         };
 
         // A read: the simulation reports what the stored policies decide and writes

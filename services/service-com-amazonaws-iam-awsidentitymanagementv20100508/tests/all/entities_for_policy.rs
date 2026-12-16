@@ -548,8 +548,8 @@ async fn pages_over_every_related_entity_whatever_the_page_size() {
 
 /// RULE: a `Marker` names a position in ONE policy's entity order, so a token this
 /// service did not issue for that policy — a foreign string, or one it issued while
-/// paging another policy — is refused with 400 `InvalidInput` rather than read as
-/// "start from the beginning".
+/// paging another policy — is refused with 400 `ValidationError`, the code IAM answers a
+/// pagination marker it did not issue with, rather than read as "start from the beginning".
 #[tokio::test]
 async fn refuses_a_marker_it_did_not_issue_for_that_policy() {
     let fixture = fixture().await;
@@ -593,17 +593,19 @@ async fn refuses_a_marker_it_did_not_issue_for_that_policy() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {token:?}: expected InvalidInput, got {:?}: {body}",
+            "ValidationError",
+            "case {token:?}: expected ValidationError, got {:?}: {body}",
             error_code(&body)
         );
     }
 }
 
 /// RULE: `PolicyArn` must name a managed policy that exists — a string that cannot be
-/// used as a managed-policy ARN is refused 400 `ValidationError`, whichever layer took the
-/// form (a value that is not an ARN at all, an ARN naming another service or resource
-/// type), and a well-formed ARN the account holds no policy under with 404 `NoSuchEntity`.
+/// used as a managed-policy ARN is refused 400, under the class of the READING that
+/// rejected it: `ValidationError` for a value IAM's ARN parser cannot read at all, and this
+/// operation's modelled `InvalidInput` for an ARN that reads and names another service or
+/// resource type — and a well-formed ARN the account holds no policy under with 404
+/// `NoSuchEntity`.
 #[tokio::test]
 async fn refuses_an_arn_that_names_no_managed_policy() {
     let fixture = fixture().await;
@@ -615,20 +617,20 @@ async fn refuses_an_arn_that_names_no_managed_policy() {
     // to `arnType`'s 20-character floor, which the framework refuses before the
     // handler.
     for (arn, expected_code) in [
-        ("arn:aws:s3:::policy/ReadItems".to_string(), "ValidationError"),
+        ("arn:aws:s3:::policy/ReadItems".to_string(), "InvalidInput"),
         (
             format!("arn:aws:iam:us-east-1:{account}:policy/ReadItems"),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             format!("arn:aws:iam::{account}:role/ReadItems"),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             format!("arn:aws:iam::{account}:policy//ReadItems"),
-            "ValidationError",
+            "InvalidInput",
         ),
-        (format!("arn:aws:iam::{account}:policy/"), "ValidationError"),
+        (format!("arn:aws:iam::{account}:policy/"), "InvalidInput"),
         ("not-an-arn-at-all-but-long".to_string(), "ValidationError"),
     ] {
         let (status, body) = list(&fixture.router, &arn, &[]).await;

@@ -181,18 +181,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every way a value can miss the form of a managed policy's ARN — an identifier
         // past the length IAM publishes for a policy, a value that is not an ARN at all, an
         // ARN naming another service or another resource type — is a FORM the member cannot
-        // take, refused with the code IAM answers a wrong form with, through the one
+        // take, read through the one
         // decision the whole `PolicyArn` family shares
         // (`crate::state::policy_arn_form_refusal`). This operation does not decide a
         // policy's ATTACHABILITY, so a value it cannot read as an ARN at all carries IAM's
         // generic parse failure, which quotes nothing of the value
         // (`crate::state::ARN_UNPARSEABLE`), while an ARN that reads and names another
         // service or resource type is named in the refusal (`crate::state::arn_not_valid`).
+        // The two readings are two CLASSES as well: a value IAM's ARN parser cannot read at
+        // all never reaches this service's own reading of the member, so it carries the query
+        // protocol's service-common validation fault, while an ARN that reads and names
+        // another resource failed that reading and is this operation's modelled "invalid …
+        // value … supplied for an input parameter".
         if let Some(refusal) = crate::state::policy_arn_form_refusal(
             &input.policy_arn,
             crate::state::PolicyArnWording::GenericParser,
         ) {
-            return Err(refusal);
+            return Err(refusal.answered(|message| {
+                UntagPolicyErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(message),
+                })
+            }));
         }
 
         // This operation removes tags "from the customer managed policy": an ARN in
@@ -207,6 +216,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UntagPolicyErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(crate::state::POLICY_TAGS_UNSUPPORTED_DOMAIN.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The whole key list is judged before anything is read or written, through the one
+        // validation of a `TagKeys` list this crate holds
+        // (`crate::state::removed_tag_key_refusal`), which every untag operation of this
+        // service shares: a list providing no key at all and a key addressing the namespace
+        // AWS reserves are both an "invalid … value … supplied for an input parameter", and a
+        // refused call removes nothing.
+        if let Some(refusal) =
+            crate::state::removed_tag_key_refusal(input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(UntagPolicyErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(refusal.to_string()),
                 },
             )
             .into());

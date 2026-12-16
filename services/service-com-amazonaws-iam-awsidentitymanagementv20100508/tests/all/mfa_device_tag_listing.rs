@@ -29,16 +29,17 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::role_lifecycle::reported_tags;
 use crate::user_lifecycle::{account_id, call, element, elements, error_code, router};
-use crate::virtual_mfa_devices::{list_tags, not_found_message, tag, Provisioned};
+use crate::virtual_mfa_devices::{arn_not_valid_message, list_tags, not_found_message, tag, Provisioned};
 
 /// The code IAM answers a value its published form does not admit with, decided by the
 /// centralized request walk before the handler runs.
 const VALUE_REFUSAL_CODE: &str = "ValidationError";
 
-/// The code the operation's own modelled client-input error renders on the query wire:
-/// `InvalidInputException` carries `awsQueryError` code `InvalidInput`
-/// (`smithy_query(query="operation", operation="ListMFADeviceTags")`).
-const INPUT_REFUSAL_CODE: &str = "InvalidInput";
+/// The code every refusal of a `Marker` in this suite carries: a value outside the published
+/// form and a token this service did not issue are both answered with the query protocol's
+/// service-common validation fault — what differs between them is the SENTENCE, the
+/// constraint clause for the first and IAM's fixed marker sentence for the second.
+const INPUT_REFUSAL_CODE: &str = VALUE_REFUSAL_CODE;
 
 /// IAM's whole sentence for a `Marker` it did not issue, written out here rather than read
 /// from the implementation: what this suite pins is the sentence the service answers, so a
@@ -228,11 +229,16 @@ struct Serial {
     /// `true` when the published form admits the value, so the HANDLER answers it — which
     /// for a serial the account holds no device under is an entity that does not exist.
     well_formed: bool,
+    /// The sentence the handler answers a well-formed value with: the device-absent sentence
+    /// for a serial that reads as a device's ARN, IAM's ARN rejection for one that does not.
+    message: fn(&str) -> String,
 }
 
 /// RULE: a `SerialNumber` outside the form the model publishes is refused as a VALUE before
 /// any device is consulted, while one the form admits is answered by the handler — an
-/// entity that does not exist when the account holds no device under it.
+/// entity that does not exist when the account holds no device under it, worded by the class
+/// of the value: the device-absent sentence for a serial that reads as a device's ARN, IAM's
+/// ARN rejection naming the value for one that does not.
 #[tokio::test]
 async fn a_serial_number_is_answered_by_its_published_form_first() {
     let router = router();
@@ -247,36 +253,43 @@ async fn a_serial_number_is_answered_by_its_published_form_first() {
             case: "one character short of the published minimum",
             value: "a".repeat(MIN_SERIAL_CHARACTERS - 1),
             well_formed: false,
+            message: not_found_message,
         },
         Serial {
             case: "exactly the published minimum",
             value: "a".repeat(MIN_SERIAL_CHARACTERS),
             well_formed: true,
+            message: arn_not_valid_message,
         },
         Serial {
             case: "exactly the published maximum",
             value: "a".repeat(MAX_SERIAL_CHARACTERS),
             well_formed: true,
+            message: arn_not_valid_message,
         },
         Serial {
             case: "one character past the published maximum",
             value: "a".repeat(MAX_SERIAL_CHARACTERS + 1),
             well_formed: false,
+            message: not_found_message,
         },
         Serial {
             case: "a serial carrying a space",
             value: "GAHT1234 5678".to_string(),
             well_formed: false,
+            message: not_found_message,
         },
         Serial {
             case: "a serial carrying a character the pattern does not admit",
             value: "serial!number".to_string(),
             well_formed: false,
+            message: not_found_message,
         },
         Serial {
             case: "a well-formed mfa ARN the account holds no device under",
             value: format!("arn:aws:iam::{}:mfa/never-created", account_id()),
             well_formed: true,
+            message: not_found_message,
         },
     ];
 
@@ -296,8 +309,8 @@ async fn a_serial_number_is_answered_by_its_published_form_first() {
             );
             assert_eq!(
                 element(&body, "Message"),
-                not_found_message(&row.value),
-                "case {:?}: expected IAM's wording for a serial that names no device: {body}",
+                (row.message)(&row.value),
+                "case {:?}: expected IAM's wording for the class of the value: {body}",
                 row.case
             );
         } else {
@@ -338,8 +351,9 @@ struct Marker {
 }
 
 /// RULE: a `Marker` outside the form the model publishes is refused as a VALUE, one the form
-/// admits but this service did not issue while paging THESE tags is refused as an invalid
-/// input under the operation's own modelled error, and the token the previous page carried
+/// admits but this service did not issue while paging THESE tags is refused as the
+/// service-common validation fault every pagination marker of this service carries, and the
+/// token the previous page carried
 /// resumes strictly after the last key that page reported.
 #[tokio::test]
 async fn a_marker_is_answered_by_its_published_form_then_by_what_issued_it() {

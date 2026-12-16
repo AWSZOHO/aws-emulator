@@ -182,18 +182,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reads a `PolicyArn` with. Every way a value can miss that form — an identifier
         // past the length IAM publishes for a policy, a value that is not an ARN at all, an
         // ARN naming another service or another resource type — is a FORM the member cannot
-        // take, refused with the code IAM answers a wrong form with, through the one
+        // take, read through the one
         // decision the whole `PolicyArn` family shares
         // (`crate::state::policy_arn_form_refusal`). This operation does not decide a
         // policy's ATTACHABILITY, so a value it cannot read as an ARN at all carries IAM's
         // generic parse failure, which quotes nothing of the value
         // (`crate::state::ARN_UNPARSEABLE`), while an ARN that reads and names another
         // service or resource type is named in the refusal (`crate::state::arn_not_valid`).
+        // The two readings are two CLASSES as well: a value IAM's ARN parser cannot read at
+        // all never reaches this service's own reading of the member, so it carries the query
+        // protocol's service-common validation fault, while an ARN that reads and names
+        // another resource failed that reading and is this operation's modelled "invalid …
+        // value … supplied for an input parameter".
         if let Some(refusal) = crate::state::policy_arn_form_refusal(
             &input.policy_arn,
             crate::state::PolicyArnWording::GenericParser,
         ) {
-            return Err(refusal);
+            return Err(refusal.answered(|message| {
+                ListPolicyTagsErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(message),
+                })
+            }));
         }
 
         // `maxItemsType` is range 1..1000 and the boundary validator has already refused
@@ -238,7 +247,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The page resumes strictly after the POSITION the marker names in THIS policy's
         // tag order, so a token this service did not issue while paging this policy's
-        // tags is refused as an "invalid … value … supplied for an input parameter"
+        // tags is refused as a request-validation fault — the code IAM answers a
+        // pagination marker it did not issue with, on this listing as on every other —
         // rather than read as "start from the beginning". A token that decodes but names
         // a tag removed since the previous page is NOT an error: paging resumes from the
         // position, and that tag is simply no longer in the range.
@@ -247,12 +257,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(marker) => match crate::state::decode_marker(&scope, marker) {
                 Some(key) => Some(key),
                 None => {
-                    return Err(ListPolicyTagsErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(crate::state::INVALID_MARKER.to_string()),
-                        },
-                    )
-                    .into())
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::INVALID_MARKER,
+                    ))
                 }
             },
             None => None,

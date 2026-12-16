@@ -378,11 +378,17 @@ async fn an_unresolvable_policy_arn_is_refused_with_a_modelled_code() {
             name: "an ARN of another service",
             arn: "arn:aws:s3:::a-bucket-named-here".to_string(),
             status: 400,
-            code: "ValidationError",
+            code: "InvalidInput",
         },
         MissCase {
             name: "a managed-policy ARN with an empty path segment",
             arn: "arn:aws:iam::aws:policy//AdministratorAccess".to_string(),
+            status: 400,
+            code: "InvalidInput",
+        },
+        MissCase {
+            name: "a value that is no ARN at all",
+            arn: "not-an-arn-at-all-but-long".to_string(),
             status: 400,
             code: "ValidationError",
         },

@@ -225,8 +225,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The page resumes strictly after the POSITION the marker names in this
         // user's attachment order, so a token this service did not issue while
-        // paging THIS user's attachments is refused as an "invalid … value …
-        // supplied for an input parameter" rather than read as "start again".
+        // paging THIS user's attachments is refused as a request-validation fault —
+        // the code IAM answers a marker it did not issue with — rather than read as
+        // "start again".
         let scope = crate::state::user_attached_policies_marker_scope(&user_key);
         let resume_after = match &input.marker {
             Some(marker) => match crate::state::decode_marker(&scope, marker)
@@ -234,12 +235,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 Some(position) => Some(position),
                 None => {
-                    return Err(ListAttachedUserPoliciesErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(crate::state::INVALID_MARKER.to_string()),
-                        },
-                    )
-                    .into())
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::INVALID_MARKER,
+                    ))
                 }
             },
             None => None,

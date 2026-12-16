@@ -411,10 +411,10 @@ async fn the_policy_is_addressed_by_its_own_arn() {
     );
 
     // A value that cannot be used as a managed-policy ARN: `arnType` constrains only the
-    // length, so each row is 20 characters or longer and still names no policy. Every such
-    // value is a FORM the member cannot take — a value that is not an ARN at all as much as
-    // an ARN naming another service or resource type — and carries the code IAM answers a
-    // wrong form with.
+    // length, so each row is 20 characters or longer and still names no policy. The CLASS
+    // goes by the reading that rejected it — a value IAM's ARN parser cannot read at all is
+    // the service-common validation fault, an ARN that reads and names another service or
+    // resource type is this operation's modelled client-input error.
     for (label, arn, expected_code) in [
         (
             "a bare string of the right length",
@@ -424,27 +424,27 @@ async fn the_policy_is_addressed_by_its_own_arn() {
         (
             "a role ARN",
             format!("arn:aws:iam::{}:role/some-role", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             "a user ARN",
             format!("arn:aws:iam::{}:user/some-user", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             "another service's ARN",
             "arn:aws:s3:::some-bucket-name".to_string(),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             "an IAM policy ARN carrying a region",
             format!("arn:aws:iam:us-west-2:{}:policy/held", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             "a policy ARN with no partition",
             format!("arn::iam::{}:policy/held", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
     ] {
         let (status, body) = list_tags(&router, &arn, None, None).await;
@@ -586,8 +586,9 @@ async fn a_marker_this_service_did_not_issue_for_these_tags_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {bogus:?}: expected the modelled awsQuery code, got {body}"
+            "ValidationError",
+            "case {bogus:?}: expected the code IAM answers a marker it did not issue with, \
+             got {body}"
         );
     }
 

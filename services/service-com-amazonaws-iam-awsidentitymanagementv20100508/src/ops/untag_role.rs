@@ -67,6 +67,9 @@
 //!   resource entity that does not exist. The error message describes the resource.
 //! * `ServiceFailureException` (HTTP 500) — The request processing has failed because of an
 //!   unknown error, exception or failure.
+//! * `InvalidInputException` (HTTP 400) — widened in through `extra_errors` (see below): the
+//!   model's own `errors` list for this operation omits it, while IAM refuses a `TagKeys`
+//!   list it cannot take with exactly that class, as it does on every other untag call.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -101,10 +104,18 @@ impl ::aws_smithy_schema::serde::SerializableStruct for UntagRoleOutput {
 // here — hence the `UntagRoleError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.iam#UntagRole")]
+// `InvalidInputException` is widened in through `extra_errors`: this SERVICE models that
+// shape — it is in the `errors` list of every other untag operation — and IAM refuses a
+// `TagKeys` list it cannot take with it here too, so the refusal is answered under the code
+// that class carries rather than under some other one.
+#[smithy_macros::operation_error(
+    "com.amazonaws.iam#UntagRole",
+    extra_errors = ["InvalidInputException"]
+)]
 #[derive(Debug)]
 pub enum UntagRoleErrorModeled {
     ConcurrentModificationException(ConcurrentModificationException),
+    InvalidInputException(InvalidInputException),
     NoSuchEntityException(NoSuchEntityException),
     ServiceFailureException(ServiceFailureException),
 }
@@ -171,6 +182,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The whole key list is judged before anything is read or written, through the one
+        // validation of a `TagKeys` list this crate holds
+        // (`crate::state::removed_tag_key_refusal`), which every untag operation of this
+        // service shares: a list providing no key at all and a key addressing the namespace
+        // AWS reserves are both an "invalid … value … supplied for an input parameter", and a
+        // refused call removes nothing.
+        if let Some(refusal) =
+            crate::state::removed_tag_key_refusal(input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(UntagRoleErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(refusal.to_string()),
+                },
+            )
+            .into());
+        }
 
         let mut store = state.lock();
 

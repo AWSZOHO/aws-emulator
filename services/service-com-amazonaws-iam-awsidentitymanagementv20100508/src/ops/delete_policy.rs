@@ -181,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every way a value can miss the form of a managed policy's ARN — an identifier
         // past the length IAM publishes for a policy, a value that is not an ARN at all, an
         // ARN naming another service or another resource type — is a FORM the member cannot
-        // take, refused with the code IAM answers a wrong form with, through the one
+        // take, read through the one
         // decision the whole `PolicyArn` family shares
         // (`crate::state::policy_arn_form_refusal`). This operation does not decide a
         // policy's ATTACHABILITY, so a value it cannot read as an ARN at all carries IAM's
@@ -192,11 +192,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // definition of the ARN grammar this crate holds — the same one `GetPolicy` reads a
         // `PolicyArn` with.
         // The policy's friendly name comes out of that same reading, so the delete below
-        // removes the record the ARN names rather than one resolved a second way.
+        // removes the record the ARN names rather than one resolved a second way. The two
+        // readings are two CLASSES as well: a value IAM's ARN parser cannot read at all never
+        // reaches this service's own reading of the member, so it carries the query protocol's
+        // service-common validation fault, while an ARN that reads and names another resource
+        // failed that reading and is this operation's modelled "invalid … value … supplied for
+        // an input parameter".
         let parsed = crate::state::read_policy_arn(
             &input.policy_arn,
             crate::state::PolicyArnWording::GenericParser,
-        )?;
+        )
+        .map_err(|refusal| {
+            refusal.answered(|message| {
+                DeletePolicyErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(message),
+                })
+            })
+        })?;
 
         // This operation deletes a managed policy of the ACCOUNT: an ARN in AWS's own
         // managed-policy namespace names a policy AWS owns and an account cannot

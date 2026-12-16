@@ -593,8 +593,8 @@ async fn the_results_page_with_a_resumable_marker() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {bogus:?}: expected InvalidInput, got {:?}",
+            "ValidationError",
+            "case {bogus:?}: expected ValidationError, got {:?}",
             error_code(&body)
         );
     }

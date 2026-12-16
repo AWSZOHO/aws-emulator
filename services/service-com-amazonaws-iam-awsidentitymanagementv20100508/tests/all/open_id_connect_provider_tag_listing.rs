@@ -563,7 +563,8 @@ async fn a_non_arn_is_invalid_and_an_unheld_provider_is_not_found() {
 
 /// RULE: a `Marker` names a position in ONE provider's tag order, so a token this service
 /// did not issue for that provider's tags — a foreign string, or a token it issued while
-/// paging ANOTHER provider's tags — is refused rather than read as "start from the
+/// paging ANOTHER provider's tags — is refused with the code IAM answers a pagination marker
+/// it did not issue with (`ValidationError`) rather than read as "start from the
 /// beginning", while the provider's own marker resumes the walk.
 #[tokio::test]
 async fn a_marker_this_service_did_not_issue_for_these_tags_is_refused() {
@@ -585,8 +586,8 @@ async fn a_marker_this_service_did_not_issue_for_these_tags_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {bogus:?}: expected InvalidInput, got {body}"
+            "ValidationError",
+            "case {bogus:?}: expected ValidationError, got {body}"
         );
     }
 
@@ -606,8 +607,8 @@ async fn a_marker_this_service_did_not_issue_for_these_tags_is_refused() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidInput",
-        "case {foreign:?}: expected InvalidInput, got {body}"
+        "ValidationError",
+        "case {foreign:?}: expected ValidationError, got {body}"
     );
 
     // And the provider's OWN marker resumes the walk: the page after it is the rest of

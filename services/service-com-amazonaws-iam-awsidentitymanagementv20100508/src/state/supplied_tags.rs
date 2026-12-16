@@ -28,6 +28,12 @@
 //! What a resource ends up holding once the list is admissible is [`super::merge_tags`]'s
 //! rule, and the per-resource quota that merge is taken against is
 //! [`super::MAX_TAGS_PER_ENTITY`].
+//!
+//! The other tag surface — the `TagKeys` list an `Untag*` call names the keys to REMOVE in —
+//! is judged here too ([`removed_tag_key_refusal`]), by the rules that hold for a list of
+//! KEYS: every entry names something, and no entry addresses the namespace AWS reserves. IAM
+//! words both of those refusals its own way on that side, so the sentences are stated once
+//! here as well.
 
 #[allow(unused_imports)]
 use super::*;
@@ -169,6 +175,65 @@ pub fn supplied_tag_refusal<'a, I: IntoIterator<Item = &'a str>>(
     None
 }
 
+/// What IAM answers an untag call whose `TagKeys` names a key carrying the prefix AWS
+/// reserves with.
+///
+/// The REMOVAL side's own sentence for that rule, and entirely fixed text: it states the
+/// reserved prefix and the spellings of it the rule covers, and quotes no key of the request
+/// back. A different sentence from the one a supplied `Tags` list is refused with
+/// ([`super::RESERVED_TAG_KEY_MESSAGE`]) — the two surfaces state one rule in two wordings,
+/// and both are part of the wire contract a client matching IAM's text sees.
+pub const REMOVED_RESERVED_TAG_KEY_MESSAGE: &str = "The provided tag keys must not start with \
+     any case of \"aws:\", e.g. \"AWS:\", \"Aws:\", etc. since they are reserved AWS system \
+     tag keys.";
+
+/// What IAM answers an untag call that provides no tag key at all with — a list with no entry
+/// in it, or an entry carrying no text.
+///
+/// Entirely fixed text: the sentence states that the keys supplied must carry something, and
+/// names neither the position of the offending entry nor the resource addressed. A key is a
+/// name ("a list of key names as a simple array of strings", `UntagPolicy$TagKeys`), so a
+/// request whose keys are empty names nothing to remove and is refused rather than taken as a
+/// removal of nothing.
+pub const EMPTY_TAG_KEY_MESSAGE: &str = "The provided tag keys must not be null/empty.";
+
+/// The sentence IAM refuses a `TagKeys` list with, or `None` when the list is one the service
+/// takes.
+///
+/// The ONE entry point every operation REMOVING tags validates its key list through, the
+/// counterpart of [`supplied_tag_refusal`] for the other tag surface, so which key lists are
+/// refused is stated once and cannot drift apart between the untag operations. Each refusal
+/// is an "invalid or out-of-range value … supplied for an input parameter" — the
+/// `InvalidInputException` (HTTP 400) of those operations — and is decided before any state is
+/// read or written, so a refused call removes nothing.
+///
+/// The rules are the two a key list has to satisfy beyond the member constraints the model
+/// states (`tagKeyType`, the list's own 0..50 bound): every entry names something
+/// ([`EMPTY_TAG_KEY_MESSAGE`]), and no entry addresses the namespace AWS reserves for its own
+/// system tags ([`REMOVED_RESERVED_TAG_KEY_MESSAGE`], decided by the one reading of that
+/// prefix this crate holds, [`super::has_reserved_tag_key`]). A key the resource does not hold
+/// is NOT one of them: "the tags with matching keys are removed" names no error for a key that
+/// matches nothing.
+///
+/// A repeated key is not refused here either: naming one key twice asks for one removal twice,
+/// which is the same removal, while a supplied `Tags` list naming one key twice carries two
+/// values for one tag and so cannot say what the tag is to hold
+/// ([`has_duplicate_tag_key`]).
+pub fn removed_tag_key_refusal<'a, I: IntoIterator<Item = &'a str>>(
+    keys: I,
+) -> Option<&'static str> {
+    let keys: Vec<&str> = keys.into_iter().collect();
+    // Read for text FIRST: an entry that carries none names no key at all, so there is
+    // nothing in it to read a prefix from.
+    if keys.is_empty() || keys.iter().any(|key| key.is_empty()) {
+        return Some(EMPTY_TAG_KEY_MESSAGE);
+    }
+    if has_reserved_tag_key(keys.iter().copied()) {
+        return Some(REMOVED_RESERVED_TAG_KEY_MESSAGE);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +320,71 @@ mod tests {
                     "case {target:?} {keys:?}: expected the reserved-prefix refusal"
                 );
             }
+        }
+    }
+
+    /// A key list naming keys that carry text and address no reserved namespace is one the
+    /// removal takes, however the keys are spelled and however many of them there are —
+    /// including a key the resource does not hold and a key named twice.
+    #[test]
+    fn a_key_list_that_names_keys_is_admissible() {
+        for keys in [
+            vec!["env"],
+            vec!["env", "team", "owner"],
+            vec!["Cost Center_1.2:3/4=5+6-7@8", "Ünité"],
+            // Not an error on the removal side: one removal asked for twice.
+            vec!["env", "env"],
+            // A key no resource need hold: the removal models no error for one.
+            vec!["absent-from-every-resource"],
+            // `aws` without the reserved separator is an ordinary key.
+            vec!["awsome", "aws"],
+        ] {
+            assert_eq!(
+                removed_tag_key_refusal(keys.iter().copied()),
+                None,
+                "case {keys:?}: expected an admissible key list"
+            );
+        }
+    }
+
+    /// A key list naming the reserved namespace is refused with the removal side's own
+    /// sentence, however the prefix is capitalised and wherever in the list it sits.
+    #[test]
+    fn a_reserved_key_is_refused_on_the_removal_side_too() {
+        for keys in [
+            vec!["aws:cost"],
+            vec!["AWS:cost"],
+            vec!["Aws:Cost"],
+            vec!["aWs:"],
+            vec!["env", "aws:cloudformation:stack-name"],
+            vec!["env", "team", "AwS:created-by"],
+        ] {
+            assert_eq!(
+                removed_tag_key_refusal(keys.iter().copied()),
+                Some(REMOVED_RESERVED_TAG_KEY_MESSAGE),
+                "case {keys:?}: expected the removal side's reserved-prefix refusal"
+            );
+        }
+    }
+
+    /// A key list that provides no key at all — no entry, or an entry with no text, wherever
+    /// it sits — is refused, and that reading comes before the prefix one.
+    #[test]
+    fn a_key_with_no_text_is_refused() {
+        for keys in [
+            vec![],
+            vec![""],
+            vec!["", "env"],
+            vec!["env", ""],
+            vec!["env", "", "team"],
+            // The empty entry is read first, so its sentence is the one answered.
+            vec!["", "aws:cost"],
+        ] {
+            assert_eq!(
+                removed_tag_key_refusal(keys.iter().copied()),
+                Some(EMPTY_TAG_KEY_MESSAGE),
+                "case {keys:?}: expected the null/empty refusal"
+            );
         }
     }
 }

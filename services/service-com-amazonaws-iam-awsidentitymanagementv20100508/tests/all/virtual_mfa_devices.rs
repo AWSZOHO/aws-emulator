@@ -518,10 +518,19 @@ async fn attached_tags_are_the_devices_and_a_reserved_key_creates_nothing() {
 /// len 0..50 (`smithy_query(query="operation", operation="TagMFADevice")`).
 const MAX_TAGS_PER_RESOURCE: usize = 50;
 
-/// How IAM words a serial number the account holds no MFA device under — the sentence
-/// every operation addressing a device by serial refuses with.
+/// How IAM words a serial number that READS as a virtual MFA device's ARN but names no
+/// device the account holds — the device-absent sentence of the operations addressing a
+/// device by serial.
 pub(crate) fn not_found_message(serial_number: &str) -> String {
     format!("MFA Device with serial number {serial_number} does not exist.")
+}
+
+/// How IAM words a serial number that is not a virtual MFA device's ARN at all: the tag
+/// operations address a device by its ARN ("for virtual MFA devices, the serial number is the
+/// same as the ARN"), so such a value names no device that could exist and is refused on the
+/// VALUE rather than reported as a device that is gone.
+pub(crate) fn arn_not_valid_message(serial_number: &str) -> String {
+    format!("Invalid ARN: {serial_number}.")
 }
 
 /// The `Tags.member.N.Key` / `Tags.member.N.Value` parameters of an awsQuery tag list.
@@ -938,8 +947,8 @@ async fn the_listing_pages_over_the_tags_in_key_order() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {token:?}: expected InvalidInput, got {body}"
+            "ValidationError",
+            "case {token:?}: expected ValidationError, got {body}"
         );
     }
 
@@ -1007,9 +1016,13 @@ async fn listing_the_tags_changes_nothing_a_later_caller_sees() {
     }
 }
 
-/// RULE: a serial number the account holds NO virtual MFA device under is refused as an
+/// RULE: a serial number that names no virtual MFA device of the account is refused as an
 /// entity that does not exist (HTTP 404 `NoSuchEntity`) by every one of the three
-/// operations, and the refused write stores nothing.
+/// operations, and the refused write stores nothing. The SENTENCE goes by the class of the
+/// value: a serial that reads as a device's ARN but names no held device reports the device
+/// as absent, while one that is not a device ARN at all is answered with IAM's ARN rejection
+/// naming the value — the two refusals a caller tells "that is not an ARN" from "that device
+/// is gone" by.
 #[tokio::test]
 async fn a_serial_no_device_is_held_under_is_not_found() {
     let router = router();
@@ -1045,19 +1058,22 @@ async fn a_serial_no_device_is_held_under_is_not_found() {
     // `mfa` ARN never created, one created and deleted, one under another path, the ARN of
     // another IAM resource type, and a hardware device's own serial — `serialNumberType`
     // is len 9..256, pattern `^[\w+=/:,.@-]+$`, so each of these is a value the modelled
-    // constraints admit and the HANDLER answers for.
+    // constraints admit and the HANDLER answers for. The last two read as no device ARN at
+    // all, so they carry IAM's ARN rejection rather than the device-absent sentence.
     let never_created = format!("arn:aws:iam::{}:mfa/never-created", account_id());
     let other_path = format!("arn:aws:iam::{}:mfa/elsewhere/{}", account_id(), held.name);
     let user_arn = format!("arn:aws:iam::{}:user/not-a-device", account_id());
-    let unheld: [&str; 5] = [
-        never_created.as_str(),
-        deleted_serial.as_str(),
-        other_path.as_str(),
-        user_arn.as_str(),
-        "GAHT12345678",
+    /// The sentence a row expects, as a function of the serial the request carried.
+    type Wording = fn(&str) -> String;
+    let unheld: [(&str, Wording); 5] = [
+        (never_created.as_str(), not_found_message),
+        (deleted_serial.as_str(), not_found_message),
+        (other_path.as_str(), not_found_message),
+        (user_arn.as_str(), arn_not_valid_message),
+        ("GAHT12345678", arn_not_valid_message),
     ];
 
-    for serial_number in unheld {
+    for (serial_number, expected_message) in unheld {
         for (operation, answered) in [
             ("TagMFADevice", tag(&router, serial_number, &[("owner", "ops")]).await),
             ("UntagMFADevice", untag(&router, serial_number, &["owner"]).await),
@@ -1079,8 +1095,8 @@ async fn a_serial_no_device_is_held_under_is_not_found() {
             );
             assert_eq!(
                 element(&body, "Message"),
-                not_found_message(serial_number),
-                "case {case:?}: expected IAM's wording for a serial that names no device: \
+                expected_message(serial_number),
+                "case {case:?}: expected IAM's wording for the class of the value: \
                  {body}"
             );
         }

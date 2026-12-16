@@ -694,8 +694,9 @@ async fn the_namespaces_are_reported_over_resumable_pages() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {case:?}: expected the modelled awsQuery code, got {body}"
+            "ValidationError",
+            "case {case:?}: expected the code IAM answers a marker it did not issue with, \
+             got {body}"
         );
     }
 }

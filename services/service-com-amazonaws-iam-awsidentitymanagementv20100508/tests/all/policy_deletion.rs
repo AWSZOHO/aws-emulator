@@ -246,10 +246,11 @@ async fn deleting_an_arn_the_account_holds_no_policy_under_is_not_found() {
     );
 }
 
-/// RULE: a value that cannot be used as a managed-policy ARN is refused HTTP 400
-/// `ValidationError` — the code IAM answers a wrong FORM with, and a different refusal from
-/// an ARN the account does not hold — whichever layer took the form: a value that is not an
-/// ARN at all, or an ARN naming another service or resource type.
+/// RULE: a value that cannot be used as a managed-policy ARN is refused HTTP 400 — a
+/// different refusal from an ARN the account does not hold — under the class of the reading
+/// that rejected it: the service-common `ValidationError` for a value IAM's ARN parser cannot
+/// read at all, and this operation's modelled `InvalidInput` for an ARN that reads and names
+/// another service or resource type.
 ///
 /// The rows are values that satisfy `arnType`'s own 20..2048 length constraint (so the
 /// handler, not the modelled constraint, is what refuses them) and span the ways a
@@ -265,23 +266,23 @@ async fn deleting_a_value_that_is_not_a_managed_policy_arn_is_refused() {
         ("this-is-not-an-arn-at-all".to_string(), "ValidationError"),
         (
             format!("arn:aws:iam::{}:role/some-role", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             format!("arn:aws:iam::{}:user/some-user", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             format!("arn:aws:iam::{}:instance-profile/some-profile", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             format!("arn:aws:iam:us-east-1:{}:policy/held", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             format!("arn:aws:iam::{}:policy/", account_id()),
-            "ValidationError",
+            "InvalidInput",
         ),
     ];
     for (candidate, expected_code) in rejected {

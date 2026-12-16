@@ -194,6 +194,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The whole key list is judged before anything is read or written, through the one
+        // validation of a `TagKeys` list this crate holds
+        // (`crate::state::removed_tag_key_refusal`), which every untag operation of this
+        // service shares: a list providing no key at all and a key addressing the namespace
+        // AWS reserves are both an "invalid … value … supplied for an input parameter", and a
+        // refused call removes nothing.
+        if let Some(refusal) =
+            crate::state::removed_tag_key_refusal(input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(
+                UntagOpenIDConnectProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(refusal.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let mut store = state.lock();
 
         // IAM authorizes its own API: the caller's identity-based policies are evaluated

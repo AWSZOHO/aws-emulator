@@ -203,19 +203,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The page resumes strictly after the POSITION the marker names in THIS
         // provider's tag order, so a token this service did not issue while paging this
-        // provider's tags is refused as an "invalid … value … supplied for an input
-        // parameter" rather than read as "start from the beginning".
+        // provider's tags is refused as a request-validation fault — the code IAM answers a
+        // pagination marker it did not issue with — rather than read as "start from the
+        // beginning".
         let scope = crate::state::entity_tags_marker_scope(&input.saml_provider_arn);
         let resume_after = match &input.marker {
             Some(marker) => match crate::state::decode_marker(&scope, marker) {
                 Some(key) => Some(key),
                 None => {
-                    return Err(ListSAMLProviderTagsErrorModeled::InvalidInputException(
-                        InvalidInputException {
-                            message: Some(crate::state::INVALID_MARKER.to_string()),
-                        },
-                    )
-                    .into())
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::INVALID_MARKER,
+                    ))
                 }
             },
             None => None,

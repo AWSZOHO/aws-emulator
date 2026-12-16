@@ -466,7 +466,8 @@ async fn list_attached_user_policies_filters_by_path_prefix() {
 /// RULE: a `Marker` names a position in ONE user's attachment order, so a token this
 /// service did not issue for that user — a foreign string, one it issued while
 /// paging another user, or one it issued while paging a ROLE's attachments — is
-/// refused with 400 `InvalidInput` rather than read as "start from the beginning".
+/// refused with 400 `ValidationError`, the code IAM answers a pagination marker it did not
+/// issue with, rather than read as "start from the beginning".
 #[tokio::test]
 async fn list_attached_user_policies_refuses_a_marker_it_did_not_issue() {
     let router = router();
@@ -554,8 +555,8 @@ async fn list_attached_user_policies_refuses_a_marker_it_did_not_issue() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidInput",
-            "case {token:?}: expected InvalidInput, got {:?}",
+            "ValidationError",
+            "case {token:?}: expected ValidationError, got {:?}",
             error_code(&body)
         );
     }

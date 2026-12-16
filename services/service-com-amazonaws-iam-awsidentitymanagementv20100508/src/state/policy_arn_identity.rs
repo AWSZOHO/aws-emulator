@@ -10,6 +10,13 @@
 //! FIRST is stated here too ([`unreadable_policy_arn`]): a value whose identifier is outside
 //! the length IAM publishes for a policy's path and friendly name is one that parser refuses,
 //! so no operation carries it into a lookup.
+//!
+//! WHICH reading rejected a value is what a refusal of the member carries
+//! ([`PolicyArnFormRefusal`]), because the class IAM answers it under follows from the
+//! reading rather than from the operation: a value its ARN parser cannot read at all is the
+//! query protocol's service-common validation fault, while an ARN that reads and names another
+//! service or another resource type is the modelled invalid-input error of the operation that
+//! was called.
 
 #[allow(unused_imports)]
 use super::*;
@@ -97,18 +104,80 @@ pub fn policy_arn_identifier_past_published_length(value: &str) -> bool {
 ///
 /// The parser's own statement: the sentence states the ARN it managed to read between two
 /// fixed halves, and there is no reading, so the slot renders empty ([`ARN_UNPARSEABLE`]).
-/// It carries the code IAM answers a value whose form is wrong for the member it was supplied
-/// for with, which is the code EVERY wrong form of the member carries
-/// ([`policy_arn_form_refusal`]) — what differs between the readings is the sentence, not the
-/// class; the modelled "invalid … value … supplied for an input parameter" classifies a value
-/// that DOES name a managed policy and then fails a rule of this account's own.
+/// It is the FIRST of the readings every operation taking the member makes, and a value no
+/// parser could read is the class IAM answers with the query protocol's service-common
+/// validation fault ([`PolicyArnFormRefusal::Unreadable`]).
 ///
 /// ONE statement for the whole family, reached by every operation that resolves a
 /// `PolicyArn`, so the parsing step cannot word its refusal one way for an attach and another
 /// way for a read, and none of them can leave it out.
-pub fn unreadable_policy_arn<E>(value: &str) -> Option<crate::scaffolded::Scaffolded<E>> {
+pub fn unreadable_policy_arn(value: &str) -> Option<PolicyArnFormRefusal> {
     policy_arn_identifier_past_published_length(value)
-        .then(|| crate::scaffolded::Scaffolded::validation_error(ARN_UNPARSEABLE))
+        .then(|| PolicyArnFormRefusal::Unreadable(ARN_UNPARSEABLE.to_string()))
+}
+
+/// WHICH refusal the FORM of a value supplied for a member that must name a managed policy
+/// earns it — the reading that rejected the value, which is what decides the CLASS the
+/// operation answers it under, carrying the sentence that reading states.
+///
+/// IAM takes such a member in two readings, and answers them as two different classes. A value
+/// its ARN parser cannot read at all — not an ARN ([`is_arn`]), or an identifier past the
+/// length IAM publishes for a policy ([`unreadable_policy_arn`]) — never reaches the service's
+/// own vocabulary at all, and is refused with the query protocol's service-common validation
+/// fault ([`crate::scaffolded::Scaffolded::validation_error`], `<Code>ValidationError</Code>`).
+/// A value that IS an ARN and merely names another service or another resource type reached
+/// IAM's own reading of the member and failed it, which is the modelled "invalid or
+/// out-of-range value … supplied for an input parameter" of the operation that was called
+/// (`InvalidInputException`, whose `awsQueryError` renders `<Code>InvalidInput</Code>`).
+///
+/// The operations that must decide a policy's ATTACHABILITY read the value before anything
+/// else can be said about it, and answer BOTH readings as the validation fault
+/// ([`PolicyArnFormRefusal::validation_fault`]); every other operation taking the member
+/// answers each reading in its own class ([`PolicyArnFormRefusal::answered`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PolicyArnFormRefusal {
+    /// The value is one IAM's ARN parser cannot read, carrying the sentence that reading
+    /// states.
+    Unreadable(String),
+    /// The value is an ARN naming another service or another resource type, carrying the
+    /// sentence that reading states.
+    OtherResource(String),
+}
+
+impl PolicyArnFormRefusal {
+    /// The sentence IAM states this refusal in, whichever class answers it.
+    pub fn message(self) -> String {
+        match self {
+            Self::Unreadable(message) | Self::OtherResource(message) => message,
+        }
+    }
+
+    /// This refusal in the error channel of an operation that answers its OWN modelled
+    /// invalid-input shape for an ARN naming another resource, given that shape's constructor.
+    ///
+    /// Every reader and writer of a `PolicyArn` but the attachability family: a value the ARN
+    /// parser could not read is the service-common validation fault, while an ARN that reads
+    /// and names another service or resource type is the operation's modelled client-input
+    /// error, which is the code those operations' recorded refusals carry.
+    pub fn answered<E>(
+        self,
+        invalid_input: impl FnOnce(String) -> E,
+    ) -> crate::scaffolded::Scaffolded<E> {
+        match self {
+            Self::Unreadable(message) => crate::scaffolded::Scaffolded::validation_error(message),
+            Self::OtherResource(message) => {
+                crate::scaffolded::Scaffolded::Modeled(invalid_input(message))
+            }
+        }
+    }
+
+    /// This refusal in the error channel of an operation of the ATTACHABILITY family — the
+    /// ones modelling `PolicyNotAttachableException` and the members naming a policy to BOUND
+    /// an identity with — which answer every reading of the member with the query protocol's
+    /// service-common validation fault.
+    pub fn validation_fault<E>(self) -> crate::scaffolded::Scaffolded<E> {
+        crate::scaffolded::Scaffolded::validation_error(self.message())
+    }
 }
 
 /// WHICH sentence an operation reading a managed-policy ARN states a value it cannot read as
@@ -129,42 +198,41 @@ pub enum PolicyArnWording {
 
 /// WHICH managed policy `value` names, or the refusal the FORM of the member earns it.
 ///
-/// Every reading of that form, in the order IAM decides them, under the ONE error code a
-/// wrong ARN form carries: an identifier past the length IAM publishes for a policy
-/// ([`unreadable_policy_arn`]), a value that is not an ARN at all ([`is_arn`]) and an ARN
-/// naming another service or another resource type ([`parse_policy_arn`]) are each a value
-/// whose form the member cannot take, which the query protocol answers with its
-/// service-common validation fault ([`crate::scaffolded::Scaffolded::validation_error`]) —
-/// not with the operation's modelled "invalid … value … supplied for an input parameter",
-/// which classifies a value that DOES name a managed policy and then fails a rule of this
-/// account's own. Only the SENTENCE goes by the operation (`wording`).
+/// Every reading of that form, in the order IAM decides them: an identifier past the length
+/// IAM publishes for a policy ([`unreadable_policy_arn`]), a value that is not an ARN at all
+/// ([`is_arn`]) and an ARN naming another service or another resource type
+/// ([`parse_policy_arn`]) are each a value whose form the member cannot take. WHICH of them
+/// rejected the value is what the refusal carries ([`PolicyArnFormRefusal`]), because the
+/// class the operation answers it under follows from the reading; only the SENTENCE goes by
+/// the operation (`wording`).
 ///
-/// ONE decision for the whole family, so no two operations taking the member can classify a
+/// ONE decision for the whole family, so no two operations taking the member can read a
 /// wrong ARN form differently, and the operation that goes on to read the policy's path or
 /// its friendly name out of the ARN reads the parts this one already took.
-pub fn read_policy_arn<E>(
+pub fn read_policy_arn(
     value: &str,
     wording: PolicyArnWording,
-) -> Result<PolicyArn, crate::scaffolded::Scaffolded<E>> {
+) -> Result<PolicyArn, PolicyArnFormRefusal> {
     if let Some(refusal) = unreadable_policy_arn(value) {
         return Err(refusal);
     }
     parse_policy_arn(value).ok_or_else(|| {
-        let message = if wording == PolicyArnWording::NamesTheValue || is_arn(value) {
-            arn_not_valid(value)
+        if is_arn(value) {
+            PolicyArnFormRefusal::OtherResource(arn_not_valid(value))
+        } else if wording == PolicyArnWording::NamesTheValue {
+            PolicyArnFormRefusal::Unreadable(arn_not_valid(value))
         } else {
-            ARN_UNPARSEABLE.to_string()
-        };
-        crate::scaffolded::Scaffolded::validation_error(message)
+            PolicyArnFormRefusal::Unreadable(ARN_UNPARSEABLE.to_string())
+        }
     })
 }
 
 /// [`read_policy_arn`] for an operation that needs only the refusal: `None` when `value`
 /// reads as a managed policy's ARN, the refusal its form earns it otherwise.
-pub fn policy_arn_form_refusal<E>(
+pub fn policy_arn_form_refusal(
     value: &str,
     wording: PolicyArnWording,
-) -> Option<crate::scaffolded::Scaffolded<E>> {
+) -> Option<PolicyArnFormRefusal> {
     read_policy_arn(value, wording).err()
 }
 
@@ -243,13 +311,63 @@ mod tests {
                  of {} characters",
                 value.chars().count()
             );
-            let refusal: Option<crate::scaffolded::Scaffolded<()>> =
-                unreadable_policy_arn(&value);
+            let refusal = unreadable_policy_arn(&value);
             assert_eq!(
-                refusal.is_some(),
-                unreadable,
+                refusal,
+                unreadable.then(|| PolicyArnFormRefusal::Unreadable(ARN_UNPARSEABLE.to_string())),
                 "case {case:?}: the refusal must follow the reading"
             );
         }
+    }
+
+    /// RULE: which reading rejected the value decides the class the refusal is answered
+    /// under — a value IAM's ARN parser cannot read is its own class, while an ARN that reads
+    /// and names another service or another resource type is the one the operation's modelled
+    /// client-input error classifies.
+    #[test]
+    fn the_reading_that_rejected_the_value_decides_the_class() {
+        let account = ::engine::emulator_account_id();
+        // Rows: how the value misses the form, the value, and the reading that rejects it.
+        let rows: Vec<(&str, String, PolicyArnFormRefusal)> = vec![
+            (
+                "no `arn:` frame at all",
+                "this-is-not-an-arn-at-all".to_string(),
+                PolicyArnFormRefusal::Unreadable(ARN_UNPARSEABLE.to_string()),
+            ),
+            (
+                "an identifier past the published length",
+                format!("arn:aws:iam::{account}:policy/{}", "n".repeat(129)),
+                PolicyArnFormRefusal::Unreadable(ARN_UNPARSEABLE.to_string()),
+            ),
+            (
+                "an IAM ARN naming another resource type",
+                format!("arn:aws:iam::{account}:role/not-a-policy"),
+                PolicyArnFormRefusal::OtherResource(arn_not_valid(&format!(
+                    "arn:aws:iam::{account}:role/not-a-policy"
+                ))),
+            ),
+            (
+                "another service's ARN",
+                "arn:aws:s3:::a-bucket-named-here".to_string(),
+                PolicyArnFormRefusal::OtherResource(arn_not_valid(
+                    "arn:aws:s3:::a-bucket-named-here",
+                )),
+            ),
+        ];
+        for (case, value, expected) in rows {
+            let refusal = policy_arn_form_refusal(&value, PolicyArnWording::GenericParser);
+            assert_eq!(
+                refusal,
+                Some(expected.clone()),
+                "case {case:?}: expected {expected:?} for {value:?}"
+            );
+        }
+
+        // The ARN of a policy the account could hold is read rather than refused.
+        let readable = format!("arn:aws:iam::{account}:policy/team/ReadOnly");
+        assert!(
+            policy_arn_form_refusal(&readable, PolicyArnWording::GenericParser).is_none(),
+            "a managed policy's own ARN must be read, got a refusal for {readable:?}"
+        );
     }
 }

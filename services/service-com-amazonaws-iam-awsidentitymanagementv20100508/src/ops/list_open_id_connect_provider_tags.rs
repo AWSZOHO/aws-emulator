@@ -242,8 +242,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The page resumes strictly after the POSITION the marker names in THIS
         // provider's tag order, so a token this service did not issue while paging this
-        // provider's tags is refused as an "invalid … value … supplied for an input
-        // parameter" rather than read as "start from the beginning". A token that decodes
+        // provider's tags is refused as a request-validation fault — the code IAM answers a
+        // pagination marker it did not issue with — rather than read as "start from the
+        // beginning". A token that decodes
         // but names a tag removed since the previous page is NOT an error: paging resumes
         // from the position, and that tag is simply no longer in the range.
         let scope =
@@ -252,14 +253,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(marker) => match crate::state::decode_marker(&scope, marker) {
                 Some(key) => Some(key),
                 None => {
-                    return Err(
-                        ListOpenIDConnectProviderTagsErrorModeled::InvalidInputException(
-                            InvalidInputException {
-                                message: Some(crate::state::INVALID_MARKER.to_string()),
-                            },
-                        )
-                        .into(),
-                    )
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::INVALID_MARKER,
+                    ))
                 }
             },
             None => None,

@@ -863,14 +863,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         for policy_arn in &managed_policy_arns {
             // The same reading of the member's form every operation taking a managed
-            // policy's ARN shares, under the one code a wrong ARN form carries
-            // (`crate::state::policy_arn_form_refusal`); this call decides the policies'
-            // ATTACHABILITY, so the refusal names the value.
+            // policy's ARN shares (`crate::state::policy_arn_form_refusal`); this call
+            // decides the policies' ATTACHABILITY, so the refusal names the value and
+            // carries the query protocol's service-common validation fault.
             if let Some(refusal) = crate::state::policy_arn_form_refusal(
                 policy_arn,
                 crate::state::PolicyArnWording::NamesTheValue,
             ) {
-                return Err(refusal);
+                return Err(refusal.validation_fault());
             }
             if !store.managed_policy_exists(policy_arn) {
                 return Err(AcquireRoleErrorModeled::NoSuchEntityException(

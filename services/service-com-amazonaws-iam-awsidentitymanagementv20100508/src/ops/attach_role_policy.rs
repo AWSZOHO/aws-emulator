@@ -190,16 +190,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every way a value can miss that form — an identifier past the length IAM
         // publishes for a policy, a value that is not an ARN at all, an ARN naming another
         // service or another resource type — is a value whose FORM is wrong for the member
-        // it was supplied for, refused with the code IAM answers a wrong form with, through
-        // the one decision the whole `PolicyArn` family shares
-        // (`crate::state::policy_arn_form_refusal`). This operation is one of those that
-        // must decide the policy's ATTACHABILITY, so its refusal NAMES the value
-        // (`crate::state::arn_not_valid`), as `AttachUserPolicy` and `AttachGroupPolicy` do.
+        // it was supplied for, read through the one decision the whole `PolicyArn` family
+        // shares (`crate::state::policy_arn_form_refusal`). This operation is one of those
+        // that must decide the policy's ATTACHABILITY, so its refusal NAMES the value
+        // (`crate::state::arn_not_valid`) and carries the query protocol's service-common
+        // validation fault whichever reading rejected it, as `AttachUserPolicy` and
+        // `AttachGroupPolicy` do.
         if let Some(refusal) = crate::state::policy_arn_form_refusal(
             &input.policy_arn,
             crate::state::PolicyArnWording::NamesTheValue,
         ) {
-            return Err(refusal);
+            return Err(refusal.validation_fault());
         }
 
         let mut store = state.lock();

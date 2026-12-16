@@ -380,11 +380,12 @@ async fn removing_a_dependent_the_role_does_not_carry_is_not_found() {
     );
 }
 
-/// RULE: a `PolicyArn` that is not an IAM managed policy's ARN is refused HTTP 400
-/// `ValidationError` — the modelled `arnType` asks only for a 20..2048 character string, so
-/// the ARN's SHAPE is what the operation checks, and every shape the member cannot take (a
-/// value that is not an ARN at all, an ARN naming another service or resource type) carries
-/// the code IAM answers a wrong form with.
+/// RULE: a `PolicyArn` that is not an IAM managed policy's ARN is refused HTTP 400 — the
+/// modelled `arnType` asks only for a 20..2048 character string, so the ARN's SHAPE is what
+/// the operation checks — under the class of the reading that rejected the value: the
+/// service-common `ValidationError` for a value IAM's ARN parser cannot read at all, the
+/// operation's modelled `InvalidInput` for an ARN that reads and names another service or
+/// resource type.
 ///
 /// The rows are strings long enough to pass `arnType`'s length constraint that name
 /// something other than a managed policy: another IAM entity type, another service's
@@ -404,20 +405,20 @@ async fn a_policy_arn_that_names_no_managed_policy_is_refused() {
     let malformed = [
         (
             "arn:aws:iam::123456789012:role/rds-proxy-role",
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             "arn:aws:iam::123456789012:user/engineer-one",
-            "ValidationError",
+            "InvalidInput",
         ),
-        ("arn:aws:s3:::rds-proxy-bucket-0001", "ValidationError"),
+        ("arn:aws:s3:::rds-proxy-bucket-0001", "InvalidInput"),
         (
             "arn:aws:iam:us-east-1:123456789012:policy/Regional",
-            "ValidationError",
+            "InvalidInput",
         ),
         (
             "arn:aws:iam::123456789012:policy//EmptySegment",
-            "ValidationError",
+            "InvalidInput",
         ),
         ("AmazonS3ReadOnlyAccess-but-not-an-arn", "ValidationError"),
     ];

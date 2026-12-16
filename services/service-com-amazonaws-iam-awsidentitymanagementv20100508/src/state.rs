@@ -2691,14 +2691,15 @@ const ARN_FIELDS: usize = 6;
 /// [`parse_entity_arn`], [`parse_saml_provider_arn`]).
 ///
 /// WHICH refusal each layer carries goes by the member's own recorded answers, and the two
-/// families this crate serves split it the two opposite ways. A managed policy's ARN is
-/// refused `ValidationError` in BOTH layers ([`policy_arn_form_refusal`],
-/// [`crate::scaffolded::Scaffolded::validation_error`], the code IAM answers a value whose
-/// FORM is wrong for its member with): what that member can be given is a managed policy's
-/// ARN, so neither a value that is no ARN nor an ARN naming another service or resource type
-/// is one. A SAML provider's ARN is recorded the other way about: the value that is no ARN
-/// carries that family's modelled invalid-input sentence, while an ARN whose resource type
-/// the member cannot address is the `ValidationError` IAM states as
+/// families this crate serves split it the two opposite ways. A managed policy's ARN is read in
+/// both layers through one decision ([`policy_arn_form_refusal`]): a value that is no ARN at
+/// all never reaches IAM's own reading of the member and is the query protocol's service-common
+/// validation fault ([`crate::scaffolded::Scaffolded::validation_error`]), while an ARN naming
+/// another service or resource type failed that reading and is the operation's own modelled
+/// invalid-input error — except in the operations that decide a policy's ATTACHABILITY, which
+/// answer both layers with the validation fault. A SAML provider's ARN is recorded the other way
+/// about: the value that is no ARN carries that family's modelled invalid-input sentence, while
+/// an ARN whose resource type the member cannot address is the `ValidationError` IAM states as
 /// [`ARN_WRONG_RESOURCE_TYPE`]. Read the member's own family before writing a new one.
 ///
 /// ONE reading of the frame, so no two members of this service disagree about what is an

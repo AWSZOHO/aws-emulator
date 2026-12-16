@@ -1068,7 +1068,9 @@ fn refused_rows() -> Vec<Refused> {
             actions: vec!["iam:ListUsers"],
             resources: Vec::new(),
             extra: vec![param("Marker", "not-a-marker")],
-            code: "InvalidInput",
+            // A pagination marker this service did not issue is the request-validation
+            // fault IAM answers one with, on this operation as on every listing.
+            code: "ValidationError",
         },
         Refused {
             case: "a page size past the modelled bound",

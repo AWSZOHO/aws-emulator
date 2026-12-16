@@ -10,7 +10,8 @@
 //! [`virtual_mfa_device_answers_in_sequence`], [`virtual_mfa_device_resync_step`]), the
 //! sentences every operation on a device refuses one with
 //! ([`INVALID_AUTHENTICATION_CODE`], [`VIRTUAL_MFA_DEVICE_ALREADY_EXISTS`],
-//! [`mfa_device_not_found_message`], [`mfa_device_not_found_for_user_message`],
+//! [`mfa_device_not_found_message`], [`mfa_device_arn_not_valid_message`],
+//! [`mfa_device_not_found_for_user_message`],
 //! [`mfa_device_already_enabled_message`]) and the
 //! report every reader of a device makes
 //! ([`ComAmazonawsIamAwsidentitymanagementv20100508State::virtual_mfa_device_report`]).
@@ -341,6 +342,59 @@ pub const VIRTUAL_MFA_DEVICE_ALREADY_EXISTS: &str = "MFA device already exists."
 /// called.
 pub fn mfa_device_not_found_message(serial_number: &str) -> String {
     format!("MFA Device with serial number {serial_number} does not exist.")
+}
+
+/// How IAM refuses a `SerialNumber` supplied to an operation that addresses a device BY ITS
+/// ARN when the value is not one at all: the fixed text `Invalid ARN: ` and `.` around the
+/// serial the request supplied.
+///
+/// A different class from [`mfa_device_not_found_message`], and so a different sentence: that
+/// one reports that the account holds no device under a serial it could hold one under, while
+/// this one reports that the value names no device that could exist. The distinction is the
+/// only thing telling a caller "what you sent is not an ARN" from "that device is gone", which
+/// is what a client branching on the message reads.
+pub fn mfa_device_arn_not_valid_message(serial_number: &str) -> String {
+    format!("Invalid ARN: {serial_number}.")
+}
+
+/// Whether `serial_number` reads as a virtual MFA device's ARN —
+/// `arn:<partition>:iam::<account>:mfa<path><name>`, the value
+/// [`virtual_mfa_device_arn`] writes.
+///
+/// The reading the operations that address a device by its ARN make BEFORE the store is
+/// consulted: tagging is for an "IAM virtual multi-factor authentication (MFA) device", whose
+/// serial "is the same as the ARN" (`TagMFADevice$SerialNumber`), so a serial those operations
+/// cannot read as one names no device and is refused on the value rather than reported as a
+/// missing device ([`mfa_device_arn_not_valid_message`]). Stated once here so no two of them
+/// read a serial differently, and read through the same IAM ARN envelope and resource body
+/// every other IAM resource's ARN is read with, so a value that is no ARN, one of another
+/// service, or one naming another resource type is none of them.
+pub fn is_virtual_mfa_device_arn(serial_number: &str) -> bool {
+    // The IAM ARN envelope first — `arn:<partition>:iam::<account>:` — then the resource it
+    // carries: the `mfa` type followed by the path and name that identify the device, read by
+    // the same split every other IAM resource's ARN is read with.
+    super::iam_arn_parts(serial_number)
+        .and_then(|(_, resource)| resource.strip_prefix(VIRTUAL_MFA_DEVICE_RESOURCE))
+        .and_then(|body| body.strip_prefix('/'))
+        .and_then(super::split_path_and_name)
+        .is_some()
+}
+
+/// The sentence an operation that addresses a device BY ITS ARN refuses a serial it holds no
+/// device under with: the ARN rejection when the serial is no device ARN at all
+/// ([`mfa_device_arn_not_valid_message`]), and the device-absent sentence when it is one the
+/// account simply holds no device under ([`mfa_device_not_found_message`]).
+///
+/// ONE decision for the tag surface of a device — `TagMFADevice`, `UntagMFADevice` and
+/// `ListMFADeviceTags`, the operations whose `SerialNumber` is "the same as the ARN" — so the
+/// three cannot word that refusal two ways, and the class of the value decides the sentence
+/// rather than the operation that was called.
+pub fn addressed_mfa_device_absent_message(serial_number: &str) -> String {
+    if is_virtual_mfa_device_arn(serial_number) {
+        mfa_device_not_found_message(serial_number)
+    } else {
+        mfa_device_arn_not_valid_message(serial_number)
+    }
 }
 
 /// How IAM refuses a serial that names a device the account DOES hold but the named user

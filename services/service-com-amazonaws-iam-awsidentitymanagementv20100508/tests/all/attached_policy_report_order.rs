@@ -484,8 +484,9 @@ async fn a_marker_resumes_after_its_position_across_a_detach() {
 
 /// RULE: a `Marker` names a position in ONE identity's attachment order, so a token this
 /// service did not issue for that identity — a foreign string, or one it issued while
-/// paging another identity of the same kind — is refused with 400 `InvalidInput` rather
-/// than read as "start from the beginning".
+/// paging another identity of the same kind — is refused with 400 `ValidationError`, the
+/// code IAM answers a pagination marker it did not issue with, rather than read as "start
+/// from the beginning".
 #[tokio::test]
 async fn a_marker_from_another_identity_is_refused() {
     let router = router();
@@ -513,8 +514,8 @@ async fn a_marker_from_another_identity_is_refused() {
             );
             assert_eq!(
                 crate::user_lifecycle::error_code(&body),
-                "InvalidInput",
-                "case {}/{token:?}: expected InvalidInput, got {:?}",
+                "ValidationError",
+                "case {}/{token:?}: expected ValidationError, got {:?}",
                 kind.label,
                 crate::user_lifecycle::error_code(&body)
             );

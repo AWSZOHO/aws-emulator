@@ -314,37 +314,41 @@ async fn the_policy_is_addressed_by_its_own_arn() {
     );
 
     // A value that cannot be used as a managed-policy ARN: `arnType` constrains only the
-    // length, so each row is 20 characters or longer and still names no policy. Every such
-    // value is a FORM the member cannot take — a value that is not an ARN at all as much as
-    // an ARN naming another service or resource type — and carries the code IAM answers a
-    // wrong form with. The SENTENCE still goes by the reading: this operation decides no
-    // ATTACHABILITY, so a value it cannot read as an ARN is stated by IAM's generic ARN
-    // parser, which quotes nothing of it, while an ARN that IS one is named in the refusal.
+    // length, so each row is 20 characters or longer and still names no policy. The CLASS and
+    // the SENTENCE both go by the reading that rejected it: a value IAM's ARN parser cannot
+    // read at all is the service-common validation fault, stated by that parser (which quotes
+    // nothing of the value), while an ARN that IS one and names another service or resource
+    // type is this operation's modelled client-input error, naming the value.
     let unparseable = "Invalid ARN:  Could not be parsed!";
-    for (case, arn, expected_message) in [
+    for (case, arn, expected_code, expected_message) in [
         (
             "a bare string of the right length",
             "not-an-arn-at-all-xx".to_string(),
+            "ValidationError",
             unparseable.to_string(),
         ),
         (
             "a role ARN",
             format!("arn:aws:iam::{}:role/some-role", account_id()),
+            "InvalidInput",
             format!("ARN arn:aws:iam::{}:role/some-role is not valid.", account_id()),
         ),
         (
             "a user ARN",
             format!("arn:aws:iam::{}:user/some-user", account_id()),
+            "InvalidInput",
             format!("ARN arn:aws:iam::{}:user/some-user is not valid.", account_id()),
         ),
         (
             "another service's ARN",
             "arn:aws:s3:::some-bucket-name".to_string(),
+            "InvalidInput",
             "ARN arn:aws:s3:::some-bucket-name is not valid.".to_string(),
         ),
         (
             "an IAM policy ARN carrying a region",
             format!("arn:aws:iam:us-west-2:{}:policy/held", account_id()),
+            "InvalidInput",
             format!(
                 "ARN arn:aws:iam:us-west-2:{}:policy/held is not valid.",
                 account_id()
@@ -353,6 +357,7 @@ async fn the_policy_is_addressed_by_its_own_arn() {
         (
             "a policy ARN with no partition",
             format!("arn::iam::{}:policy/held", account_id()),
+            "InvalidInput",
             format!("ARN arn::iam::{}:policy/held is not valid.", account_id()),
         ),
     ] {
@@ -363,8 +368,8 @@ async fn the_policy_is_addressed_by_its_own_arn() {
         );
         assert_eq!(
             error_code(&body),
-            "ValidationError",
-            "case {case:?}: expected ValidationError, got {body}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
         );
         assert_eq!(
             element(&body, "Message"),

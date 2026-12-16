@@ -187,6 +187,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The whole key list is judged before anything is read or written, through the one
+        // validation of a `TagKeys` list this crate holds
+        // (`crate::state::removed_tag_key_refusal`), which every untag operation of this
+        // service shares: a list providing no key at all and a key addressing the namespace
+        // AWS reserves are both an "invalid … value … supplied for an input parameter", and a
+        // refused call removes nothing.
+        if let Some(refusal) =
+            crate::state::removed_tag_key_refusal(input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(UntagMFADeviceErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(refusal.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A mutation: the lock is held across the lookup and the write, so the tag set
         // this call removes from is the one it stores.
         let mut store = state.lock();
@@ -208,12 +225,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The write is addressed exactly as a read of the same serial is, so it reaches the
         // one record `ListMFADeviceTags` reports; a serial the account holds no device under
-        // "referenced a resource entity that does not exist", in the one wording this crate
-        // gives that class (`crate::state::mfa_device_not_found_message`).
+        // "referenced a resource entity that does not exist", in the wording the class of the
+        // VALUE earns it (`crate::state::addressed_mfa_device_absent_message`): the ARN
+        // rejection for a serial that is no device ARN at all, and the device-absent sentence
+        // for one the account simply holds no device under.
         let Some(device) = store.virtual_mfa_devices.get_mut(&input.serial_number) else {
             return Err(UntagMFADeviceErrorModeled::NoSuchEntityException(
                 NoSuchEntityException {
-                    message: Some(crate::state::mfa_device_not_found_message(
+                    message: Some(crate::state::addressed_mfa_device_absent_message(
                         &input.serial_number,
                     )),
                 },
