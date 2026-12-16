@@ -6,10 +6,10 @@
 //!
 //! RULE under test: every bootstrap string a cluster publishes is "a string containing one
 //! or more hostname:port pairs" (`GetBootstrapBrokers` output members and documentation)
-//! carrying ONE PAIR PER BROKER NODE the cluster was provisioned with, and every pair of it
-//! is an address THIS emulator answers the Apache Kafka wire protocol on for that access
-//! method — one socket per access method, so every pair of one string carries that socket's
-//! own `host:port`, the address a client that dials the pair as given reaches a broker at. So
+//! carrying ONE PAIR PER BROKER NODE the cluster was provisioned with, each pair naming that
+//! node by its own per-broker DNS name on the one port the access method is answered on — one
+//! socket per access method, and the names lead back to the interface that socket is bound
+//! on, so a client that dials a pair as given reaches a broker there. So
 //! the `Metadata`
 //! the broker behind any published pair answers reports the same addresses: one entry per
 //! broker node, each where the string publishes it.
@@ -193,10 +193,10 @@ async fn every_bootstrap_string_names_one_pair_per_broker_node() {
                 "case {probe:?}: expected one hostname:port pair per broker node, got \
                  {pairs:?}"
             );
-            // Each address is one this emulator serves: every entry carries the one
-            // `host:port` the method's socket accepts connections at, so a client that took
-            // any pair of the string and dialled it verbatim reaches a broker of this cluster
-            // — which a pair carrying a name only this process resolves would not.
+            // Each address is one this emulator serves: every entry carries ONE broker node's
+            // own name, which leads back to the interface the method's socket is bound on, so
+            // a client that took any pair of the string and dialled it verbatim reaches a
+            // broker of this cluster.
             let mut ports: BTreeSet<u16> = BTreeSet::new();
             let mut hosts: BTreeSet<String> = BTreeSet::new();
             for pair in pairs {
@@ -217,9 +217,9 @@ async fn every_bootstrap_string_names_one_pair_per_broker_node() {
             );
             assert_eq!(
                 hosts.len(),
-                1,
-                "case {probe:?}: every entry must carry the host this emulator answers the \
-                 method at, got {hosts:?} in {pairs:?}"
+                pairs.len(),
+                "case {probe:?}: every entry must name a broker node of its own, got {hosts:?} \
+                 in {pairs:?}"
             );
         }
     }

@@ -14,11 +14,11 @@
 //!
 //! Amazon MSK publishes one PORT per access method, shared by its broker nodes, and names its
 //! nodes by the node's own `b-<index>` label on the one cluster DNS name every node shares —
-//! the name `ListNodes` reports for it. Here that name is the node's IDENTITY and not an
-//! address to dial: this emulator answers it where it answers names at all, in the register of
-//! the planes it serves in process and in the DNS of the cluster's client VPC, while what every
-//! published pair carries is the `host:port` the method's own socket accepts connections at —
-//! the only address a client that resolves nothing of this process's naming can reach.
+//! the name `ListNodes` reports for it. Here that name is both the node's IDENTITY and the host
+//! of every pair published for it: this emulator answers it wherever a name reaches it — in the
+//! register of the planes it serves in process, in the DNS of the cluster's client VPC, and
+//! through a stock resolver, which answers the zone those names are composed under with the
+//! interface the core bound the method's socket on.
 //!
 //! The rows differ along what the rule generalises over: how many broker nodes the cluster
 //! holds (one, two, three), how many client subnets they are spread over, and which access
@@ -168,8 +168,8 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
         );
         let brokers = usize::try_from(row.brokers).unwrap_or_default();
         // The names the control plane holds for the nodes: the identity `ListNodes` reports,
-        // one of its own per node — which is what tells two brokers apart, while the ADDRESS
-        // below is the one socket this emulator answers the method at.
+        // one of its own per node — which is what tells two brokers apart, and what the pairs
+        // below carry.
         let names = reported_names(&emulator, cluster, case).await;
         let identities: BTreeSet<String> = names
             .values()
@@ -184,9 +184,9 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
         let mut hosts: BTreeSet<String> = BTreeSet::new();
         for (member, pairs) in &members {
             let probe = format!("{case} / {member}");
-            // ONE PAIR PER BROKER NODE, every one of them the address the method's socket
-            // accepts connections at: what a client takes from the string is where to
-            // bootstrap, and it dials the pair exactly as given.
+            // ONE PAIR PER BROKER NODE, every one of them naming that node at the port the
+            // method's socket accepts connections on: what a client takes from the string is
+            // where to bootstrap, and it dials the pair exactly as given.
             assert_eq!(
                 pairs.len(),
                 brokers,
@@ -195,9 +195,9 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
             let distinct: BTreeSet<&String> = pairs.iter().collect();
             assert_eq!(
                 distinct.len(),
-                1,
-                "case {probe:?}: expected every pair to be the address this emulator answers \
-                 the method at, got {pairs:?}"
+                pairs.len(),
+                "case {probe:?}: expected every pair to name a broker node of its own, got \
+                 {pairs:?}"
             );
             let mut ports: BTreeSet<u16> = BTreeSet::new();
             for pair in pairs {
@@ -237,13 +237,12 @@ async fn every_address_a_client_is_handed_is_a_socket_this_emulator_bound() {
                 );
             }
         }
-        // ONE HOST across every method: a cluster's brokers are answered at the address this
-        // emulator is reached on, so two methods differ in their port alone.
+        // ONE HOST PER BROKER NODE across every method: a node carries one name whichever
+        // method it is reached over, so two methods differ in their port alone.
         assert_eq!(
-            hosts.len(),
-            1,
-            "case {case:?}: expected the one host this emulator answers its broker sockets at \
-             under every access method, got {hosts:?}"
+            hosts, identities,
+            "case {case:?}: expected the cluster's broker node names under every access \
+             method, got {hosts:?}"
         );
 
         // And the addresses the BROKER ITSELF hands back are the same ones: a client that

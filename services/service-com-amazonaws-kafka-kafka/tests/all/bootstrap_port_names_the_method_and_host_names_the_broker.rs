@@ -5,15 +5,15 @@
 //! `tests/all/kafka_harness.rs`).
 //!
 //! RULE under test: in a bootstrap string, the PORT is a property of the ACCESS METHOD and the
-//! HOST is the address THIS emulator accepts that method's connections at. So every entry of one
+//! HOST is the BROKER NODE the entry addresses. So every entry of one
 //! `bootstrapBrokerString*` member carries the SAME port — and two methods of one cluster never
 //! share one, which is what lets a client, a security-group rule or a listener mapping read the
-//! method off a port — and the same host, the one a client that dials the entry as given
-//! reaches. The identity of a BROKER NODE is a DNS NAME of the form
+//! method off a port — and a host of its own. The identity of a BROKER NODE is a DNS NAME of the
+//! form
 //! `b-<broker-index>.<cluster DNS name>`, reported by `ListNodes`: the leading
 //! label is that node's broker index and everything behind the first dot is the ONE cluster DNS
-//! name every node of the cluster shares — the name this emulator answers that node under where
-//! it answers names, and not a host a client is sent to dial.
+//! name every node of the cluster shares — the name this emulator answers that node under
+//! wherever it answers names, and the host every pair published for that node carries.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_ports` and
 //! `bootstrap_brokers_multi_auth_endpoints` assert the per-method port and
@@ -50,7 +50,7 @@ fn rows() -> Vec<Row> {
         Row {
             // The four methods a cluster that admits unauthenticated clients and both SASL
             // mechanisms over `TLS_PLAINTEXT` publishes: four ports, four strings, one set of
-            // hosts.
+            // node names.
             case: "two broker nodes, unauthenticated plus both SASL mechanisms",
             brokers: 2,
             created: ClusterRequest {
@@ -117,7 +117,7 @@ fn rows() -> Vec<Row> {
 
 /// RULE: see the module docs.
 #[tokio::test]
-async fn one_port_per_access_method_one_answered_host_and_a_broker_index_name_per_node() {
+async fn one_port_per_access_method_and_a_broker_index_name_per_node() {
     let emulator = Emulator::new();
     let rows = rows();
     let mut clusters = Vec::new();
@@ -197,12 +197,12 @@ async fn one_port_per_access_method_one_answered_host_and_a_broker_index_name_pe
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
                 let host = host.to_ascii_lowercase();
-                // THE HOST IS AN ADDRESS THIS EMULATOR ANSWERS: a client dials the entry as
+                // THE HOST IS A NAME THIS EMULATOR ANSWERS: a client dials the entry as
                 // given, so a host it cannot resolve is no address at all.
                 assert!(
                     ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-                    "case {probe:?}: expected the address this emulator answers the method at, \
-                     got {pair:?}"
+                    "case {probe:?}: expected a name leading back to the interface this \
+                     emulator answers the method at, got {pair:?}"
                 );
                 ports.insert(port);
                 hosts.insert(host);
@@ -215,12 +215,15 @@ async fn one_port_per_access_method_one_answered_host_and_a_broker_index_name_pe
                 "case {probe:?}: expected every entry to carry the method's one port, got \
                  {ports:?} in {pairs:?}"
             );
-            // AND THE HOST IS ONE: the address the method's socket was bound on.
+            // AND THE HOSTS NAME THE NODES: the very names `ListNodes` reports, one per broker
+            // node, so a client reads a node's index off the entry it took.
             assert_eq!(
-                hosts.len(),
-                1,
-                "case {probe:?}: expected every entry to carry the host this emulator answers \
-                 the method at, got {hosts:?} in {pairs:?}"
+                hosts,
+                held.values()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect::<BTreeSet<String>>(),
+                "case {probe:?}: expected every entry to carry a broker node's own name, got \
+                 {hosts:?} in {pairs:?}"
             );
             let method = method_of(member, &probe);
             let port = ports.iter().copied().next().unwrap_or_default();

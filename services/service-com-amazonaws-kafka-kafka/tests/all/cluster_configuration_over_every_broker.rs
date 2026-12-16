@@ -203,9 +203,9 @@ async fn every_published_broker_serves_the_clusters_configuration() {
         let distinct: BTreeSet<&String> = pairs.iter().collect();
         assert_eq!(
             distinct.len(),
-            1,
-            "case {case:?}: every pair of one string is the address this emulator answers the \
-             method at, got {pairs:?}"
+            pairs.len(),
+            "case {case:?}: every pair of one string names a broker node of its own, got \
+             {pairs:?}"
         );
 
         // EVERY published pair is dialled: each answers the protocol, reports the whole
@@ -219,8 +219,8 @@ async fn every_published_broker_serves_the_clusters_configuration() {
                 "case {probe:?}: every published pair must answer ApiVersions, got error {}",
                 negotiated.error_code
             );
-            // WHICH brokers the cluster holds: every node of it, reported at the address
-            // this access method is published at, so a client that re-resolves the cluster
+            // WHICH brokers the cluster holds: every node of it, reported at the pair this
+            // access method publishes for it, so a client that re-resolves the cluster
             // from its metadata keeps reaching this emulator's own socket.
             let metadata = client.metadata(&probe).await;
             let reported: Vec<String> = metadata
@@ -412,9 +412,9 @@ async fn every_published_broker_serves_the_clusters_configuration() {
         );
         assert_eq!(
             hosts.len(),
-            1,
-            "case {case:?}: every entry of the method carries the host this emulator answers it \
-             at, got {hosts:?} in {pairs:?}"
+            pairs.len(),
+            "case {case:?}: every entry of the method names a broker node of its own, got \
+             {hosts:?} in {pairs:?}"
         );
     }
 }

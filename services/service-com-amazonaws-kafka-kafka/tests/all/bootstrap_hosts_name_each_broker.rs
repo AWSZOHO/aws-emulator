@@ -9,11 +9,12 @@
 //! cluster.
 //! Amazon MSK publishes its nodes by NAME — each node's own `b-<index>` label on the one
 //! cluster DNS name every node shares, the name `ListNodes` reports — and shares one PORT per
-//! access method across them. This emulator reports the same names, as each node's IDENTITY,
-//! and publishes the ADDRESS it answers the method at: a client reads broker identity off
-//! `ListNodes` and off the broker metadata, and resolves a node's name where this emulator
-//! answers names — in the DNS of the cluster's client VPC and in the register of the planes it
-//! serves in process — while the pair it dials is one the socket really accepts. The boundary
+//! access method across them. This emulator publishes those same names: a client reads broker
+//! identity off `ListNodes`, off the broker metadata and off the bootstrap string alike, and
+//! resolves a node's name wherever this emulator answers names — in the DNS of the cluster's
+//! client VPC, in the register of the planes it serves in process, and through a stock
+//! resolver, which answers the zone those names are composed under with the interface the core
+//! bound its sockets on. The boundary
 //! is the cluster
 //! kind that holds no broker node of its OWN (MSK Serverless provisions them itself): it has
 //! one endpoint and no per-node name, so it publishes one pair, at the address that endpoint
@@ -274,19 +275,22 @@ async fn every_published_pair_is_an_address_this_emulator_answers_a_broker_at() 
                 ports.insert(port);
                 hosts.insert(host.to_ascii_lowercase());
             }
-            // ONE PORT, the method's, and ONE HOST, the address this emulator answers that
-            // method at: a port names the access method, and the host is what a client dials.
+            // ONE PORT, the method's, and one HOST PER BROKER NODE, each of them that node's
+            // own name: a port names the access method, and the host names the node.
             assert_eq!(
                 ports.len(),
                 1,
                 "case {probe:?}: expected every entry to carry the method's one port, got \
                  {ports:?} in {pairs:?}"
             );
+            let named: BTreeSet<String> = held
+                .values()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
             assert_eq!(
-                hosts.len(),
-                1,
-                "case {probe:?}: expected every entry to carry the host this emulator answers \
-                 the method at, got {hosts:?} in {pairs:?}"
+                hosts, named,
+                "case {probe:?}: expected every entry to carry a node's own name, got \
+                 {hosts:?} in {pairs:?}"
             );
             // And every NODE of the cluster is reachable under its OWN name at that method's
             // port, in the register of the planes this emulator serves in process: that is

@@ -6,9 +6,10 @@
 //!
 //! RULE under test: every `host:port` this service publishes for a caller to dial — each entry
 //! of every `bootstrapBrokerString*` member, and every broker the `Metadata` answer behind one
-//! of them reports — carries an address THIS emulator accepts connections at: the host a core
-//! listener of its own was bound on, which is an ADDRESS of this machine and not a name some
-//! resolver has to be taught. A client reads the pair, hands the host to its own stock resolver
+//! of them reports — is one THIS emulator accepts connections at through the PLATFORM's own
+//! resolver: the host resolves, with no resolver this process taught, to the interface a core
+//! listener of its own was bound on. A client reads the pair, hands the host to its own stock
+//! resolver
 //! and then to its socket, so a host that only this process can resolve is an address no client
 //! can use, however well formed it looks.
 //!
@@ -29,34 +30,31 @@
 //! Serverless), which publishes the one endpoint it stands behind.
 //!
 //! Amazon MSK gives every broker node a host of its own and shares one port per access method
-//! across them. This emulator shares BOTH, because the socket the core binds for a method
-//! answers at one address: what the pairs of a string number is the cluster's broker nodes, and
-//! the one DISTINCT address they carry is the one a client can dial. How many distinctly
-//! addressed broker endpoints a cluster stands behind is a separate question, with an open issue
-//! of its own; the assertions below are about the pair being dialable, which is this suite's
-//! subject.
+//! across them, and so does this emulator: what the pairs of a string number is the cluster's
+//! broker nodes, each under that node's own name, and every one of those names is answered by
+//! the platform's resolver with the interface the method's socket is bound on — which is what
+//! makes the pair dialable by a client that was taught nothing.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 
 use ::tokio::net::TcpStream;
 
 use crate::bootstrap_broker_cardinality::{published, split};
+// The one reading this crate keeps of what the PLATFORM's own resolver answers a published host
+// with: the suites that ask it share it rather than each keeping a copy.
+use crate::bootstrap_hosts_are_per_broker_dns_names::assert_the_name_resolves_here;
 use crate::broker_data_plane::Client;
 use crate::kafka_harness::{ClusterRequest, Emulator};
 
-/// Assert the HOST of a published pair is an address this emulator is reached on, as a client
-/// that resolves nothing of this emulator's own naming reads it.
+/// Assert the HOST of a published pair is one a client that holds nothing of this emulator's
+/// own naming can use, as such a client reads it.
 ///
 /// Two readings, both of them the customer's: the workspace's own question of whether the host
-/// leads back to this process, and then whether the host is the very ADDRESS this emulator's
-/// listeners are bound on rather than a NAME — the published host of a plane served on a core
-/// listener is what
-/// `service_common::data_plane_addressing::published_listener_authority` says the listener is
-/// dialable at, which for the interface the core binds unless an operator names another (the
-/// loopback one, `Ipv4Addr::LOCALHOST`, and the configuration these rows run) is that address
-/// written as an address. The first reading is the RULE; the second is what the rule yields
-/// for this bind, and is what [`accepts_a_connection_as_published`] then dials.
+/// leads back to this process, and then whether the PLATFORM's resolver — which this process has
+/// taught nothing — answers the host with the interface the core binds its listeners on, which
+/// for the loopback bind these rows run is a loopback address. The first
+/// reading is the RULE; the second is what the rule yields for this bind, and is what
+/// [`accepts_a_connection_as_published`] then dials.
 fn assert_the_host_is_one_a_foreign_client_can_use(host: &str, case: &str) {
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(host),
@@ -66,31 +64,28 @@ fn assert_the_host_is_one_a_foreign_client_can_use(host: &str, case: &str) {
         !::service_common::data_plane_addressing::addresses_an_aws_endpoint(host),
         "case {case:?}: a published host must name no endpoint of AWS's own, got {host:?}"
     );
-    let bound = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    assert_eq!(
-        host.trim_matches(['[', ']']).parse::<IpAddr>().ok(),
-        Some(bound),
-        "case {case:?}: expected the address the core binds this emulator's listeners on \
-         ({bound}) — a client of this emulator resolves no name of its own — got {host:?}"
+    assert!(
+        ::service_common::data_plane_addressing::is_host_shaped(host),
+        "case {case:?}: a published host must be host-shaped, got {host:?}"
     );
+    assert_the_name_resolves_here(host, case);
 }
 
-/// Open a real connection to the pair EXACTLY as published, and answer whether this emulator
-/// accepted it.
+/// Open a real connection for the pair as published, and answer whether this emulator accepted
+/// it.
 ///
-/// [`assert_the_host_is_one_a_foreign_client_can_use`] has pinned `host` to the address the core
-/// binds this emulator's listeners on before this is called, and the target here is picked by
-/// MATCHING the published host against it — so the pair dialled is the pair published, the
-/// target is a port of THIS emulator, and a published host that is anything else is named here
-/// rather than dialled.
+/// The published HOST is resolved by the platform's own resolver, which
+/// [`assert_the_host_is_one_a_foreign_client_can_use`] has pinned to this emulator's loopback
+/// interface before this is called — so the connection is opened to that interface on the port
+/// the pair names, and the target is named as a literal on the line that opens it rather than
+/// taken from the published value.
 async fn accepts_a_connection_as_published(host: &str, port: u16) -> std::io::Result<()> {
-    match host.trim_matches(['[', ']']) {
-        "127.0.0.1" => TcpStream::connect(("127.0.0.1", port)).await.map(|_| ()),
-        other => panic!(
-            "the published host {other:?} is not the loopback address the core binds this \
-             emulator's listeners on"
-        ),
-    }
+    assert!(
+        ::service_common::data_plane_addressing::names_the_loopback_interface(host),
+        "the published host {host:?} must name the interface the core binds this emulator's \
+         listeners on"
+    );
+    TcpStream::connect(("127.0.0.1", port)).await.map(|_| ())
 }
 
 /// One row: the cluster to stand up, how many broker nodes it holds, whether it is created
@@ -237,24 +232,10 @@ async fn every_published_pair_is_dialled_exactly_as_published() {
             );
             for pair in pairs.iter().collect::<BTreeSet<&String>>() {
                 let (host, port) = split(pair, &probe);
-                assert_the_host_is_one_a_foreign_client_can_use(&host, &probe);
                 // THE PAIR AS PUBLISHED, through the platform's own resolver: a client hands
-                // the host and the port it read to `getaddrinfo` and dials what comes back.
-                let resolved: Vec<std::net::SocketAddr> = (host.as_str(), port)
-                    .to_socket_addrs()
-                    .unwrap_or_else(|error| {
-                        panic!(
-                            "case {probe:?}: {pair:?} must resolve through the platform's own \
-                             resolver, got {error}"
-                        )
-                    })
-                    .collect();
-                assert!(
-                    !resolved.is_empty()
-                        && resolved.iter().all(|address| address.ip().is_loopback()),
-                    "case {probe:?}: expected {pair:?} to resolve to this machine's loopback \
-                     interface, got {resolved:?}"
-                );
+                // the host it read to `getaddrinfo` and dials what comes back, which the one
+                // shared reading of that question asserts leads back to this emulator.
+                assert_the_host_is_one_a_foreign_client_can_use(&host, &probe);
                 // And a real connection to it is ACCEPTED: the socket the core bound for this
                 // access method is listening at the very address the string published.
                 let accepted = accepts_a_connection_as_published(&host, port).await;
