@@ -19,12 +19,12 @@
 //! requests are held to.
 //!
 //! RULE 2 — the `@idempotencyToken` `ClientToken` each create of this service models, which
-//! the call that takes it REQUIRES (a code-generated client fills it in): a request stating one
+//! the model leaves OPTIONAL (a code-generated client fills it in): a request stating one
 //! is served and mints its resource, a repeat
 //! carrying the same token replays the one resource that token minted, and a second create
 //! of a name already taken under a token of its own is the name collision. What a create
 //! stating NO value in that member is answered is
-//! `crate::an_idempotency_token_is_required`'s rule.
+//! `crate::a_call_omitting_the_idempotency_token_is_served`'s rule.
 //!
 //! RULE 3 — `DescribeEventBus` resolves the whole `EventBusArn` it is given, identifier
 //! segment included: an ARN carrying an identifier this service never minted addresses no
@@ -444,11 +444,11 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that STATES the member not at all, which this service refuses for
-/// that member (`crate::a_call_states_its_idempotency_token`), and `Some("")` the one that
+/// `None` is the request that STATES the member not at all, which this service serves
+/// (`crate::a_call_omitting_the_idempotency_token_is_served`), and `Some("")` the one that
 /// states it with a value its `@length` 1..64 cannot carry, refused in the constraint
-/// envelope (`crate::idempotency_token_value_boundary`). A case that means a SERVED create
-/// states a token of its own, or passes the request through [`with_client_token`].
+/// envelope (`crate::idempotency_token_value_boundary`). A case that means a create REPLAYABLE
+/// under a token of its own states one, or passes the request through [`with_client_token`].
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),

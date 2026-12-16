@@ -455,9 +455,10 @@ fn reserve(
     // lookup is per region, because an EventSource belongs to the region of
     // its bus.
     //
-    // A create that states no usable token in that member was refused for the
-    // parameter before the store was taken, so the lookup below runs for a
-    // create that states one, and it is what matches a retry to the record.
+    // A create that states no value in that member states nothing to match
+    // against: the member is optional in the model, so such a create is served
+    // and mints its source once. The lookup below is what matches a retry
+    // stating a usable token to the record.
     if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(source) = state.event_source_by_client_token(&region, token) {
             if !matches_stored(source, input) {

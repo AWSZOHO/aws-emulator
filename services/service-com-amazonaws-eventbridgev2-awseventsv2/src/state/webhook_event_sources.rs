@@ -766,10 +766,11 @@ pub fn rotation_replay(
     supplied: Option<&str>,
     now: SystemTime,
 ) -> RotationReplay {
-    // A request that states no token reaches no handler — it is refused for the
-    // member at this service's input-validation front door — so this stands for
-    // the reading itself: with nothing to match against, there is no earlier
-    // request to be a retry of.
+    // A request that states no token states nothing to match against — the
+    // member is optional in the model ("The SDK generates one automatically
+    // when the field is omitted") — so this stands for the reading itself:
+    // with nothing to match against, there is no earlier request to be a retry
+    // of, and the rotation proceeds.
     let Some(client_token) = client_token else {
         return RotationReplay::Fresh;
     };

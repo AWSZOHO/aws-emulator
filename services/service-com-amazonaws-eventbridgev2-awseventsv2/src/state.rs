@@ -183,45 +183,21 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 /// The idempotency token `client_token` carries for the call to be idempotent ON —
 /// the member stated, with a value the member can carry.
 ///
-/// The ONE reading of that member for this service, so the front door and the handlers
-/// behind it cannot disagree about which call is idempotent on a token.
+/// The ONE reading of that member for this service, so no two handlers can disagree about
+/// which call is idempotent on a token. It decides REPLAY alone: a stored resource's own token
+/// is what a later retry is matched against.
 ///
-/// A request that states NO value here states no token at all, and a call of this service
-/// that takes the member is not served without one: it is refused for the parameter
-/// ([`idempotency_token_required`]) at this service's input-validation front door
-/// ([`crate::service::idempotency_token`]), from the request alone and before any resource the
-/// request names is resolved. A request that states a value the member cannot carry is refused
-/// for that value by the member's own `@length` 1..64 over `@pattern`
-/// `^[\u{21}-\u{7e}]+$`, in the constraint envelope every other bad value is stated in — so no
-/// handler has a second rule of its own about the member.
-///
-/// Behind that door it therefore decides REPLAY, over a call that was served: a stored
-/// resource's own token is what a later retry is matched against.
-///
-/// WHY THE REQUIREMENT IS ABOUT THE WIRE. The member is optional in the model and documented
-/// as one "The SDK generates \[…\] automatically when the field is omitted" — a statement
-/// about what a code-generated CLIENT puts in the request, not about what the service accepts
-/// without. So a call made through such a client carries a token and is served, which is what
-/// every ordinary caller does and what this requirement must not break; the request it refuses
-/// is the one that reached the service with the member absent — a raw caller, a hand-rolled
-/// signer, or a client path that filled nothing in — which is a request parameter that is
-/// missing. Reading the requirement as being about the client rather than the wire is what
-/// made this service serve such a request for a while, and the refusal is answered from the
-/// request alone so the two readings cannot diverge again.
+/// A call this member appears on is NOT held to carrying it. The model leaves the member
+/// optional on every input that declares it and documents it as one "The SDK generates \[…\]
+/// automatically when the field is omitted", so a request that reaches this service with the
+/// member absent is served — there is simply no earlier call it can be a retry of, and the
+/// create it carries mints its resource once, exactly as a create under a token never seen
+/// before does. Only the member's OWN constraints refuse a value — `@length` 1..64 over
+/// `@pattern` `^[\u{21}-\u{7e}]+$`, in the constraint envelope every other bad value is stated
+/// in ([`crate::service::validation`]) — so no handler has a rule of its own about the member.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.trim().is_empty())
-}
-
-/// The whole `Message` of the `InvalidInputException` a call that takes the idempotency token
-/// earns when the request states no value in that member.
-///
-/// FIXED text of that error class: the one name in it is [`CLIENT_TOKEN_MEMBER`], the member as
-/// the model spells it, and nothing of the request or of the store is interpolated — so it is
-/// stated from the member name itself and the sentence cannot drift from the model.
-#[must_use]
-pub fn idempotency_token_required() -> String {
-    format!("{CLIENT_TOKEN_MEMBER} is required")
 }
 
 /// The whole `Message` of the `ResourceNotFoundException` answered for a value

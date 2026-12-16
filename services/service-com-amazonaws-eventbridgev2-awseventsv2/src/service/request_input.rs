@@ -3,10 +3,9 @@
 //! The operation input one request was read into, for the checks this service runs over a
 //! request its handler has not seen yet.
 //!
-//! Two of them need the built input rather than the bytes — the `@pattern` the validating walk
-//! could not apply ([`super::unapplied_patterns`]) and the idempotency token the front door
-//! requires ([`super::idempotency_token`]) — and both read it the same way: the protocol's own
-//! deserializer over the operation's own input schema, the operation's own generated input
+//! One of them needs the built input rather than the bytes — the `@pattern` the validating walk
+//! could not apply ([`super::unapplied_patterns`]) — and it reads it this way: the protocol's
+//! own deserializer over the operation's own input schema, the operation's own generated input
 //! type, and NOTHING claimed about a request that could not be read. That read lives here
 //! once, so the number of times one request is read is visible in one place: the shared
 //! collecting walk reads it for the model's violations, and this reads it again for each check

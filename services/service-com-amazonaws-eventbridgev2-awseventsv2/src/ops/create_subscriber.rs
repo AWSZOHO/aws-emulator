@@ -406,9 +406,10 @@ fn create(
     // one that is gone replays nothing and its name is free again. The lookup
     // is per region, because a subscriber belongs to the region of its bus.
     //
-    // A request that STATES no usable value in the member was refused for that
-    // parameter before this handler ran: the lookup is what matches a retry
-    // stating a usable token to the record.
+    // A request that states no value in the member states nothing to match
+    // against: the member is optional in the model, so such a create is served
+    // and mints its subscriber once. The lookup is what matches a retry stating
+    // a usable token to the record.
     if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(subscriber) = state.subscriber_by_client_token(&region, token) {
             if !matches_stored(subscriber, input) {

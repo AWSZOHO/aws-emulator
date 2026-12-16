@@ -50,7 +50,6 @@
 /// this service, recorded in the account's event history where CloudTrail's `LookupEvents`
 /// reads it.
 pub mod management_events;
-mod idempotency_token;
 mod request_input;
 mod unapplied_patterns;
 mod validation;

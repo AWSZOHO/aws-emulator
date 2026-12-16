@@ -3,11 +3,10 @@
 //! Which answer a create of an event bus earns, by CLASS: read where a client reads it, off
 //! the `rpcv2Cbor` wire.
 //!
-//! The rule under test: **a create this service's model accepts, stating the idempotency token
-//! this service requires, is SERVED — 200 carrying the whole minted bus — whatever other
-//! optional members the request states or omits; the 400 class of this operation is reserved
-//! for an input the MODEL itself refuses, for a request stating no value the idempotency-token
-//! member could carry (both `InvalidInputException`) and for a breach of the account's quota
+//! The rule under test: **a create this service's model accepts is SERVED — 200 carrying the
+//! whole minted bus — whatever other optional members the request states or omits, the
+//! idempotency token among them; the 400 class of this operation is reserved for an input the
+//! MODEL itself refuses (`InvalidInputException`) and for a breach of the account's quota
 //! (`LimitExceededException`), and every other refusal it serves carries its own modelled
 //! status.**
 //!
@@ -23,14 +22,14 @@
 //!
 //! The rows span what the rule generalises over:
 //!
-//! * which optional members a served create states — only the members the model requires and
-//!   the token this service requires, each of the others, and the token at each published bound
-//!   of its `@length` and at both ends of its `@pattern`'s character range;
+//! * which optional members a served create states — only the member the model requires, each
+//!   of the others, the token at each published bound of its `@length` and at both ends of its
+//!   `@pattern`'s character range, and the token stated not at all (whose whole rule is
+//!   `crate::a_call_omitting_the_idempotency_token_is_served`);
 //! * the published bounds of the name grammar and of the retention period;
 //! * which CONSTRAINT a refused create breaks, over three different members and both
 //!   constraint kinds (`@length`/`@range` and `@pattern`), so the 400 is keyed to the model
-//!   rather than to one member, beside the one 400 no constraint states (the token member left
-//!   out, whose whole rule is `crate::a_call_states_its_idempotency_token`);
+//!   rather than to one member;
 //! * which refusals are NOT 400: a name already taken and a token reused with other
 //!   parameters, each on its own modelled status.
 //!
@@ -101,7 +100,8 @@ fn create(name: &str) -> CreateEventBusInput {
 }
 
 /// A create naming `name` and stating no idempotency token at all, which the model leaves
-/// optional and this service requires ([`crate::a_call_states_its_idempotency_token`]).
+/// optional and this service therefore serves
+/// ([`crate::a_call_omitting_the_idempotency_token_is_served`]).
 fn create_stating_no_token(name: &str) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),
@@ -156,6 +156,13 @@ fn accepted_rows() -> Vec<Accepted> {
                 client_token: Some("!~".to_string()),
                 ..create("token-at-the-grammar-ends")
             },
+            retention: DEFAULT_RETENTION,
+        },
+        Accepted {
+            // The member the model leaves optional and documents the SDK filling in: a create
+            // stating it not at all is served and mints its bus, idempotent on nothing.
+            case: "stating no idempotency token at all",
+            request: create_stating_no_token("no-token-at-all"),
             retention: DEFAULT_RETENTION,
         },
         Accepted {
@@ -414,25 +421,6 @@ async fn a_create_answers_400_only_for_an_input_the_model_refuses() {
             asked_for.push(name.to_string());
         }
     }
-
-    // The member the model leaves optional and the SERVICE requires: a create stating no
-    // idempotency token at all is refused for that parameter, on the same 400 and in the
-    // sentence that error class has, and mints nothing (the whole rule is
-    // `crate::a_call_states_its_idempotency_token`).
-    let case = "a create stating no idempotency token at all";
-    let name = "no-token-at-all";
-    let (status, body) = wire
-        .call::<CreateEventBus<InMemoryEngine>>(&create_stating_no_token(name))
-        .await;
-    assert_refused(
-        case,
-        status,
-        &body,
-        INVALID_INPUT_STATUS,
-        INVALID_INPUT_EXCEPTION,
-        Some(&eventsv2::state::idempotency_token_required()),
-    );
-    asked_for.push(name.to_string());
 
     // A refused create mints nothing, so every well-formed name a refused row asked for is
     // still free afterwards.
