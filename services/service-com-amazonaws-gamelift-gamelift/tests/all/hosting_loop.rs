@@ -606,8 +606,11 @@ async fn the_hosting_loop_runs_end_to_end_against_stored_state() {
         deleting["FleetAttributes"][0]
     );
     assert!(
-        deleting["FleetAttributes"][0]["TerminationTime"].is_number(),
-        "DeleteFleet: the fleet must carry a TerminationTime, got {}",
+        deleting["FleetAttributes"][0]["TerminationTime"]
+            .as_f64()
+            .unwrap_or_default()
+            > 0.0,
+        "DeleteFleet: the fleet must carry the instant it was terminated at, got {}",
         deleting["FleetAttributes"][0]
     );
 

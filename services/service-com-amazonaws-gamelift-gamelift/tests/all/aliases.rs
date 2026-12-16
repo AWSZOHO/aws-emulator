@@ -6,14 +6,14 @@
 //! identifier routes through the stored alias: a simple alias names the fleet it points
 //! at, a terminal one resolves to no fleet.
 //!
-//! The harness (`GameLift`, `gamelift_arn`, `ec2_fleet`, `create_fleet`,
+//! The harness (`GameLift`, `REGION`, `ec2_fleet`, `create_fleet`,
 //! `wait_for_due_transitions`) is the one `hosting_loop` already drives the production
 //! dispatch path with.
 
 use serde_json::{json, Value};
 
 use super::hosting_loop::{
-    create_fleet, ec2_fleet, gamelift_arn, wait_for_due_transitions, GameLift,
+    create_fleet, ec2_fleet, wait_for_due_transitions, GameLift, REGION,
 };
 
 /// Every `RoutingStrategyType` the model declares
@@ -29,10 +29,13 @@ const MIN_NAME_LENGTH: usize = 1;
 const MAX_NAME_LENGTH: usize = 1024;
 
 /// The ARN an alias with `alias_id` is assigned:
-/// `arn:aws:gamelift:<region>:<account>:alias/<alias id>` — "in a GameLift alias ARN, the
-/// resource ID matches the alias ID value" (`smithy_query shape=Alias` member `AliasArn`).
+/// `arn:aws:gamelift:<region>::alias/<alias id>` — "Format is
+/// `arn:aws:gamelift:<region>::alias/alias-a1234567-b8c9-0d1e-2fa3-b45c6d7e8912`. In a
+/// GameLift alias ARN, the resource ID matches the alias ID value" (`smithy_query
+/// shape=Alias` member `AliasArn`). The account-id segment is EMPTY: an alias is the one
+/// resource of this service whose ARN leaves it so.
 pub(crate) fn alias_arn(alias_id: &str) -> String {
-    gamelift_arn(&format!("alias/{alias_id}"))
+    format!("arn:aws:gamelift:{REGION}::alias/{alias_id}")
 }
 
 /// A simple routing strategy pointing at `fleet_reference`: "SIMPLE - The alias resolves

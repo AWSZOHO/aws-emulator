@@ -159,11 +159,13 @@ async fn fleet_attributes_defaults_are_decided_once_and_reported_by_every_read()
             attributes["PlayerGatewayMode"]
         );
         // `FleetAttributes$TerminationTime` is "a time stamp indicating when this data
-        // object was terminated", so a fleet that has not been terminated reports none:
-        // the member is served from the record, never invented.
-        assert!(
-            attributes["TerminationTime"].is_null(),
-            "case {label:?}: a fleet that has not been terminated must report no TerminationTime, got {}",
+        // object was terminated", and a fleet's record always carries one: until the
+        // fleet is terminated it stands at the Unix epoch, the instant no fleet is
+        // terminated at.
+        assert_eq!(
+            attributes["TerminationTime"].as_f64(),
+            Some(0.0),
+            "case {label:?}: a fleet that has not been terminated must report the epoch as its TerminationTime, got {}",
             attributes["TerminationTime"]
         );
 
@@ -197,12 +199,14 @@ async fn fleet_attributes_defaults_are_decided_once_and_reported_by_every_read()
     }
 }
 
-/// Every ARN this service mints carries the account that owns the resource in the
-/// account segment, so a client can recover the owning account from the ARN and match it
-/// against an IAM resource pattern.
+/// Every ARN this service mints for the fleet path carries the account that owns the
+/// resource in the account segment, so a client can recover the owning account from the
+/// ARN and match it against an IAM resource pattern.
 ///
 /// The rows are the resource kinds the fleet path mints an ARN for; the account is
 /// `engine::emulator_account_id()`, the one account every emulated response presents.
+/// An ALIAS is the one resource of this service whose ARN leaves that segment empty, as
+/// `alias_arn_leaves_the_account_segment_empty` pins.
 #[tokio::test]
 async fn every_minted_arn_names_the_owning_account() {
     let gamelift = GameLift::new();
@@ -516,8 +520,8 @@ async fn a_deleted_fleet_stops_being_reported_once_its_deletion_completes() {
                 "case {label:?}: the fleet must be reported as DELETING while it is torn down, got {described}"
             );
             assert!(
-                described["TerminationTime"].is_number(),
-                "case {label:?}: a fleet being deleted must carry its termination time, got {described}"
+                described["TerminationTime"].as_f64().unwrap_or_default() > 0.0,
+                "case {label:?}: a fleet being deleted must carry the instant it was terminated at, got {described}"
             );
             wait_for_due_transitions();
         }

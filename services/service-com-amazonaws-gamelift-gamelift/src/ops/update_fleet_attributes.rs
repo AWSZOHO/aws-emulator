@@ -265,8 +265,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(metric_groups) = input.metric_groups.clone() {
             fleet.metric_groups = metric_groups;
         }
-        if let Some(anywhere_configuration) = input.anywhere_configuration.clone() {
-            fleet.anywhere_configuration = Some(anywhere_configuration);
+        if let Some(anywhere_configuration) = input.anywhere_configuration.as_ref() {
+            // The cost the update carries is recorded as the number it spells, the same
+            // way `CreateFleet` records it (see `state::recorded_cost`).
+            fleet.anywhere_configuration = Some(crate::state::recorded_anywhere_configuration(
+                anywhere_configuration,
+            ));
         }
 
         // "Amazon GameLift Servers returns the identifiers for the updated fleet", read

@@ -587,8 +587,26 @@ fn process_seed() -> u128 {
 /// into its owning account — when that segment is there. So this delegates to
 /// [`::engine::emulator_arn`], the single source of the one account every emulated
 /// response presents.
+///
+/// An ALIAS is the exception the service makes to that, and has its own builder:
+/// [`alias_arn`].
 pub fn gamelift_arn(region: &str, resource: &str) -> String {
     ::engine::emulator_arn("gamelift", region, resource)
+}
+
+/// The ARN of the alias `alias_id`: `arn:aws:gamelift:<region>::alias/<alias id>`.
+///
+/// An alias ARN is the one ARN of this service whose ACCOUNT-ID segment stays EMPTY. The
+/// model spells the whole value out — `Alias$AliasArn`: "Format is
+/// `arn:aws:gamelift:<region>::alias/alias-a1234567-b8c9-0d1e-2fa3-b45c6d7e8912`. In a
+/// GameLift alias ARN, the resource ID matches the alias ID value" — and that is the form
+/// the service answers with for an alias, where for a fleet, a location and the rest it
+/// fills the account in (see [`gamelift_arn`]). An alias ARN is therefore built here and
+/// nowhere else, so a client that splits one, compares it against an ARN the service gave
+/// it earlier, or round-trips it back into a request reads the same segments the service
+/// does.
+pub fn alias_arn(region: &str, alias_id: &str) -> String {
+    format!("arn:aws:gamelift:{region}::alias/{alias_id}")
 }
 
 /// The region the caller addressed, read from the request's SigV4 credential scope.
@@ -921,6 +939,80 @@ pub fn configured_server_processes(configuration: Option<&RuntimeConfiguration>)
         })
 }
 
+/// A fleet's server launch path and parameters, from wherever the request that
+/// configured the fleet put them.
+///
+/// The two are ONE setting with two spellings. The deprecated `ServerLaunchPath` /
+/// `ServerLaunchParameters` members say so themselves — "Specify a server launch path
+/// using the `RuntimeConfiguration` parameter. Requests that use this parameter instead
+/// continue to be valid" — so a fleet configured through its runtime configuration
+/// carries the launch path and parameters of the server process that configuration
+/// defines, and one configured through the deprecated members carries those. A fleet is
+/// therefore reported with the same launch settings whichever spelling configured it,
+/// rather than with the setting only when the caller used the older of the two.
+///
+/// The deprecated members win where a request supplied both, since they name the setting
+/// directly; the runtime configuration supplies it through its FIRST server process, the
+/// one a single-process fleet (all the deprecated members could ever describe) defines.
+pub fn server_launch_settings(
+    server_launch_path: Option<&str>,
+    server_launch_parameters: Option<&str>,
+    runtime_configuration: Option<&RuntimeConfiguration>,
+) -> (Option<String>, Option<String>) {
+    let first_process = runtime_configuration
+        .and_then(|configuration| configuration.server_processes.as_ref())
+        .and_then(|processes| processes.first());
+    let path = server_launch_path
+        .map(ToString::to_string)
+        .or_else(|| first_process.map(|process| process.launch_path.clone()));
+    let parameters = server_launch_parameters
+        .map(ToString::to_string)
+        .or_else(|| first_process.and_then(|process| process.parameters.clone()));
+    (path, parameters)
+}
+
+/// An `AnywhereConfiguration` as this service records it: the cost it carries read as the
+/// number it is (see [`recorded_cost`]).
+pub fn recorded_anywhere_configuration(
+    configuration: &AnywhereConfiguration,
+) -> AnywhereConfiguration {
+    AnywhereConfiguration {
+        cost: recorded_cost(&configuration.cost),
+    }
+}
+
+/// An Anywhere fleet's cost per hour as this service records and reports it: the decimal
+/// NUMBER the request's digits spell, rendered canonically.
+///
+/// `AnywhereConfiguration$Cost` is "the cost to run your fleet per hour", a decimal
+/// carried as a string (`NonNegativeLimitedLengthDouble`, `@pattern
+/// ^\d{1,5}(?:\.\d{1,5})?$`) that the service "uses to balance usage in queues" — so what
+/// it keeps is the VALUE, not the spelling it arrived in, and two spellings of one cost
+/// (`0.10` and `0.1`, `2` and `02.0`) are one cost that reads back the one way. Zeros
+/// that change no digit's place are therefore dropped: the leading ones of the integer
+/// part, down to the single `0` a value below one keeps, and the trailing ones of the
+/// fractional part, along with a decimal point left with nothing after it.
+///
+/// Anything that is not such a number is carried through untouched: the modelled pattern
+/// is what refuses it, and this is not the place that decides it.
+pub fn recorded_cost(cost: &str) -> String {
+    let (whole, fraction) = cost.split_once('.').unwrap_or((cost, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|digit| digit.is_ascii_digit())
+        || !fraction.bytes().all(|digit| digit.is_ascii_digit())
+    {
+        return cost.to_string();
+    }
+    let whole = whole.trim_start_matches('0');
+    let fraction = fraction.trim_end_matches('0');
+    let whole = if whole.is_empty() { "0" } else { whole };
+    if fraction.is_empty() {
+        whole.to_string()
+    } else {
+        format!("{whole}.{fraction}")
+    }
+}
+
 impl Fleet {
     /// This fleet as the modelled `FleetAttributes`.
     pub fn attributes(&self) -> FleetAttributes {
@@ -932,7 +1024,13 @@ impl Fleet {
             description: self.description.clone(),
             name: Some(self.name.clone()),
             creation_time: Some(to_date_time(self.creation_time)),
-            termination_time: self.termination_time.map(to_date_time),
+            // `TerminationTime` is "a time stamp indicating when this data object was
+            // terminated". A fleet's record always carries one: until the fleet is
+            // terminated it stands at the Unix epoch, the instant no fleet is terminated
+            // at, and `DeleteFleet` moves it to the instant the fleet was terminated at.
+            // So a client reading a fleet's life cycle gets a value for the member on
+            // every fleet rather than on some fleets and nothing on the rest.
+            termination_time: Some(to_date_time(self.termination_time.unwrap_or(UNIX_EPOCH))),
             status: Some(self.status.clone()),
             build_id: self.build_id.clone(),
             build_arn: self.build_arn.clone(),

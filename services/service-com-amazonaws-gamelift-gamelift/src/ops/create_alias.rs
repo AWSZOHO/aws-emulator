@@ -244,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "alias-{}",
             crate::state::mint_uuid(&mut state.minted_ids, "alias")
         );
-        let alias_arn = crate::state::gamelift_arn(&region, &format!("alias/{alias_id}"));
+        let alias_arn = crate::state::alias_arn(&region, &alias_id);
         let record = crate::state::AliasRecord {
             alias_id: alias_id.clone(),
             alias_arn,

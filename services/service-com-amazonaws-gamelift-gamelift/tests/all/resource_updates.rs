@@ -16,6 +16,7 @@
 
 use serde_json::{json, Value};
 
+use super::aliases::alias_arn;
 use super::hosting_loop::{gamelift_arn, GameLift, REGION};
 
 /// The modelled maximum of the metadata strings these updates carry
@@ -1011,7 +1012,7 @@ async fn an_update_reaches_the_same_resource_by_id_and_by_arn() {
         .ok(
             "UpdateAlias",
             json!({
-                "AliasId": gamelift_arn(&format!("alias/{alias_id}")),
+                "AliasId": alias_arn(&alias_id),
                 "Description": "selected by ARN",
             }),
         )
@@ -1217,7 +1218,7 @@ async fn updating_a_resource_that_is_not_stored_is_refused() {
             member: "AliasId",
             selectors: vec![
                 "alias-does-not-exist".to_string(),
-                gamelift_arn("alias/alias-does-not-exist"),
+                alias_arn("alias-does-not-exist"),
             ],
         },
         Case {

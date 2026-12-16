@@ -11,14 +11,14 @@
 //! * an accepted update reaches only the alias it names, so every other stored alias reads
 //!   back exactly as it was, member for member.
 //!
-//! The harness (`GameLift`, `gamelift_arn`) is the one `hosting_loop` already drives the
+//! The harness (`GameLift`) is the one `hosting_loop` already drives the
 //! production dispatch path with, and the alias helpers are the ones `aliases` and
 //! `resource_updates` share.
 
 use serde_json::{json, Value};
 
 use super::aliases::{alias_arn, alias_id_of, create_alias, simple_routing, terminal_routing};
-use super::hosting_loop::{gamelift_arn, GameLift};
+use super::hosting_loop::GameLift;
 use super::resource_updates::described_alias;
 
 /// A routing strategy an alias cannot carry, and why: `RoutingStrategy$Type` names both
@@ -278,7 +278,7 @@ async fn an_accepted_alias_update_reaches_only_the_alias_it_names() {
     // the attempt — the same two selector forms the accepted rows above used.
     for selector in [
         "alias-not-in-this-store".to_string(),
-        gamelift_arn("alias/alias-not-in-this-store"),
+        alias_arn("alias-not-in-this-store"),
     ] {
         let mut before = Vec::new();
         for alias_id in &alias_ids {

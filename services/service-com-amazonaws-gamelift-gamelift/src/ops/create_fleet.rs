@@ -530,6 +530,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The launch path and parameters this fleet runs its game servers with, from
+        // whichever of the two spellings the request used for them.
+        let (server_launch_path, server_launch_parameters) = crate::state::server_launch_settings(
+            input.server_launch_path.as_deref(),
+            input.server_launch_parameters.as_deref(),
+            input.runtime_configuration.as_ref(),
+        );
+
         let ip_address = state.next_instance_address();
         let fleet = crate::state::Fleet {
             fleet_id: fleet_id.clone(),
@@ -550,8 +558,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             build_arn,
             script_id,
             script_arn,
-            server_launch_path: input.server_launch_path.clone(),
-            server_launch_parameters: input.server_launch_parameters.clone(),
+            // A fleet's server launch path and parameters are the one setting the
+            // request spelled either way round (see `state::server_launch_settings`).
+            server_launch_path,
+            server_launch_parameters,
             log_paths: input.log_paths.clone(),
             runtime_configuration: input.runtime_configuration.clone(),
             resource_creation_limit_policy: input.resource_creation_limit_policy.clone(),
@@ -565,7 +575,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     certificate_type: CERTIFICATE_TYPE_DISABLED.to_string(),
                 },
             )),
-            anywhere_configuration: input.anywhere_configuration.clone(),
+            // An Anywhere fleet's cost is the decimal number its digits spell, kept as
+            // the value rather than as the spelling it arrived in (see
+            // `state::recorded_cost`).
+            anywhere_configuration: input
+                .anywhere_configuration
+                .as_ref()
+                .map(crate::state::recorded_anywhere_configuration),
             // `PlayerGatewayMode` doc: "DISABLED (default) -- Game clients connect to
             // the game server endpoint."
             player_gateway_mode: Some(player_gateway_mode),
