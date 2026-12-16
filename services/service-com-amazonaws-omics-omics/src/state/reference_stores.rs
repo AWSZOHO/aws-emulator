@@ -45,6 +45,12 @@ pub const MAX_REFERENCE_STORES: usize = 500;
 /// stands for every operation that looks a reference store up.
 pub const REFERENCE_STORE_NOT_FOUND_MESSAGE: &str = "The specified reference store does not exist.";
 
+/// The tag a `ListReferenceStores` page token carries, so a token issued by another
+/// listing is refused rather than read as a resume point into the reference store
+/// registry. A store is keyed by its numeric `ReferenceStoreId`, so that listing's token
+/// names the store the next page resumes at.
+pub const REFERENCE_STORE_PAGE_TOKEN_TAG: &str = "refstore_";
+
 /// One stored reference store: every member `CreateReferenceStore` and
 /// `GetReferenceStore` report.
 #[derive(Debug, Clone, Default)]

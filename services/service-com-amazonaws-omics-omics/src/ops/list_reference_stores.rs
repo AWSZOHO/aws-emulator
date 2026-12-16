@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListReferenceStores
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListReferenceStores`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the reference stores this account holds, read from [`crate::state`]: every item
+//! is read off the record `CreateReferenceStore` stored, in the registry's own creation
+//! order, narrowed by the filter the request carried and bounded into pages the request's
+//! own `nextToken` resumes.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListReferenceStores::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reporting only. The one write is whatever the clock already owed this service's other
+//! records, which was due at the same instant whether or not anybody called, so two
+//! listings of a settled registry report the same stores.
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +117,63 @@ impl From<ListReferenceStoresErrorModeled> for ListReferenceStoresError {
     }
 }
 
+/// A page token naming the reference store the NEXT page starts at. The codec and the
+/// page bound are [`crate::state::encode_page_token`] / [`crate::state::decode_page_token`]
+/// and [`crate::state::MAX_LIST_PAGE_SIZE`], shared with this crate's other listings;
+/// this wrapper only renders an unreadable token as THIS operation's 400 refusal.
+fn decode_page_token(token: &str) -> Result<u64, ListReferenceStoresError> {
+    crate::state::decode_page_token(crate::state::REFERENCE_STORE_PAGE_TOKEN_TAG, token).ok_or_else(
+        || {
+            ListReferenceStoresErrorModeled::ValidationException(ValidationException {
+                message: "nextToken is not a pagination token issued by ListReferenceStores"
+                    .to_string(),
+            })
+            .into()
+        },
+    )
+}
+
+/// Whether `store` satisfies every member `filter` names.
+///
+/// Each member narrows the listing on its own and a member the filter leaves out narrows
+/// nothing, so a filter that names none selects every store of the registry; the two
+/// instant bounds are inclusive.
+fn matches(filter: Option<&ReferenceStoreFilter>, store: &crate::state::ReferenceStore) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    filter.name.as_deref().is_none_or(|name| store.name == name)
+        // The centralized walk has already deserialized each bound into a well-formed
+        // instant, so `to_millis` only ever fails for one outside the millisecond range of
+        // `i64` — an instant no stored creation time can fall on either side of, which is
+        // why such a bound selects nothing rather than widening the page.
+        && filter.created_after.as_ref().is_none_or(|after| {
+            after
+                .to_millis()
+                .is_ok_and(|ms| ms <= store.creation_time_ms)
+        })
+        && filter.created_before.as_ref().is_none_or(|before| {
+            before
+                .to_millis()
+                .is_ok_and(|ms| ms >= store.creation_time_ms)
+        })
+}
+
+/// One stored reference store as this listing's item: every member `ReferenceStoreDetail`
+/// models, read from that record alone, so a listed store and its own `GetReferenceStore`
+/// cannot disagree, and the item carries nothing the shape does not model — the store's
+/// tags included, which are read through the tagging operations.
+fn reported(store: &crate::state::ReferenceStore) -> ReferenceStoreDetail {
+    ReferenceStoreDetail {
+        arn: store.arn.clone(),
+        id: store.id.clone(),
+        name: Some(store.name.clone()),
+        description: store.description.clone(),
+        sse_config: store.sse_config.clone(),
+        creation_time: crate::state::timestamp(store.creation_time_ms),
+    }
+}
+
 /// The `ListReferenceStores` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -154,18 +210,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListReferenceStores` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListReferenceStoresErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListReferenceStores"))
+        // Reporting only: every member below is read from a stored reference store, and the
+        // only write is whatever the clock already owed the registry's records, which was due
+        // at the same instant whether or not anybody called. Every branch records the call
+        // through `crate::state::audit`; a listing resolves no single resource, so its
+        // records carry `crate::state::AUDIT_NO_RESOURCE`.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            ListReferenceStoresErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics reference store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |requested| {
+                requested.clamp(1, crate::state::MAX_LIST_PAGE_SIZE as i32) as usize
+            });
+        let start = match input.next_token.as_deref().map(decode_page_token) {
+            Some(Err(refusal)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::ValidationRefused,
+                    None,
+                );
+                return Err(refusal);
+            }
+            Some(Ok(start)) => start,
+            None => 0,
+        };
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        let mut reference_stores = Vec::new();
+        let mut next_token = None;
+        // The stores the registry still HOLDS, narrowed by the filter the request carried. A
+        // store a delete took away is gone from the registry, so it is absent here for the
+        // same reason a per-id read of it is not found. The walk is the registry's own key
+        // order — ascending `ReferenceStoreId`, so creation order — which makes it stable
+        // across calls and lets a token name the store the next page resumes at.
+        for (key, store) in &registry.reference_stores {
+            if *key < start || !matches(input.filter.as_ref(), store) {
+                continue;
+            }
+            // The first store that does not fit becomes the next page's start, and only then
+            // is a `nextToken` emitted — the last page carries none.
+            if reference_stores.len() == page_size {
+                next_token = Some(crate::state::encode_page_token(
+                    crate::state::REFERENCE_STORE_PAGE_TOKEN_TAG,
+                    *key,
+                ));
+                break;
+            }
+            reference_stores.push(reported(store));
+        }
+
+        crate::state::audit(Self::NAME, ctx, crate::state::AuditOutcome::Reported, None);
+
+        Ok(ListReferenceStoresOutput {
+            next_token,
+            reference_stores,
+        })
     }
 }
