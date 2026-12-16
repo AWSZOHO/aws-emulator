@@ -5,16 +5,20 @@
 //!
 //! The rule under test: an operation whose input carries a private CA's ARN resolves the
 //! ARN's SHAPE first, then the AUTHORITY that ARN names, and only then the sub-resource of
-//! that authority it was asked for — so an ARN that names no private CA resource is HTTP
-//! 400 `InvalidArnException`, a well-formed ARN naming an authority this service does not
-//! hold is HTTP 400 `ResourceNotFoundException` naming the CA, and only an authority that
-//! EXISTS reports the thing asked of it (its policy, a grant on it, a certificate it
-//! issued) as the absent one, with that sub-resource's own sentence.
+//! that authority it was asked for — so an ARN whose resource field names no private CA
+//! resource is HTTP 400 `InvalidArnException`, an ARN that does name one and that no CA of
+//! this service answers to is HTTP 400 `ResourceNotFoundException` naming the CA, and only
+//! an authority that EXISTS reports the thing asked of it (its policy, a grant on it, a
+//! certificate it issued) as the absent one, with that sub-resource's own sentence.
+//!
+//! A path UNDER the `certificate-authority` type still names an authority, so it takes the
+//! second stage's answer (`crate::ca_arn_absence_before_form` tables that half).
 //!
 //! The rows differ along what the rule generalises over: which operation is called (reads,
-//! writes and deletes, over either spelling of the ARN member), which way the ARN is
-//! malformed, which way a well-formed ARN names no authority (a fresh id, another id form,
-//! another account, Region or partition) and which sub-resource the second stage is about.
+//! writes and deletes, over either spelling of the ARN member), which way the ARN names no
+//! private CA resource, which way an ARN that does name one answers to no authority (a
+//! fresh id, another id form, another account, Region or partition) and which sub-resource
+//! the second stage is about.
 //!
 //! Every call goes over the wire through the harness in [`super::private_ca_lifecycle`].
 
@@ -75,8 +79,9 @@ const ARN_TAKING_OPERATIONS: [&str; 9] = [
     "DeletePermission",
 ];
 
-/// Stage one: an ARN that matches the modelled `Arn` pattern but names no private CA
-/// RESOURCE is an ARN error, before any lookup — the same answer from every operation.
+/// Stage one: an ARN that matches the modelled `Arn` pattern and whose resource field names
+/// no private CA RESOURCE is an ARN error, before any lookup — the same answer from every
+/// operation.
 #[tokio::test]
 async fn an_arn_that_names_no_private_ca_resource_is_refused_before_any_lookup() {
     let emulator = Emulator::new();
@@ -152,6 +157,12 @@ async fn a_well_formed_arn_naming_no_authority_is_refused_about_the_ca() {
         (
             "another partition's CA",
             format!("arn:aws-cn:acm-pca:cn-north-1:{ACCOUNT}:certificate-authority/abcdef"),
+        ),
+        // A path under the type names something OF an authority, so the authority it names
+        // is what answers — and this service minted no CA under such a name.
+        (
+            "a sub-resource path under the type",
+            format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/abcdef/extra"),
         ),
     ];
 

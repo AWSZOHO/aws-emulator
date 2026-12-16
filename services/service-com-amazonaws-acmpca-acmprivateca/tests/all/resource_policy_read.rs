@@ -422,10 +422,6 @@ async fn get_policy_refuses_an_arn_that_names_no_private_ca() {
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority"),
         ),
         (
-            "an extra resource segment",
-            format!("{arn}/certificate/0123456789abcdef"),
-        ),
-        (
             "another resource type",
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:private-ca/abcdef"),
         ),
@@ -454,6 +450,25 @@ async fn get_policy_refuses_an_arn_that_names_no_private_ca() {
                 &resource_arn,
                 "InvalidArnException",
                 INVALID_ARN_MESSAGE,
+            )
+            .await;
+    }
+
+    // An ARN naming something UNDER a private CA still names that CA, so the authority it
+    // names is what answers — and no CA of this store carries such a name
+    // (`crate::ca_arn_absence_before_form`).
+    let named_under_a_ca: Vec<(&str, String)> = vec![(
+        "a sub-resource path under the type",
+        format!("{arn}/certificate/0123456789abcdef"),
+    )];
+
+    for (case, resource_arn) in named_under_a_ca {
+        emulator
+            .refused(
+                case,
+                &resource_arn,
+                "ResourceNotFoundException",
+                CA_NOT_FOUND_MESSAGE,
             )
             .await;
     }

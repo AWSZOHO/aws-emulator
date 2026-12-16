@@ -2882,10 +2882,22 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 // ARNs
 // ---------------------------------------------------------------------------
 
+/// The resource TYPE a private CA's ARN names, the token its resource field opens with
+/// (`arn:aws:acm-pca:<region>:<account>:certificate-authority/<id>`).
+pub const CERTIFICATE_AUTHORITY_RESOURCE: &str = "certificate-authority";
+
 /// The CA ARN a request named, when it is well formed for THIS service.
 ///
 /// A segment of an AWS ARN never contains `:`, so splitting on it is exact:
 /// `arn:<partition>:acm-pca:<region>:<account>:certificate-authority/<id>`.
+///
+/// What makes a value this service's own resource name is the `certificate-authority` type
+/// and SOMETHING named under it: everything after that type is the id, further `/` segments
+/// included, because a path under the type is still a name — one this service never minted,
+/// so the authority it addresses is resolved against the store and reported absent
+/// ([`CA_NOT_FOUND_MESSAGE`]) rather than refused as a malformed ARN
+/// ([`INVALID_ARN_MESSAGE`]). A resource field naming no `certificate-authority`, or naming
+/// the type with nothing under it, addresses no private CA at all and is the ARN refusal.
 pub fn parse_certificate_authority_arn(arn: &str) -> Option<CertificateAuthorityArn> {
     let fields: Vec<&str> = arn.split(':').collect();
     let [prefix, partition, service, region, account, resource] = fields.as_slice() else {
@@ -2899,17 +2911,15 @@ pub fn parse_certificate_authority_arn(arn: &str) -> Option<CertificateAuthority
     if account.len() != 12 || !account.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    let segments: Vec<&str> = resource.split('/').collect();
-    let ["certificate-authority", id] = segments.as_slice() else {
-        return None;
-    };
+    let id = resource.strip_prefix(CERTIFICATE_AUTHORITY_RESOURCE)?;
+    let id = id.strip_prefix('/')?;
     if id.is_empty() {
         return None;
     }
     Some(CertificateAuthorityArn {
         region: (*region).to_string(),
         account: (*account).to_string(),
-        id: (*id).to_string(),
+        id: id.to_string(),
     })
 }
 
@@ -2920,7 +2930,8 @@ pub struct CertificateAuthorityArn {
     pub region: String,
     /// Account segment.
     pub account: String,
-    /// The CA's id, the last resource segment.
+    /// The CA's id: the resource field under the `certificate-authority` type, which is
+    /// one segment for every ARN this service mints.
     pub id: String,
 }
 

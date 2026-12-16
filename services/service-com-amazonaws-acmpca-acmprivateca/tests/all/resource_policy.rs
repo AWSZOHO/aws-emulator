@@ -490,6 +490,29 @@ async fn an_arn_of_another_resource_is_an_arn_error() {
             );
         }
     }
+
+    // A path UNDER the `certificate-authority` type names something OF an authority, so the
+    // authority it names is what answers — and this service minted none under such a name
+    // (`crate::ca_arn_absence_before_form`).
+    let case = "a sub-resource path under the type";
+    let under_the_type = "arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/\
+                          11111111-2222-3333-4444-555555555555/certificate/0123456789abcdef";
+    for operation in POLICY_OPERATIONS {
+        let body = emulator
+            .refused(
+                case,
+                operation,
+                &request(operation, under_the_type, &document),
+                "ResourceNotFoundException",
+            )
+            .await;
+        let message = error_message(&body, case);
+        assert_eq!(
+            message, CA_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected {operation} to answer the service's CA not-found \
+             sentence, got {message:?}"
+        );
+    }
 }
 
 /// `PutPolicy` refuses a document that is not a resource-based policy, and refusing it

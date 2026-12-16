@@ -339,9 +339,10 @@ async fn untagging_removes_a_key_by_itself_and_a_key_with_its_value() {
     );
 }
 
-/// The ARN rules every one of the three tag operations reads a CA under: a form this
-/// service never mints is an invalid ARN, and a well-formed ARN that names nothing stored
-/// is not found.
+/// The ARN rules every one of the three tag operations reads a CA under: a resource field
+/// this service never mints is an invalid ARN, and an ARN that does name a private CA and
+/// that nothing stored answers to is not found — a path under the type included
+/// (`crate::ca_arn_absence_before_form`).
 #[tokio::test]
 async fn the_tag_operations_refuse_an_arn_by_form_and_then_by_existence() {
     let emulator = Emulator::new();
@@ -355,18 +356,26 @@ async fn the_tag_operations_refuse_an_arn_by_form_and_then_by_existence() {
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:private-ca/abc"),
         ),
         (
-            "an extra resource segment",
-            format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/abc/extra"),
-        ),
-        (
             "an account segment that is not twelve digits",
             format!("arn:aws:acm-pca:{REGION}:1234:certificate-authority/abc"),
         ),
     ];
-    let unknown = format!(
-        "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
-         00000000-0000-4000-8000-000000000000"
-    );
+    // Both ways an ARN that DOES name a private CA can answer to no CA of this store: an id
+    // nothing was minted with, and a path under the type, which names something OF an
+    // authority this service never minted.
+    let unknown = [
+        (
+            "a CA that was never created",
+            format!(
+                "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
+                 00000000-0000-4000-8000-000000000000"
+            ),
+        ),
+        (
+            "a sub-resource path under the type",
+            format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/abc/extra"),
+        ),
+    ];
 
     for (operation, extra) in [
         (
@@ -387,12 +396,14 @@ async fn the_tag_operations_refuse_an_arn_by_form_and_then_by_existence() {
                 .refused(&case, operation, &body, "InvalidArnException")
                 .await;
         }
-        let case = format!("{operation}: a CA that was never created");
-        let mut body = extra.clone();
-        body["CertificateAuthorityArn"] = json!(unknown);
-        emulator
-            .refused(&case, operation, &body, "ResourceNotFoundException")
-            .await;
+        for (case, arn) in &unknown {
+            let case = format!("{operation}: {case}");
+            let mut body = extra.clone();
+            body["CertificateAuthorityArn"] = json!(arn);
+            emulator
+                .refused(&case, operation, &body, "ResourceNotFoundException")
+                .await;
+        }
     }
 }
 

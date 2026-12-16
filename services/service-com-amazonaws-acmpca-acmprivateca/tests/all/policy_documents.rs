@@ -997,10 +997,6 @@ async fn put_policy_refuses_an_arn_it_cannot_attach_a_policy_to() {
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority"),
         ),
         (
-            "an extra resource segment",
-            format!("{arn}/certificate/0123456789abcdef"),
-        ),
-        (
             "another resource type",
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:private-ca/abcdef"),
         ),
@@ -1029,8 +1025,14 @@ async fn put_policy_refuses_an_arn_it_cannot_attach_a_policy_to() {
         );
     }
 
-    // Well-formed CA ARNs that name no CA this emulator holds.
+    // CA ARNs that name no CA this emulator holds — a path UNDER the type included, which
+    // names something OF an authority this service never minted
+    // (`crate::ca_arn_absence_before_form`).
     let unknown: Vec<(&str, String)> = vec![
+        (
+            "a sub-resource path under the type",
+            format!("{arn}/certificate/0123456789abcdef"),
+        ),
         (
             "a CA that was never created",
             format!(

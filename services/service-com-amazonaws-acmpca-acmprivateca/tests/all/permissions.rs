@@ -528,18 +528,26 @@ async fn permission_operations_refuse_a_ca_arn_by_form_and_then_by_existence() {
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority"),
         ),
         (
-            "an extra resource segment",
-            format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/abc/extra"),
-        ),
-        (
             "another resource type",
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:private-ca/abc"),
         ),
     ];
-    let unknown = format!(
-        "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
-         00000000-0000-4000-8000-000000000000"
-    );
+    // A path UNDER the type names something OF an authority, so the authority it names is
+    // what answers, and this service minted none under such a name
+    // (`crate::ca_arn_absence_before_form`).
+    let unknown = [
+        (
+            "a CA that was never created",
+            format!(
+                "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
+                 00000000-0000-4000-8000-000000000000"
+            ),
+        ),
+        (
+            "a sub-resource path under the type",
+            format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/abc/extra"),
+        ),
+    ];
 
     for (operation, extra) in [
         (
@@ -560,12 +568,14 @@ async fn permission_operations_refuse_a_ca_arn_by_form_and_then_by_existence() {
                 .refused(&case, operation, &body, "InvalidArnException")
                 .await;
         }
-        let case = format!("{operation}: a CA that was never created");
-        let mut body = extra.clone();
-        body["CertificateAuthorityArn"] = json!(unknown);
-        emulator
-            .refused(&case, operation, &body, "ResourceNotFoundException")
-            .await;
+        for (case, arn) in &unknown {
+            let case = format!("{operation}: {case}");
+            let mut body = extra.clone();
+            body["CertificateAuthorityArn"] = json!(arn);
+            emulator
+                .refused(&case, operation, &body, "ResourceNotFoundException")
+                .await;
+        }
     }
 }
 

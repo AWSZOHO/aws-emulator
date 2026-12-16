@@ -1455,18 +1455,26 @@ async fn ca_arns_are_refused_by_form_and_then_by_existence() {
     let malformed = [
         ("no ca id", format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority")),
         (
-            "an extra resource segment",
-            format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/abc/extra"),
-        ),
-        (
             "another resource type",
             format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:private-ca/abc"),
         ),
     ];
-    let unknown = format!(
-        "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
-         00000000-0000-4000-8000-000000000000"
-    );
+    // A path UNDER the type names something OF an authority, so the authority it names is
+    // what answers, and this service minted none under such a name
+    // (`crate::ca_arn_absence_before_form`).
+    let unknown_names = [
+        (
+            "a CA that was never created",
+            format!(
+                "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
+                 00000000-0000-4000-8000-000000000000"
+            ),
+        ),
+        (
+            "a sub-resource path under the type",
+            format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/abc/extra"),
+        ),
+    ];
 
     for (operation, extra) in [
         ("DescribeCertificateAuthority", json!({})),
@@ -1497,12 +1505,14 @@ async fn ca_arns_are_refused_by_form_and_then_by_existence() {
                 .refused(&case, operation, &body, "InvalidArnException")
                 .await;
         }
-        let case = format!("{operation}: a CA that was never created");
-        let mut body = extra.clone();
-        body["CertificateAuthorityArn"] = json!(unknown);
-        emulator
-            .refused(&case, operation, &body, "ResourceNotFoundException")
-            .await;
+        for (case, arn) in &unknown_names {
+            let case = format!("{operation}: {case}");
+            let mut body = extra.clone();
+            body["CertificateAuthorityArn"] = json!(arn);
+            emulator
+                .refused(&case, operation, &body, "ResourceNotFoundException")
+                .await;
+        }
     }
 
     // GetCertificate reads two ARNs, and holds the certificate ARN to the same rule.
@@ -2789,8 +2799,11 @@ async fn a_replica_that_cannot_be_created_is_refused_and_creates_nothing() {
         "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
          11111111-2222-3333-4444-555555555555"
     );
-    let malformed_arn =
+    // A path under the `certificate-authority` type still names an authority, and this
+    // service minted none under such a name (`crate::ca_arn_absence_before_form`).
+    let under_a_ca_arn =
         format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/one/two");
+    let malformed_arn = format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:private-ca/one");
     let rows: Vec<(&str, &str, &str, &str, String)> = vec![
         (
             "an ARN that names no resource of this service",
@@ -2798,6 +2811,13 @@ async fn a_replica_that_cannot_be_created_is_refused_and_creates_nothing() {
             "us-east-2",
             "InvalidArnException",
             INVALID_ARN_MESSAGE.to_string(),
+        ),
+        (
+            "an ARN naming something under a CA, which names that CA",
+            &under_a_ca_arn,
+            "us-east-2",
+            "ResourceNotFoundException",
+            CA_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "a well-formed ARN no CA answers to",
@@ -3592,8 +3612,7 @@ async fn an_association_that_cannot_be_made_is_refused() {
         "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
          99999999-8888-7777-6666-555555555555"
     );
-    let malformed_arn =
-        format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/one/two");
+    let malformed_arn = format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:private-ca/one");
     // The rows differ along what makes the association unservable: the ARN's form, the CA's
     // existence, the CA's affiliation, and the resource already belonging to another CA.
     let rows: [(&str, &String, &String, &str, &str); 4] = [

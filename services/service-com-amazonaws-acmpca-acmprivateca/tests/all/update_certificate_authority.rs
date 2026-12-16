@@ -614,9 +614,9 @@ async fn a_cname_cannot_be_set_where_the_distribution_point_is_omitted() {
     }
 }
 
-/// The ARN is judged before any CA is read: an ARN this service resolves no CA from is
-/// `InvalidArnException`, and a well-formed ARN of a CA that is not there is
-/// `ResourceNotFoundException`.
+/// The ARN is judged before any CA is read: an ARN whose resource field names no private CA
+/// of this service is `InvalidArnException`, and an ARN that does name one and that no CA
+/// answers to is `ResourceNotFoundException`.
 ///
 /// Every ARN below satisfies the member's modelled pattern and length, so each reaches the
 /// handler rather than the boundary validator. The rows differ along WHICH part of the ARN
@@ -655,20 +655,28 @@ async fn an_arn_no_ca_resolves_from_is_refused_before_the_ca_is_read() {
             .await;
     }
 
-    // Well formed, and no CA of this emulator: the ARN is readable, the resource is not
-    // there.
-    let case = "a well-formed ARN of a CA that was never created";
-    emulator
-        .refused(
-            case,
-            "UpdateCertificateAuthority",
-            &update_request(
-                "arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/\
-                 22222222-2222-2222-2222-222222222222",
-                Some(STATUS_DISABLED),
-                None,
-            ),
-            "ResourceNotFoundException",
-        )
-        .await;
+    // Names a private CA, and no CA of this emulator: the ARN is readable, the resource is
+    // not there. A path UNDER the type names something OF an authority, so it answers here
+    // too (`crate::ca_arn_absence_before_form`).
+    for (case, arn) in [
+        (
+            "a well-formed ARN of a CA that was never created",
+            "arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/\
+             22222222-2222-2222-2222-222222222222",
+        ),
+        (
+            "a sub-resource path under the type",
+            "arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/\
+             22222222-2222-2222-2222-222222222222/certificate/0123456789abcdef",
+        ),
+    ] {
+        emulator
+            .refused(
+                case,
+                "UpdateCertificateAuthority",
+                &update_request(arn, Some(STATUS_DISABLED), None),
+                "ResourceNotFoundException",
+            )
+            .await;
+    }
 }
