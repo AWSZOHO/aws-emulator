@@ -851,9 +851,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|zone| !zone.is_empty())
             .map(str::to_string);
         if requested_zone_id.is_some() && requested_zone_name.is_some() {
-            return Err(crate::state::parameters_cannot_be_combined(
-                "availabilityZone",
-                "availabilityZoneId",
+            return Err(crate::state::invalid_parameter_combination(
+                PLACEMENT_ZONE_NAMED_BOTH_WAYS,
             ));
         }
         let availability_zone = match (requested_zone_name, requested_zone_id.as_deref()) {
@@ -2712,6 +2711,19 @@ const LAUNCH_INTERFACE_TYPES: &[&str] = &[
 /// The Elastic Fabric Adapter member of [`LAUNCH_INTERFACE_TYPES`], which no other path of
 /// this crate names.
 const LAUNCH_INTERFACE_TYPE_EFA: &str = "efa";
+
+/// What EC2 answers a launch whose `Placement` names its zone BOTH ways at once.
+///
+/// "On input, you can specify `AvailabilityZone` or `AvailabilityZoneId`, but not both. If you
+/// specify neither one, Amazon EC2 automatically selects an Availability Zone for you"
+/// (`Placement$AvailabilityZone`, `$AvailabilityZoneId`): the two members are two spellings of
+/// ONE zone, so a launch that names both has said where to place the instance twice — and the
+/// refusal holds even when the two spellings agree, the rule being about the members rather
+/// than about the zone they resolve to. Entirely FIXED text: it states the rule with the two
+/// members' own names as the model spells them and carries no value of the request or of the
+/// store, so nothing in it varies from launch to launch.
+const PLACEMENT_ZONE_NAMED_BOTH_WAYS: &str = "AvailabilityZone and AvailabilityZoneId can't be \
+     used together. Specify only one of these parameters.";
 
 /// What EC2 answers a launch whose own `NetworkInterfaces` carry an entry with no position.
 ///

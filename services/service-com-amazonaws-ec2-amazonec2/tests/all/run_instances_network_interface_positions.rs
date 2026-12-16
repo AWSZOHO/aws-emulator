@@ -561,7 +561,8 @@ async fn a_placement_that_names_one_fact_twice_is_refused_before_the_verdict() {
                 param("Placement.AvailabilityZone", "us-west-2a"),
                 param("Placement.AvailabilityZoneId", "usw2-az1"),
             ],
-            "availabilityZone",
+            // EC2 names this pair with the members' own spelling, as the model writes them.
+            "AvailabilityZone",
         ),
         (
             "a placement group named twice",

@@ -14,6 +14,11 @@
 //!    (`Placement$AvailabilityZone`) — SDKs and templates send an empty string for an unset
 //!    optional member, so such a launch proceeds exactly as one that omitted the member and
 //!    EC2 picks a zone of the Region.
+//! 3. THE ZONE IS NAMED ONCE: a `Placement` carrying both `AvailabilityZone` and
+//!    `AvailabilityZoneId` has said where to place the instance twice, so it is refused
+//!    `InvalidParameterCombination` with EC2's own sentence for that pair — even when the two
+//!    spellings agree on one zone — while either spelling alone places the instance in the
+//!    zone it names.
 //!
 //! The rows span what the refusal generalises over rather than the one value the defect was
 //! found through: a zone letter past the ones the Region publishes, a zone of ANOTHER Region,
@@ -135,6 +140,158 @@ async fn instance_count(router: &MultiServiceRouter, case: &str) -> usize {
                 && child(*node, "instanceState").is_some()
         })
         .count()
+}
+
+/// The sentence EC2 refuses a launch whose `Placement` names its zone BOTH ways with.
+///
+/// "On input, you can specify `AvailabilityZone` or `AvailabilityZoneId`, but not both"
+/// (`Placement$AvailabilityZone`, `$AvailabilityZoneId`). Entirely FIXED text: it states the
+/// rule with the two members' own names as the model spells them and carries no value of the
+/// request, so every row below expects the same sentence.
+const BOTH_ZONE_MEMBERS: &str = "AvailabilityZone and AvailabilityZoneId can't be used \
+     together. Specify only one of these parameters.";
+
+/// The launch parameters of one instance from `image_id`, naming the zone by `zone`, by
+/// `zone_id`, by both or by neither, and a probe where `dry_run`.
+fn launch_naming(
+    image_id: &str,
+    zone: Option<&str>,
+    zone_id: Option<&str>,
+    dry_run: bool,
+) -> Vec<Param> {
+    let mut params = launch_params(image_id, zone, dry_run);
+    if let Some(zone_id) = zone_id {
+        params.push(p("Placement.AvailabilityZoneId", zone_id));
+    }
+    params
+}
+
+/// A `Placement` that names its zone BOTH ways is refused with EC2's own sentence for the
+/// pair, launching nothing, while EITHER spelling alone places the instance in the zone it
+/// names.
+///
+/// The rows span what the rule generalises over rather than the one pair the defect was found
+/// through: two spellings that AGREE on one zone, two that name different zones, the pair
+/// taken from the Region's last zone and its first, and a pair one half of which names no zone
+/// of the Region at all — which is still answered the combination, the members being read
+/// before either value is resolved. Each row is sent as a real launch and as a probe.
+#[tokio::test]
+async fn a_placement_naming_the_zone_both_ways_is_refused() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let case = "the published catalog";
+    let image_id = published_image(&router, case).await;
+    let zones = published_zones(&router, case).await;
+    let zone_ids = published_zone_ids(&router, case).await;
+    assert!(
+        zones.len() > 1 && zones.len() == zone_ids.len(),
+        "case {case:?}: the Region must publish several zones, each with an id, got \
+         {zones:?} and {zone_ids:?}"
+    );
+    let last = zones.len() - 1;
+
+    // (case, the value `AvailabilityZone` carries, the value `AvailabilityZoneId` carries)
+    let rows: Vec<(String, String, String)> = vec![
+        (
+            "both spellings of the SAME zone".to_string(),
+            zones[0].clone(),
+            zone_ids[0].clone(),
+        ),
+        (
+            "two spellings that name different zones".to_string(),
+            zones[0].clone(),
+            zone_ids[last].clone(),
+        ),
+        (
+            "the Region's last zone beside its first zone's id".to_string(),
+            zones[last].clone(),
+            zone_ids[0].clone(),
+        ),
+        (
+            "a zone the Region does not have beside a published id".to_string(),
+            format!("{REGION}z"),
+            zone_ids[0].clone(),
+        ),
+        (
+            "a published zone beside an id the Region does not have".to_string(),
+            zones[0].clone(),
+            format!("{}99", zone_ids[0]),
+        ),
+    ];
+    for (row, zone, zone_id) in rows {
+        for dry_run in [false, true] {
+            let case = format!("{row} (DryRun={dry_run})");
+            let before = instance_count(&router, &case).await;
+            let (status, body) = call(
+                &router,
+                REGION,
+                "RunInstances",
+                &launch_naming(&image_id, Some(&zone), Some(&zone_id), dry_run),
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidParameterCombination",
+                "case {case:?}: expected the parameter-combination code, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                BOTH_ZONE_MEMBERS,
+                "case {case:?}: expected {BOTH_ZONE_MEMBERS:?}, got {:?}",
+                error_message(&body)
+            );
+            assert_eq!(
+                instance_count(&router, &case).await,
+                before,
+                "case {case:?}: a refused launch must create no instance"
+            );
+        }
+    }
+
+    // EITHER spelling alone names ONE zone, so the launch is served and the instance runs in
+    // the zone that spelling names — including when the other member is sent EMPTY, which
+    // names no value at all and so is not the pair.
+    let served: Vec<(String, Option<String>, Option<String>)> = vec![
+        (
+            "the zone name alone".to_string(),
+            Some(zones[last].clone()),
+            None,
+        ),
+        (
+            "the zone id alone".to_string(),
+            None,
+            Some(zone_ids[last].clone()),
+        ),
+        (
+            "an empty zone name beside a zone id".to_string(),
+            Some(String::new()),
+            Some(zone_ids[last].clone()),
+        ),
+    ];
+    for (case, zone, zone_id) in served {
+        let (status, body) = call(
+            &router,
+            REGION,
+            "RunInstances",
+            &launch_naming(&image_id, zone.as_deref(), zone_id.as_deref(), false),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the launch must be served, got {status} with body {body}"
+        );
+        let instance_id = element(&body, "instanceId")
+            .unwrap_or_else(|| panic!("case {case:?}: the launch must mint an instance: {body}"));
+        let placed = placed_zone(&router, &case, &instance_id).await;
+        assert_eq!(
+            placed, zones[last],
+            "case {case:?}: expected the instance in {:?}, got {placed:?}",
+            zones[last]
+        );
+    }
 }
 
 /// A launch naming a zone the Region does not have is refused in EC2's own words, and
