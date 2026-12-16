@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateEventTrigger
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateEventTrigger`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateEventTrigger::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -172,18 +163,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateEventTrigger` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateEventTriggerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateEventTrigger"))
+        // A domain is a regional resource, so it is reached only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(|| {
+                not_found(crate::state::event_trigger_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
+
+        // An edit that rebinds the trigger to another object type is held to the same rule
+        // the create is: the type has to be one this domain defines. Checked before the
+        // record is touched, so a refused edit leaves the stored trigger as it was.
+        if let Some(object_type_name) = &input.object_type_name {
+            if !domain.object_types.contains_key(object_type_name) {
+                return Err(not_found(
+                    crate::state::event_trigger_object_type_not_found(object_type_name),
+                ));
+            }
+        }
+
+        let stored = domain
+            .event_triggers
+            .get_mut(&input.event_trigger_name)
+            .ok_or_else(|| {
+                not_found(crate::state::event_trigger_not_found(
+                    &input.event_trigger_name,
+                ))
+            })?;
+
+        // Each editable member the request states replaces what the trigger held; one it
+        // omits is not an instruction to clear it, so the stored value stays.
+        if let Some(object_type_name) = input.object_type_name {
+            stored.object_type_name = object_type_name;
+        }
+        if let Some(description) = input.description {
+            stored.description = Some(description);
+        }
+        if let Some(event_trigger_conditions) = input.event_trigger_conditions {
+            stored.event_trigger_conditions = event_trigger_conditions;
+        }
+        if let Some(segment_filter) = input.segment_filter {
+            stored.segment_filter = Some(segment_filter);
+        }
+        if let Some(intent_filter_definition) = input.intent_filter_definition {
+            stored.intent_filter_definition = Some(intent_filter_definition);
+        }
+        if let Some(event_trigger_limits) = input.event_trigger_limits {
+            stored.event_trigger_limits = Some(event_trigger_limits);
+        }
+        stored.edited(now);
+
+        // The answer is the record the edit left behind, through the one projection the
+        // reader serves it through, so a read reports the same trigger. `Tags` are not
+        // editable here — the request carries none — so they are reported as the create
+        // stored them, the map empty for a trigger that carries none.
+        let reported = stored.reported();
+        Ok(UpdateEventTriggerOutput {
+            event_trigger_name: reported.event_trigger_name,
+            object_type_name: reported.object_type_name,
+            description: reported.description,
+            event_trigger_conditions: reported.event_trigger_conditions,
+            segment_filter: reported.segment_filter,
+            intent_filter_definition: reported.intent_filter_definition,
+            event_trigger_limits: reported.event_trigger_limits,
+            created_at: reported.created_at,
+            last_updated_at: reported.last_updated_at,
+            tags: reported.tags,
+        })
     }
+}
+
+/// A domain, an event trigger in it, or an object type an edit rebinds one to, that the
+/// request names is not stored.
+fn not_found(message: String) -> UpdateEventTriggerError {
+    UpdateEventTriggerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> UpdateEventTriggerError {
+    UpdateEventTriggerErrorModeled::InternalServerException(crate::state::store_unavailable()).into()
 }

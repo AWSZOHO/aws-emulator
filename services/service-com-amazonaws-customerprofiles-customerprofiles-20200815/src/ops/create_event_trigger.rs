@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateEventTrigger
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateEventTrigger`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateEventTrigger::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +166,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateEventTrigger` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateEventTriggerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateEventTrigger"))
+        // A tag key is the one half of a tag map the boundary's constraint walk does not
+        // validate, so the model's own bounds on it are applied here.
+        if let Some(message) = crate::state::first_tag_key_violation("Tags", input.tags.as_ref()) {
+            return Err(bad_request(message));
+        }
+
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A domain is a regional resource, so it is reached only through the Region it was
+        // created in.
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(|| {
+                not_found(crate::state::event_trigger_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
+
+        // The trigger watches one of the domain's profile object types, so a name the
+        // domain has not defined names no fields its conditions could read.
+        if !domain.object_types.contains_key(&input.object_type_name) {
+            return Err(not_found(
+                crate::state::event_trigger_object_type_not_found(&input.object_type_name),
+            ));
+        }
+
+        // The name identifies the trigger within the domain, so a name the domain already
+        // holds is a conflict and never an overwrite — an existing trigger is changed
+        // through `UpdateEventTrigger`. The lookup and the insert below happen under this
+        // one hold of the store lock, which is what makes the check-and-insert atomic: a
+        // concurrent create of the same name either finds nothing and wins, or finds the
+        // winner's record and is refused here.
+        if domain.event_triggers.contains_key(&input.event_trigger_name) {
+            return Err(bad_request(crate::state::event_trigger_exists(
+                &input.event_trigger_name,
+            )));
+        }
+        if domain.event_triggers.len() >= crate::state::MAX_EVENT_TRIGGERS_PER_DOMAIN {
+            return Err(bad_request(format!(
+                "The maximum number of event triggers for domain {} has been reached: {}",
+                input.domain_name,
+                crate::state::MAX_EVENT_TRIGGERS_PER_DOMAIN
+            )));
+        }
+
+        let stored = crate::state::StoredEventTrigger {
+            name: input.event_trigger_name,
+            object_type_name: input.object_type_name,
+            description: input.description,
+            event_trigger_conditions: input.event_trigger_conditions,
+            segment_filter: input.segment_filter,
+            intent_filter_definition: input.intent_filter_definition,
+            event_trigger_limits: input.event_trigger_limits,
+            tags: input.tags,
+            created_at: now,
+            // Nothing has edited the trigger yet, so it was last updated when it was
+            // created.
+            last_updated_at: now,
+        };
+
+        // The response is the record that was just stored, through the one projection the
+        // readers serve it through, so a read answers exactly what this create reported.
+        let reported = stored.reported();
+        domain.event_triggers.insert(stored.name.clone(), stored);
+
+        Ok(CreateEventTriggerOutput {
+            event_trigger_name: reported.event_trigger_name,
+            object_type_name: reported.object_type_name,
+            description: reported.description,
+            event_trigger_conditions: reported.event_trigger_conditions,
+            segment_filter: reported.segment_filter,
+            intent_filter_definition: reported.intent_filter_definition,
+            event_trigger_limits: reported.event_trigger_limits,
+            created_at: reported.created_at,
+            last_updated_at: reported.last_updated_at,
+            tags: reported.tags,
+        })
     }
+}
+
+/// The request is invalid — HTTP 400, the error code a client branches on to learn that the
+/// trigger it asked for cannot be created as asked.
+fn bad_request(message: String) -> CreateEventTriggerError {
+    CreateEventTriggerErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// A domain, or an object type of it, the request names is not stored.
+fn not_found(message: String) -> CreateEventTriggerError {
+    CreateEventTriggerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> CreateEventTriggerError {
+    CreateEventTriggerErrorModeled::InternalServerException(crate::state::store_unavailable()).into()
 }

@@ -145,6 +145,17 @@ pub use event_streams::{
     MAX_EVENT_STREAMS_PER_DOMAIN,
 };
 
+/// The event triggers a domain holds: the rules each one persisted, the object type a
+/// trigger watches, and the sentences the operations addressing one word their refusals
+/// with.
+pub mod event_triggers;
+
+pub use event_triggers::{
+    event_trigger_domain_not_found, event_trigger_exists, event_trigger_not_found,
+    event_trigger_object_type_not_found, ReportedEventTrigger, StoredEventTrigger,
+    MAX_EVENT_TRIGGERS_PER_DOMAIN,
+};
+
 /// The segment membership event stream a domain publishes to: the destination it was
 /// associated with, and the sentences the operations addressing it word their answers with.
 pub mod segment_streams;
@@ -786,6 +797,11 @@ pub struct Domain {
     /// event-stream operation addresses one by. Ordered, so one page of a listing resumes
     /// where the previous page stopped.
     pub event_streams: BTreeMap<String, StoredEventStream>,
+    /// The event triggers defined in this domain, by `EventTriggerName` — the name every
+    /// event-trigger operation addresses one by, so the (domain, name) pair identifies
+    /// exactly one trigger. A `BTreeMap`, so a listing walks them in one stable order, and
+    /// bounded by [`MAX_EVENT_TRIGGERS_PER_DOMAIN`].
+    pub event_triggers: BTreeMap<String, StoredEventTrigger>,
     /// The domain's layouts, keyed by `LayoutDefinitionName` — the name is the layout's
     /// identity within the domain (`@httpLabel` on every domain-layout operation), so the
     /// (domain, name) pair identifies exactly one layout. A `BTreeMap`, so a listing walks
@@ -1338,6 +1354,7 @@ impl Domain {
             segment_snapshots: BTreeMap::new(),
             intent_definitions: BTreeMap::new(),
             event_streams: BTreeMap::new(),
+            event_triggers: BTreeMap::new(),
             integrations: BTreeMap::new(),
             domain_layouts: BTreeMap::new(),
             segment_stream: None,
@@ -3071,16 +3088,17 @@ fn echoed_tag_key(key: &str) -> String {
     key.chars().take(MAX_TAG_KEY_LENGTH).collect()
 }
 
-/// The success `Message` a completed delete of a DOMAIN, or of one of its object types or
-/// layouts, acknowledges with.
+/// The success `Message` a completed delete of a DOMAIN, or of one of its object types,
+/// layouts or event triggers, acknowledges with.
 ///
-/// `DeleteDomainResponse$Message`, `DeleteProfileObjectTypeResponse$Message` and
-/// `DeleteDomainLayoutResponse$Message` are each documented only as "a message that
-/// indicates the delete request is done", and that acknowledgement is the WHOLE payload of
-/// those operations: the service answers one fixed word, identical for every completed
-/// delete, interpolating nothing — in particular not the domain, the object type or the
-/// layout the request named. The deletes of profile DATA word their acknowledgement with
-/// their own fixed value ([`PROFILE_DATA_DELETE_ACKNOWLEDGEMENT`]).
+/// `DeleteDomainResponse$Message`, `DeleteProfileObjectTypeResponse$Message`,
+/// `DeleteDomainLayoutResponse$Message` and `DeleteEventTriggerResponse$Message` are each
+/// documented only as "a message that indicates the delete request is done", and that
+/// acknowledgement is the WHOLE payload of those operations: the service answers one fixed
+/// word, identical for every completed delete, interpolating nothing — in particular not the
+/// domain, the object type, the layout or the event trigger the request named. The deletes
+/// of profile DATA word their acknowledgement with their own fixed value
+/// ([`PROFILE_DATA_DELETE_ACKNOWLEDGEMENT`]).
 pub const DELETE_ACKNOWLEDGEMENT: &str = "Deleted";
 
 /// The success `Message` the deletes of profile DATA — a profile, one of its ingested
