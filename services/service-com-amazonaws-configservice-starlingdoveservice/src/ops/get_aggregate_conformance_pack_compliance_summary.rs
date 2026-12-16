@@ -22,10 +22,11 @@
 //! this account, in the Region the request is scoped to, and only while one of the
 //! aggregator's sources names that account and Region
 //! ([`crate::state::ConfigurationAggregatorEntry::aggregates_source`]) and the request's
-//! own `Filters` do not exclude it. An admitted source is a row whether or not it holds a
-//! conformance pack — the summary is a count roll-up over the aggregated scope, so a scope
-//! holding no pack is that row with both counts at zero — and a source the aggregator does
-//! not take in or the filters exclude is the empty result page this operation documents.
+//! own `Filters` do not exclude it. An admitted source is a row only while it HOLDS a
+//! conformance pack — the summary rolls the packs the aggregated scope holds up, so a
+//! scope holding none has nothing to summarise — and a source holding no pack, one the
+//! aggregator does not take in, and one the filters exclude are all the empty result
+//! page this operation documents.
 //!
 //! It is a REPORT: it writes nothing, so the packs and the results a later caller sees
 //! are the ones this call saw.
@@ -338,18 +339,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The groups this store contributes: its own source, named by the group key,
-        // while the aggregator takes that source in and the filters admit it. "The count of
-        // compliant and noncompliant conformance packs" is a COUNT ROLL-UP over the scope the
-        // aggregator takes in — `AggregateConformancePackComplianceCount`'s two members are
-        // plain counts whose zero is a count — so an admitted source is a row whether or not it
-        // holds a conformance pack, and a source holding none is that row with both counts at
-        // zero. That is how a caller reads the aggregated scope's zero-pack baseline instead of
-        // being unable to tell it from a scope the aggregator does not cover at all, which,
-        // together with a source the filters exclude, is this operation's documented empty
-        // result page. Collected as a list so the page walk below is the one every group
+        // while the aggregator takes that source in, the filters admit it, and it
+        // actually HOLDS a conformance pack. "The count of compliant and noncompliant
+        // conformance packs" is a roll-up over the conformance packs the aggregated
+        // scope holds, so a source holding none contributes no row at all rather than a
+        // row of zeroes: the summary enumerates what is there, and a scope with nothing
+        // to summarise is this operation's documented empty result page — the same page
+        // a source the filters exclude, or one the aggregator does not take in, leaves.
+        // Collected as a list so the page walk below is the one every group
         // takes, however many a group key resolves to — this store's one account in one
         // Region is why at most one group reaches it.
-        let contributes = !excluded_by_filters && aggregator.aggregates_source(account_id, &region);
+        let contributes = !excluded_by_filters
+            && aggregator.aggregates_source(account_id, &region)
+            && !store.conformance_packs.is_empty();
         let mut groups: Vec<&str> = Vec::new();
         if contributes {
             groups.push(group_name);

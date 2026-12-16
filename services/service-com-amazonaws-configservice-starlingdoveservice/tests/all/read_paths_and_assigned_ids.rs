@@ -346,9 +346,9 @@ fn groups(
 async fn a_conformance_pack_summary_reports_every_source_the_aggregator_admits() {
     // Rows differ along what the aggregated account holds and along the request's own
     // Filters: the counts are over the conformance packs of the sources the aggregator takes
-    // in and the filters admit, so an admitted source is a row whether it holds a pack or not
-    // — a scope holding none is that row with both counts at zero — while a source the filters
-    // exclude is no row at all.
+    // in and the filters admit, so a source is a row only while it HOLDS a pack — a scope
+    // holding none has nothing to summarise — while a source the filters exclude is no row
+    // either.
     struct Case {
         case: &'static str,
         /// Whether the account holds one conformance pack — the resource the summary is
@@ -405,14 +405,14 @@ async fn a_conformance_pack_summary_reports_every_source_the_aggregator_admits()
             holds_a_pack: false,
             holds_a_rule: true,
             filters: None,
-            reported: true,
+            reported: false,
         },
         Case {
             case: "nothing in the account",
             holds_a_pack: false,
             holds_a_rule: false,
             filters: None,
-            reported: true,
+            reported: false,
         },
     ];
 

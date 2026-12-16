@@ -34,14 +34,15 @@ mod tagging_refusal;
 mod addressing;
 pub use addressing::*;
 
-pub use tagging_refusal::{TaggingError, TAG_LIMIT_EXCEEDED_MESSAGE};
+pub use tagging_refusal::{TaggingError, TAGGING_NOT_FOUND_STATUS, TAG_LIMIT_EXCEEDED_MESSAGE};
 
 /// The refusal classes the tagging layer itself answers with — one statement of the code, the
-/// status, the sentence and the shape for every service that layer fronts, so this crate reads
-/// them from there instead of spelling them again.
+/// sentence and the shape for every service that layer fronts, so this crate reads
+/// them from there instead of spelling them again. The STATUS this service's own front door
+/// answers the not-found class with is its own ([`TAGGING_NOT_FOUND_STATUS`]).
 pub use ::service_common::tagging_refusal::{
     TaggingRefusal, TAG_BAD_REQUEST_ERROR_CODE, TAG_BAD_REQUEST_MESSAGE, TAG_BAD_REQUEST_STATUS,
-    TAG_NOT_FOUND_ERROR_CODE, TAG_NOT_FOUND_MESSAGE, TAG_NOT_FOUND_STATUS,
+    TAG_NOT_FOUND_ERROR_CODE, TAG_NOT_FOUND_MESSAGE,
 };
 
 /// The signing name, endpoint prefix and ARN namespace of this service, from the model's

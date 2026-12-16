@@ -13,7 +13,8 @@
 //!   ([`TaggingError::malformed_resource_arn`]);
 //! * an ARN it parsed and resolved to no resource — the shared
 //!   [`::service_common::tagging_refusal::TAG_NOT_FOUND`] class
-//!   ([`TaggingError::not_found`]); and
+//!   ([`TaggingError::not_found`]), answered at the status this service's front door is
+//!   recorded answering that class with ([`TAGGING_NOT_FOUND_STATUS`]); and
 //! * a write that would leave the resource carrying more tags than one may hold — the same
 //!   bad-request CLASS as the first, in this family's own sentence
 //!   [`TAG_LIMIT_EXCEEDED_MESSAGE`] ([`TaggingError::tag_limit_exceeded`]). The ceiling
@@ -21,14 +22,15 @@
 //!   layer's class a caller branches on and not the `ValidationException` a modelled input
 //!   constraint is refused with.
 //!
-//! The refusals THEMSELVES — their codes, statuses, fixed sentences and the
+//! The refusals THEMSELVES — their codes, fixed sentences and the
 //! `smithy.framework` shapes they are written through — are the shared
 //! [`::service_common::tagging_refusal`]: the same layer fronts several services, so two of
-//! them must not drift in code, status or wording, and a family's own sentence over one of
+//! them must not drift in code or wording, and a family's own sentence over one of
 //! those classes is what [`::service_common::tagging_refusal::TaggingRefusal::worded`] is
-//! for. What is left here is the one thing a service chooses, because it names the service's
-//! own scaffold wrapper: the channel [`TaggingError`], which every tagging operation of this
-//! crate uses as its `Error` type.
+//! for. What is left here is what a service chooses, because each names something of the
+//! service itself: the channel [`TaggingError`], which every tagging operation of this
+//! crate uses as its `Error` type, and the status its own front door answers the layer's
+//! not-found class with ([`TAGGING_NOT_FOUND_STATUS`]).
 
 use ::aws_smithy_schema::serde::SerializableStruct;
 use ::aws_smithy_schema::Schema;
@@ -51,6 +53,17 @@ pub const TAG_LIMIT_EXCEEDED_MESSAGE: &str =
 /// enforce: a change to one that is not a change to the other does not compile.
 const _: () = assert!(crate::state::MAX_TAGS_PER_RESOURCE == 50);
 
+/// The HTTP status THIS service's tagging front door answers the layer's not-found class
+/// with: the 400 of a client error, which is what it is recorded answering a well-formed
+/// `ResourceArn` that resolves to no resource of this service with.
+///
+/// The CODE, the fixed sentence and the shape stay the shared layer's
+/// ([`::service_common::tagging_refusal::TAG_NOT_FOUND`]) — they are what a client branches
+/// on, and two services fronted by that layer must not differ in them — while the status a
+/// family answers a class in is a fact of the family's own front door, exactly as its
+/// sentence can be ([`::service_common::tagging_refusal::TaggingRefusal::worded`]).
+pub const TAGGING_NOT_FOUND_STATUS: u16 = 400;
+
 /// The error channel of a tagging operation: two channels, not one.
 ///
 /// [`Self::Scaffolded`] is the usual one — the operation's own modelled errors, plus the
@@ -62,20 +75,24 @@ const _: () = assert!(crate::state::MAX_TAGS_PER_RESOURCE == 50);
 pub enum TaggingError<E> {
     /// A modelled error, or a refusal the scaffold channel words.
     Scaffolded(Scaffolded<E>),
-    /// One of the resource-tagging layer's own refusals.
-    Tagging(TaggingRefusal),
+    /// One of the resource-tagging layer's own refusals, carried at the HTTP status THIS
+    /// service's front door answers that class with.
+    Tagging(TaggingRefusal, u16),
 }
 
 impl<E> TaggingError<E> {
-    /// The tagging layer's refusal of an ARN naming no resource of this service.
+    /// The tagging layer's refusal of an ARN naming no resource of this service, at the
+    /// status this service answers it with ([`TAGGING_NOT_FOUND_STATUS`]).
     pub fn not_found() -> Self {
-        Self::Tagging(TaggingRefusal::not_found())
+        Self::Tagging(TaggingRefusal::not_found(), TAGGING_NOT_FOUND_STATUS)
     }
 
     /// The tagging layer's refusal of a `ResourceArn` it could not parse as an ARN, which it
     /// answers before any resource is looked up.
     pub fn malformed_resource_arn() -> Self {
-        Self::Tagging(TaggingRefusal::malformed_resource_arn())
+        let refusal = TaggingRefusal::malformed_resource_arn();
+        let status = refusal.http_status();
+        Self::Tagging(refusal, status)
     }
 
     /// The tagging layer's refusal of a write whose RESULTANT tag set would be over the
@@ -86,10 +103,9 @@ impl<E> TaggingError<E> {
     /// the code, the status and the shape are that shared class's, with this family's own
     /// sentence for this cause.
     pub fn tag_limit_exceeded() -> Self {
-        Self::Tagging(TaggingRefusal::worded(
-            &TAG_BAD_REQUEST,
-            TAG_LIMIT_EXCEEDED_MESSAGE,
-        ))
+        let refusal = TaggingRefusal::worded(&TAG_BAD_REQUEST, TAG_LIMIT_EXCEEDED_MESSAGE);
+        let status = refusal.http_status();
+        Self::Tagging(refusal, status)
     }
 }
 
@@ -97,7 +113,7 @@ impl<E: ::std::fmt::Display> ::std::fmt::Display for TaggingError<E> {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match self {
             Self::Scaffolded(error) => write!(f, "{error}"),
-            Self::Tagging(error) => write!(f, "{error}"),
+            Self::Tagging(error, _) => write!(f, "{error}"),
         }
     }
 }
@@ -106,7 +122,7 @@ impl<E: ::std::error::Error + 'static> ::std::error::Error for TaggingError<E> {
     fn source(&self) -> Option<&(dyn ::std::error::Error + 'static)> {
         match self {
             Self::Scaffolded(error) => error.source(),
-            Self::Tagging(error) => error.source(),
+            Self::Tagging(error, _) => error.source(),
         }
     }
 }
@@ -118,28 +134,30 @@ impl<E: OperationError> OperationError for TaggingError<E> {
     fn as_serializable(&self) -> &dyn SerializableStruct {
         match self {
             Self::Scaffolded(error) => error.as_serializable(),
-            Self::Tagging(error) => error,
+            Self::Tagging(error, _) => error,
         }
     }
 
     fn variant_schema(&self) -> &'static Schema {
         match self {
             Self::Scaffolded(error) => error.variant_schema(),
-            Self::Tagging(error) => error.schema(),
+            Self::Tagging(error, _) => error.schema(),
         }
     }
 
     fn shape_name(&self) -> &'static str {
         match self {
             Self::Scaffolded(error) => error.shape_name(),
-            Self::Tagging(error) => error.error_code(),
+            Self::Tagging(error, _) => error.error_code(),
         }
     }
 
     fn http_status(&self) -> u16 {
         match self {
             Self::Scaffolded(error) => error.http_status(),
-            Self::Tagging(error) => error.http_status(),
+            // The status this service's front door answers the class with, which the
+            // constructor above chose: the layer's own for every class but its not-found one.
+            Self::Tagging(_, status) => *status,
         }
     }
 
@@ -148,7 +166,7 @@ impl<E: OperationError> OperationError for TaggingError<E> {
             Self::Scaffolded(error) => error.query_error_code(),
             // No `awsQueryError` trait to honour: neither shape is in a model, and this
             // service speaks restJson1 in any case.
-            Self::Tagging(_) => None,
+            Self::Tagging(..) => None,
         }
     }
 }

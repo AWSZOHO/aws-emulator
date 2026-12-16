@@ -38,8 +38,7 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_DELETED,
-    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -407,12 +406,10 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                 );
             }
 
-            // Every WRITE that carries the id is the absence refusal from that same
+            // Every call that carries the id is the absence refusal from that same
             // instant, repeated so it is the state the store is in rather than a phase
             // a caller can wait out — and the read in between shows no refused write
-            // brought the set back into service: it reports the deletion the delete
-            // accepted and nothing else.
-            let deletion_statuses = [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
+            // brought the set back: the delete took its record away.
             for attempt in 1..=REPEATED_WRITES {
                 let (status, body) = family.update(&router, &detector_id, &set_id).await;
                 assert_entity_set_absent(
@@ -428,12 +425,12 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                     &body,
                     &set_id,
                 );
-                let body = family.read(&router, &detector_id, &set_id, case).await;
-                let reported = body["status"].as_str().unwrap_or_default();
-                assert!(
-                    deletion_statuses.contains(&reported),
-                    "case {case:?}: read {attempt} after the delete must report one of \
-                     {deletion_statuses:?}, got {reported:?} {body:?}"
+                let (status, body) = family.get(&router, &detector_id, &set_id).await;
+                assert_entity_set_absent(
+                    &format!("{case}: read {attempt} after the delete"),
+                    status,
+                    &body,
+                    &set_id,
                 );
             }
 

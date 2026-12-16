@@ -12,13 +12,11 @@
 //! (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`)
 //! — reports an ARN the calling Region resolves nothing for with the error this service models
 //! for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), in the sentence recorded
-//! for the FAMILY that ARN names: the INFRASTRUCTURE configuration's read quotes the ARN the
-//! request carried and names no kind — "The resource ARN '<arn>' was not found." — while the
-//! DISTRIBUTION configuration is reported as the required resource it is, naming the kind its
-//! ARN identifies, "The following required resource '<Kind>' cannot be found: '<arn>'.", on
-//! every route of its own family (read, update and delete alike) and wherever else a request
-//! only referenced one.
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), quoting the ARN the
+//! request carried and naming no kind — "The resource ARN '<arn>' was not found." — for BOTH
+//! families, while a call that only MUTATES or references a configuration reports it as the
+//! required resource it is, naming the kind its ARN identifies, "The following required
+//! resource '<Kind>' cannot be found: '<arn>'."
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, why
 //! the ARN resolves to nothing (nothing ever created it, it was created and deleted, its name
@@ -208,10 +206,10 @@ fn infrastructure_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
 
-/// The DISTRIBUTION configuration's own read names the kind its ARN identifies, as every
-/// other route of that family does.
+/// The DISTRIBUTION configuration's own read quotes the ARN alone too: a call whose whole
+/// subject is one configuration's ARN reports that ARN and names no kind.
 fn distribution_read_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
+    arn_sentence(arn)
 }
 
 const DISTRIBUTION: Family = Family {

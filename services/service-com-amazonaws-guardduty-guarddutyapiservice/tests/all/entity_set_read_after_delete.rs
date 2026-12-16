@@ -9,13 +9,12 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete of
-//! an entity set is ACCEPTED when the call is served, so the read a deletion waiter
-//! makes next reports the deletion itself — HTTP 200 carrying `DELETE_PENDING` while it
-//! runs, or the terminal `DELETED` once the clock owes it, both members of the set's
-//! own status enum — and still reports what the create stored. Nothing is waited out
-//! here: a read refused on the id a delete has just named is the defect, because a
-//! client confirming a deletion by reading the id back would see an error it never
-//! modelled instead of the status it polls for.
+//! an entity set TAKES THE RECORD AWAY when the call is served, so the read a deletion
+//! waiter makes next is refused as an id that resolves to no record — the family's one
+//! absence refusal, under the not-found class this service answers that condition with.
+//! Nothing is waited out here: a 200 on the id a delete has just named is the defect,
+//! because a client confirming a deletion by reading the id back would be told the set
+//! is still there.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and the
@@ -38,14 +37,9 @@ use crate::detector_lifecycle::{call, enabled_detector, new_router};
 use crate::entity_set_delete_window::FAMILIES;
 use crate::set_delete_terminality::{assert_entity_set_absent, ABSENT_SET_ID};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE,
     ENTITY_SET_INACTIVE,
 };
-
-/// The output members a successful entity-set read reports, every one of which the
-/// read of a deleted set still carries — the delete moved the `Status` and nothing else
-/// (`smithy_query(operation="GetThreatEntitySet")`).
-const SET_MEMBERS: [&str; 6] = ["name", "format", "location", "status", "createdAt", "updatedAt"];
 
 // Both entity-set families are driven through the one wire harness
 // `entity_set_delete_window.rs` owns (`Family`, `FAMILIES`) — the collection segment
@@ -241,28 +235,15 @@ async fn the_read_right_after_an_entity_set_delete_reports_the_deletion() {
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The rule: the very next read of that id reports the deletion, and still
-            // reports every member the create stored.
+            // The rule: the very next read of that id is refused, because the delete
+            // took the record away.
             let (status, body) = family.get(&router, &detector_id, &set_id).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: the read right after the delete must answer 200, got {status} \
-                 {body:?}"
+            assert_entity_set_absent(
+                &format!("{case}: the read right after the delete"),
+                status,
+                &body,
+                &set_id,
             );
-            let deletion_statuses = [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
-            let reported = body["status"].as_str().unwrap_or_default();
-            assert!(
-                deletion_statuses.contains(&reported),
-                "case {case:?}: the read right after the delete must report one of \
-                 {deletion_statuses:?}, got {reported:?} {body:?}"
-            );
-            for member in SET_MEMBERS {
-                assert!(
-                    body.get(member).is_some(),
-                    "case {case:?}: the read of a deleted set must still report {member}, got \
-                     {body:?}"
-                );
-            }
 
             // The read is a LOOKUP, not a constant: an id of the same form no create
             // ever minted is refused under this same detector, while the live sibling

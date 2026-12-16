@@ -1103,21 +1103,27 @@ pub fn branch_name_exists_message(branch_name: &str) -> String {
     )
 }
 
-/// What `BlobIdRequiredException` says: NOTHING. This service answers a request
-/// that sent no blob id member with the error code and the status alone and
-/// serializes no `message` member at all, so the absence of one is as much part of
-/// that refusal as its code is. The shape's DOCUMENTATION sentence states the
-/// refusal for a reader of the model; the member is "any message associated with
-/// the exception", and this refusal associates none with it.
+/// What a refusal earned by the ABSENCE of a `@required` member says: the member
+/// the request left out, and that it is required.
 ///
-/// The one place this crate words that code. A member the model marks `@required`
-/// never reaches a handler, so this is read where such a request is refused
-/// (`crate::service::blob_id_refusals`). A blob id that IS present and names no git
-/// object is a different refusal with a message of its own —
-/// `InvalidBlobIdException` naming the rejected value ([`invalid_blob_id_message`]) —
-/// because `ObjectId` carries no length bound, so such a value reaches the handler
-/// that reads it.
-pub const BLOB_ID_REQUIRED_MESSAGE: Option<String> = None;
+/// The one place this crate words that class of refusal, for every code that names
+/// it — `BlobIdRequiredException` for the object name of a blob
+/// (`crate::service::blob_id_refusals`), `CommitRequiredException` for a commit
+/// specifier (`crate::service::absent_commit_specifier`). The variable part is the
+/// member as the request carries it on the wire, which is the one fact such a
+/// refusal adds: an operation may take two members of the same class (a comparison
+/// takes a before and an after side), so naming the absent one is how a client
+/// learns which it left out.
+///
+/// A member the model marks `@required` never reaches a handler, so this is read
+/// where such a request is refused, before dispatch. A value that IS present and
+/// cannot be used is a different refusal with its own code and wording —
+/// `InvalidBlobIdException` naming the rejected value ([`invalid_blob_id_message`]),
+/// `InvalidCommitException` for a blank specifier
+/// ([`EMPTY_COMMIT_SPECIFIER_MESSAGE`]).
+pub fn absent_required_member_message(member: &str) -> Option<String> {
+    Some(format!("{member} is required."))
+}
 
 /// `InvalidBlobIdException`'s message, built from the id that was rejected — the
 /// one place this crate words that code.

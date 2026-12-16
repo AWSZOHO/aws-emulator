@@ -5,10 +5,11 @@
 //!
 //! Four rules, each asserted over a SET of inputs rather than one:
 //!
-//! * every paginated read serves at most twenty items per page and refuses a larger
-//!   `PageSize` through request validation — HTTP 400 `ValidationException` with the
-//!   lowercase `message` carrying the constraint envelope — whichever of the model's two
-//!   page-size shapes the operation's member targets (`PageSize` `@range 0..20`, or
+//! * the page-size ceiling a paginated read enforces BEYOND its modelled range is that
+//!   operation's own: `ListPortfolios` is recorded refusing a `PageSize` past twenty through
+//!   request validation — HTTP 400 `ValidationException` with the lowercase `message`
+//!   carrying the constraint envelope — while the sibling reads whose member targets the
+//!   same wider shape serve every value that shape admits (`PageSize` `@range 0..20`, or
 //!   `PageSizeMax100` `@range 0..100`; `smithy_query query="shape"
 //!   shape="PageSizeMax100,ListPortfoliosInput"`);
 //! * the read that DESCRIBES a provisioned product states the member it resolves one by —
@@ -29,10 +30,14 @@ use crate::harness::{
     message, seed_launch_path,
 };
 
-/// The largest page this service serves, for every paginated operation: the maximum of the
-/// model's narrow page-size shape (`PageSize`, `@range 0..20`), which most of this
-/// service's paginated inputs target.
+/// The largest page `ListPortfolios` serves: the maximum of the model's narrow page-size
+/// shape (`PageSize`, `@range 0..20`), which most of this service's paginated inputs target
+/// and which that operation's own request validation holds its wider member to as well.
 const MAX_PAGE_SIZE: i64 = 20;
+
+/// The largest `PageSize` the wider shape admits (`PageSizeMax100`, `@range 0..100`), which
+/// is what a read with no ceiling of its own serves.
+const MAX_WIDE_PAGE_SIZE: i64 = 100;
 
 /// The error code request validation refuses a request with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
@@ -48,14 +53,11 @@ fn page_size_refusal(page_size: i64) -> String {
 }
 
 /// The paginated operations whose `PageSize` member the MODEL lets reach past the ceiling
-/// (target `PageSizeMax100`), each with the other members it requires: the rule is about
-/// the member, so every page size is asked of all of them.
-///
-/// `ListPortfolios` is the one the recorded refusal was observed on; the others carry the
-/// same shape and are asked the same question.
+/// (target `PageSizeMax100`) and that no recording shows refusing a value it admits, each
+/// with the other members it requires: the rule is about the member, so every page size is
+/// asked of all of them.
 fn wide_page_size_operations(portfolio_id: &str, product_id: &str) -> Vec<(&'static str, Value)> {
     vec![
-        ("ListPortfolios", json!({})),
         (
             "ListPortfoliosForProduct",
             json!({"ProductId": product_id}),
@@ -69,9 +71,10 @@ fn wide_page_size_operations(portfolio_id: &str, product_id: &str) -> Vec<(&'sta
     ]
 }
 
-/// RULE: a paginated read serves at most twenty items per page. A `PageSize` within the
-/// ceiling is served; one past it is refused by request validation with the constraint
-/// envelope, and the store is left alone.
+/// RULE: the ceiling `ListPortfolios` is recorded enforcing is that operation's own. A
+/// `PageSize` within it is served; one past it is refused by request validation with the
+/// constraint envelope, while the sibling reads carrying the same wider member serve every
+/// value that member admits — and the store is left alone either way.
 #[tokio::test]
 async fn a_page_size_past_the_ceiling_is_refused_by_request_validation() {
     let router = emulator();
@@ -83,41 +86,49 @@ async fn a_page_size_past_the_ceiling_is_refused_by_request_validation() {
     // ceiling itself, the first value past it, one between it and the wider shape's
     // maximum, and that maximum.
     let served = [0_i64, 1, MAX_PAGE_SIZE];
-    let refused = [MAX_PAGE_SIZE + 1, 50, 100];
+    let past_the_ceiling = [MAX_PAGE_SIZE + 1, 50, MAX_WIDE_PAGE_SIZE];
 
-    for (operation, request) in wide_page_size_operations(&portfolio_id, &product_id) {
-        for page_size in served {
+    for page_size in served.into_iter().chain(past_the_ceiling) {
+        for (operation, request) in wide_page_size_operations(&portfolio_id, &product_id) {
             let case = format!("{operation} at PageSize {page_size}");
             let mut asked = request.clone();
             asked["PageSize"] = json!(page_size);
             let (status, body) = call(&router, operation, &asked).await;
             assert_eq!(
                 status, 200,
-                "case {case:?}: a PageSize within the ceiling is served, got {status} with {body}"
+                "case {case:?}: a PageSize the member's own shape admits is served by a read \
+                 with no ceiling of its own, got {status} with {body}"
             );
         }
-        for page_size in refused {
-            let case = format!("{operation} at PageSize {page_size}");
-            let mut asked = request.clone();
-            asked["PageSize"] = json!(page_size);
-            let (status, body) = call(&router, operation, &asked).await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: a PageSize past the ceiling is refused, got {status} with {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                VALIDATION_EXCEPTION,
-                "case {case:?}: expected the request-validation refusal, got {body}"
-            );
-            assert_eq!(
-                // The member request validation carries its sentence in is the LOWERCASE
-                // `message`, which is what a client reads it from.
-                body["message"].as_str(),
-                Some(page_size_refusal(page_size).as_str()),
-                "case {case:?}: unexpected refusal sentence in {body}"
-            );
-        }
+    }
+
+    for page_size in served {
+        let case = format!("ListPortfolios at PageSize {page_size}");
+        let (status, body) = call(&router, "ListPortfolios", &json!({ "PageSize": page_size })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a PageSize within the ceiling is served, got {status} with {body}"
+        );
+    }
+    for page_size in past_the_ceiling {
+        let case = format!("ListPortfolios at PageSize {page_size}");
+        let (status, body) = call(&router, "ListPortfolios", &json!({ "PageSize": page_size })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a PageSize past the ceiling is refused, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            VALIDATION_EXCEPTION,
+            "case {case:?}: expected the request-validation refusal, got {body}"
+        );
+        assert_eq!(
+            // The member request validation carries its sentence in is the LOWERCASE
+            // `message`, which is what a client reads it from.
+            body["message"].as_str(),
+            Some(page_size_refusal(page_size).as_str()),
+            "case {case:?}: unexpected refusal sentence in {body}"
+        );
     }
 
     // None of those refusals disturbed the store: the portfolio is still listed.

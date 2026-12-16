@@ -223,14 +223,15 @@ pub async fn untag_resource<K: AsRef<str>>(
 ///
 /// Those three operations are served by the resource-tagging layer, which reports an ARN it
 /// resolves to nothing with its OWN error class rather than with this service's
-/// `ResourceNotFoundException`: HTTP 404, the `NotFoundException` error code, and a single
-/// lower-case `message` member carrying one fixed sentence. The literals are the recorded
-/// wire values of that refusal, spelled here rather than read back out of the
+/// `ResourceNotFoundException`: the `NotFoundException` error code and a single lower-case
+/// `message` member carrying one fixed sentence, answered in the client-error class (HTTP
+/// 400) this service's tagging front door is recorded answering it in. The literals are the
+/// recorded wire values of that refusal, spelled here rather than read back out of the
 /// implementation.
 pub fn assert_tagging_not_found(answer: &Answer, case: &str) {
     assert_tagging_refusal(
         answer,
-        404,
+        400,
         "NotFoundException",
         "Resource was not found",
         case,
@@ -273,9 +274,9 @@ pub fn assert_tagging_limit_exceeded(answer: &Answer, case: &str) {
 
 /// The shape both of the tagging layer's refusals share: its own error code, one
 /// fixed sentence under the lower-case `message` member — no value of the request, and none of
-/// the service error's `Message` / `ResourceId` / `ResourceType` members. The STATUS differs
-/// by class: a value that layer could not read is a refusal of the input (400), while an ARN
-/// it read and resolved to nothing addresses a resource that is not there (404).
+/// the service error's `Message` / `ResourceId` / `ResourceType` members. Both classes of this
+/// service's tagging front door are answered in the client-error class (400); the CODE is what
+/// tells a value that layer could not read from an ARN it read and resolved to nothing.
 fn assert_tagging_refusal(answer: &Answer, status: u16, code: &str, message: &str, case: &str) {
     assert_eq!(
         (answer.status, answer.error_type.as_str()),

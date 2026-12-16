@@ -7,7 +7,7 @@
 //! added, a key it does carry takes the request's value, and every other key it carries stays
 //! — answers the modelled HTTP 204 with an empty body, and the merged map is what a later
 //! `ListTagsForResource` reports. A request naming an ARN this service holds no record under
-//! answers the tagging layer's own refusal (404 `NotFoundException`, see
+//! answers the tagging layer's own refusal (`NotFoundException`, see
 //! [`harness::assert_tagging_not_found`]); a request whose entries are not a caller's to set
 //! answers 400 `ValidationException`; and one that would leave the resource carrying more than
 //! the per-resource ceiling answers the tagging layer's own ceiling refusal (400

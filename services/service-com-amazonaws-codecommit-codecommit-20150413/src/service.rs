@@ -113,8 +113,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// router a BORROW of an operation; it carries no state of its own.
     unhonourable_conflict_resolution: conflict_resolution::UnhonourableConflictResolution<Eng>,
     /// The refusal the same seam hands back for a request that did not send a
-    /// `@required` member this service answers with the error code and the status
-    /// alone — a commit specifier ([`absent_commit_specifier`]) or a blob id
+    /// `@required` member this service answers with its own code, naming the member
+    /// the request left out — a commit specifier
+    /// ([`absent_commit_specifier`]) or a blob id
     /// ([`blob_id_refusals`]), both stated through
     /// [`absent_required_member`]. Held for the same reason, and carries no state
     /// either.
@@ -386,9 +387,10 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // `InvalidBlobIdException` naming the rejected id
         // (`crate::state::invalid_blob_id_message`) — which this table cannot do,
         // because it words a refusal with a fixed sentence. And the ABSENCE of one is
-        // `BlobIdRequiredException`, which this service answers with its code and
-        // status alone, a refusal with NO message that this table cannot state either,
-        // so it is answered by [`blob_id_refusals`] before dispatch.
+        // `BlobIdRequiredException`, which names the member the request left out
+        // (`crate::state::absent_required_member_message`) and belongs to the
+        // operations that require one rather than to the member's name, so it is
+        // answered by [`blob_id_refusals`] before dispatch.
         ("commitMessage", ViolationKind::MaxLength(_)) => (
             "CommitMessageLengthExceededException",
             "The commit message is too long.",
@@ -573,9 +575,9 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
         // The two commit specifiers a merge is evaluated between, and the after side
         // of a comparison: each "must provide a valid branch name, tag, or full commit
         // ID". An ABSENT one is deliberately NOT listed — it is
-        // `CommitRequiredException`, which this service answers with its code and
-        // status alone, a refusal with NO message that this table cannot state,
-        // because it words a refusal with a sentence, so it is answered by
+        // `CommitRequiredException`, which names the member the request left out
+        // (`crate::state::commit_required_message`) and belongs to the operations that
+        // require one rather than to the member's name, so it is answered by
         // [`absent_commit_specifier`] before dispatch.
         ("sourceCommitSpecifier", _) => (
             "InvalidSourceCommitSpecifierException",
@@ -762,11 +764,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             if conflict_resolution::refusal_for::<Eng>(key, protocol, req).is_some() {
                 return Some(&self.unhonourable_conflict_resolution);
             }
-            // A request that did not send a `@required` member whose refusal this
-            // service answers with the error code and the status ALONE — no `message`
-            // member at all — which the refusal seam below cannot state, because it
-            // words a refusal with a sentence. This seam is the one that runs before
-            // the framework renders that refusal, so the answer is given from here;
+            // A request that did not send a `@required` member whose refusal carries
+            // the code the OPERATION models for that class of value, naming the member
+            // left out — which the member-keyed refusal seam below cannot state,
+            // because the same name is required on one operation and optional on
+            // another. This seam is the one that runs before the framework renders
+            // that refusal, so the answer is given from here;
             // [`absent_required_member`] carries the whole argument, decides it from
             // the framework's own deserializer and constraint walk, and answers
             // `None` for every other request.

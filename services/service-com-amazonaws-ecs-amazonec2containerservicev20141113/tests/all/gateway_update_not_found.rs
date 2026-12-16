@@ -4,21 +4,21 @@
 //! to end over the shared wire harness in [`crate::ecs_wire`].
 //!
 //! The rule under test: a `gateway` reference in one of the two forms the member documents that
-//! resolves to no gateway of this account is refused by the UPDATE with the modelled
-//! `GatewayNotFoundException` — "The specified gateway wasn't found. Check that the gateway name
-//! or ARN is correct and that the gateway exists in your account and Region"
-//! (`smithy_query(query="operation",operation="UpdateGateway")`, which declares it at HTTP 400)
-//! — carrying the one sentence this surface words that class with: the fixed text, then the
-//! reference the request carried. That is the ABSENCE of the gateway being answered, which is
-//! what a create-if-absent or idempotent-update flow branches on, rather than the conflated
-//! authorization refusal this surface publishes for the operations recorded answering one.
+//! resolves to no gateway of this account is refused by the UPDATE with the conflated refusal
+//! this surface publishes for a reference it will not act on — the modelled
+//! `AccessDeniedException` (`smithy_query(query="operation",operation="UpdateGateway")`, which
+//! declares the shape), answered in the 400 class this surface answers one in rather than at the
+//! shape's own `@httpError`, carrying the ONE sentence that covers both a caller that may not
+//! act on the gateway and a gateway that is not there. The update therefore tells a caller
+//! nothing about what another account holds, exactly as this surface's read and its delete of an
+//! unheld reference do; the ABSENCE itself is worded as a gateway that is not found only by the
+//! operations recorded answering it.
 //!
 //! The table spans the ways a WELL-FORMED reference resolves nothing — a name this account never
 //! held, a name at the boundary of the name rule, a name whose gateway it held and deleted, and
-//! each of the two in the ARN form — and the rows differ in the reference alone, so the sentence
-//! is shown to carry whatever the request spelled. The contrast rows keep the refusals the
-//! sibling operations are recorded answering for the same condition, so the class this suite
-//! pins belongs to the operation rather than to the surface as a whole.
+//! each of the two in the ARN form — and the rows differ in the reference alone, so the one
+//! sentence is shown to name none of them. The contrast rows send the same condition through the
+//! sibling read and delete, which answer the same refusal.
 //!
 //! Every case goes through the same front door a client uses, so nothing reaches into the state
 //! struct, and the suite closes by showing the refused updates wrote nothing and that the
@@ -35,22 +35,15 @@ use crate::express_gateway_services::infrastructure_role;
 const HELD: &str = "edge";
 const RETIRED: &str = "retired";
 
-/// The modelled error the update answers for a gateway that is not there, at the status the
-/// model declares for it.
-const GATEWAY_NOT_FOUND: &str = "GatewayNotFoundException";
-
-/// The refusal the sibling READ and DELETE of this surface are recorded answering for a
-/// reference this account resolves nothing for: ONE sentence conflating "you may not" with
-/// "there is none".
+/// The refusal this surface publishes for a reference it will not act on — the UPDATE, the READ
+/// and a delete of a reference this account never held alike: ONE sentence conflating "you may
+/// not" with "there is none".
 const ACCESS_DENIED: &str = "AccessDeniedException";
 const REFERENCE_DENIED: &str = "You are not authorized to perform this operation on the \
                                 specified gateway, or it does not exist.";
 
-/// The sentence the update carries for a gateway that is not there: fixed text, then the
-/// reference the request spelled.
-fn not_found_message(reference: &str) -> String {
-    format!("Gateway not found: {reference}")
-}
+// The status this surface answers that refusal with — the 400 of a client error, not the 403
+// the modelled shape's `@httpError` declares — is what `refusal` itself asserts.
 
 /// Create one gateway with deletion protection off — so it can be deleted, and so a refused
 /// update is the identifier's doing rather than a setting of the gateway's — and answer its ARN.
@@ -102,7 +95,7 @@ fn unresolved(held: &str, retired: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn an_update_of_a_gateway_that_is_not_there_is_refused_as_not_found() {
+async fn an_update_of_a_gateway_that_is_not_there_is_refused_as_a_reference_denied() {
     let case = "a gateway the update cannot resolve";
     let router = service();
     let held = create_gateway(&router, HELD, case).await;
@@ -129,17 +122,16 @@ async fn an_update_of_a_gateway_that_is_not_there_is_refused_as_not_found() {
             &row,
         )
         .await;
-        let expected = not_found_message(&reference);
         assert_eq!(
             (code.as_str(), message.as_str()),
-            (GATEWAY_NOT_FOUND, expected.as_str()),
-            "case {row:?}: expected the update of {reference:?} to be refused as a gateway that \
-             is not there with {expected:?}, got {code} with {message:?}"
+            (ACCESS_DENIED, REFERENCE_DENIED),
+            "case {row:?}: expected the update of {reference:?} to be refused as a reference this \
+             surface will not act on, got {code} with {message:?}"
         );
     }
 
-    // The same condition on the sibling operations keeps the refusal each is recorded answering,
-    // so the class above belongs to the UPDATE rather than to every operation of this surface.
+    // The same condition on the sibling operations is the same refusal, so the update answers
+    // what the surface answers rather than a class of its own.
     for operation in ["DescribeGateway", "DeleteGateway"] {
         let row = format!("a gateway nothing holds on {operation}");
         let (code, message) = refusal(

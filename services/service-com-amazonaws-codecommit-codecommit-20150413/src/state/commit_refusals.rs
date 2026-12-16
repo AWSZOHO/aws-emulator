@@ -8,8 +8,8 @@
 //! differently: `CommitDoesNotExistException` has a template per kind of lookup,
 //! `InvalidCommitException` words a specifier that is present and names no commit at
 //! all, and `CommitRequiredException` is the refusal for a specifier the request did
-//! not send — which this service answers with its code and status ALONE
-//! ([`COMMIT_REQUIRED_MESSAGE`]).
+//! not send — which names the member that was left out
+//! ([`commit_required_message`]).
 
 /// The commit specifier an operation reads when the request names none.
 ///
@@ -171,22 +171,20 @@ pub const COMMIT_IDS_LIST_REQUIRED_MESSAGE: &str =
 /// member that carried it nor the repository.
 ///
 /// A specifier that is present and blank is not the same refusal as one the request
-/// left out ([`COMMIT_REQUIRED_MESSAGE`]): the caller named a value, and the value
+/// left out ([`commit_required_message`]): the caller named a value, and the value
 /// names no branch, tag or object id — which is what makes it an INVALID commit
 /// rather than a missing one. The one place this crate words that code, for every
 /// operation that resolves a specifier.
 pub const EMPTY_COMMIT_SPECIFIER_MESSAGE: &str = "Commit Specifier cannot be empty";
 
-/// What `CommitRequiredException` says: NOTHING. This service answers a request that
-/// sent no commit specifier with the error code and the status alone and serializes
-/// no `message` member at all, so the absence of one is as much part of that refusal
-/// as its code is. The shape's DOCUMENTATION sentence states the refusal for a reader
-/// of the model; the member is "any message associated with the exception", and this
-/// refusal associates none with it.
+/// What `CommitRequiredException` says: the member the request left out, worded by
+/// the one rule every refusal this service earns from an ABSENT `@required` member
+/// shares ([`crate::state::absent_required_member_message`]).
 ///
-/// The one place this crate words that code. A specifier member the request did not
-/// send is refused before any handler runs, so that is where this is read
-/// (`crate::service::absent_commit_specifier`). A specifier that IS present and
-/// carries no character reaches the handler, which refuses it as
+/// A specifier member the request did not send is refused before any handler runs, so
+/// that is where this is read (`crate::service::absent_commit_specifier`). A specifier
+/// that IS present and carries no character reaches the handler, which refuses it as
 /// `InvalidCommitException` ([`EMPTY_COMMIT_SPECIFIER_MESSAGE`]).
-pub const COMMIT_REQUIRED_MESSAGE: Option<String> = None;
+pub fn commit_required_message(member: &str) -> Option<String> {
+    crate::state::absent_required_member_message(member)
+}

@@ -8,9 +8,10 @@
 //! is refused by that layer itself with HTTP 400, the `BadRequestException` error code and one
 //! fixed sentence under the lower-case `message` member, with nothing of the request
 //! interpolated into it. A value that DOES parse is passed on, so it is answered about the
-//! resource — the layer's not-found refusal (404) for an ARN that resolves to nothing here, or
-//! this service's own `ValidationException` (400) for an ARN of this service that is not one of
-//! the resource ARNs it publishes.
+//! resource — the layer's not-found refusal (`NotFoundException`) for an ARN that resolves to
+//! nothing here, or this service's own `ValidationException` for an ARN of this service that is
+//! not one of the resource ARNs it publishes, both in the 400 class this front door answers a
+//! refused tagging call in.
 //!
 //! The ARN form is the general one, not this service's: the region and the account field are
 //! allowed to be empty, because the ARNs of global and account-less resources leave them so,
@@ -104,30 +105,31 @@ fn unparseable() -> Vec<(&'static str, String)> {
 /// Values that DO parse as ARNs, so the parse is not what answers them. None of them names a
 /// resource this emulator holds, so each is the tagging layer's not-found refusal or this
 /// service's own check of its own ARN space — never the bad-syntax one. Each row carries the
-/// status its answer belongs to: an ARN that resolved to nothing is that layer's not-found
-/// class (404), while an ARN of THIS service's namespace that is none of the resource ARNs it
-/// publishes is refused against the member's own pattern (400) before anything is resolved.
+/// status its answer belongs to: this service's tagging front door answers both an ARN that
+/// resolved to nothing and an ARN of THIS service's namespace that is none of the resource ARNs
+/// it publishes in the client-error class (400), the first under the layer's not-found CODE and
+/// the second against the member's own pattern, before anything is resolved.
 fn parseable() -> Vec<(&'static str, String, u16)> {
     vec![
         (
             "the shortest value that parses",
             "arn:a:b:::c".to_string(),
-            404,
+            400,
         ),
         (
             "an empty region and account, as a global resource's ARN has",
             "arn:aws:s3:::not-a-scep-resource".to_string(),
-            404,
+            400,
         ),
         (
             "a resource field carrying further colons",
             format!("arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/anything:*"),
-            404,
+            400,
         ),
         (
             "a connector ARN of this service that nothing was created under",
             format!("arn:aws:pca-connector-scep:{REGION}:{ACCOUNT}:connector/{CONNECTOR_ID}"),
-            404,
+            400,
         ),
         (
             "an ARN of this service whose resource field is not one it publishes",
@@ -137,7 +139,7 @@ fn parseable() -> Vec<(&'static str, String, u16)> {
         (
             "an ARN of another service in this account",
             format!("arn:aws:s3:{REGION}:{ACCOUNT}:bucket/not-a-scep-resource"),
-            404,
+            400,
         ),
     ]
 }

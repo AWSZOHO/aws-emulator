@@ -8,7 +8,7 @@
 //! answers the modelled HTTP 204 with an empty body, and what is left is what a later
 //! `ListTagsForResource` reports. Because a key that is not there drops nothing, the call is
 //! idempotent, as the model marks it. A request naming an ARN this service holds no record
-//! under answers the tagging layer's own refusal (404 `NotFoundException`, see
+//! under answers the tagging layer's own refusal (`NotFoundException`, see
 //! [`harness::assert_tagging_not_found`]); a request naming something that is not a tag
 //! key answers 400 `ValidationException` and drops nothing.
 //!

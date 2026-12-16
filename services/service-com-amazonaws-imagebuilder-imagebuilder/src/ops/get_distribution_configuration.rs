@@ -7,7 +7,10 @@
 //! caller sees is unchanged.
 //!
 //! An ARN this Region holds no configuration under names nothing, which is reported
-//! MISSING (`ResourceNotFoundException`) rather than as an invalid request.
+//! MISSING (`ResourceNotFoundException`) rather than as an invalid request, by quoting
+//! the ARN the request carried and naming no kind
+//! ([`crate::state::resource_arn_not_found_message`]) — the sentence a call whose whole
+//! subject is one configuration's own ARN carries.
 //!
 //! ## Shape of an operation
 //!
@@ -187,15 +190,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetDistributionConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         // An ARN this Region holds no distribution configuration under is
-                        // reported as the required resource the request could not resolve,
-                        // naming the kind that ARN identifies
-                        // (`crate::state::required_resource_not_found_message`) — the
-                        // sentence every route of this service carries, this family's own
-                        // update and delete included, so the family answers one wording on
-                        // every route that resolves one of its configurations. Only the
-                        // INFRASTRUCTURE configuration family's own read and delete quote
-                        // the ARN alone (`crate::state::resource_arn_not_found_message`).
-                        message: Some(crate::state::required_resource_not_found_message(
+                        // reported by quoting that ARN alone
+                        // (`crate::state::resource_arn_not_found_message`): a call whose
+                        // whole subject is one configuration's own ARN, resolving nothing
+                        // else, reports the ARN it was asked for and names no kind — the
+                        // sentence the sibling INFRASTRUCTURE configuration's read carries
+                        // for the same condition. A request that only REFERENCED a
+                        // configuration it could not resolve reports it as the required
+                        // resource it is, naming the kind that ARN identifies
+                        // (`crate::state::required_resource_not_found_message`).
+                        message: Some(crate::state::resource_arn_not_found_message(
                             &input.distribution_configuration_arn,
                         )),
                     },

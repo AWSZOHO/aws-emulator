@@ -40,7 +40,7 @@ use crate::detector_lifecycle::{
 };
 use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_DELETED, ENTITY_SET_INACTIVE,
+    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE,
     ENTITY_SET_TRANSITION_MILLIS, NEXT_TOKEN_MEMBER,
 };
 
@@ -354,9 +354,9 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_but_reports_its_deletion()
         gone.push(id);
     }
 
-    // Leaving the LIST is not leaving the reader: every id a cycle deleted reports its
-    // own deletion until its retained record is evicted, and then the read is refused
-    // as absent. Each wait ends on that CONDITION, never on a fixed pause.
+    // Leaving the LIST is not leaving the reader: every id a cycle deleted is refused as
+    // absent, because its delete took the record away. Each wait ends on that CONDITION,
+    // never on a fixed pause.
     for id in &gone {
         read_entity_set_until_absent(&router, &detector, "trustedentityset", id, "deleted cycles")
             .await;
@@ -367,16 +367,7 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_but_reports_its_deletion()
             None,
         )
         .await;
-        if status == 200 {
-            assert_eq!(
-                body["status"].as_str(),
-                Some(ENTITY_SET_DELETED),
-                "case \"deleted cycles\": a retained deletion reports {ENTITY_SET_DELETED}, got \
-                 {body:?}"
-            );
-        } else {
-            assert_entity_set_absent("deleted cycles", status, &body, id);
-        }
+        assert_entity_set_absent("deleted cycles", status, &body, id);
     }
 }
 

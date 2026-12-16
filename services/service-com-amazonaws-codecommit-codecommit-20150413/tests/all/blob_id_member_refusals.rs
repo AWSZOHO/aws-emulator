@@ -7,13 +7,11 @@
 //! `ObjectId` (`smithy_query(query="operation",operation="GetBlob,GetBlobDifferences")`
 //! — `GetBlob`'s `blobId` and `GetBlobDifferences`'s `afterBlobId`):
 //!
-//! * a member the request did NOT SEND is `BlobIdRequiredException`, HTTP 400, with
-//!   the error code and the status ALONE — the body carries no `message` member at
-//!   all, because the service associates no message with that refusal and an error
-//!   shape's documentation sentence is not a wire message (`message` is "any message
-//!   associated with the exception",
-//!   `smithy_query(query="shape",shape="BlobIdRequiredException")`); an empty `message`
-//!   member is still a member, so it is not that refusal either;
+//! * a member the request did NOT SEND is `BlobIdRequiredException`, HTTP 400, whose
+//!   message names that member followed by the fixed text ` is required.` — the
+//!   member as the request carries it on the wire is the one fact the refusal adds,
+//!   because a comparison takes a before and an after side and only the absent one is
+//!   named;
 //! * a member that IS present and does not name a git object — the 40 hexadecimal
 //!   characters an object name is wide — is `InvalidBlobIdException`, HTTP 400, whose
 //!   message is the value the request sent followed by the fixed text
@@ -82,15 +80,15 @@ async fn seeded(router: &smithy_server_runtime::MultiServiceRouter, repository: 
     string_at(&written, "/blobId")
 }
 
-/// A blob id member the request did not send is refused with the code and the status
-/// alone: no `message` member at all, and nothing of the request on the wire.
+/// A blob id member the request did not send is refused with the code, the status and
+/// a message naming the member that was left out.
 ///
 /// The rows differ along which operation and which `@required` member was left out,
 /// and along what else the request carried — nothing beyond the repository, the
 /// comparison's other (optional) side, and members that are valid in their own right
 /// — because none of that changes the refusal.
 #[tokio::test]
-async fn a_blob_id_the_request_did_not_send_is_refused_with_no_message() {
+async fn a_blob_id_the_request_did_not_send_is_refused_naming_that_member() {
     let router = emulator();
     let repository = "absent-blob-id";
     let held = seeded(&router, repository).await;
@@ -140,10 +138,10 @@ async fn a_blob_id_the_request_did_not_send_is_refused_with_no_message() {
             "BlobIdRequiredException",
             "case {case:?}: expected BlobIdRequiredException, got {answered}"
         );
-        assert!(
-            answered.get("message").is_none() && answered.get("Message").is_none(),
-            "case ({case:?}, no {member}): this refusal carries no message member at all, got \
-             {answered}"
+        assert_eq!(
+            answered.get("message").and_then(Value::as_str),
+            Some(format!("{member} is required.").as_str()),
+            "case ({case:?}, no {member}): this refusal names the absent member, got {answered}"
         );
     }
 

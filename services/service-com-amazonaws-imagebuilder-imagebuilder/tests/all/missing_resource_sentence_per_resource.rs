@@ -8,13 +8,13 @@
 //! a signed AWS SDK request observes.
 //!
 //! The rule under test: which of this service's two not-found sentences a refusal carries
-//! follows the FAMILY of the resource it looked up. Under the error
+//! follows the ROUTE the call took. Under the error
 //! the model defines for a resource the service does not hold
 //! (`smithy_query(query="shape",shape="ResourceNotFoundException")`: client error, HTTP 404,
 //! one `message` member), every resource of this service is reported as the required resource
 //! it is, naming the kind its ARN identifies — "The following required resource '<Kind>'
-//! cannot be found: '<arn>'." — on every route that resolves one; the INFRASTRUCTURE
-//! configuration's own read and that family's
+//! cannot be found: '<arn>'." — on every route that resolves one; the two CONFIGURATION
+//! families' own reads and the infrastructure configuration's
 //! own delete are
 //! the recorded exception, quoting the ARN by
 //! itself: "The resource ARN '<arn>' was not found."
@@ -265,7 +265,7 @@ fn routes_of(kind: &str, region: &str, arn: &str) -> Vec<Route> {
                 method: "GET",
                 uri: format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 body: None,
-                sentence: Sentence::Kind,
+                sentence: Sentence::Arn,
             },
             Route {
                 operation: "DeleteDistributionConfiguration",
@@ -491,8 +491,8 @@ async fn create_infrastructure(router: &MultiServiceRouter, region: &str, name: 
 /// RULE applied to the two CONFIGURATION families side by side, over the whole lifecycle of
 /// one configuration of each: while it is stored its read answers it, and once it is gone — or
 /// asked for through another Region's endpoint — every route reports it missing in the sentence
-/// that family carries, the infrastructure configuration's read and delete quoting the ARN
-/// alone and every other route naming the kind its ARN identifies.
+/// that ROUTE carries, both families' reads and the infrastructure configuration's delete
+/// quoting the ARN alone and every other route naming the kind its ARN identifies.
 #[tokio::test]
 async fn the_two_configuration_families_keep_their_familys_sentence_through_their_lifecycle() {
     // (the kind, how one is created, how one is read, how one is deleted)

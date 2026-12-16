@@ -7,13 +7,14 @@
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
 //! a signed AWS SDK request observes.
 //!
-//! The rule under test: WHICH of the two sentences a refusal carries follows the FAMILY of the
-//! resource the call looked up, under the error this service models for a resource it does not
+//! The rule under test: WHICH of the two sentences a refusal carries follows the ROUTE the
+//! call took, under the error this service models for a resource it does not
 //! hold (`ResourceNotFoundException`, HTTP 404; the model defines the shape and no message text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). The INFRASTRUCTURE
-//! configuration's own read and its own delete report the ARN they could not resolve, quoted
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A call whose whole SUBJECT
+//! is one configuration's own ARN — either family's own read, and the infrastructure
+//! configuration's own delete — reports the ARN it could not resolve, quoted
 //! and by itself: "The resource ARN '<arn>' was not found.", while every other lookup — the
-//! read, the update and the delete of a DISTRIBUTION configuration, an update of an
+//! update and the delete of a DISTRIBUTION configuration, an update of an
 //! infrastructure configuration, a tagging write, a reference a create resolves, and the reads
 //! of the versioned families — is reported in the kind-naming sentence "The following required
 //! resource '<Kind>' cannot be found: '<arn>'."
@@ -39,9 +40,9 @@ const OTHER_REGION: &str = "eu-west-1";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence the INFRASTRUCTURE configuration's own read carries for an ARN it cannot
-/// resolve, and that family's own delete with it; spelled out here rather than taken from the
-/// crate so a reworded refusal fails.
+/// The sentence a CONFIGURATION's own read carries for an ARN it cannot resolve — both
+/// families' — and the infrastructure family's own delete with it; spelled out here rather
+/// than taken from the crate so a reworded refusal fails.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -51,10 +52,10 @@ fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
 }
 
-/// The sentence the DISTRIBUTION configuration's own read carries: the kind its ARN
-/// identifies, as every other route of that family reports one.
+/// The sentence the DISTRIBUTION configuration's own read carries: the ARN it was asked for,
+/// alone, as the sibling family's read reports one.
 fn distribution_sentence(arn: &str) -> String {
-    kind_sentence("DistributionConfiguration", arn)
+    arn_sentence(arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.

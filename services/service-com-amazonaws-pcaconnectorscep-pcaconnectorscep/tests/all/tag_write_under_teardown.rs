@@ -12,7 +12,7 @@
 //!
 //! `ValidationExceptionReason` carries `INVALID_STATE` for exactly a call a resource's status
 //! does not allow (smithy_query: shape ValidationExceptionReason), while the tagging endpoints
-//! report an ARN that resolves to no resource with the tag subsystem's own 404
+//! report an ARN that resolves to no resource with the tag subsystem's own
 //! `NotFoundException` ([`harness::assert_tagging_not_found`]), so the two windows answer
 //! differently.
 //!

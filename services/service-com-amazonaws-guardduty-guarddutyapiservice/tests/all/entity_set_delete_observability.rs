@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::{assert_entity_set_absent, ABSENT_SET_ID};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -281,19 +281,13 @@ impl Family {
         set_id: &str,
         case: &str,
     ) {
-        // A delete is accepted when it is served, so the FIRST call after it already
-        // sees the deletion: the record is retained and reports it, and no write
-        // resolves the set any more. Nothing here waits — a read that still reported
-        // the set in service would be the defect.
-        let deletion_statuses = [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
+        // A delete takes the record away when it is served, so the FIRST call after it
+        // already sees the absence: the read, the update and a second delete are all
+        // refused. Nothing here waits — a read that still reported the set would be the
+        // defect.
         for attempt in 1..=REPEATED_CALLS {
-            let body = self.read(router, detector_id, set_id, case).await;
-            let status = body["status"].as_str().unwrap_or_default();
-            assert!(
-                deletion_statuses.contains(&status),
-                "case {case:?}: read {attempt} must report one of {deletion_statuses:?}, got \
-                 {status:?} {body:?}"
-            );
+            let (status, body) = self.get(router, detector_id, set_id).await;
+            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, set_id);
 
             let (status, body) = self.update_raw(router, detector_id, set_id).await;
             assert_entity_set_absent(&format!("{case}: update {attempt}"), status, &body, set_id);

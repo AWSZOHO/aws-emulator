@@ -319,11 +319,12 @@ pub const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 /// carried the id nor the value itself.
 ///
 /// It is the ENTITY-SET families' absence refusal — a trusted entity set and a
-/// threat entity set, read, updated or deleted — carried by the
-/// [`BAD_REQUEST_EXCEPTION`] envelope, the only client error those operations
-/// declare (`smithy_query(operation="GetThreatEntitySet")`), under the
-/// [`INVALID_INPUT_EXCEPTION`] class this service answers every client rejection
-/// under ([`crate::state::entity_set_not_found`]). It is the same
+/// threat entity set, read, updated or deleted — answered under the
+/// [`RESOURCE_NOT_FOUND_EXCEPTION`] class at that shape's own status
+/// ([`crate::state::entity_set_not_found`]), which is what the service answers an
+/// identifier that resolves to no resource with, whatever the single client error
+/// those operations' `errors` lists happen to declare
+/// (`smithy_query(operation="GetThreatEntitySet")`). It is the same
 /// sentence whatever the FORM of the id and whoever minted it: a value no create
 /// ever minted, one minted under another detector, one whose delete has already been
 /// accepted and one whose retained deleted record a later delete evicted are the same
@@ -539,6 +540,31 @@ impl<E> Scaffolded<E> {
             // (`smithy_query(shape="BadRequestException")`), and the class is one
             // of the rejections it envelopes.
             400,
+            message,
+        ))
+    }
+
+    /// Refuse the request because the resource its identifier names is not there:
+    /// the [`RESOURCE_NOT_FOUND_EXCEPTION`] class, at the status that shape
+    /// declares, in the body's `__type`, its `type` member and the
+    /// `x-amzn-errortype` header alike.
+    ///
+    /// The class is a modelled shape of this SERVICE (`httpError` 404) even where
+    /// the operation's own `errors` list omits it, and it is what GuardDuty answers
+    /// an identifier that resolves to no resource: an SDK resolves the shape from
+    /// the header and a caller's not-found branch fires. A refusal of an
+    /// unacceptable INPUT is a different claim and keeps its own class
+    /// ([`Self::invalid_input`]).
+    ///
+    /// `message` states what was not found as the service words that absence,
+    /// never echoing the identifier the request carried.
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::Classified(ClassifiedError::new(
+            RESOURCE_NOT_FOUND_EXCEPTION,
+            RESOURCE_NOT_FOUND_EXCEPTION,
+            // `ResourceNotFoundException` carries `httpError` 404
+            // (`smithy_query(shape="ResourceNotFoundException")`).
+            404,
             message,
         ))
     }

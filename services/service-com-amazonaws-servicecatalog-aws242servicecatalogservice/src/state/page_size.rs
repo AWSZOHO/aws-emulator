@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The page-size ceiling this service's request validation enforces, and the refusal a
-//! request past it is answered with.
+//! The page-size ceiling `ListPortfolios` enforces beyond its modelled range, and the
+//! refusal a request past it is answered with.
 //!
 //! Most of this service's paginated inputs carry the model's narrow page-size shape
 //! (`PageSize`, `@range 0..20`) and the boundary validator refuses a larger value before a
-//! handler runs. The rest carry the wider `PageSizeMax100` (`@range 0..100`), and Service
-//! Catalog's request validation still refuses anything past twenty there: every paginated
-//! read of this service serves at most [`MAX_PAGE_SIZE`] items per page, whichever of the
-//! two shapes its `PageSize` member targets.
+//! handler runs. The rest carry the wider `PageSizeMax100` (`@range 0..100`), and what an
+//! operation accepts there is THAT operation's own: `ListPortfolios` is recorded refusing a
+//! `PageSize` past [`MAX_PAGE_SIZE`] even though its member admits up to a hundred, while
+//! the sibling reads that carry the same shape serve every value it admits. A ceiling is
+//! therefore enforced only for the operation recorded enforcing one — a value the model
+//! admits and nothing is recorded refusing is served.
 //!
 //! The refusal is the constraint-violation answer request validation gives — HTTP 400
 //! `ValidationException` whose lowercase `message` carries the envelope over one clause —
@@ -18,9 +20,10 @@
 
 use ::aws_smithy_schema_server::constraints::{envelope, path, Violation, ViolationKind};
 
-/// The largest `PageSize` this service's request validation accepts, for every paginated
-/// operation: the maximum of the model's own narrow page-size shape (`PageSize`,
-/// `@range 0..20`, which most of this service's paginated inputs target).
+/// The largest `PageSize` `ListPortfolios` accepts: the maximum of the model's own narrow
+/// page-size shape (`PageSize`, `@range 0..20`, which most of this service's paginated
+/// inputs target), which that operation's request validation holds its wider member to as
+/// well.
 pub const MAX_PAGE_SIZE: i32 = 20;
 
 /// The Smithy member name the ceiling is stated about; a violation path spells it in

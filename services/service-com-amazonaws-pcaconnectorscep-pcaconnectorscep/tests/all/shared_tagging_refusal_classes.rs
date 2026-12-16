@@ -5,9 +5,11 @@
 //!
 //! The rule under test: the layer that serves `/tags/{ResourceArn}` answers a value it cannot
 //! read as an ARN, and an ARN it resolves to no resource, with its OWN refusal classes — one
-//! code, one status, one fixed sentence and one shape per class, the same for every service
+//! code, one fixed sentence and one shape per class, the same for every service
 //! that layer fronts — so what this service answers for each of them is read out of
 //! [`service_common::tagging_refusal`] rather than compared with a literal spelled again here.
+//! The STATUS this service's front door answers the not-found class with is its own
+//! (`state::TAGGING_NOT_FOUND_STATUS`), and is read from this crate for the same reason.
 //! A sentence this family of services words for itself over one of those classes (the
 //! per-resource tag ceiling) keeps that class's code and status.
 //!
@@ -28,7 +30,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_pcaconnectorscep_pcaconnectorscep as scep;
 use service_common::tagging_refusal::{
     TAG_BAD_REQUEST_ERROR_CODE, TAG_BAD_REQUEST_MESSAGE, TAG_BAD_REQUEST_STATUS,
-    TAG_NOT_FOUND_ERROR_CODE, TAG_NOT_FOUND_MESSAGE, TAG_NOT_FOUND_STATUS,
+    TAG_NOT_FOUND_ERROR_CODE, TAG_NOT_FOUND_MESSAGE,
 };
 
 use crate::harness::{self, label, new_router, Answer};
@@ -227,7 +229,7 @@ async fn a_readable_arn_naming_nothing_is_the_shared_not_found_class() {
         for (operation, answer) in answers(&router, &arn).await {
             assert_shared_class(
                 &answer,
-                TAG_NOT_FOUND_STATUS,
+                scep::state::TAGGING_NOT_FOUND_STATUS,
                 TAG_NOT_FOUND_ERROR_CODE,
                 TAG_NOT_FOUND_MESSAGE,
                 &format!("{case} on {operation}"),

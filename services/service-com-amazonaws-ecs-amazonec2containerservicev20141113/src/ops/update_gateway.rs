@@ -12,9 +12,13 @@
 //! — so this call answers `UPDATE_IN_PROGRESS` and the terminal `UPDATE_COMPLETE` is owed to the
 //! CLOCK, which is what a client polling `DescribeGateway` for a terminal update status reaches.
 //!
-//! A `gateway` this account resolves no gateway of its own for is refused this operation's
-//! modelled `GatewayNotFoundException`, naming the reference the request carried
-//! ([`crate::state::gateway_not_found_message`]).
+//! A `gateway` this account resolves no gateway of its own for is refused the conflated
+//! refusal this surface publishes for a reference it will not act on — the modelled
+//! `AccessDeniedException`, at the status this surface answers one with
+//! ([`crate::state::GatewayWireRefusal::reference_denied`]), carrying the one sentence that
+//! covers both a caller that may not act on the gateway and a gateway that is not there
+//! ([`crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE`]), so an update tells a caller nothing
+//! about what another account holds.
 //!
 //! ## Shape of an operation
 //!
@@ -246,17 +250,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The gateway as the update left it, reported off the stored record: the answer cannot
         // name a gateway other than the one that was changed. A reference this account resolves
-        // no gateway of its own for is answered as the gateway not being there — the class this
-        // operation's own model declares for it (`GatewayNotFoundException`, "The specified
-        // gateway wasn't found. Check that the gateway name or ARN is correct and that the
-        // gateway exists in your account and Region"), worded as this surface words that class
-        // and naming the reference the request carried
-        // ([`crate::state::gateway_not_found_message`]).
-        let updated = guard.update_gateway(&input, now).ok_or_else(|| {
-            UpdateGatewayErrorModeled::GatewayNotFoundException(GatewayNotFoundException {
-                message: Some(crate::state::gateway_not_found_message(&input.gateway)),
-            })
-        })?;
+        // no gateway of its own for is refused as a reference this surface will not act on
+        // (`crate::state::GatewayWireRefusal::reference_denied`): the modelled
+        // `AccessDeniedException` at the status this surface answers one with, carrying the one
+        // sentence that conflates "you may not" with "there is none"
+        // ([`crate::state::GATEWAY_REFERENCE_DENIED_MESSAGE`]) — so an update reveals nothing
+        // about gateways the caller cannot see, exactly as this surface's read and its
+        // association calls refuse one.
+        let updated = guard
+            .update_gateway(&input, now)
+            .ok_or_else(crate::state::GatewayWireRefusal::reference_denied)?;
         Ok(UpdateGatewayOutput {
             gateway_arn: Some(updated.arn),
             name: Some(updated.name),

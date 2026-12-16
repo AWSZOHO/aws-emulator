@@ -3,8 +3,9 @@
 //! The absent-resource refusal of `/tags/{ResourceArn}` is a function of the ARN ALONE.
 //!
 //! The rule under test: when the `ResourceArn` of a tagging call resolves to no resource of
-//! this service, the answer is the resource-tagging layer's own refusal — HTTP 404, the
-//! `NotFoundException` error code, and a body whose SINGLE member is the lower-case `message`
+//! this service, the answer is the resource-tagging layer's own refusal — the
+//! `NotFoundException` error code in the HTTP 400 client-error class this front door answers
+//! it in, and a body whose SINGLE member is the lower-case `message`
 //! carrying one fixed sentence — and nothing else about the request changes it. The same
 //! refusal therefore comes back whichever of the three operations sharing the route is
 //! called, whatever `TagKeys` an `UntagResource` names or `Tags` a `TagResource` carries, and
@@ -228,7 +229,7 @@ fn assert_refusal_reports_nothing(answer: &Answer, case: &str, arn: &str, keys: 
 }
 
 /// Whatever `TagKeys` an `UntagResource` names — or `Tags` a `TagResource` writes — an ARN
-/// this service holds no record under is the tagging layer's 404 `NotFoundException`, and the
+/// this service holds no record under is the tagging layer's `NotFoundException`, and the
 /// live resources keep what they carried.
 #[tokio::test]
 async fn an_absent_resource_is_refused_whatever_the_request_carries() {

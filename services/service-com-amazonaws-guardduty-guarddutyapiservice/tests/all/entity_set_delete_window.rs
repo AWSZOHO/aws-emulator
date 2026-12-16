@@ -32,9 +32,9 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
+use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_DELETED,
-    ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
 
 /// How long a poll may wait for a status the clock owes before the test gives up.
@@ -424,48 +424,29 @@ async fn an_entity_set_delete_reports_its_deletion_until_it_settles() {
             "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
         );
 
-        let body = family
-            .read(router, detector_id, set_id, &format!("{case}: the read straight after the \
-                 delete"))
-            .await;
-        let reported = body["status"].as_str().unwrap_or_default();
-        let deletion_statuses = [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED];
-        assert!(
-            deletion_statuses.contains(&reported),
-            "case {case:?}: the read straight after the delete must report one of \
-             {deletion_statuses:?}, got {reported:?} {body:?}"
+        let (status, body) = family.get(router, detector_id, set_id).await;
+        assert_entity_set_absent(
+            &format!("{case}: the read straight after the delete"),
+            status,
+            &body,
+            set_id,
         );
     }
 
-    // Phase 3: the window closes on the terminal status, every later read agrees, the
-    // listing names the set no more, and a live sibling of the same family is
-    // untouched.
+    // Phase 3: the window is closed from that instant on — every later read answers the
+    // same refusal, the listing names the set no more, and a live sibling of the same
+    // family is untouched.
     for row in &prepared {
-        row.family
-            .read_until_status(
-                &row.router,
-                &row.detector_id,
-                &row.set_id,
-                ENTITY_SET_DELETED,
-                &row.case,
-            )
-            .await;
         for attempt in 1..=REPEATED_READS {
-            let body = row
+            let (status, body) = row
                 .family
-                .read(&row.router, &row.detector_id, &row.set_id, &row.case)
+                .get(&row.router, &row.detector_id, &row.set_id)
                 .await;
-            assert_eq!(
-                body["status"].as_str(),
-                Some(ENTITY_SET_DELETED),
-                "case {:?}: read {attempt} must still report {ENTITY_SET_DELETED}, got {body:?}",
-                row.case
-            );
-            assert!(
-                body["location"].as_str().is_some(),
-                "case {:?}: read {attempt} must still report what the create stored, got \
-                 {body:?}",
-                row.case
+            assert_entity_set_absent(
+                &format!("{}: read {attempt} after the delete", row.case),
+                status,
+                &body,
+                &row.set_id,
             );
         }
 

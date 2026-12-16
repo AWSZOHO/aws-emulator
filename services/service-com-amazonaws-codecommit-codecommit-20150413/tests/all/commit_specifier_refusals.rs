@@ -9,12 +9,11 @@
 //! the sibling merge operations — `sourceCommitSpecifier`,
 //! `destinationCommitSpecifier` and a comparison's `afterCommitSpecifier`):
 //!
-//! * a member the request did NOT SEND is `CommitRequiredException`, HTTP 400, with
-//!   the error code and the status ALONE — the body carries no `message` member at
-//!   all, because the service associates no message with that refusal and an error
-//!   shape's documentation sentence is not a wire message (`message` is "any message
-//!   associated with the exception",
-//!   `smithy_query(query="shape",shape="CommitRequiredException")`);
+//! * a member the request did NOT SEND is `CommitRequiredException`, HTTP 400, whose
+//!   message names that member followed by the fixed text ` is required.` — the one
+//!   rule every refusal this service earns from an absent `@required` member is worded
+//!   by, and the member is the fact it adds, because a merge takes a source and a
+//!   destination specifier and only the absent one is named;
 //! * a member that IS present and carries no character names no commit, which is a
 //!   value the service rejects rather than one it is missing: `InvalidCommitException`,
 //!   HTTP 400, with the fixed sentence [`COMMIT_SPECIFIER_CANNOT_BE_EMPTY`]. Both
@@ -159,7 +158,7 @@ async fn seeded(router: &smithy_server_runtime::MultiServiceRouter, repository: 
 }
 
 #[tokio::test]
-async fn a_commit_specifier_the_request_did_not_send_is_refused_with_no_message() {
+async fn a_commit_specifier_the_request_did_not_send_is_refused_naming_that_member() {
     let router = emulator();
     let repository = "absent-commit-specifier";
     seeded(&router, repository).await;
@@ -181,10 +180,11 @@ async fn a_commit_specifier_the_request_did_not_send_is_refused_with_no_message(
                 "case ({operation}, no {member}): expected CommitRequiredException, got \
                  {answered}"
             );
-            assert!(
-                answered.get("message").is_none() && answered.get("Message").is_none(),
-                "case ({operation}, no {member}): this refusal carries no message member at \
-                 all, got {answered}"
+            assert_eq!(
+                answered.get("message").and_then(Value::as_str),
+                Some(format!("{member} is required.").as_str()),
+                "case ({operation}, no {member}): this refusal names the absent member, got \
+                 {answered}"
             );
         }
     }

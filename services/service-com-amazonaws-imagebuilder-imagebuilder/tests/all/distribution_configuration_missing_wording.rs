@@ -7,13 +7,14 @@
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
 //! a signed AWS SDK request observes.
 //!
-//! The rule under test: which not-found sentence a refusal carries follows the FAMILY of the
-//! resource the call looked up. Every lookup of a distribution configuration — its read, its
+//! The rule under test: which not-found sentence a refusal carries follows the ROUTE the call
+//! took. A lookup whose request only NEEDED the distribution configuration — its
 //! delete, its update and a tagging write on it — reports one this service does not hold as the
 //! required resource it is, naming the kind its ARN identifies: "The following required resource
-//! 'DistributionConfiguration' cannot be found: '<arn>'." The second test pins the sibling
-//! INFRASTRUCTURE configuration, whose read and DELETE instead quote the ARN alone, "The
-//! resource ARN '<arn>' was not found."
+//! 'DistributionConfiguration' cannot be found: '<arn>'.", while its own READ, whose whole
+//! subject is that one ARN, quotes the ARN alone, "The resource ARN '<arn>' was not found." The
+//! second test pins the sibling
+//! INFRASTRUCTURE configuration, whose read and DELETE quote the ARN alone too.
 //!
 //! The rows span what the rule generalises over: which operation performs the lookup, why the
 //! ARN resolves to nothing (never created, deleted after an accepted update, a name that only
@@ -200,7 +201,7 @@ fn distribution_lookups(
             "GET",
             format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
             None,
-            kind.clone(),
+            arn_sentence(arn),
         ),
         (
             "DeleteDistributionConfiguration".to_string(),
@@ -266,8 +267,9 @@ async fn assert_every_lookup_reports_it_missing(
 }
 
 /// RULE: a distribution configuration the calling Region holds nothing under is reported
-/// missing by every lookup of it, whatever the reason it resolves to nothing, each naming the
-/// kind its ARN identifies.
+/// missing by every lookup of it, whatever the reason it resolves to nothing, each in the
+/// sentence its own ROUTE carries — the kind its ARN identifies where the request only needed
+/// the configuration, the ARN alone where the read's whole subject is that ARN.
 #[tokio::test]
 async fn every_lookup_of_a_missing_distribution_configuration_reports_it_missing() {
     let router = emulator();

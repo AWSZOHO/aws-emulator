@@ -1,23 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusal this service answers a request whose BLOB ID member is absent with:
-//! `BlobIdRequiredException`, the error code and the status alone, carrying no
-//! `message` member at all.
+//! `BlobIdRequiredException`, naming the member the request left out.
 //!
 //! # The rule
 //!
 //! `BlobIdRequiredException` is the refusal for a blob id member the request did not
-//! send, and the service answers it with the code and the status and nothing else — no
-//! `message` member is serialized for it, so a client can tell a refusal the service
-//! associated no message with from one it did
-//! ([`crate::state::BLOB_ID_REQUIRED_MESSAGE`], where this crate words that code). An
-//! error shape's DOCUMENTATION sentence is not a wire message: it states the refusal
-//! for a reader of the model, while the member is "any message associated with the
-//! exception", which this refusal associates none with. Nothing of the request reaches
-//! the wire either: the refusal is earned by the ABSENCE of a member, and a caller
-//! reading a comparison's refusal learns which side it left out from the request it
-//! sent, not from the service — an empty `message` member would still be a member,
-//! which is what the recorded body does not carry.
+//! send, worded by the one rule every refusal this service earns from an absent
+//! `@required` member shares ([`crate::state::absent_required_member_message`]): the
+//! member as the request carries it on the wire, then that it is required. One request
+//! may carry TWO blob ids (`GetBlobDifferences` takes a before and an after side), so
+//! naming the absent one is how a caller learns which side it left out.
 //!
 //! A blob id that IS present and does not name a git object is a different refusal
 //! and carries a message of its own: `InvalidBlobIdException` naming the rejected
@@ -36,9 +29,9 @@
 /// one of those out.
 const REQUIRED_BLOB_ID_MEMBERS: &[&str] = &["blobId", "afterBlobId"];
 
-super::absent_required_member::messageless_absence!(BlobIdRequiredException {
+super::absent_required_member::absent_member_refusal!(BlobIdRequiredException {
     members: REQUIRED_BLOB_ID_MEMBERS,
-    message: crate::state::BLOB_ID_REQUIRED_MESSAGE,
+    message: crate::state::absent_required_member_message,
     operations: [
         get_blob::GetBlob / GetBlobErrorModeled,
         get_blob_differences::GetBlobDifferences / GetBlobDifferencesErrorModeled,

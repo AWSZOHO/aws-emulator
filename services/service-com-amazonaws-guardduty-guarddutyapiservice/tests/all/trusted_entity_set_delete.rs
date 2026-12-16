@@ -44,7 +44,7 @@ use crate::detector_lifecycle::{
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
 use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DELETED,
+    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE,
     ENTITY_SET_INACTIVE, TRUSTED_ENTITY_SET_ID_MEMBER,
 };
 
@@ -171,31 +171,21 @@ async fn read_until_status(
 }
 
 /// Assert `id` names a set this detector no longer HOLDS, and that the answer does not
-/// move between reads: its retained record reports the terminal status of its own
-/// deletion, or — once a later delete has evicted that record — the read is the
-/// family's absence refusal.
+/// move between reads: the delete took its record away, so every read is the family's
+/// absence refusal.
 ///
-/// The read is polled until the deletion reaches that end — the wait ends on that
+/// The read is polled until it stops resolving — the wait ends on that
 /// CONDITION, never on a fixed pause — so a never-ending wait is reported as the defect
 /// it is; an id the detector holds no record for is refused by the first call.
 async fn assert_no_longer_held(router: &Router, detector_id: &str, id: &str, case: &str) {
     read_entity_set_until_absent(router, detector_id, COLLECTION, id, case).await;
     for attempt in 1..=REPEATED_READS {
         let (status, body) = get_set(router, detector_id, id).await;
-        if status == 200 {
-            assert_eq!(
-                body["status"].as_str(),
-                Some(ENTITY_SET_DELETED),
-                "case {case:?}: read {attempt} must report the terminal {ENTITY_SET_DELETED}, got \
-                 {body:?}"
-            );
-        } else {
-            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, id);
-            assert!(
-                body.get("status").is_none(),
-                "case {case:?}: read {attempt} must report no entity set, got {body:?}"
-            );
-        }
+        assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, id);
+        assert!(
+            body.get("status").is_none(),
+            "case {case:?}: read {attempt} must report no entity set, got {body:?}"
+        );
     }
 }
 

@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The refusals this service answers a request that did not send a `@required` member
-//! with: the error code and the status alone, carrying no `message` member at all.
+//! with: the code the model names for that class of value, and a message naming the
+//! member the request left out.
 //!
 //! # The rule
 //!
 //! CodeCommit models one error per value an operation cannot run without —
 //! `CommitRequiredException` for a commit specifier ([`super::absent_commit_specifier`]),
 //! `BlobIdRequiredException` for the object name of a blob
-//! ([`super::blob_id_refusals`]) — and answers each with the code and the status and
-//! nothing else: no `message` member is serialized for it, so a client can tell a
-//! refusal the service associated no message with from one it did. An error shape's
-//! DOCUMENTATION sentence is not a wire message: it states the refusal for a reader of
-//! the model, while the member is "any message associated with the exception", which
-//! these refusals associate none with. Nor is there anything of the request to
-//! interpolate: the refusal is earned by the ABSENCE of a member, so neither that
-//! member's name nor any other part of the request is a variable part of it.
+//! ([`super::blob_id_refusals`]) — and words each of them the same way: the member as
+//! the request carries it on the wire, then that it is required
+//! ([`crate::state::absent_required_member_message`]). The member is the one fact such
+//! a refusal adds, because an operation may take two members of the same class (a
+//! comparison takes a before and an after side), so naming the absent one is how a
+//! client learns which side it left out.
 //!
 //! A member that IS present and carries a value the operation cannot use is a
 //! different refusal and carries a message of its own, raised by the handler that
@@ -27,15 +26,14 @@
 //! A member the model marks `@required` never reaches a handler — it is non-`Option`
 //! on the generated input shape, so the request is refused while it is being read —
 //! and the one seam over that refusal,
-//! [`smithy_server_runtime::Service::override_refusal`], carries an error code and a
-//! SENTENCE ([`smithy_server_runtime::Refused`]), which the framework's envelope then
-//! always writes. It can reword a refusal but not drop its message, so a refusal that
-//! carries none cannot be stated through it. This layer states it at the seam that
-//! runs earlier ([`smithy_server_runtime::Service::override_operation`], where
-//! [`super::conflict_resolution`] states its own), serialized through the operation's
-//! own modelled error channel — so the member is absent exactly as it is for a
-//! refusal a handler raises with no message
-//! ([`crate::state::IDEMPOTENCY_PARAMETER_MISMATCH_MESSAGE`]).
+//! [`smithy_server_runtime::Service::override_refusal`], words a refusal from the
+//! member at fault ALONE ([`smithy_server_runtime::Refused`]): one table keyed on the
+//! member's name, for every operation of the service at once. These classes are not
+//! that, because the same member name is `@required` on one operation and optional on
+//! another, and the code belongs to the OPERATION rather than to the name — so each is
+//! stated through the operation's own modelled error enum, at the seam that runs
+//! earlier ([`smithy_server_runtime::Service::override_operation`], where
+//! [`super::conflict_resolution`] states its own).
 //!
 //! Nothing about the model is written down here. WHICH member the request left out
 //! comes from the framework's own deserializer and constraint walk over it
@@ -71,26 +69,26 @@ use smithy_server_runtime::{
 };
 
 /// An operation one of whose `@required` members this service answers the ABSENCE of
-/// with the code and the status alone — the error enum is per operation, so the
-/// refusal is reached through this trait rather than by naming one error channel.
-pub(super) trait MessagelessAbsence: Operation {
+/// with that class's own code — the error enum is per operation, so the refusal is
+/// reached through this trait rather than by naming one error channel.
+pub(super) trait AbsentMemberRefusal: Operation {
     /// This operation's members whose absence earns that refusal.
-    const MESSAGELESS_MEMBERS: &'static [&'static str];
+    const REFUSED_ABSENT_MEMBERS: &'static [&'static str];
 
-    /// The modelled refusal for one of those members, carrying the message the service
-    /// answers it with: none.
-    fn messageless_refusal() -> Self::Error;
+    /// The modelled refusal for `member`, the one this request left out, carrying the
+    /// message the service words that absence with.
+    fn absent_member_refusal(member: &str) -> Self::Error;
 }
 
-/// State one class of message-less refusal: implement [`MessagelessAbsence`] for each
-/// operation that takes such a member, and dispatch [`probe`] on the routing key over
-/// the same list.
+/// State one class of absent-member refusal: implement [`AbsentMemberRefusal`] for
+/// each operation that takes such a member, and dispatch [`probe`] on the routing key
+/// over the same list.
 ///
-/// The class names its modelled error shape, the members that earn it, the message
-/// this crate words it with (none), and one line per operation — that operation's
-/// module, its generated operation type (whose name is also its routing key) and its
-/// modelled error enum.
-macro_rules! messageless_absence {
+/// The class names its modelled error shape, the members that earn it, the function
+/// this crate words it with (taking the absent member's wire name), and one line per
+/// operation — that operation's module, its generated operation type (whose name is
+/// also its routing key) and its modelled error enum.
+macro_rules! absent_member_refusal {
     (
         $variant:ident {
             members: $members:expr,
@@ -100,14 +98,16 @@ macro_rules! messageless_absence {
     ) => {
         $(
             impl<Eng: Send + Sync + 'static>
-                $crate::service::absent_required_member::MessagelessAbsence
+                $crate::service::absent_required_member::AbsentMemberRefusal
                 for $crate::ops::$module::$operation<Eng>
             {
-                const MESSAGELESS_MEMBERS: &'static [&'static str] = $members;
+                const REFUSED_ABSENT_MEMBERS: &'static [&'static str] = $members;
 
-                fn messageless_refusal() -> Self::Error {
+                fn absent_member_refusal(member: &str) -> Self::Error {
                     $crate::ops::$module::$errors::$variant(
-                        $crate::ops::types::$variant { message: $message },
+                        $crate::ops::types::$variant {
+                            message: $message(member),
+                        },
                     )
                     .into()
                 }
@@ -135,10 +135,10 @@ macro_rules! messageless_absence {
     };
 }
 
-pub(super) use messageless_absence;
+pub(super) use absent_member_refusal;
 
 /// The response this layer answers `req` with, or `None` to leave the request to the
-/// framework and the operation it names: every class of message-less refusal, asked in
+/// framework and the operation it names: every class of absent-member refusal, asked in
 /// turn. A routing key belongs to at most one class, so the order is immaterial.
 pub fn refusal_response_for<Eng: Send + Sync + 'static>(
     key: &str,
@@ -149,8 +149,8 @@ pub fn refusal_response_for<Eng: Send + Sync + 'static>(
         .or_else(|| super::blob_id_refusals::refusal_response_for::<Eng>(key, protocol, req))
 }
 
-/// Is the refusal `violations` describes one of `O`'s members that the request did not
-/// send?
+/// Which of `O`'s members the request did not send, when that is what `violations`
+/// describes.
 ///
 /// The service answers the FIRST violation it names an error for (the refusal seam's
 /// own order), so this layer answers only when that first violation is such a member.
@@ -159,23 +159,21 @@ pub fn refusal_response_for<Eng: Send + Sync + 'static>(
 /// request that also leaves another member out is refused for whichever of them the
 /// reader met first, exactly as the seam refuses it, and a request that broke a
 /// declared constraint instead carries no absent member at all.
-fn names_a_messageless_absence<O: MessagelessAbsence>(violations: &[Violation]) -> bool {
-    violations.first().is_some_and(|violation| {
-        matches!(violation.kind, ViolationKind::MissingRequiredMember)
-            && O::MESSAGELESS_MEMBERS.contains(&violation.path.as_str())
-    })
+fn absent_refused_member<O: AbsentMemberRefusal>(violations: &[Violation]) -> Option<String> {
+    let violation = violations.first()?;
+    (matches!(violation.kind, ViolationKind::MissingRequiredMember)
+        && O::REFUSED_ABSENT_MEMBERS.contains(&violation.path.as_str()))
+    .then(|| violation.path.clone())
 }
 
-/// The message-less refusal `req` earns before `O`'s handler runs, rendered in this
+/// The absent-member refusal `req` earns before `O`'s handler runs, rendered in this
 /// service's own error envelope, or `None` where it earns none.
-pub(super) fn probe<O: MessagelessAbsence>(
+pub(super) fn probe<O: AbsentMemberRefusal>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<RtResponse> {
-    if !names_a_messageless_absence::<O>(&refusing_violations::<O>(protocol, req)) {
-        return None;
-    }
-    let refusal = O::messageless_refusal();
+    let member = absent_refused_member::<O>(&refusing_violations::<O>(protocol, req))?;
+    let refusal = O::absent_member_refusal(&member);
     match protocol.serialize_error(
         refusal.as_serializable(),
         refusal.variant_schema(),
@@ -190,8 +188,8 @@ pub(super) fn probe<O: MessagelessAbsence>(
             tracing::warn!(
                 operation = O::NAME,
                 %error,
-                "the message-less refusal for an absent required member would not serialize; it \
-                 falls back to the framework's own envelope"
+                "the refusal for an absent required member would not serialize; it falls back to \
+                 the framework's own envelope"
             );
             None
         }

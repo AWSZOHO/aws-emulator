@@ -586,7 +586,7 @@ async fn reports_only_the_sources_the_aggregator_and_the_filters_admit() {
 }
 
 #[tokio::test]
-async fn reports_a_zero_count_row_for_an_aggregated_account_with_no_conformance_packs() {
+async fn reports_no_row_for_an_aggregated_account_with_no_conformance_packs() {
     let emulator = Emulator::in_region(HOME_REGION);
     put_whole_account_aggregator(&emulator).await;
 
@@ -596,16 +596,14 @@ async fn reports_a_zero_count_row_for_an_aggregated_account_with_no_conformance_
             &summary_request(),
         )
         .await;
-    // "The count of compliant and noncompliant conformance packs" is a COUNT ROLL-UP over the
-    // scope the aggregator takes in, so an aggregated source holding no pack is that scope's
-    // row with both counts at zero rather than no row at all: that is what tells a caller the
-    // scope is covered and has nothing to report apart from a scope the aggregator does not
-    // take in, which is the empty result page.
-    let group = only_group("no packs to summarise", &body, None);
-    assert_eq!(
-        (group.compliant, group.non_compliant),
-        (0, 0),
-        "no packs to summarise: expected both counts at zero, got {group:?}"
+    // "The count of compliant and noncompliant conformance packs" rolls up the packs the
+    // aggregated scope HOLDS, so a source holding none has nothing to summarise and is no
+    // row at all: an aggregated source with no pack, a source the aggregator does not take
+    // in and one the filters exclude are the same empty result page.
+    let groups = reported("no packs to summarise", &body);
+    assert!(
+        groups.is_empty(),
+        "no packs to summarise: expected no group, got {groups:?}"
     );
     assert_eq!(
         body["GroupByKey"].as_str(),

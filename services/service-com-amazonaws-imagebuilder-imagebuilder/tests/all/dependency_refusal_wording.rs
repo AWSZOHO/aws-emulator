@@ -16,8 +16,8 @@
 //!   that ARN and nothing else, so it never names the resource that holds the reference;
 //! * a refused delete leaves the store as it was, so the resource is still read back;
 //! * once nothing references it, the delete removes it and echoes the ARN it removed, after
-//!   which both a read and a repeat of the delete report that ARN missing in its family's own
-//!   not-found template;
+//!   which both a read and a repeat of the delete report that ARN missing in the not-found
+//!   template that ROUTE carries;
 //! * a create whose key this Region already holds is refused `ResourceAlreadyExistsException`
 //!   (HTTP 400) whose message is the FIXED already-exists template of that resource's family:
 //!   where the family's template states an ARN, its only variable part is the ARN of the
@@ -814,10 +814,7 @@ async fn a_dependency_refusal_quotes_only_the_arn_the_request_asked_to_delete() 
                     echoed: "distributionConfigurationArn",
                     delete_referrer: "/DeleteImagePipeline?imagePipelineArn=",
                     dependency: dependency_message(&distribution),
-                    missing: required_resource_message(
-                        "DistributionConfiguration",
-                        &distribution,
-                    ),
+                    missing: configuration_not_found_message(&distribution),
                     missing_on_delete: required_resource_message(
                         "DistributionConfiguration",
                         &distribution,

@@ -11,15 +11,15 @@
 //! calling Region — because it was deleted, or was never created, or belongs to another
 //! Region — the call is answered with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404), and WHICH SENTENCE it carries follows the
-//! FAMILY of the resource that was looked up:
+//! ROUTE the call took:
 //!
-//! * the INFRASTRUCTURE configuration's own read — the route whose whole subject is that
-//!   configuration's own ARN — and that family's own
+//! * a CONFIGURATION's own read — the route whose whole subject is that
+//!   configuration's own ARN, in either family — and the infrastructure configuration's own
 //!   delete report the ARN the request carried, quoted: "The
 //!   resource ARN '<arn>' was not found.", which names no kind.
-//! * everywhere else — the components, recipes, pipelines, images, workflows, every route of
-//!   the DISTRIBUTION configuration family (its read, its delete, its update, a policy write, a
-//!   tagging write) and a
+//! * everywhere else — the components, recipes, pipelines, images, workflows, the routes of
+//!   the DISTRIBUTION configuration family that mutate one (its delete, its update, a policy
+//!   write, a tagging write) and a
 //!   configuration a request only referenced — the required
 //!   resource it is:
 //!   "The following required resource '<Kind>' cannot be found: '<arn>'.", naming the kind
@@ -508,15 +508,15 @@ fn lookups_of(case: &str, region: &'static str, resource_type: &'static str, arn
             );
         }
         "DistributionConfiguration" => {
-            // Every route of this family — its own read included — names the kind its ARN
-            // identifies; only the sibling infrastructure configuration's read and delete
-            // quote the ARN alone.
+            // The family's own READ quotes the ARN alone, as the sibling configuration
+            // family's read does: its whole subject is that one ARN. The routes that mutate
+            // one name the kind its ARN identifies.
             push(
                 "GetDistributionConfiguration",
                 "GET",
                 format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 None,
-                MissingReport::RequiredResource,
+                MissingReport::ConfigurationArn,
             );
             push(
                 "DeleteDistributionConfiguration",

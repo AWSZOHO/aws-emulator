@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP tests for the routes of the DISTRIBUTION configuration family that report a
-//! configuration they could not resolve by NAMING ITS KIND — its own read, the routes that
-//! MUTATE one and its tagging writes — against the ARN-only sentence the sibling INFRASTRUCTURE
-//! configuration's read carries.
+//! configuration they could not resolve by NAMING ITS KIND — the routes that
+//! MUTATE one and its tagging writes — against the ARN-only sentence this family's own read and
+//! the sibling INFRASTRUCTURE configuration's read carry.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`, restJson1
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what
@@ -12,12 +12,12 @@
 //! The rule under test: a lookup this service resolves to nothing is refused with the error it
 //! models for a resource it does not hold (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")` gives the shape and no
-//! message text), and WHICH sentence that refusal carries follows the FAMILY of the resource it
-//! looked up, not the route and not the shape of the request: a distribution configuration — on
-//! its own read, on a route that MUTATES one, on a tagging write on one, and as a reference
-//! another resource's request carried — is reported as the required resource it is, naming the
-//! kind its ARN identifies, "The following required resource '<Kind>' cannot be found: '<arn>'."
-//! — while the sibling INFRASTRUCTURE configuration's own read quotes the ARN it was asked for
+//! message text), and WHICH sentence that refusal carries follows the ROUTE the call took: a
+//! distribution configuration a route that MUTATES one, a tagging write on one, or a reference
+//! another resource's request carried could not resolve is reported as the required resource it
+//! is, naming the kind its ARN identifies, "The following required resource '<Kind>' cannot be
+//! found: '<arn>'." — while a call whose whole SUBJECT is one configuration's own ARN, either
+//! family's read, quotes the ARN it was asked for
 //! by itself, "The resource ARN '<arn>' was not found.", which the contrast test pins.
 //!
 //! The rows span what the rule generalises over: which route of the family performs the lookup,
@@ -331,9 +331,10 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             );
         }
 
-        // The family's OWN read of the same ARN names the kind too: the sentence follows the
-        // family of the resource rather than the route.
+        // The family's OWN read of the same ARN quotes the ARN alone: the sentence follows the
+        // ROUTE, and a read's whole subject is that one ARN.
         let case = format!("GetDistributionConfiguration on {row}");
+        let read_expected = arn_sentence(arn);
         let read_message = assert_reports_missing(
             &router,
             &case,
@@ -341,12 +342,12 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
             "GET",
             &distribution_read(arn),
             None,
-            &expected,
+            &read_expected,
         )
         .await;
         assert_eq!(
-            read_message, expected,
-            "case {case:?}: expected the kind-naming sentence {expected:?}, got \
+            read_message, read_expected,
+            "case {case:?}: expected the ARN-quoting sentence {read_expected:?}, got \
              {read_message:?}"
         );
     }
@@ -360,9 +361,9 @@ async fn a_distribution_configuration_route_names_the_kind_it_could_not_resolve(
     );
 }
 
-/// RULE's boundary: the sentence follows the FAMILY of the resource, so the sibling
+/// RULE's boundary: the sentence follows the ROUTE, so the sibling
 /// INFRASTRUCTURE configuration's own read reports the very same classes of miss with the ARN
-/// alone, naming no kind — the one family whose recorded answer quotes it.
+/// alone, naming no kind — as this family's own read does.
 #[tokio::test]
 async fn the_infrastructure_configuration_read_quotes_the_arn_alone() {
     let router = emulator();

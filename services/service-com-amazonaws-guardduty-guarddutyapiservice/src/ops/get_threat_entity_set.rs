@@ -6,12 +6,9 @@
 //! member is constrained to is refused with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
 //! that names no record — one no create minted, one minted under another detector and
-//! one whose retained record a later delete evicted — is refused with the family's own
-//! absence wording in the client error this operation models
-//! ([`crate::state::entity_set_not_found`]). A delete does NOT take the record away:
-//! the set a `DeleteThreatEntitySet` named reports `DELETE_PENDING` and then, once the
-//! clock owes it, the terminal `DELETED` — the condition a client's confirm-delete
-//! poll waits for. It is a
+//! one a `DeleteThreatEntitySet` took away — is refused with the family's own
+//! absence wording under the not-found class
+//! ([`crate::state::entity_set_not_found`]). It is a
 //! REPORTING operation: the only write it makes is materialising what the CLOCK
 //! already owed — the status change a transition was due
 //! ([`crate::state::settle_entity_sets`]) — which was due at that instant
@@ -92,8 +89,9 @@
 //! ## Errors
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object. The envelope
-//!   every client rejection this operation answers is carried in, an entity-set id
-//!   that resolves to no record included ([`crate::state::entity_set_not_found`]).
+//!   a client rejection about the request's FORM is carried in; an entity-set id that
+//!   resolves to no record is the not-found class instead
+//!   ([`crate::state::entity_set_not_found`]).
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
 
 #[allow(unused_imports)]
@@ -203,22 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         // What the CLOCK already owed each of this detector's sets, materialised
-        // before the id is resolved: the status change a transition was due, an
-        // accepted deletion's move to the terminal `DELETED` included. It was
+        // before the id is resolved: the status change a transition was due. It was
         // due at its own instant whether or not anybody called, so this shows no
         // caller a store a later reader would not have seen.
         detector.settle_threat_entity_sets(now);
         // An id the detector holds no record for is one absence however it came to
         // name no set: a value no create minted, one minted under another detector
-        // and one whose retained deleted record a later delete evicted. A set whose
-        // delete has been ACCEPTED is not that: its record is retained to be
-        // reported, and reporting the deletion is this operation's job.
+        // and one a delete took away.
         let Some(set) = detector.threat_entity_sets.get(&input.threat_entity_set_id) else {
             // The one refusal BOTH entity-set families word an id that resolves to
             // nothing with ([`crate::state::entity_set_not_found`]) — which names
-            // neither the member nor the value — under the single client class this
-            // service answers a rejection with, enveloped in the only client error
-            // this operation models.
+            // neither the member nor the value — under the not-found class this
+            // service answers an identifier that resolves to no resource with.
             return Err(crate::state::entity_set_not_found());
         };
 
