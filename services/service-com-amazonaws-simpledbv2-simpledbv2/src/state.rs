@@ -822,14 +822,21 @@ const DOMAIN_NAME_MEMBER: &str = "domainName";
 /// export writes those keys ([`domain_export_run`]), so it has to be text an object key
 /// can carry and has to leave the keys inside the export's own key space:
 ///
-/// * an ASCII control character cannot travel in an object key at all — the key is bound
-///   to the request URI of the write that stores it;
+/// * an ASCII control character — one of `U+0000..=U+001F` or `U+007F`, the ASCII ranges
+///   Amazon S3's key-naming guidance names as the ones to avoid in a key — cannot travel
+///   in an object key at all: the key is bound to the request URI of the write that stores
+///   it;
 /// * a prefix that is absolute, or that navigates with a `..` element, composes a key
 ///   addressing an artifact somewhere other than under the prefix the caller asked for.
 ///
 /// Every other character an object key admits is admitted here, so a prefix carrying
 /// separators, dots, spaces or non-ASCII text — all of which Amazon S3 holds objects
-/// under — is accepted. The refusal is stated as the service states an invalid parameter
+/// under — is accepted. The screen tests the class the rule states and the refusal names:
+/// a character outside the ASCII range is not an ASCII control character, so a prefix
+/// whose only unusual character is a non-ASCII one (`U+0085`, say) travels in a key as any
+/// other non-ASCII text does and is accepted.
+///
+/// The refusal is stated as the service states an invalid parameter
 /// ([`refusal_message::invalid_parameter_value`]), which names the parameter and its
 /// requirement and echoes nothing the caller sent.
 pub fn s3_key_prefix_rejection(s3_key_prefix: &str) -> Option<String> {
@@ -837,7 +844,9 @@ pub fn s3_key_prefix_rejection(s3_key_prefix: &str) -> Option<String> {
         || s3_key_prefix
             .split('/')
             .any(|element| element == ".." || element == ".");
-    let unusable = s3_key_prefix.chars().any(char::is_control);
+    let unusable = s3_key_prefix
+        .chars()
+        .any(|character| character.is_ascii_control());
     (navigates || unusable).then(|| {
         refusal_message::invalid_parameter_value(
             S3_KEY_PREFIX_MEMBER,
