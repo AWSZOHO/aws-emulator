@@ -121,6 +121,33 @@ impl StoredIntegration {
     }
 }
 
+impl super::ComAmazonawsCustomerprofilesCustomerprofiles20200815State {
+    /// Every integration of `region` that reads `uri`, as (the name of the domain holding
+    /// it, that integration projected as one listed entry), walked in domain-name order.
+    ///
+    /// This is the ACCOUNT-wide view of one source: "[a]n integration can belong to only one
+    /// domain", so a source is held by at most one domain and the answer is at most one
+    /// entry long — but the set is computed by walking the Region's domains rather than
+    /// assumed, so a source attached to a second domain is reported for both. The cursor is
+    /// the domain name, which is unique within the Region and already walked in ascending
+    /// order, so a page of this listing resumes exactly like every other.
+    ///
+    /// Each entry is [`StoredIntegration::list_item`], the SAME projection the listing of one
+    /// domain's integrations serves, so the two listings cannot disagree about an integration
+    /// they both report.
+    pub fn account_integrations_of_uri(
+        &self,
+        region: &str,
+        uri: &str,
+    ) -> Vec<(String, ListIntegrationItem)> {
+        self.domains_in(region)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, domain)| Some((name.clone(), domain.integration(uri)?.list_item(name))))
+            .collect()
+    }
+}
+
 impl super::Domain {
     /// The integration this domain holds under `uri`, or `None` when it holds none.
     pub fn integration(&self, uri: &str) -> Option<&StoredIntegration> {

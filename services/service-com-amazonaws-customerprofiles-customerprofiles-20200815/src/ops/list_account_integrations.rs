@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAccountIntegrations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAccountIntegrations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAccountIntegrations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the integrations of the ACCOUNT that read one source: the entries are the
+//! integrations the Region's domains hold under the `Uri` the request names, each projected
+//! exactly as the listing of one domain's integrations projects it, and paged by the same
+//! arguments. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +148,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAccountIntegrations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAccountIntegrationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAccountIntegrations"))
+        // Integrations belong to domains and a domain is a regional resource, so the
+        // "account" this reports over is the account's domains IN the Region the request is
+        // signed for; a source attached in another Region is reached through that Region.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        // The request names no domain, so every domain of the Region is walked and the ones
+        // holding an integration under this `Uri` report it. The walk is in domain-name
+        // order and the cursor is that name, so one page's token resumes the next. The lock
+        // is released at the end of this block, before the response is built.
+        let (items, next_token) = {
+            let store = state.lock();
+            // `IncludeHidden` widens the listing to the integrations the service keeps out
+            // of it. Every integration this service holds is one a `PutIntegration` of the
+            // account's own attached, which is listed either way, so the set is the same
+            // whichever value the request carried.
+            let listed = store.account_integrations_of_uri(&region, &input.uri);
+            crate::state::paginate(listed, input.next_token.as_deref(), input.max_results)
+        };
+
+        // A source nothing is attached to is an EMPTY listing, not a refusal: this read
+        // reports the integrations OF a URI, and no domain of the account holding one is an
+        // answer of none — the same answer a domain holding no integration gets from the
+        // per-domain listing.
+        Ok(ListAccountIntegrationsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> ListAccountIntegrationsError {
+    ListAccountIntegrationsErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }

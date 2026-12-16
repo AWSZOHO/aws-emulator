@@ -35,16 +35,17 @@ const REGION: &str = "us-east-1";
 
 /// The key the flows in these cases are encrypted with: a `KmsArn` satisfying the member's
 /// `^arn:aws:kms:.*:[0-9]+:` pattern.
-const KMS_ARN: &str = "arn:aws:kms:us-east-1:000000000000:key/9f7c1d26-5a3b-4f10-8c62-0d4e5f6a7b81";
+pub(crate) const KMS_ARN: &str = "arn:aws:kms:us-east-1:000000000000:key/9f7c1d26-5a3b-4f10-8c62-0d4e5f6a7b81";
 
 /// Customer Profiles and Amazon AppFlow on one shared engine, behind the router the
-/// emulator binary mounts.
-struct Emulator {
+/// emulator binary mounts. Shared with the sibling suites that need BOTH services, so the
+/// two-service plumbing is spelled exactly once.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -55,7 +56,7 @@ impl Emulator {
 
     /// One request to the service whose signing name `signing_name` is — the field the
     /// router picks the claiming service from — answering its status and parsed body.
-    async fn call(
+    pub(crate) async fn call(
         &self,
         signing_name: &str,
         method: &str,
@@ -91,7 +92,7 @@ impl Emulator {
     }
 
     /// `CreateDomain`: `POST /domains/{DomainName}`.
-    async fn create_domain(&self, domain: &str) {
+    pub(crate) async fn create_domain(&self, domain: &str) {
         let (status, body) = self
             .call(
                 "profile",
@@ -107,7 +108,7 @@ impl Emulator {
     }
 
     /// `PutIntegration`: `PUT /domains/{DomainName}/integrations`.
-    async fn put_integration(&self, domain: &str, body: Value) -> (u16, Value) {
+    pub(crate) async fn put_integration(&self, domain: &str, body: Value) -> (u16, Value) {
         self.call(
             "profile",
             "PUT",
@@ -129,7 +130,7 @@ impl Emulator {
     }
 
     /// `DeleteIntegration`: `POST /domains/{DomainName}/integrations/delete`.
-    async fn delete_integration(&self, domain: &str, uri: &str) -> (u16, Value) {
+    pub(crate) async fn delete_integration(&self, domain: &str, uri: &str) -> (u16, Value) {
         self.call(
             "profile",
             "POST",
