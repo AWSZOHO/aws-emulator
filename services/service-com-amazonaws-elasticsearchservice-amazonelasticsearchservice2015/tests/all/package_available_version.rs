@@ -5,10 +5,12 @@
 //!
 //! RULE: `PackageDetails$AvailablePackageVersion` is the version of the package's content
 //! that is IN PLACE — the version a read of the package reports and a domain association
-//! of it would pick up. That is the newest revision once its copy has landed, and the
-//! revision BEFORE it while a newer copy is still in flight, because a revision being
-//! copied is not available yet; only a package whose FIRST copy has not landed reports
-//! none.
+//! of it would pick up. That is the NEWEST revision whose own copy has landed, because a
+//! revision being copied is not available yet: while a newer copy is in flight the
+//! revision reported is the one before it, and a package no copy has landed for reports
+//! none. The case where that distinction bites — two imports with no wait between them,
+//! so the revision before the newest has not landed either — and the DELETE's own answer
+//! are the sibling suite `super::package_copy_window`'s rows.
 //!
 //! ```text
 //! smithy_query(query="shape",shape="PackageDetails",model_path="services/service-com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015/smithy-model/com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015.json")

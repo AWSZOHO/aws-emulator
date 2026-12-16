@@ -69,6 +69,9 @@ fn projected(published: &opensearch::Package) -> Package {
                 version: opensearch::package_version_label(revision.version),
                 commit_message: revision.commit_message.clone(),
                 created_at: revision.created_at,
+                // Published content is in place from the instant the catalog states
+                // it, so no copy is owed this revision either.
+                in_place_at: revision.created_at,
             })
             .collect(),
     }

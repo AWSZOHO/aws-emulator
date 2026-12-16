@@ -19,7 +19,7 @@ use super::*;
 
 /// `PackageStatus`'s `COPYING`: the package's content is still being copied out
 /// of the customer's S3 location. The status a package holds from the instant
-/// `CreatePackage` returns until [`active_deadline`] has passed.
+/// `CreatePackage` returns until [`package_copy_deadline`] has passed.
 pub const PACKAGE_STATUS_COPYING: &str = "COPYING";
 
 /// `PackageStatus`'s `AVAILABLE`: the copy finished and the package can be
@@ -111,6 +111,17 @@ pub struct PackageVersionRecord {
     pub commit_message: Option<String>,
     /// When this revision was minted.
     pub created_at: SystemTime,
+    /// When the copy of THIS revision's content lands, so that from this instant
+    /// on it is the revision whose content is in place
+    /// ([`Package::available_version`]).
+    ///
+    /// Per revision rather than per package: an import records its revision at
+    /// once and the copy of its content follows, so which revision is in place is
+    /// decided by the copy of that revision rather than by its position in the
+    /// sequence — a package two imports in quick succession left with two copies
+    /// in flight has neither of them in place, and the revision before them is
+    /// the one a read reports.
+    pub in_place_at: SystemTime,
 }
 
 impl PackageVersionRecord {
@@ -182,11 +193,12 @@ impl Package {
             source,
             created_at: now,
             last_updated_at: now,
-            available_at: active_deadline(now),
+            available_at: package_copy_deadline(now),
             versions: vec![PackageVersionRecord {
                 version: package_version_label(1),
                 commit_message: None,
                 created_at: now,
+                in_place_at: package_copy_deadline(now),
             }],
         }
     }
@@ -206,14 +218,17 @@ impl Package {
     ///
     /// `AvailablePackageVersion` is "the package version" — the version a read of the
     /// package reports and a domain association of it would pick up — which is the
-    /// version whose content is in place: the newest revision once its copy has landed,
-    /// and the revision BEFORE it while that copy is still in flight, because a revision
-    /// being copied is not available yet. Only a package whose FIRST copy has not landed
-    /// has none.
+    /// NEWEST revision whose own copy has landed
+    /// ([`PackageVersionRecord::in_place_at`]): a revision still being copied is not
+    /// available, whatever a later read of the sequence would make of its position, so
+    /// the revision reported is the one before it, and a package whose FIRST copy has
+    /// not landed has none.
     pub fn available_version(&self, now: SystemTime) -> Option<&str> {
-        let behind = usize::from(self.copying(now));
-        let in_place = self.versions.len().checked_sub(behind + 1)?;
-        Some(self.versions.get(in_place)?.version.as_str())
+        self.versions
+            .iter()
+            .rev()
+            .find(|revision| now >= revision.in_place_at)
+            .map(|revision| revision.version.as_str())
     }
 
     /// Take new content: the package's source becomes `source`, the clock starts
@@ -237,9 +252,10 @@ impl Package {
             version: package_version_label(self.versions.len() + 1),
             commit_message,
             created_at: now,
+            in_place_at: package_copy_deadline(now),
         });
         self.last_updated_at = now;
-        self.available_at = active_deadline(now);
+        self.available_at = package_copy_deadline(now);
     }
 
     /// The package's version history, NEWEST FIRST: a history read reports the

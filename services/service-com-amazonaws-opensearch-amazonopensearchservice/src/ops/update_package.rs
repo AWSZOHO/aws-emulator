@@ -87,7 +87,7 @@ use super::types::*;
 use crate::service::types_local::package_records_wire::UpdatePackageAnswer;
 use crate::state::{
     package_not_found, OwedStatus, PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING,
-    PACKAGE_VERSION_QUOTA, PROVISIONING,
+    PACKAGE_VERSION_QUOTA, PACKAGE_COPY,
 };
 
 /// The refusal a package that is not in a state to take new content gets.
@@ -287,7 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         package.owed = Some(OwedStatus {
             status: PACKAGE_STATUS_AVAILABLE.to_string(),
             message: None,
-            due: now + PROVISIONING,
+            due: now + PACKAGE_COPY,
         });
         package.updated_at = now;
 

@@ -203,6 +203,21 @@ pub fn snapshot_pause_refusal(options: &AutomatedSnapshotPauseRequestOptions) ->
 /// the due instant is stored and compared against the clock on each read.
 const PROVISIONING_SPAN: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// How long the copy a package import starts takes before the clock makes the
+/// package [`PACKAGE_STATUS_AVAILABLE`] and the revision that import recorded the
+/// version its content is in place at.
+///
+/// Longer than [`PROVISIONING_SPAN`] because of what this window is FOR: the state a
+/// client reads WHILE the copy is in flight — the `COPYING` status and the revision
+/// whose content is still the one in place behind the one being copied — neither of
+/// which a client observes if the window has closed before it makes the handful of
+/// calls that follow the import (reading the package back, reading its version
+/// history, releasing it). A client of a service that takes many minutes over a copy
+/// samples seconds apart, so the window has to outlast those calls rather than the
+/// round trip of one. Nothing sleeps for it: the due instant is stored on the record
+/// and compared against the clock on each read.
+const PACKAGE_COPY_SPAN: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The precision every instant this surface reports is kept to, and the one
 /// conversion ([`datetime_of`]) that turns a stored instant into a wire timestamp.
 mod wire_timestamps;
@@ -807,6 +822,13 @@ pub struct Domain {
 /// When a change begun at `now` becomes `Active`. Stored, never slept on.
 pub fn active_deadline(now: SystemTime) -> SystemTime {
     now + PROVISIONING_SPAN
+}
+
+/// When the copy a package import begun at `now` starts lands, so that the revision
+/// it recorded becomes the version the package's content is in place at
+/// ([`PACKAGE_COPY_SPAN`]). Stored, never slept on.
+pub fn package_copy_deadline(now: SystemTime) -> SystemTime {
+    now + PACKAGE_COPY_SPAN
 }
 
 impl Domain {

@@ -843,17 +843,33 @@ pub fn tagged_resource_absent() -> ValidationException {
 
 /// How long work this control plane starts takes before the clock owes its outcome:
 /// an outbound cross-cluster connection stays `VALIDATING` for this long before it
-/// owes the next status of its lifecycle, a package stays `COPYING` for this long
-/// before it owes the status its copy left it in, and a VPC endpoint, an application
-/// and a saved-object migration each move along their own lifecycle on it.
+/// owes the next status of its lifecycle, and a VPC endpoint, an application and a
+/// saved-object migration each move along their own lifecycle on it.
 ///
 /// OpenSearch Service takes many minutes; the emulator chooses a span, and it is
 /// deliberately NOT zero so a caller acting straight after the call still observes
 /// the transient state and the states that go with it. The due instant is stored on
 /// the record and materialised by whichever later call reads it — nothing sleeps.
 ///
-/// Work on the DOMAIN itself has its own, longer span ([`DOMAIN_WORK`]).
+/// Work on the DOMAIN itself has its own, longer span ([`DOMAIN_WORK`]), and the copy a
+/// package's import starts its own ([`PACKAGE_COPY`]).
 pub const PROVISIONING: Duration = Duration::from_millis(500);
+
+/// How long the copy a package import starts takes before the clock owes the status it
+/// leaves the package in: a package rests `COPYING` for this long, and the revision that
+/// import recorded is not the one `PackageDetails$AvailablePackageVersion` names until it
+/// has passed ([`Package::available_version_label`]).
+///
+/// Longer than [`PROVISIONING`], for the reason [`DOMAIN_WORK`] is: what the window is FOR
+/// is the state a client reads WHILE the copy is in flight — the `COPYING` status, the
+/// revision still in place behind the one being copied, and the refusal a second import of
+/// the same package gets — none of which a client observes if the window has closed before
+/// it makes the handful of calls that follow the import (reading the package back, reading
+/// its version history, releasing it). A client of a service that takes many minutes over a
+/// copy samples seconds apart, so the window has to outlast those calls rather than the
+/// round trip of one. Nothing sleeps for it: the due instant is stored on the record and
+/// materialised by whichever later call reads it.
+pub const PACKAGE_COPY: Duration = Duration::from_secs(3);
 
 /// How long work on a domain that already EXISTS takes before the clock owes its outcome:
 /// a configuration change an `UpdateDomainConfig` started, an engine version upgrade, a

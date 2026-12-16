@@ -25,7 +25,7 @@
 //! 5. `MaxResults` pages the set and `NextToken` resumes it; a token naming no
 //!    package in the set is refused.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::published_packages;
@@ -36,8 +36,13 @@ use crate::harness::{call_in, router, Answer};
 /// The region the test signs for.
 const REGION: &str = "us-west-2";
 
-/// Longer than the emulator's copy span, so the transition is certainly due.
-const PAST_COPYING: Duration = Duration::from_millis(900);
+/// How often the record is looked at again while the clock still owes it a copy, and how
+/// long that looking goes on. The copy span belongs to the service, so nothing here sleeps
+/// on its behalf: the wait is on the CONDITION, and the deadline is a generous ceiling on
+/// the wait and nothing else.
+const LOOK: Duration = Duration::from_millis(20);
+/// See [`LOOK`].
+const SETTLES_BY: Duration = Duration::from_secs(120);
 
 async fn create_package_in(router: &MultiServiceRouter, region: &str, body: &Value) -> Answer {
     call_in(router, region, "POST", "/2015-01-01/packages", Some(body)).await
@@ -335,8 +340,22 @@ async fn a_package_copies_then_settles_without_a_read_changing_it() {
         );
     }
 
-    // The transition is due by the clock alone; nothing polls for it.
-    tokio::time::sleep(PAST_COPYING).await;
+    // The transition is due by the clock alone, so what this waits for is the CONDITION —
+    // the status the copy span owes the package — rather than a fixed stretch of time.
+    let deadline = Instant::now() + SETTLES_BY;
+    loop {
+        let read = describe_packages(&router, &json!({})).await;
+        let entry = entry_for(&read, "the copy landing", &package_id);
+        if entry.pointer("/PackageStatus") == Some(&json!("AVAILABLE")) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {:?}: the copy never landed, last reported {entry}",
+            "the copy landing"
+        );
+        tokio::time::sleep(LOOK).await;
+    }
 
     for case in ["first read once due", "second read once due"] {
         let read = describe_packages(&router, &json!({})).await;

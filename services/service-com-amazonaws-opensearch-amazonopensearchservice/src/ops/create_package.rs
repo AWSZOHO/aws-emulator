@@ -95,7 +95,7 @@ use crate::service::types_local::package_records_wire::CreatePackageAnswer;
 use crate::state::{
     package_name_exists, package_type_takes_encryption_options, unsupported_option, OwedStatus,
     Package, PACKAGE_ENCRYPTION_OPTIONS_OPTION, PACKAGE_QUOTA, PACKAGE_STATUS_AVAILABLE,
-    PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN, PROVISIONING,
+    PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN, PACKAGE_COPY,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -298,7 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             owed: Some(OwedStatus {
                 status: PACKAGE_STATUS_AVAILABLE.to_string(),
                 message: None,
-                due: now + PROVISIONING,
+                due: now + PACKAGE_COPY,
             }),
             // Nothing about a package a create has just minted is owed a removal: a
             // delete is what asks for one, and it takes the record out of the store.

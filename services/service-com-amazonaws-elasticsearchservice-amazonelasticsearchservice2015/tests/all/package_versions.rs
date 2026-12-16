@@ -21,7 +21,7 @@
 //!    version of the package is refused.
 //! 5. A package id the Region does not hold is not found by either operation.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -31,8 +31,13 @@ use crate::harness::{call_in, router, Answer};
 /// The region the test signs for.
 const REGION: &str = "us-west-2";
 
-/// Longer than the emulator's copy span, so a transition is certainly due.
-const PAST_COPYING: Duration = Duration::from_millis(900);
+/// How often the record is looked at again while the clock still owes it a copy, and
+/// how long that looking goes on. The copy span belongs to the service, so nothing here
+/// sleeps on its behalf: the wait is on the CONDITION, and the deadline is a generous
+/// ceiling on the wait and nothing else.
+const LOOK: Duration = Duration::from_millis(20);
+/// See [`LOOK`].
+const SETTLES_BY: Duration = Duration::from_secs(120);
 
 async fn create_package(router: &MultiServiceRouter, body: &Value) -> Answer {
     call_in(router, REGION, "POST", "/2015-01-01/packages", Some(body)).await
@@ -138,6 +143,24 @@ fn created_at(entries: &[Value], case: &str) -> Vec<f64> {
         .collect()
 }
 
+/// Look again until the listing reports the package `AVAILABLE` — the condition the copy
+/// span owes it — rather than waiting a fixed stretch of time for that span to pass.
+async fn settled(router: &MultiServiceRouter, package_id: &str, case: &str) {
+    let deadline = Instant::now() + SETTLES_BY;
+    loop {
+        let read = describe_packages(router, package_id).await;
+        if read.body.pointer("/PackageDetailsList/0/PackageStatus") == Some(&json!("AVAILABLE")) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the copy never landed, last reported {}",
+            read.body
+        );
+        tokio::time::sleep(LOOK).await;
+    }
+}
+
 /// The `AvailablePackageVersion` a describe reports for one package, if any.
 async fn available_version(router: &MultiServiceRouter, package_id: &str, case: &str) -> Value {
     let read = describe_packages(router, package_id).await;
@@ -168,7 +191,7 @@ async fn each_update_mints_the_next_version_and_the_history_is_newest_first() {
         let package_id = package(&router, "version-dict", Some("the first content")).await;
         // The create's copy must land before the first update, so the stamps the
         // history carries are strictly apart.
-        tokio::time::sleep(PAST_COPYING).await;
+        settled(&router, &package_id, case).await;
 
         for index in 0..updates {
             let answer = update_package(
@@ -204,7 +227,7 @@ async fn each_update_mints_the_next_version_and_the_history_is_newest_first() {
                  got {:?}",
                 answer.body.pointer("/PackageDetails/PackageDescription")
             );
-            tokio::time::sleep(PAST_COPYING).await;
+            settled(&router, &package_id, case).await;
         }
 
         let read = history(&router, &package_id, "").await;
@@ -279,7 +302,7 @@ async fn each_update_mints_the_next_version_and_the_history_is_newest_first() {
 async fn an_update_that_names_a_description_replaces_the_stored_one() {
     let router = router();
     let package_id = package(&router, "version-described", Some("first")).await;
-    tokio::time::sleep(PAST_COPYING).await;
+    settled(&router, &package_id, "a new description").await;
 
     let updated = update_package(
         &router,
@@ -303,7 +326,7 @@ async fn an_update_that_names_a_description_replaces_the_stored_one() {
         updated.body.pointer("/PackageDetails/PackageDescription")
     );
 
-    tokio::time::sleep(PAST_COPYING).await;
+    settled(&router, &package_id, "a new description").await;
     let read = describe_packages(&router, &package_id).await;
     assert_eq!(
         read.body
