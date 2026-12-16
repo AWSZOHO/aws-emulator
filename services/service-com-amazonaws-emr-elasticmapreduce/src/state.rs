@@ -3105,9 +3105,16 @@ pub struct ClusterStatusRecord {
 }
 
 /// A `(code, message)` state-change reason.
+///
+/// Both halves are optional on the wire, and a transition Amazon EMR publishes no reason
+/// CODE for carries its explanatory message alone — a fleet resize is one
+/// ([`FLEET_RESIZED_REASON_MESSAGE`]), because `InstanceFleetStateChangeReasonCode` names
+/// only the internal, validation, instance and cluster-termination classes
+/// (`smithy_query(query="shape", shape="InstanceFleetStateChangeReasonCode")`) and a resize
+/// is none of them.
 #[derive(Debug, Clone)]
 pub struct StateChangeReasonRecord {
-    pub code: String,
+    pub code: Option<String>,
     pub message: Option<String>,
 }
 
@@ -3487,7 +3494,7 @@ impl ClusterRecord {
             .iter()
             .all(|step| step.state == step_state::COMPLETED);
         self.status.state_change_reason = Some(StateChangeReasonRecord {
-            code: cluster_state_change_reason_code::ALL_STEPS_COMPLETED.to_string(),
+            code: Some(cluster_state_change_reason_code::ALL_STEPS_COMPLETED.to_string()),
             message: Some(
                 if every_step_completed {
                     CLUSTER_STEPS_COMPLETED_REASON
@@ -3670,7 +3677,7 @@ impl ClusterRecord {
         }
         self.status.state = cluster_state::TERMINATING.to_string();
         self.status.state_change_reason = Some(StateChangeReasonRecord {
-            code: cluster_state_change_reason_code::USER_REQUEST.to_string(),
+            code: Some(cluster_state_change_reason_code::USER_REQUEST.to_string()),
             message: Some("Terminated by user request".to_string()),
         });
         self.status.bootstrapping_due_at = None;
@@ -3718,7 +3725,7 @@ impl ClusterRecord {
             state: Some(self.status.state.clone()),
             state_change_reason: self.status.state_change_reason.as_ref().map(|reason| {
                 ClusterStateChangeReason {
-                    code: Some(reason.code.clone()),
+                    code: reason.code.clone(),
                     message: reason.message.clone(),
                 }
             }),
@@ -3948,7 +3955,7 @@ impl InstanceFleetRecord {
         }
         self.state = instance_fleet_state::TERMINATED.to_string();
         self.state_change_reason = Some(StateChangeReasonRecord {
-            code: instance_fleet_state_change_reason_code::CLUSTER_TERMINATED.to_string(),
+            code: Some(instance_fleet_state_change_reason_code::CLUSTER_TERMINATED.to_string()),
             message: Some("The cluster was terminated.".to_string()),
         });
         self.ready_due_at = None;
@@ -3970,7 +3977,7 @@ impl InstanceFleetRecord {
                 code: self
                     .state_change_reason
                     .as_ref()
-                    .map(|reason| reason.code.clone()),
+                    .and_then(|reason| reason.code.clone()),
                 message: self
                     .state_change_reason
                     .as_ref()

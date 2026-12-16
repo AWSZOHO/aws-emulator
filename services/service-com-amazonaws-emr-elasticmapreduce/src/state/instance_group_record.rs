@@ -194,7 +194,7 @@ impl InstanceGroupRecord {
         }
         self.state = instance_group_state::ENDED.to_string();
         self.state_change_reason = Some(StateChangeReasonRecord {
-            code: instance_group_state_change_reason_code::CLUSTER_TERMINATED.to_string(),
+            code: Some(instance_group_state_change_reason_code::CLUSTER_TERMINATED.to_string()),
             message: Some("The cluster was terminated.".to_string()),
         });
         self.ready_due_at = None;
@@ -261,7 +261,7 @@ impl InstanceGroupRecord {
             state: Some(self.state.clone()),
             state_change_reason: self.state_change_reason.as_ref().map(|reason| {
                 InstanceGroupStateChangeReason {
-                    code: Some(reason.code.clone()),
+                    code: reason.code.clone(),
                     message: reason.message.clone(),
                 }
             }),

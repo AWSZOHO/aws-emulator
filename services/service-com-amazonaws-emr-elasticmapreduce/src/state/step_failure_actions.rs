@@ -204,7 +204,7 @@ impl ClusterRecord {
         };
         self.status.state = cluster_state::TERMINATING.to_string();
         self.status.state_change_reason = Some(StateChangeReasonRecord {
-            code: cluster_state_change_reason_code::STEP_FAILURE.to_string(),
+            code: Some(cluster_state_change_reason_code::STEP_FAILURE.to_string()),
             message: Some(CLUSTER_STEP_FAILURE_REASON.to_string()),
         });
         self.status.bootstrapping_due_at = None;

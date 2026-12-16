@@ -106,11 +106,25 @@ pub struct InstanceFleetResizingSpecifications {
     pub on_demand_resize_specification: Option<OnDemandResizingSpecification>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.emr#SpotResizingSpecification")]
+/// The Spot half of a fleet's resize specification: the timeout a Spot resize runs under,
+/// the allocation strategy it launches Spot instances with, and the action it takes when
+/// that timeout passes.
+///
+/// Declared from this crate's overlay model rather than from the published snapshot, which
+/// declares this shape with the first two members only (see
+/// `smithy-model/LOCAL-ADDITIONS.md`); the overlay restates those two with their own
+/// targets, so the range and the value set they are held to stay the snapshot's own.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.emr#SpotResizingSpecification",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct SpotResizingSpecification {
     pub timeout_duration_minutes: Option<i32>,
     pub allocation_strategy: Option<String>,
+    /// The member the snapshot does not declare: what a Spot resize of this fleet does once
+    /// its timeout has passed ([`crate::state::effective_resize_specifications`]).
+    pub timeout_action: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.emr#OnDemandResizingSpecification")]

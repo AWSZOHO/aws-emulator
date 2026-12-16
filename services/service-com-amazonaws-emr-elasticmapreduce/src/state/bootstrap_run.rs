@@ -369,7 +369,7 @@ impl ClusterRecord {
         };
         self.status.state = cluster_state::TERMINATING.to_string();
         self.status.state_change_reason = Some(StateChangeReasonRecord {
-            code: cluster_state_change_reason_code::BOOTSTRAP_FAILURE.to_string(),
+            code: Some(cluster_state_change_reason_code::BOOTSTRAP_FAILURE.to_string()),
             message: Some(message),
         });
         self.status.bootstrapping_due_at = None;
@@ -760,7 +760,10 @@ fn performed_script(
 #[must_use]
 pub fn terminal_cluster_state(reason: Option<&StateChangeReasonRecord>) -> &'static str {
     let failed = reason.is_some_and(|reason| {
-        CLUSTER_FAILURE_REASON_CODES.contains(&reason.code.as_str())
+        reason
+            .code
+            .as_deref()
+            .is_some_and(|code| CLUSTER_FAILURE_REASON_CODES.contains(&code))
     });
     if failed {
         cluster_state::TERMINATED_WITH_ERRORS

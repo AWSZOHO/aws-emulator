@@ -326,10 +326,9 @@ fn cluster_state_change_detail(cluster: &ClusterRecord) -> ::serde_json::Value {
     );
     if let Some(reason) = cluster.status.state_change_reason.as_ref() {
         let mut rendered = ::serde_json::Map::new();
-        rendered.insert(
-            "code".to_string(),
-            ::serde_json::Value::from(reason.code.clone()),
-        );
+        if let Some(code) = reason.code.as_ref() {
+            rendered.insert("code".to_string(), ::serde_json::Value::from(code.clone()));
+        }
         if let Some(message) = reason.message.as_ref() {
             rendered.insert(
                 "message".to_string(),

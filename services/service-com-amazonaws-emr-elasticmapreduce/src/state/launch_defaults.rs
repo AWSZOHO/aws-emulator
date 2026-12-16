@@ -293,6 +293,17 @@ pub fn effective_bid_price_percentage(
 /// its configuration named it, and the service's own value is what it reports.
 pub const DEFAULT_SPOT_RESIZE_TIMEOUT_MINUTES: i32 = 60;
 
+/// The action a fleet's Spot resize takes once its timeout has passed, for a fleet whose
+/// configuration named none.
+///
+/// "If Spot Instances are not provisioned within this time, the resize workflow will stop
+/// provisioning of Spot instances." (`SpotResizingSpecification$TimeoutDurationMinutes`
+/// doc.) Stopping the provisioning is what the timeout does, so that is the action a
+/// resize runs under when nothing else was asked for; the member it is reported in is not
+/// in this crate's model snapshot and is declared from the overlay beside it (see
+/// `smithy-model/LOCAL-ADDITIONS.md`).
+pub const DEFAULT_SPOT_RESIZE_TIMEOUT_ACTION: &str = "STOP_RESIZING";
+
 /// The resize specifications a fleet of `instance_fleet_type` configured with `requested`
 /// runs under: the ones it was given, with the Spot resize timeout the service supplies
 /// where the configuration left it out.
@@ -314,12 +325,20 @@ pub fn effective_resize_specifications(
     let allocation_strategy = spot
         .as_ref()
         .and_then(|spot| spot.allocation_strategy.clone());
+    // The timeout and the action it takes are the two halves of one policy, so a fleet
+    // that can be resized reports both: the configuration's own values where it named
+    // them, and the service's where it did not.
+    let timeout_action = spot
+        .as_ref()
+        .and_then(|spot| spot.timeout_action.clone())
+        .unwrap_or_else(|| DEFAULT_SPOT_RESIZE_TIMEOUT_ACTION.to_string());
     let timeout_duration_minutes = spot
         .and_then(|spot| spot.timeout_duration_minutes)
         .unwrap_or(DEFAULT_SPOT_RESIZE_TIMEOUT_MINUTES);
     specifications.spot_resize_specification = Some(SpotResizingSpecification {
         timeout_duration_minutes: Some(timeout_duration_minutes),
         allocation_strategy,
+        timeout_action: Some(timeout_action),
     });
     Some(specifications)
 }

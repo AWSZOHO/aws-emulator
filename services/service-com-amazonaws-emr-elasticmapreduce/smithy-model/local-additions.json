@@ -1,0 +1,28 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.emr#SpotResizingSpecification": {
+      "type": "structure",
+      "members": {
+        "TimeoutDurationMinutes": { "target": "com.amazonaws.emr#WholeNumber" },
+        "AllocationStrategy": { "target": "com.amazonaws.emr#SpotProvisioningAllocationStrategy" },
+        "TimeoutAction": { "target": "com.amazonaws.emr#String" }
+      }
+    },
+    "com.amazonaws.emr#WholeNumber": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 0 } }
+    },
+    "com.amazonaws.emr#String": { "type": "string" },
+    "com.amazonaws.emr#SpotProvisioningAllocationStrategy": {
+      "type": "enum",
+      "members": {
+        "CAPACITY_OPTIMIZED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "capacity-optimized" } },
+        "PRICE_CAPACITY_OPTIMIZED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "price-capacity-optimized" } },
+        "LOWEST_PRICE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "lowest-price" } },
+        "DIVERSIFIED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "diversified" } },
+        "CAPACITY_OPTIMIZED_PRIORITIZED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "capacity-optimized-prioritized" } }
+      }
+    }
+  }
+}

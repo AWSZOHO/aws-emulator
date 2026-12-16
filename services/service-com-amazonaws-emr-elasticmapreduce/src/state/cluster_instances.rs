@@ -220,7 +220,7 @@ impl ClusterInstanceRecord {
         }
         self.state = instance_state::TERMINATED.to_string();
         self.state_change_reason = Some(StateChangeReasonRecord {
-            code: instance_state_change_reason_code::CLUSTER_TERMINATED.to_string(),
+            code: Some(instance_state_change_reason_code::CLUSTER_TERMINATED.to_string()),
             message: Some("The cluster was terminated.".to_string()),
         });
         self.ready_due_at = None;
@@ -241,7 +241,7 @@ impl ClusterInstanceRecord {
                 code: self
                     .state_change_reason
                     .as_ref()
-                    .map(|reason| reason.code.clone()),
+                    .and_then(|reason| reason.code.clone()),
                 message: self
                     .state_change_reason
                     .as_ref()

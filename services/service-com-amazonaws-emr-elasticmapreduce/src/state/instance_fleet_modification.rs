@@ -29,6 +29,15 @@
 
 use super::*;
 
+/// What Amazon EMR records as the explanation of an instance fleet's state once the fleet
+/// has been resized.
+///
+/// Recorded behavior for the text, and it is ENTIRELY fixed: the sentence carries no value
+/// from the request or from the fleet — not the id, not either capacity, not an instant —
+/// so nothing is interpolated into it. `InstanceFleetStateChangeReason$Message` is "an
+/// explanatory message" (Smithy model), and this is the one Amazon EMR words for a resize.
+pub const FLEET_RESIZED_REASON_MESSAGE: &str = "Instance fleet is resized";
+
 /// How an instance-fleet-scoped operation refuses an `InstanceFleetId` the named cluster
 /// carries no fleet for.
 ///
@@ -258,6 +267,12 @@ impl InstanceFleetRecord {
     /// target On-Demand and target Spot capacities" is a change to the targets alone, and
     /// the same holds for the resize specification and the reserved context beside them.
     ///
+    /// A modification that names a target capacity RESIZES the fleet, and Amazon EMR records
+    /// why a fleet's state moved beside the state itself, so such a modification leaves the
+    /// resize on the fleet's state-change reason
+    /// ([`FLEET_RESIZED_REASON_MESSAGE`]) for every later read to report. One that names
+    /// neither capacity resizes nothing and leaves the reason where it was.
+    ///
     /// `InstanceTypeConfigs` is "an array of InstanceTypeConfig objects that specify how
     /// Amazon EMR provisions Amazon EC2 instances when it fulfills On-Demand and Spot
     /// capacities" (`InstanceFleetModifyConfig$InstanceTypeConfigs` doc), and one fleet
@@ -270,6 +285,17 @@ impl InstanceFleetRecord {
         }
         if let Some(capacity) = modification.target_spot_capacity {
             self.config.target_spot_capacity = Some(capacity);
+        }
+        if modification.target_on_demand_capacity.is_some()
+            || modification.target_spot_capacity.is_some()
+        {
+            self.state_change_reason = Some(StateChangeReasonRecord {
+                // No code: `InstanceFleetStateChangeReasonCode` names no resize class, so
+                // the resize is reported by its message alone — see
+                // [`StateChangeReasonRecord`].
+                code: None,
+                message: Some(FLEET_RESIZED_REASON_MESSAGE.to_string()),
+            });
         }
         if let Some(resize_specifications) = modification.resize_specifications.as_ref() {
             self.config.resize_specifications = Some(resize_specifications.clone());
