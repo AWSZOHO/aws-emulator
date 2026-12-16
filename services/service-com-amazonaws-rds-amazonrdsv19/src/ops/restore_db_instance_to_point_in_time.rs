@@ -500,12 +500,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // `AdditionalStorageVolumes` adds volumes beside the instance's own storage and
         // `TagSpecifications` tags "resources associated with the DB instance". This service
-        // holds neither as state of a DB instance — no read of it answers for either — so
+        // holds none of those as state of a DB instance — no read of it answers for them — so
         // claiming otherwise would report a configuration nothing stands behind, exactly as
-        // the sibling restore from Amazon S3 leaves them.
-        let _ = (&input.additional_storage_volumes, &input.tag_specifications);
+        // the sibling restore from Amazon S3 leaves it. `AdditionalStorageVolumes` is the
+        // other half of that: no DB instance class this service orders offers one, so a
+        // request that names one is refused below rather than answered with an instance that
+        // carries none.
+        let _ = &input.tag_specifications;
 
         // `KmsKeyId`: "If you specify a value for the KmsKeyId parameter, Amazon RDS encrypts
         // the restored DB instance with the specified KMS key", so the restored instance is
@@ -583,6 +585,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             };
+
+            // "The database engine to use for the new instance. Default: The same as source."
+            // The version is the source's while the engine is unchanged; a request that names
+            // a DIFFERENT engine gets that engine's own default available version, because a
+            // version string of the source's engine names no version of another one.
+            let engine = input.engine.clone().unwrap_or_else(|| source.engine.clone());
+            // `AdditionalStorageVolumes` asks for volumes BESIDE the restored instance's own
+            // storage, and no DB instance class this service orders offers any, so the
+            // request is refused with the one sentence every door that takes the member
+            // answers
+            // ([`crate::ops::describe_valid_db_instance_modifications::check_additional_storage_volumes`])
+            // rather than restoring an instance that carries none of what was asked for. It is
+            // refused for the PARAMETER, above every refusal the restore's temporal window
+            // decides, because no instant this source could be restored to would make the
+            // volume orderable; the refusal names the engine the restored instance would run.
+            crate::ops::describe_valid_db_instance_modifications::check_additional_storage_volumes(
+                &engine,
+                crate::ops::describe_valid_db_instance_modifications::names_additional_storage_volume(
+                    input.additional_storage_volumes.as_deref(),
+                ),
+            )
+            .map_err(RestoreDBInstanceToPointInTimeError::invalid_parameter_combination)?;
 
             // "You can restore to any point in time before the time identified by the
             // LatestRestorableTime property. You can restore to a point up to the number of
@@ -709,11 +733,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
-            // "The database engine to use for the new instance. Default: The same as source."
-            // The version is the source's while the engine is unchanged; a request that names
-            // a DIFFERENT engine gets that engine's own default available version, because a
-            // version string of the source's engine names no version of another one.
-            let engine = input.engine.clone().unwrap_or_else(|| source.engine.clone());
             let version_hint = if engine.eq_ignore_ascii_case(&source.engine) {
                 source.engine_version.clone()
             } else {

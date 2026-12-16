@@ -512,6 +512,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     resolve_source_cluster(&store, &region, named, &input)?
                 }
             };
+            // `AdditionalStorageVolumes` asks for volumes BESIDE the replica's own storage,
+            // and no DB instance class this service orders offers any, so the request is
+            // refused with the one sentence every door that takes the member answers
+            // ([`crate::ops::describe_valid_db_instance_modifications::check_additional_storage_volumes`])
+            // rather than creating a replica that carries none of what was asked for. The
+            // refusal names the engine the replica would run, which is the SOURCE's — this
+            // operation has no `Engine` member.
+            crate::ops::describe_valid_db_instance_modifications::check_additional_storage_volumes(
+                &source.engine,
+                crate::ops::describe_valid_db_instance_modifications::names_additional_storage_volume(
+                    input.additional_storage_volumes.as_deref(),
+                ),
+            )
+            .map_err(CreateDBInstanceReadReplicaError::invalid_parameter_combination)?;
 
             // The identifier is CLAIMED in the same hold of the guard the check that it is
             // free is made in: a DB instance identifier is unique per account and Region, so

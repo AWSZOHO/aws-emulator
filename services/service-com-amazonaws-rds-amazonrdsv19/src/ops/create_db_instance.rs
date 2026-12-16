@@ -447,6 +447,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(CreateDBInstanceError::invalid_parameter_value)?;
         crate::state::check_db_instance_class(&input.db_instance_class)
             .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+        // `AdditionalStorageVolumes` asks for volumes BESIDE the instance's own storage, and
+        // no DB instance class this service orders offers any, so there is nothing here for
+        // a volume to be created beside: the request is refused with the one sentence every
+        // door that takes the member answers
+        // ([`crate::ops::describe_valid_db_instance_modifications::check_additional_storage_volumes`]),
+        // rather than creating an instance that carries none of what was asked for.
+        crate::ops::describe_valid_db_instance_modifications::check_additional_storage_volumes(
+            &input.engine,
+            crate::ops::describe_valid_db_instance_modifications::names_additional_storage_volume(
+                input.additional_storage_volumes.as_deref(),
+            ),
+        )
+        .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
         // `DBName` carries a DIFFERENT rule per engine — "the meaning of this parameter
         // differs according to the database engine you use" — so the value is held to the
         // constraint list the engine the request names publishes: the initial database's name

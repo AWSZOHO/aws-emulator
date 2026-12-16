@@ -701,10 +701,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 storage_throughput: input.storage_throughput,
                 processor_features: &requested_processor_features,
                 dedicated_log_volume: input.dedicated_log_volume,
-                additional_storage_volumes: input
-                    .additional_storage_volumes
-                    .as_ref()
-                    .is_some_and(|volumes| !volumes.is_empty()),
+                additional_storage_volumes:
+                    crate::ops::describe_valid_db_instance_modifications::names_additional_storage_volume(
+                        input.additional_storage_volumes.as_deref(),
+                    ),
             },
         )
         .map_err(ModifyDBInstanceError::invalid_parameter_combination)?;

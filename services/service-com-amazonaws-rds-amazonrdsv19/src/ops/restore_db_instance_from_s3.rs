@@ -539,19 +539,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
         // `ProcessorFeatures` / `UseDefaultProcessorFeatures` configure the CPU cores and
-        // threads of a DB instance class that publishes them, `AdditionalStorageVolumes` adds
-        // volumes beside the instance's own storage, `EnableCloudwatchLogsExports` names the
-        // engine logs published to CloudWatch Logs and `TagSpecifications` tags "resources
-        // associated with the DB instance". This service holds none of those as state of a DB
-        // instance — no read of it answers for any of them — so claiming otherwise would
-        // report a configuration nothing stands behind.
+        // threads of a DB instance class that publishes them, `EnableCloudwatchLogsExports`
+        // names the engine logs published to CloudWatch Logs and `TagSpecifications` tags
+        // "resources associated with the DB instance". This service holds none of those as
+        // state of a DB instance — no read of it answers for any of them — so claiming
+        // otherwise would report a configuration nothing stands behind.
         let _ = (
             &input.processor_features,
             &input.use_default_processor_features,
-            &input.additional_storage_volumes,
             &input.enable_cloudwatch_logs_exports,
             &input.tag_specifications,
         );
+        // `AdditionalStorageVolumes` is different: it asks for volumes BESIDE the instance's
+        // own storage, and no DB instance class this service orders offers any, so the
+        // request is refused with the one sentence every door that takes the member answers
+        // ([`crate::ops::describe_valid_db_instance_modifications::check_additional_storage_volumes`])
+        // rather than restoring an instance that carries none of what was asked for.
+        crate::ops::describe_valid_db_instance_modifications::check_additional_storage_volumes(
+            &input.engine,
+            crate::ops::describe_valid_db_instance_modifications::names_additional_storage_volume(
+                input.additional_storage_volumes.as_deref(),
+            ),
+        )
+        .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_combination)?;
 
         // `EnableCloudwatchLogsExports` is STORED on the restored instance, so the list's
         // length and each entry are bounded where they enter the handler, exactly as the

@@ -433,6 +433,38 @@ fn storage_size_ranges(
     ranges
 }
 
+/// Whether a request NAMES an additional storage volume: a member the request leaves out, and
+/// an empty list, ask for none.
+///
+/// Reads the list through a slice so the one answer serves every door, whichever of the
+/// modelled volume structures its member carries.
+pub fn names_additional_storage_volume<Volume>(requested: Option<&[Volume]>) -> bool {
+    requested.is_some_and(|volumes| !volumes.is_empty())
+}
+
+/// Refuse a request that asks for ADDITIONAL STORAGE VOLUMES on a DB instance of `engine`,
+/// which no DB instance this service serves carries.
+///
+/// `supplied` is whether the request NAMES a volume: a member it leaves out, and an empty
+/// list, ask for none.
+///
+/// The capability is reported, so it is enforced: `DescribeOrderableDBInstanceOptions`
+/// answers `SupportsAdditionalStorageVolumes` false for every class it orders and the report
+/// above carries no `AdditionalStorage` bound at all, so there is no instance here for a
+/// volume to be created beside. Every door that takes the member answers this one sentence —
+/// the create of an instance, the create of a read replica, each restore that takes it, and
+/// `ModifyDBInstance` through [`check_storage_modification`] — rather than answering a
+/// success for storage nothing stands behind.
+pub fn check_additional_storage_volumes(engine: &str, supplied: bool) -> Result<(), String> {
+    if supplied {
+        return Err(format!(
+            "AdditionalStorageVolumes can't be specified for a DB instance of engine \
+             {engine}: it supports no additional storage volumes"
+        ));
+    }
+    Ok(())
+}
+
 /// The storage settings one `ModifyDBInstance` request asks an instance to end up with.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestedStorage<'a> {
@@ -491,12 +523,7 @@ pub struct RequestedStorage<'a> {
 /// not configurable.
 pub fn check_storage_modification(requested: RequestedStorage<'_>) -> Result<(), String> {
     let engine = requested.engine;
-    if requested.additional_storage_volumes {
-        return Err(format!(
-            "AdditionalStorageVolumes can't be specified for a DB instance of engine \
-             {engine}: it supports no additional storage volumes"
-        ));
-    }
+    check_additional_storage_volumes(engine, requested.additional_storage_volumes)?;
     if requested.dedicated_log_volume == Some(true) && is_cluster_engine(engine) {
         return Err(format!(
             "DedicatedLogVolume can't be enabled for a DB instance of engine {engine}: \
