@@ -244,10 +244,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The edited content is stored, so it is held to the same per-TYPE `Content`
-        // ceiling as the content a send stores — counted in UTF-8 bytes, against the type
-        // the message was sent as, which is the type it keeps.
-        if let Some(refusal) = crate::state::content_size_refusal(&message.r#type, &input.content) {
+        // The edited payload is stored, so it is held to the same per-TYPE limits as the
+        // payload a send stores, against the type the message was sent as, which is the
+        // type it keeps: `Content` counted in UTF-8 bytes against that type's ceiling, and
+        // `Metadata` admitted only on a type that carries it — a CONTROL message carries
+        // none, so an edit cannot put one on it either
+        // ([`crate::state::message_payload_refusal`]).
+        if let Some(refusal) = crate::state::message_payload_refusal(
+            &message.r#type,
+            &input.content,
+            input.metadata.as_deref(),
+        ) {
             return Err(UpdateChannelMessageErrorModeled::BadRequestException(
                 BadRequestException {
                     code: Some("BadRequest".to_string()),

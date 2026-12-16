@@ -36,8 +36,10 @@ use serde_json::{json, Value};
 
 // The restJson1 label encoder, the reply type and the one-service router this test binary
 // already states: one copy for the whole target, so two suites cannot encode an ARN or read
-// a reply differently.
+// a reply differently. The sentence a CONTROL message carrying `Metadata` is refused with
+// likewise lives in the suite that spans that rule.
 use super::channel_messaging::{encode, Emulator, Reply};
+use super::control_message_metadata::CONTROL_METADATA_REFUSAL;
 
 /// The `AppInstanceArn` every case creates its channels and channel flows under.
 ///
@@ -820,4 +822,117 @@ async fn a_callback_that_addresses_no_stored_message_is_refused() {
         "a refused callback must change nothing, got {:?}",
         read.body
     );
+}
+
+/// RULE: a channel message's `Type` decides whether it carries `Metadata` at all — a CONTROL
+/// message carries none — and a callback STORES the message it answers for, so an answer that
+/// would put `Metadata` on a CONTROL message is refused with the modelled
+/// `BadRequestException` and nothing of it is applied, while the same answer without that
+/// member is applied; a STANDARD message's answered metadata is stored.
+///
+/// The rows span both `ChannelMessageType` wire values, so the member is weighed against the
+/// type the message was sent as rather than against the answer alone.
+#[tokio::test]
+async fn a_callback_cannot_put_metadata_on_a_control_message() {
+    let emulator = Emulator::new();
+    // (case, the `Type` the message was sent as, a `Content` inside that type's ceiling)
+    let rows: [(&str, &str, &str); 2] = [
+        ("a CONTROL message", "CONTROL", "ping"),
+        ("a STANDARD message", "STANDARD", SENT_CONTENT),
+    ];
+    for (index, (case, kind, content)) in rows.iter().enumerate() {
+        let token = format!("cbmeta{index}");
+        let channel = channel_with_flow(&emulator, &token, &["CONTINUE"]).await;
+        let sent = emulator
+            .send_message(
+                &channel,
+                &json!({
+                    "Content": content,
+                    "Type": kind,
+                    "Persistence": "PERSISTENT",
+                    "ClientRequestToken": format!("send-{token}"),
+                }),
+            )
+            .await;
+        assert_eq!(
+            sent.status, 201,
+            "case {case:?}: SendChannelMessage must answer 201, got {} {:?}",
+            sent.status, sent.body
+        );
+        let message_id = sent.body["MessageId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: SendChannelMessage must return a MessageId"))
+            .to_string();
+
+        let answered = channel_flow_callback(
+            &emulator,
+            &channel,
+            &json!({
+                "CallbackId": callback_id(&format!("meta{index}")),
+                "ChannelMessage": {
+                    "MessageId": message_id,
+                    "Content": content,
+                    "Metadata": "answered by the processor",
+                },
+            }),
+        )
+        .await;
+
+        if *kind == "CONTROL" {
+            assert_eq!(
+                (answered.status, message_of(&answered)),
+                (400, CONTROL_METADATA_REFUSAL),
+                "case {case:?}: expected HTTP 400 {CONTROL_METADATA_REFUSAL:?}, got {} {:?}",
+                answered.status,
+                answered.body
+            );
+            let read = emulator.get_message(&channel, &message_id).await;
+            assert_eq!(
+                read.body["ChannelMessage"].get("Metadata"),
+                None,
+                "case {case:?}: the refused answer must write no Metadata, got {:?}",
+                read.body
+            );
+            // The same answer WITHOUT the member the type does not carry is applied, so the
+            // refusal is about the metadata and not about answering for a CONTROL message.
+            let accepted = channel_flow_callback(
+                &emulator,
+                &channel,
+                &json!({
+                    "CallbackId": callback_id(&format!("nometa{index}")),
+                    "ChannelMessage": { "MessageId": message_id, "Content": "pong" },
+                }),
+            )
+            .await;
+            assert_eq!(
+                accepted.status, 200,
+                "case {case:?}: an answer carrying no Metadata must be applied, got {} {:?}",
+                accepted.status, accepted.body
+            );
+            let read = emulator.get_message(&channel, &message_id).await;
+            assert_eq!(
+                (
+                    read.body["ChannelMessage"]["Content"].as_str(),
+                    read.body["ChannelMessage"].get("Metadata")
+                ),
+                (Some("pong"), None),
+                "case {case:?}: the applied answer must be readable back with no Metadata, \
+                 got {:?}",
+                read.body
+            );
+        } else {
+            assert_eq!(
+                answered.status, 200,
+                "case {case:?}: the answer must be applied, got {} {:?}",
+                answered.status, answered.body
+            );
+            let read = emulator.get_message(&channel, &message_id).await;
+            assert_eq!(
+                read.body["ChannelMessage"]["Metadata"].as_str(),
+                Some("answered by the processor"),
+                "case {case:?}: the answered Metadata must be readable back, got {:?}",
+                read.body
+            );
+        }
+    }
 }

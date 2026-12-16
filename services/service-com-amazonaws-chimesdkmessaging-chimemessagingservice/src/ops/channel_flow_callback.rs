@@ -298,10 +298,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::MESSAGE_NOT_IN_FLOW_PROCESSING_MESSAGE,
             ));
         }
-        // The message the answer stores is held to the ceilings the same message stored by a
+        // The message the answer stores is held to the limits the same message stored by a
         // send is held to — its `Content` to the ceiling of the TYPE it was sent as, which is
-        // the type it keeps, and the whole record to the per-message retention budget —
-        // refused before anything is written.
+        // the type it keeps, its `Metadata` admitted only on a type that carries metadata at
+        // all, and the whole record to the per-message retention budget — refused before
+        // anything is written.
         let content = callback.content.as_ref().unwrap_or(&message.content);
         let metadata = callback.metadata.as_ref().or(message.metadata.as_ref());
         let content_type = callback
@@ -313,7 +314,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .or(message.message_attributes.as_ref());
         if !input.delete_resource {
-            if let Some(refusal) = crate::state::content_size_refusal(&message.r#type, content) {
+            if let Some(refusal) = crate::state::message_payload_refusal(
+                &message.r#type,
+                content,
+                metadata.map(String::as_str),
+            ) {
                 return Err(bad_request(refusal.to_string()));
             }
             let stored_bytes = crate::state::message_bytes(

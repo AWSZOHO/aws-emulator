@@ -428,6 +428,52 @@ pub const CONTROL_MESSAGE_TOO_LARGE_MESSAGE: &str = "Control Messages size limit
 /// as [`CONTROL_MESSAGE_TOO_LARGE_MESSAGE`], naming the channel-message ceiling instead.
 pub const CHANNEL_MESSAGE_TOO_LARGE_MESSAGE: &str = "Channel Messages size limit exceeded.";
 
+/// The `Message` a `CONTROL` message carrying `Metadata` is refused with, beside the
+/// modelled `BadRequestException`.
+///
+/// The same published sentence that states a control message's body ceiling states the
+/// other half of what a control message is — a tiny signalling payload with no metadata
+/// on it (`smithy_query(query="doc", shape="SendChannelMessageRequest", member="Type")`)
+/// — so the member the type does not carry is refused rather than stored and reported
+/// back. Fixed text, naming neither the type's ceiling nor the metadata the request
+/// carried, for the same reason as [`CONTROL_MESSAGE_TOO_LARGE_MESSAGE`].
+pub const CONTROL_MESSAGE_METADATA_MESSAGE: &str = "Control Messages do not contain metadata.";
+
+/// The sentence a write that would STORE `content` and `metadata` on a message of
+/// `message_type` is refused with, or `None` when both are inside what that type carries.
+///
+/// The published sentence about a message type states both halves of what that type's
+/// payload is — how large its `Content` may be and whether it carries `Metadata` — so both
+/// are weighed here, in ONE function every operation that stores a message's payload calls
+/// (the send, the edit and a channel flow's callback), and neither half can be enforced on
+/// a write path the other is not.
+#[must_use]
+pub fn message_payload_refusal(
+    message_type: &str,
+    content: &str,
+    metadata: Option<&str>,
+) -> Option<&'static str> {
+    content_size_refusal(message_type, content)
+        .or_else(|| metadata_refusal(message_type, metadata))
+}
+
+/// The sentence a `metadata` a message of `message_type` does not carry is refused with,
+/// or `None` when that type carries metadata.
+///
+/// A `CONTROL` message is a signalling payload that contains no metadata, so a request
+/// that supplies the member at all — an empty `Metadata` is still a `Metadata` the stored
+/// message would report back to every later read — is refused; a `STANDARD` message's
+/// metadata is arbitrary and bounded only by the modelled `Metadata` length. A
+/// `message_type` outside the modelled `ChannelMessageType` catalog is refused by the
+/// catalog check first.
+///
+/// Private, so [`message_payload_refusal`] is the only way in and no writer can enforce
+/// one half of the rule by reaching for this half alone.
+#[must_use]
+fn metadata_refusal(message_type: &str, metadata: Option<&str>) -> Option<&'static str> {
+    (message_type == "CONTROL" && metadata.is_some()).then_some(CONTROL_MESSAGE_METADATA_MESSAGE)
+}
+
 /// The sentence `content` is refused with for a message of `message_type`, or `None` when
 /// the content is inside that type's ceiling.
 ///
@@ -437,7 +483,8 @@ pub const CHANNEL_MESSAGE_TOO_LARGE_MESSAGE: &str = "Channel Messages size limit
 /// here — the catalog check refuses it first.
 ///
 /// One function so every operation that stores a message's content — the send and the
-/// edit — holds it to the same ceiling.
+/// edit — holds it to the same ceiling; reached through [`message_payload_refusal`], which
+/// weighs the whole payload the type admits.
 #[must_use]
 pub fn content_size_refusal(message_type: &str, content: &str) -> Option<&'static str> {
     let (limit, refusal) = match message_type {

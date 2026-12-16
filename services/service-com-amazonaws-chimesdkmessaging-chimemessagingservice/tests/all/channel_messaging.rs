@@ -605,7 +605,9 @@ struct MessageCase {
 ///
 /// The rows cover every combination of the `ChannelMessageType` and
 /// `ChannelMessagePersistenceType` catalogs the model declares, with the optional
-/// members present and absent and content of several sizes and shapes.
+/// members present and absent and content of several sizes and shapes. `Metadata`
+/// appears only on the STANDARD rows, because a CONTROL message carries no metadata at
+/// all — the rule `control_message_metadata.rs` spans.
 #[tokio::test]
 async fn get_channel_message_returns_the_message_that_was_sent() {
     let cases = [
@@ -619,11 +621,11 @@ async fn get_channel_message_returns_the_message_that_was_sent() {
             attributes: None,
         },
         MessageCase {
-            label: "control + persistent, with metadata",
+            label: "control + persistent, no metadata (a CONTROL message carries none)",
             content: "ping".to_string(),
             kind: "CONTROL",
             persistence: "PERSISTENT",
-            metadata: Some("{\"kind\":\"ping\"}"),
+            metadata: None,
             content_type: None,
             attributes: None,
         },

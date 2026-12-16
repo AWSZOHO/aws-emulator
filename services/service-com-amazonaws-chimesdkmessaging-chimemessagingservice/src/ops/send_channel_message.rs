@@ -21,7 +21,9 @@
 //! UTF-8 BYTES — `crate::state::MAX_CONTROL_MESSAGE_CONTENT_BYTES` for a CONTROL message
 //! and `crate::state::MAX_STANDARD_MESSAGE_CONTENT_BYTES` for a STANDARD one — and a body
 //! past its ceiling is refused with the modelled `BadRequestException` and that ceiling's
-//! own sentence, before anything is stored.
+//! own sentence, before anything is stored. The same published sentence says a CONTROL
+//! message carries no `Metadata` at all, so a CONTROL message carrying that member is
+//! refused the same way (`crate::state::message_payload_refusal`).
 //!
 //! `Content` is modelled with no maximum length, and neither `MessageAttributes` nor its
 //! `StringValues` carries a modelled length, so a message larger than
@@ -232,13 +234,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.persistence
             )));
         }
-        // `Content` carries a size ceiling per message TYPE, counted in UTF-8 bytes: a
-        // control message is a small signalling payload and a standard message a body, and
-        // a request over its type's ceiling is refused with the sentence that ceiling owns
-        // — before anything is written, so an over-sized body never enters channel
-        // history. The ceiling itself is the service's published quota rather than a
-        // modelled length (`Content` is modelled with a minimum only).
-        if let Some(refusal) = crate::state::content_size_refusal(&input.r#type, &input.content) {
+        // The message TYPE decides the payload a message carries, in both the halves the
+        // published sentence about it states: how many UTF-8 BYTES of `Content` it may
+        // carry — a control message is a small signalling payload and a standard message a
+        // body — and whether it carries `Metadata` at all, which a control message does
+        // not. A request past either is refused with the sentence that half owns, before
+        // anything is written, so neither an over-sized body nor a member the type does
+        // not carry enters channel history
+        // ([`crate::state::message_payload_refusal`]).
+        if let Some(refusal) = crate::state::message_payload_refusal(
+            &input.r#type,
+            &input.content,
+            input.metadata.as_deref(),
+        ) {
             return Err(bad_request(refusal.to_string()));
         }
         // `Content` carries no modelled maximum, and neither `MessageAttributes` nor its
