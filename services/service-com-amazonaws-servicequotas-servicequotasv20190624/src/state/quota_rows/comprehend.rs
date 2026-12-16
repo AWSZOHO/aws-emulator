@@ -109,19 +109,33 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of active endpoints allowed per account in the current Region",
             ),
-        // The TRAINING-DATASET plane of one flywheel, under the code the recorded listing
+        // The INFERENCE UNITS one endpoint may carry, under the code the recorded listing
         // binds that plane to, at the limit and with the adjustability it states for it.
-        // Neither a throttle nor an active-job count, so the row carries no class name; that
-        // listing states no sentence under this code, so the row carries the counted voice
-        // this service words its resource planes in (`L-0C094DCD`, `L-55642075`) around this
-        // plane's own phrase — a wording of this catalog rather than a published fact — and
-        // is replaced the moment this code's own sentence can be sourced.
+        // Neither a throttle nor an active-job count; that listing states no sentence under
+        // this code, so the row carries the counted voice this service words its resource
+        // planes in (`L-0C094DCD`, `L-55642075`) around this plane's own phrase — a wording of
+        // this catalog rather than a published fact — and is replaced the moment this code's
+        // own sentence can be sourced.
+        quota("Endpoints max inference units per endpoint", 50.0)
+            .code("L-70EC2949")
+            .describe(&format!(
+                "{} for each endpoint per account, in the current Region",
+                maximum_number_phrase("inference units")
+            )),
+        // The TRAINING-DATASET plane of one flywheel, under the code the recorded listing
+        // binds that plane to, at the limit, with the adjustability and with the SENTENCE it
+        // states for it. Neither a throttle nor an active-job count, so the row carries no
+        // class name; its sentence is the counted phrase of the plane and closes there — this
+        // service's resource rows are published without a Region clause as often as with one,
+        // and the clause is a fact of the row rather than of the class.
         quota("MaxTrainDatasets per flywheel", 50.0)
             .code("L-7CC66BB8")
-            .describe(&format!(
-                "{} per flywheel, in the current Region",
-                maximum_number_phrase("training datasets")
-            )),
+            .describe(&maximum_number_phrase("training datasets per flywheel")),
+        // The DESCRIBE throttle of the document-classification job, under the code the
+        // recorded listing binds that operation to, at the rate it states for it: the
+        // listing and describing operations of this service are published at a fixed ten
+        // transactions per second, which is the member that listing states for this code too.
+        comprehend_throttle("L-91446453", "DescribeDocumentClassificationJob", 10.0).fixed(),
         // The throttles of this service the recorded listing states as NOT adjustable — the
         // stop, delete and tag operations of the service, whose rate AWS does not raise;
         // the rest of the class is published as adjustable, which is what the class
@@ -171,6 +185,10 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
         comprehend_throttle("L-DFE056B4", "BatchDetectKeyPhrases", 25.0),
         comprehend_throttle("L-E7F70588", "DeleteEntityRecognizer", 1.0).fixed(),
         comprehend_throttle("L-F039F1E3", "DescribeEntityRecognizer", 10.0).fixed(),
+        // The TARGETED-SENTIMENT detection throttle, under the code the recorded listing
+        // binds that operation to and at the rate it states for it — the rate this service
+        // publishes its detection operations at.
+        comprehend_throttle("L-F67A0803", "DetectTargetedSentiment", 25.0),
         // The batch targeted-sentiment throttle, at the published rate and adjustability the
         // recorded listing states under this code — the rate this service publishes its
         // batch detection operations at.

@@ -91,13 +91,7 @@ const ROWS: &[PublishedRow] = &[
             "The maximum number of additional requests per second (RPS) that you can send in \
              one burst in this account in the current region",
         ),
-    published_row(
-        "apigateway",
-        "L-608BDCD4",
-        "VPC links per account per Region for HTTP APIs",
-        10.0,
-    )
-    .describe(
+    published_row("apigateway", "L-608BDCD4", "VPC links(V2)", 10.0).describe(
         "The maximum number of V2 VPC links that you can create in this account in the \
          current Region",
     ),
@@ -205,7 +199,8 @@ const ROWS: &[PublishedRow] = &[
     // it is measured in rather than counting a plane, so the row's `Unit` stays `None`.
     published_row("codecatalyst", "L-3BD88BCE", "Assignees per issue", 10.0)
         .describe("The maximum number of assignees per issue."),
-    published_row("codecatalyst", "L-13707A17", "Project members", 10_000.0),
+    published_row("codecatalyst", "L-13707A17", "Project members", 10_000.0)
+        .describe("The maximum number of members that can belong to a project."),
     published_row(
         "codecatalyst",
         "L-B22DB613",
@@ -347,7 +342,7 @@ const ROWS: &[PublishedRow] = &[
          per second, in the current Region",
     ),
     published_row("comprehend", "L-7CC66BB8", "MaxTrainDatasets per flywheel", 50.0)
-        .describe("The maximum number of training datasets per flywheel, in the current Region"),
+        .describe("The maximum number of training datasets per flywheel"),
     // databrew — the three planes whose sentence states a STANDING CEILING (what the account
     // may have in a ruleset, may run at one time, may have open at once) rather than a
     // creation count, and the two codes that answered no row at all.
@@ -428,7 +423,8 @@ const ROWS: &[PublishedRow] = &[
     )
     .fixed()
     .describe(
-        "The maximum number of virtual interfaces per AWS Direct Connect dedicated connection.",
+        "The maximum number of private, or public and transit virtual interfaces per AWS \
+         Direct Connect dedicated connection.",
     ),
     // dms — the three FLEET ADVISOR sentences the recorded listing states, one of which
     // states past its first full stop what counts as a database object, beside the two codes

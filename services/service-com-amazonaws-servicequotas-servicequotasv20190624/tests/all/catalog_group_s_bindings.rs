@@ -243,12 +243,16 @@ const ROWS: &[PublishedRow] = &[
          Spark workloads in this account. This limit applies only to Athena Spark Version \
          3.5 and does not affect Athena Engine Version 3.",
     ),
-    // The active-DML-query plane, under the code the listing states a one-second window and
-    // an `AWS/Usage` resource series for, metered by the DML class of the service's
-    // active-query count as the DDL plane beside it is metered by the DDL class.
-    published_row("athena", "L-FC5F6546", "Active DML queries", 20.0)
+    // The active-DML-query plane, under the code the listing states a one-second window, an
+    // `AWS/Usage` resource series, a limit and a sentence for, metered by the DML class of the
+    // service's active-query count as the DDL plane beside it is metered by the DDL class.
+    published_row("athena", "L-FC5F6546", "Active DML queries", 150.0)
         .period(1, "SECOND")
-        .metered(active_query_count("DML")),
+        .metered(active_query_count("DML"))
+        .describe(
+            "The number of active DML queries. DML queries include SELECT, CREATE TABLE AS \
+             (CTAS), and INSERT INTO queries. The specific quotas vary by AWS Region.",
+        ),
     published_row("athena", "L-3CE0BBA0", "Active DDL queries", 20.0)
         .period(1, "SECOND")
         .metered(active_query_count("DDL"))
@@ -258,14 +262,17 @@ const ROWS: &[PublishedRow] = &[
         ),
     // The two planes those bindings displaced, under the codes they vacated: a rate keeps
     // the window and series its class is published over, and a counted plane keeps neither.
+    // The `StopQueryExecution` rate the first of them had carried is published under
+    // `L-EFB619E3`, the code the recorded listing binds it to, so this code carries the rate
+    // plane this catalog had left with no code of its own.
     published_row(
         "athena",
         "L-9D86AA19",
-        "Replenishment rate of StopQueryExecution API calls",
+        "Replenishment rate of GetWorkGroup API calls",
         20.0,
     )
     .period(1, "SECOND")
-    .metered(call_count("Athena", "StopQueryExecution")),
+    .metered(call_count("Athena", "GetWorkGroup")),
     published_row(
         "athena",
         "L-56A94400",

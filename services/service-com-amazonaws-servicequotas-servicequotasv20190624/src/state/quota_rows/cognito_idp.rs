@@ -133,6 +133,18 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
         // except the three provisionable ones carries — and is replaced the moment this
         // code's own adjustability can be sourced.
         cognito_user_pool_category_rate("L-2D4120F0", "LimitManagement", PER_USER_POOL, 1.0, false),
+        // The USER-RESOURCE READ category, whose rate the recorded listing reports under this
+        // code at 50 requests per second, on the plane the quota's own name states (no
+        // account suffix), and which it reports as one of the categories an account may
+        // PROVISION a rate limit within — so the row carries the provisionable sentence of the
+        // class.
+        cognito_user_pool_category_rate(
+            "L-55545DC8",
+            "UserResourceRead",
+            PER_USER_POOL,
+            50.0,
+            true,
+        ),
         cognito_user_pool_category_rate(
             "L-574C86AE",
             "UserResourceUpdate",
@@ -145,6 +157,13 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
         // 15 requests per second: the whole record the recorded listing reports under this
         // code.
         cognito_user_pool_category_rate("L-60A0B411", "UserPoolUpdate", PER_USER_POOL, 15.0, false),
+        // The USER-UPDATE category, whose plane and adjustability the recorded listing reports
+        // under this code — NOT provisionable, so the row carries the shared-quota sentence of
+        // the class. That listing does not state the rate itself, so the row carries the
+        // figure this service publishes for the user-UPDATE class — the rate its sourced
+        // `UserResourceUpdate` row carries — rather than a number chosen here, and is replaced
+        // the moment this code's own figure can be sourced.
+        cognito_user_pool_category_rate("L-6621E65D", "UserUpdate", PER_USER_POOL, 25.0, false),
         // The two RESOURCE COUNTS this catalog can cite: how many user pools the account
         // holds, and how many resource servers one of those pools holds. A count is not a
         // rate, so neither carries the one-second window of the category rates nor a
@@ -156,6 +175,19 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
             .describe(&format!(
                 "{}.",
                 maximum_number_phrase("user pools that you can create in this account per region")
+            )),
+        // The USER IMPORT JOBS of one user pool, under the code the recorded listing binds
+        // that plane to, at the limit and with the adjustability it states for it. A count is
+        // not a rate, so the row carries neither the one-second window nor a category's call
+        // count. That listing states no sentence for the row, so it carries the counted-plane
+        // form this service's sourced resource rows are published in (`L-66E6DF30`,
+        // `L-7CDAF993`) around this plane's own phrase, and is replaced the moment its own
+        // sentence can be sourced.
+        quota("User import jobs per user pool", 1000.0)
+            .code("L-681BB884")
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("user import jobs per user pool")
             )),
         // The CLIENT AUTHENTICATION category, whose rate AWS serves for the WHOLE ACCOUNT
         // at 150 requests per second — the plane its own name states and the value the

@@ -451,10 +451,65 @@ const ROWS: &[Row] = &[
         },
         context: None,
     },
-    // The service's RESOURCE COUNTS: a count of the account's user pools and a count of
-    // one pool's resource servers, neither of them a rate, so neither carries the
-    // category window or the category call count. Each carries the sentence the service
-    // publishes for that count — the quota's own text rather than the category sentence.
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-55545DC8",
+        quota_name: "Rate of UserResourceRead requests",
+        value: 50.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum combined call rate (requests per second) you can request for \
+                      all API operations in the UserResourceRead category. Provision your rate \
+                      limit within this quota from the Amazon Cognito console or APIs. For the \
+                      list of included operations, see \
+                      https://docs.aws.amazon.com/cognito/latest/developerguide/\
+                      limits.html#category_operations.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Cognito User Pool",
+            resource: "UserResourceRead",
+        },
+        context: None,
+    },
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-6621E65D",
+        quota_name: "Rate of UserUpdate requests",
+        value: 25.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum combined call rate (requests per second) for all API operations \
+                      in the UserUpdate category. All operations within a category \
+                      share the same quota. For the list of included operations, see \
+                      https://docs.aws.amazon.com/cognito/latest/developerguide/\
+                      limits.html#category_operations.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "Cognito User Pool",
+            resource: "UserUpdate",
+        },
+        context: None,
+    },
+    // The service's RESOURCE COUNTS: a count of the account's user pools, a count of
+    // one pool's resource servers and a count of its user import jobs, none of them a rate,
+    // so none carries the category window or the category call count. Each carries the
+    // sentence the service publishes for that count — the quota's own text rather than the
+    // category sentence.
+    Row {
+        service_code: "cognito-idp",
+        service_name: "Amazon Cognito User Pools",
+        quota_code: "L-681BB884",
+        quota_name: "User import jobs per user pool",
+        value: 1000.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of user import jobs per user pool.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
     Row {
         service_code: "cognito-idp",
         service_name: "Amazon Cognito User Pools",
@@ -886,8 +941,49 @@ const ROWS: &[Row] = &[
         value: 50.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of training datasets per flywheel, in the current \
-                      Region",
+        description: "The maximum number of training datasets per flywheel",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-70EC2949",
+        quota_name: "Endpoints max inference units per endpoint",
+        value: 50.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of inference units for each endpoint per account, in \
+                      the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-91446453",
+        quota_name: "DescribeDocumentClassificationJob throttle limit in transactions per second",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of DescribeDocumentClassificationJob requests allowed \
+                      per account per second, in the current Region",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "comprehend",
+        service_name: "Amazon Comprehend",
+        quota_code: "L-F67A0803",
+        quota_name: "DetectTargetedSentiment throttle limit in transactions per second",
+        value: 25.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of DetectTargetedSentiment requests allowed per account \
+                      per second, in the current Region",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1164,6 +1260,42 @@ const ROWS: &[Row] = &[
             adjustable_at_level: "ALL",
         }),
     },
+    Row {
+        service_code: "directconnect",
+        service_name: "AWS Direct Connect",
+        quota_code: "L-9BCB4CD9",
+        quota_name: "Transit gateways per AWS Direct Connect gateway",
+        value: 6.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of transit gateways per AWS Direct Connect gateway.",
+        period: Some((5, "MINUTE")),
+        metric: Metric::Resources {
+            usage_service: "Direct Connect",
+            resource: "TransitGatewaysPerDirectConnectGateway",
+        },
+        context: Some(Context {
+            scope: "RESOURCE",
+            scope_type: "AWS::DirectConnect::Gateways",
+            adjustable_at_level: "ALL",
+        }),
+    },
+    Row {
+        service_code: "directconnect",
+        service_name: "AWS Direct Connect",
+        quota_code: "L-42DEC0EF",
+        quota_name: "LAGs per Region",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of link aggregation groups (LAGs) per Region.",
+        period: Some((5, "MINUTE")),
+        metric: Metric::Resources {
+            usage_service: "Direct Connect",
+            resource: "LagsPerRegion",
+        },
+        context: None,
+    },
     // The VIRTUAL-INTERFACE planes of one LAG and of one Direct Connect gateway: both
     // counted per resource, the gateway plane metered with the service's resource count
     // over the window those counts are published over and the LAG plane published over no
@@ -1228,8 +1360,8 @@ const ROWS: &[Row] = &[
         value: 54.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of virtual interfaces per AWS Direct Connect dedicated \
-                      connection.",
+        description: "The maximum number of private, or public and transit virtual interfaces \
+                      per AWS Direct Connect dedicated connection.",
         period: None,
         metric: Metric::None,
         context: Some(Context {

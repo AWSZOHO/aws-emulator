@@ -78,6 +78,14 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
         .code("L-0CAE3C7F"),
         // The one rate row of this class the evidence states a rate of its own for, and
         // the one beside `L-4BB62FF5` the registry publishes as NOT adjustable.
+        // The DISCOVERABLE-RECORD listing, published under the code the recorded listing
+        // states the operation, the rate and the adjustability of — one of the few rate rows
+        // this registry publishes as ADJUSTABLE.
+        agent_registry_request_rate(
+            "ListDiscoverableRegistryRecords",
+            AGENT_REGISTRY_REQUEST_RATE,
+        )
+        .code("L-1538F37F"),
         agent_registry_request_rate("GetRegistry", 5.0)
             .code("L-160B222D")
             .fixed(),
@@ -118,6 +126,16 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
             .code("L-2ECDF0F2")
             // One of the rate rows this registry publishes as NOT adjustable, as the
             // recorded listing states for this code.
+            .fixed(),
+        // The registry DELETE, published under the code the recorded listing states the
+        // operation and the adjustability of. That listing states no figure of its own for
+        // the row, so it carries the rate this registry publishes for the other operations
+        // of the REGISTRY itself (`L-160B222D`, `GetRegistry`, `L-54A26A66`,
+        // `ListRegistries`, and `L-81AC7820`, `CreateRegistry`, all stated at this figure)
+        // rather than the figure of its RECORD operations, and is replaced the moment this
+        // code's own figure can be sourced.
+        agent_registry_request_rate("DeleteRegistry", 5.0)
+            .code("L-46414A87")
             .fixed(),
         agent_registry_request_rate("DeleteRegistryRecord", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-4BB62FF5")
@@ -164,6 +182,12 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
         // this catalog reports no divergence on the row, which is what corroborates both.
         agent_registry_request_rate("CreateRegistry", 5.0)
             .code("L-81AC7820")
+            .fixed(),
+        // The RECORD creation, published under the code the recorded listing states the
+        // operation, the rate and the adjustability of — a rate of its own, the figure this
+        // registry publishes for the operations of the registry itself.
+        agent_registry_request_rate("CreateRegistryRecord", 5.0)
+            .code("L-85B05706")
             .fixed(),
         // The two rows below are published at the class's rate and, like the rows above
         // them, as NOT adjustable.

@@ -45,9 +45,31 @@ fn acm_pca_created_plane_description(counted: &str) -> String {
     )
 }
 
-/// AWS Private Certificate Authority's published default-quota catalog.
+/// The opening sentence AWS Private CA publishes for the PRIVATE-CERTIFICATE plane of one
+/// certificate authority: the certificates a CA may issue, counted on the account in the
+/// Region.
 ///
-/// SOURCE: AWS's published Service Quotas data for the `acm-pca` service code (what
+/// The plane is published twice, once per revocation configuration, and both rows open on
+/// this same sentence before the clause that names the configuration the row is counted
+/// for — so it is stated once here and neither row can drift from the other.
+///
+/// SOURCE: the recorded default-quota listing of `acm-pca`, which states exactly this
+/// sentence at the head of both rows of the plane (`L-5D3ECC67`, `L-F99AB81B`).
+const PRIVATE_CERTIFICATES_PER_CA_SENTENCE: &str =
+    "The maximum number of private certificates that a certificate authority (CA) can issue in \
+     an account in the current Region.";
+
+/// The `QuotaName` the COMPLETE-CRL half of that plane is published under.
+///
+/// The other half's published sentence quotes this name as the limit that applies instead
+/// when complete CRL is enabled, so the name is stated once and the row and the sentence
+/// that cites it cannot disagree about it.
+///
+/// SOURCE: the recorded default-quota listing of `acm-pca`, for this name under
+/// `L-F99AB81B` and for the quoted citation of it in `L-5D3ECC67`'s sentence.
+const COMPLETE_CRL_PLANE_NAME: &str = "Number of private certificates for each CA using complete CRLs";
+
+/// AWS Private Certificate Authority's published default-quota catalog.
 /// `aws service-quotas list-aws-default-service-quotas --service-code acm-pca` reports,
 /// which is the "Quotas" page of the AWS Private Certificate Authority User Guide), and
 /// the recorded default-quota listing of that code for which `QuotaCode` names which
@@ -73,7 +95,10 @@ fn acm_pca_created_plane_description(counted: &str) -> String {
 /// CRLs enabled (`L-F99AB81B`); and the REVOKED-CERTIFICATE plane of a CA with complete
 /// CRLs enabled (`L-DFF54388`), a count rather than a rate — so it carries neither the
 /// class's window nor its sentence, and publishes the sentence that evidence states for
-/// its own code.
+/// its own code. Both rows of the per-CA private-certificate plane publish the sentence
+/// that evidence states for them, letter for letter ([`PRIVATE_CERTIFICATES_PER_CA_SENTENCE`]
+/// and the clause each is counted for), and the CSR read (`L-7D3D103D`) and the audit-report
+/// read (`L-6C9448CC`) are two more rate rows it names the operation of.
 pub(in crate::state) fn acm_pca_quotas() -> Vec<QuotaRow> {
     vec![
         acm_pca_request_rate("CreateCertificateAuthority", 1.0).code("L-01B8608D"),
@@ -103,25 +128,29 @@ pub(in crate::state) fn acm_pca_quotas() -> Vec<QuotaRow> {
         // The private certificates ONE CA may issue: a COUNT of nine figures rather than a
         // rate, so it carries neither the rate class's window nor its sentence, published
         // at the default and the adjustability the recorded listing states for this code.
-        // The evidence behind this catalog states the CONTENT of the text that listing
-        // publishes under the code — the CA configurations the plane is counted for, those
-        // that keep no complete CRL, whether revocation is off or served by partitioned CRL
-        // and/or OCSP, and then the complete-CRL plane of `L-F99AB81B` below as the quota
-        // that applies instead — but not its wording, so the sentence states that content in
-        // this service's own published voice. It is this catalog's wording rather than a
-        // citation of the text letter for letter, and it is replaced the moment that text
-        // can be sourced.
+        // Its sentence is the one that listing states under the code, letter for letter:
+        // the plane's opening sentence ([`PRIVATE_CERTIFICATES_PER_CA_SENTENCE`]), the CA
+        // configurations this half is counted for — those that keep no complete CRL,
+        // whether revocation is off or served by partitioned CRL and/or OCSP — and then the
+        // complete-CRL half of the plane ([`COMPLETE_CRL_PLANE_NAME`], `L-F99AB81B` below)
+        // quoted by name as the limit that applies instead.
         quota("Number of private certificates for each CA", 100_000_000.0)
             .code("L-5D3ECC67")
             .fixed()
-            .describe(
-                "The maximum number of private certificates that can be issued by each CA. \
-                 This quota applies when the CA has no revocation enabled or when revocation \
-                 is configured with partitioned CRL and/or OCSP. When complete CRL is \
-                 enabled, the quota for the number of private certificates for each CA using \
-                 complete CRLs applies instead.",
-            ),
+            .describe(&format!(
+                "{PRIVATE_CERTIFICATES_PER_CA_SENTENCE} This quota applies when no revocation \
+                 is enabled or revocation is enabled using partitioned CRL and/or OCSP. When \
+                 complete CRL is enabled, the \"{COMPLETE_CRL_PLANE_NAME}\" limit is applied."
+            )),
         acm_pca_request_rate("GetCertificateAuthorityCertificate", 20.0).code("L-6C533034"),
+        // The AUDIT-REPORT read. The evidence behind this catalog states the operation this
+        // code publishes but no figure of its own for it, so the row carries the rate this
+        // service publishes for the READS of a certificate authority (`L-46ADAC63`,
+        // `DescribeCertificateAuthority`, `L-6C533034`,
+        // `GetCertificateAuthorityCertificate`, and `L-5A3CF806`, `ListCertificateAuthorities`,
+        // all stated at this figure) and is replaced the moment this code's own figure can be
+        // sourced.
+        acm_pca_request_rate("DescribeCertificateAuthorityAuditReport", 20.0).code("L-6C9448CC"),
         acm_pca_request_rate("CreatePermission", 1.0).code("L-773738D3"),
         // The private CAs an account may hold: a COUNT rather than a rate, published as
         // ADJUSTABLE at the default and with the sentence the recorded listing states for
@@ -132,6 +161,9 @@ pub(in crate::state) fn acm_pca_quotas() -> Vec<QuotaRow> {
             .describe(&acm_pca_created_plane_description(
                 "private certificate authorities (CAs)",
             )),
+        // The CSR read of a certificate authority, published under the code the evidence
+        // behind this catalog states the operation, the rate and the adjustability of.
+        acm_pca_request_rate("GetCertificateAuthorityCsr", 10.0).code("L-7D3D103D"),
         acm_pca_request_rate("ListTags", 20.0).code("L-AF91D77C"),
         acm_pca_request_rate("CreateCertificateAuthorityAuditReport", 1.0).code("L-C0A08797"),
         // The other row of this class the recorded listing publishes as ADJUSTABLE, at
@@ -160,20 +192,16 @@ pub(in crate::state) fn acm_pca_quotas() -> Vec<QuotaRow> {
         // The private certificates one CA with COMPLETE CRLs enabled may issue: the same
         // plane as `L-5D3ECC67` above counted for the other revocation configuration, so a
         // COUNT rather than a rate, published at the default and the adjustability the
-        // recorded listing states for this code. That listing states that the row publishes
-        // a sentence but not its text, so the row carries the sentence of its own CLASS as
-        // this service words it — the per-CA plane's phrase from the row above, closed with
-        // the clause `L-DFF54388` is published with for the same CA configuration — and it
-        // is replaced the moment its own text can be sourced.
-        quota(
-            "Number of private certificates for each CA using complete CRLs",
-            1_000_000.0,
-        )
-        .code("L-F99AB81B")
-        .fixed()
-        .describe(
-            "The maximum number of private certificates that can be issued by each CA. This \
-             quota applies only to certificates issued when the CA had complete CRLs enabled.",
-        ),
+        // recorded listing states for this code. Its sentence is the one that listing states
+        // under the code, letter for letter: the plane's opening sentence
+        // ([`PRIVATE_CERTIFICATES_PER_CA_SENTENCE`]) and then the clause naming the CA
+        // configuration this half is counted for.
+        quota(COMPLETE_CRL_PLANE_NAME, 1_000_000.0)
+            .code("L-F99AB81B")
+            .fixed()
+            .describe(&format!(
+                "{PRIVATE_CERTIFICATES_PER_CA_SENTENCE} This quota applies to CAs using \
+                 complete CRLs."
+            )),
     ]
 }

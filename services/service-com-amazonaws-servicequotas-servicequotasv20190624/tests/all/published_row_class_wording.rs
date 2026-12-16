@@ -334,7 +334,13 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
     (
         "comprehend",
         "MaxTrainDatasets per flywheel",
-        "",
+        "The maximum number of training datasets per flywheel",
+    ),
+    (
+        "comprehend",
+        "Endpoints max inference units per endpoint",
+        "The maximum number of inference units for each endpoint per account, in the current \
+         Region",
     ),
     (
         "cognito-idp",
@@ -351,6 +357,11 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
         "cognito-idp",
         "User pools per account",
         "The maximum number of user pools that you can create in this account per region.",
+    ),
+    (
+        "cognito-idp",
+        "User import jobs per user pool",
+        "The maximum number of user import jobs per user pool.",
     ),
 ];
 

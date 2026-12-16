@@ -159,9 +159,9 @@ const ROWS: &[Row] = &[
             category: "UserPoolUpdate",
         },
     },
-    // The COUNT of the account's user pools, and the count of one pool's resource
-    // servers: neither is a rate, so neither carries a window or a call count, and each
-    // carries the sentence the service publishes for that count.
+    // The COUNT of the account's user pools, the count of one pool's resource servers and
+    // the count of its user import jobs: none is a rate, so none carries a window or a call
+    // count, and each carries the sentence the service publishes for that count.
     Row {
         quota_code: "L-66E6DF30",
         quota_name: "User pools per account",
@@ -173,6 +173,15 @@ const ROWS: &[Row] = &[
         },
     },
     Row {
+        quota_code: "L-681BB884",
+        quota_name: "User import jobs per user pool",
+        value: 1000.0,
+        adjustable: true,
+        kind: Published::Count {
+            sentence: "The maximum number of user import jobs per user pool.",
+        },
+    },
+    Row {
         quota_code: "L-7CDAF993",
         quota_name: "Resource servers per user pool",
         value: 25.0,
@@ -180,6 +189,24 @@ const ROWS: &[Row] = &[
         kind: Published::Count {
             sentence: "The maximum number of resource servers per user pool. A resource server \
                        is a server for access-protected resources.",
+        },
+    },
+    Row {
+        quota_code: "L-55545DC8",
+        quota_name: "Rate of UserResourceRead requests",
+        value: 50.0,
+        adjustable: true,
+        kind: Published::CategoryRate {
+            category: "UserResourceRead",
+        },
+    },
+    Row {
+        quota_code: "L-6621E65D",
+        quota_name: "Rate of UserUpdate requests",
+        value: 25.0,
+        adjustable: false,
+        kind: Published::CategoryRate {
+            category: "UserUpdate",
         },
     },
     Row {

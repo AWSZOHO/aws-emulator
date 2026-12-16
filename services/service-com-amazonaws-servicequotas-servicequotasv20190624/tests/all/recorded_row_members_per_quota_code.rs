@@ -91,8 +91,9 @@ const fn plane(
 /// The rows this suite pins.
 const PUBLISHED: &[Published] = &[
     // codecatalyst — two codes that answered no row at all: two counted planes whose
-    // sentence this service closes with a stop, beside a third that answers one with NO
-    // sentence stated under its code and which this service publishes as adjustable.
+    // sentence this service closes with a stop, beside a third that answers one with the
+    // sentence stated under its code and which this service publishes as adjustable, and a
+    // MEASURED plane whose own published sentence no source available here states.
     plane(
         "codecatalyst",
         "L-13707A17",
@@ -100,6 +101,15 @@ const PUBLISHED: &[Published] = &[
         10_000.0,
         "None",
         true,
+        Some("The maximum number of members that can belong to a project."),
+    ),
+    plane(
+        "codecatalyst",
+        "L-3A718BEC",
+        "Workflow definition file size",
+        256.0,
+        "Kilobits",
+        false,
         None,
     ),
     plane(

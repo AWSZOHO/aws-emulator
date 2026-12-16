@@ -393,13 +393,13 @@ const PUBLISHED_ROWS: &[Published] = &[
     Published {
         service_code: "athena",
         quota_code: "L-9D86AA19",
-        quota_name: "Replenishment rate of StopQueryExecution API calls",
+        quota_name: "Replenishment rate of GetWorkGroup API calls",
         value: 20.0,
         unit: "None",
         adjustable: true,
         description: None,
         period: Some((1, "SECOND")),
-        metric: Some(call_count("Athena", "StopQueryExecution")),
+        metric: Some(call_count("Athena", "GetWorkGroup")),
     },
     Published {
         service_code: "athena",

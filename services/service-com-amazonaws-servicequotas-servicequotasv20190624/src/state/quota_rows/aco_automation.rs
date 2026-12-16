@@ -46,9 +46,11 @@ fn aco_automation_throttle_rate(api_name: &str, requests_per_second: f64) -> Quo
 /// (`L-1501440B`, `L-D0368739`, `L-D0AFC926`, `L-D5E7759E`, `L-E33DC3FB`, the
 /// summary-listing and rule rows `L-7EC2BBE4` and `L-AD6FFAA3`, the rows
 /// `L-20A8A678`, `L-218E92FD`, `L-4B1FBD72`, `L-9C9922D2` and `L-AB8958E4` it states
-/// member for member, and the event-rollback row `L-2539D2A5`, whose rate and
-/// adjustability it states too) — so it is the rate that class is published at for the
-/// operations below rather than one row's own limit. A row whose OPERATION the evidence
+/// member for member, the event-rollback row `L-2539D2A5`, whose rate and
+/// adjustability it states too, and the account-associating and tag rows `L-3544C985`,
+/// `L-E01808BF` and `L-EE46E8BA`, whose rate it states as well) — so it is the rate that
+/// class is published at for the operations below rather than one row's own limit. A row
+/// whose OPERATION the evidence
 /// does not name is still not published: without the operation its code is published for,
 /// the row has no identity to publish.
 const ACO_AUTOMATION_THROTTLE_RATE: f64 = 5.0;
@@ -60,7 +62,10 @@ const ACO_AUTOMATION_THROTTLE_RATE: f64 = 5.0;
 /// aco-automation` reports), and the recorded default-quota listing of that code for
 /// which `QuotaCode` names which operation's throttle rate and what that rate is.
 ///
-/// Every row is published under the `L-` code AWS mints for it, in code order. The rest
+/// Every row is published under the `L-` code AWS mints for it, in code order. The
+/// RULE-CREATING throttle (`L-7989C91D`) is the one row of the class the recorded listing
+/// states a rate of its OWN for, below the figure the rest of the class is published at.
+/// The rest
 /// of that listing's codes name no operation this catalog can cite — the service
 /// publishes one throttle row per API operation and the code is the only thing that says
 /// which operation a row is for — so they are left to the default-quota-set gap rather
@@ -81,7 +86,15 @@ pub(in crate::state) fn aco_automation_quotas() -> Vec<QuotaRow> {
         // The event-ROLLBACK throttle, the row of this class whose rate and adjustability
         // the evidence behind this catalog states member for member.
         throttle("RollbackAutomationEvent").code("L-2539D2A5"),
+        // The account-ASSOCIATING throttle, published under the code the recorded listing
+        // states the operation and the rate of.
+        throttle("AssociateAccounts").code("L-3544C985"),
         throttle("ListAutomationRulePreviewSummaries").code("L-4B1FBD72"),
+        // The RULE-creating throttle, published under the code the recorded listing states
+        // the operation, the rate and the adjustability of — the one row of this class it
+        // states a rate of its own for, below the figure the rest of the class is published
+        // at.
+        aco_automation_throttle_rate("CreateAutomationRule", 1.0).code("L-7989C91D"),
         throttle("ListAutomationEventSummaries").code("L-7EC2BBE4"),
         // The RULE-reading throttle, published under the code the recorded listing states
         // the operation of, at the rate that class is published at.
@@ -99,6 +112,9 @@ pub(in crate::state) fn aco_automation_quotas() -> Vec<QuotaRow> {
         throttle("GetAutomationEvent").code("L-D0368739"),
         throttle("ListAutomationEvents").code("L-D0AFC926"),
         throttle("UntagResource").code("L-D5E7759E"),
+        // The TAG-writing throttle, published under the code the recorded listing states the
+        // operation and the rate of.
+        throttle("TagResource").code("L-E01808BF"),
         throttle("ListRecommendedActions").code("L-E33DC3FB"),
         // The automation events one account may have RUNNING at once: a concurrency plane
         // rather than a throttle rate, so it carries neither the class's one-second window
@@ -112,5 +128,8 @@ pub(in crate::state) fn aco_automation_quotas() -> Vec<QuotaRow> {
                 "Maximum number of automation events that can be InProgress or \
                  RollbackInProgress status per account in the current region.",
             ),
+        // The TAG-reading throttle, published under the code the recorded listing states the
+        // operation and the rate of.
+        throttle("ListTagsForResource").code("L-EE46E8BA"),
     ]
 }

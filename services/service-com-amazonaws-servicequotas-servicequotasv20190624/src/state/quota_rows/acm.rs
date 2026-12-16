@@ -115,7 +115,10 @@ const ACME_API_REQUEST_RATE: f64 = 50.0;
 /// serves for a certificate authority (`L-4C8B8B5F`, `L-67CE8F15`) and the three rates of
 /// the endpoint's EXTERNAL ACCOUNT BINDING operations (`L-2F0B3882`, `L-A25FF1B0`,
 /// `L-C71B9553`) are the rows that evidence states the operation, the one-second window,
-/// the call count and the rate of.
+/// the call count and the rate of, and so are the two rates of the ACME ENDPOINT's own
+/// read and delete (`L-08DCE28B`, `L-62A479C6`) and the rate of the endpoint's
+/// external-account-binding LISTING (`L-E9F88106`, whose window, call count, sentence,
+/// adjustability and rate that evidence states member for member).
 /// The certificate-COUNT quotas this catalog used to publish under descriptive stand-in
 /// codes (`ACMCertificates`, `ImportedCertificates`) are reported by that recording as
 /// surplus entries and it states no AWS code for either quota, so those rows are dropped
@@ -136,6 +139,9 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
         //
         // The ACCOUNT-reading rate below is published under the code the evidence behind
         // this catalog states the operation, the window, the call count and the rate of.
+        // The ACME ENDPOINT's own read, published under the code the evidence behind this
+        // catalog states the operation of, at the rate that sub-class is published at.
+        acm_api_request_rate("DescribeAcmeEndpoint", ACME_API_REQUEST_RATE).code("L-08DCE28B"),
         acm_api_request_rate("DescribeAcmeAccount", ACME_API_REQUEST_RATE).code("L-12943EEB"),
         // The credential read of an ACME endpoint's EXTERNAL ACCOUNT BINDINGS, published
         // under the code the evidence behind this catalog states the operation, the
@@ -150,6 +156,9 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
             .code("L-4C8B8B5F"),
         acm_api_request_rate("DescribeAcmeExternalAccountBinding", ACME_API_REQUEST_RATE)
             .code("L-535A8003"),
+        // The ACME ENDPOINT's DELETE, published under the code the evidence behind this
+        // catalog states the operation of.
+        acm_api_request_rate("DeleteAcmeEndpoint", ACME_API_REQUEST_RATE).code("L-62A479C6"),
         acm_ca_request_rate("ChangeAccountKey", "public CA", ACME_API_REQUEST_RATE)
             .code("L-67CE8F15"),
         acm_api_request_rate("CreateAcmeDomainValidation", ACME_API_REQUEST_RATE)
@@ -166,6 +175,11 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
             .code("L-C71B9553"),
         acm_api_request_rate("ListAcmeDomainValidations", ACME_API_REQUEST_RATE)
             .code("L-DD60D132"),
+        // The LISTING of an ACME endpoint's external account bindings, the row of the
+        // sub-class whose window, call count, sentence, adjustability and rate the evidence
+        // behind this catalog states member for member.
+        acm_api_request_rate("ListAcmeExternalAccountBindings", ACME_API_REQUEST_RATE)
+            .code("L-E9F88106"),
         acm_api_request_rate("ListAcmeEndpoints", ACME_API_REQUEST_RATE).code("L-EF1F514F"),
     ]
 }

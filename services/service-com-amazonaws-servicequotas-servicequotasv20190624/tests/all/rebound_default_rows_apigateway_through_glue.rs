@@ -13,10 +13,10 @@
 //! at all. Both halves are asserted here, beside the rule that a code publishes exactly one
 //! row, which resolves through every read that takes a `QuotaCode`.
 //!
-//! Two rows of the table are of that second kind — `athena` `L-D0D8C912` and `L-9D86AA19`,
+//! Two rows of the table are of that second kind — `athena` `L-70FD91F7` and `L-9D86AA19`,
 //! the codes whose own quota no source available here names, carrying the
-//! `GetQueryExecution` rate the sourced multiplier binding left where it was and the
-//! `StopQueryExecution` rate the sourced active-DML binding displaced.
+//! `GetQueryExecution` rate the sourced `GetNamedQuery` rate binding displaced and the
+//! `GetWorkGroup` rate this catalog had left with no code of its own.
 //! Pinning them is not a claim that AWS publishes those planes under those codes (the row
 //! tables mark them as exactly that): it pins that the displaced plane stays reachable under
 //! one code rather than vanishing or appearing twice, and it is replaced the moment the
@@ -322,6 +322,17 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "athena",
         quota_code: "L-D0D8C912",
+        quota_name: "Replenishment rate of GetNamedQuery API calls",
+        value: 5.0,
+        unit: "None",
+        adjustable: true,
+        description: Some(replenishment_rate_sentence!("GetNamedQuery")),
+        period: Some((1, "SECOND")),
+        metric: Some(call_count("Athena", "GetNamedQuery")),
+    },
+    Row {
+        service_code: "athena",
+        quota_code: "L-70FD91F7",
         quota_name: "Replenishment rate of GetQueryExecution API calls",
         value: 5.0,
         unit: "None",
@@ -333,13 +344,13 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "athena",
         quota_code: "L-9D86AA19",
-        quota_name: "Replenishment rate of StopQueryExecution API calls",
+        quota_name: "Replenishment rate of GetWorkGroup API calls",
         value: 20.0,
         unit: "None",
         adjustable: true,
-        description: Some(replenishment_rate_sentence!("StopQueryExecution")),
+        description: Some(replenishment_rate_sentence!("GetWorkGroup")),
         period: Some((1, "SECOND")),
-        metric: Some(call_count("Athena", "StopQueryExecution")),
+        metric: Some(call_count("Athena", "GetWorkGroup")),
     },
     // The replenishment rate of `CreateNamedQuery` calls, under the code the recorded
     // listing binds it to, and the burst multiplier on `BatchGetNamedQuery` calls under the
@@ -445,11 +456,15 @@ const PLANES_UNDER_NO_CODE: &[(&str, &str)] = &[
     ("apigateway", "WebSocket APIs per account per Region"),
     ("apigateway", "Models per API"),
     ("apigateway", "Base path mappings per domain name"),
+    ("apigateway", "Authorizers per HTTP API"),
+    ("apigateway", "Authorizers per WebSocket API"),
+    ("apigateway", "Integrations per HTTP API"),
+    ("apigateway", "Rate of API management requests"),
     ("application-autoscaling", "Scalable targets for Neptune"),
     ("application-autoscaling", "Scalable targets for Aurora"),
     ("athena", "Burst multiplier quota for StopQueryExecution API"),
     ("athena", "Burst multiplier quota for BatchGetQueryExecution API"),
-    ("athena", "Replenishment rate of GetWorkGroup API calls"),
+    ("athena", "Burst multiplier quota for StartQueryExecution API"),
     ("glue", "Rate of CreateTable requests"),
     ("glue", "Rate of StartWorkflowRun requests"),
 ];

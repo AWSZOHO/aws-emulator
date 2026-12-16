@@ -386,31 +386,30 @@ async fn the_applied_read_and_an_increase_follow_the_published_row() {
     }
 }
 
-/// RULE for the third option a sentence has: a row whose own published text no source states
-/// carries the sentence of its own CLASS as the service words that class — never a wording
-/// chosen for that one row — so the two rows of `acm-pca`'s per-CA private-certificate plane
-/// open on the one phrase that plane is counted by, and the one counted for a CA with
-/// complete CRLs enabled closes on the clause this service publishes for that configuration
-/// (the sourced text of `L-DFF54388`, the revoked-certificate plane of such a CA).
+/// RULE: a row publishes the sentence AWS publishes under its own code, letter for letter —
+/// so the two rows of `acm-pca`'s per-CA private-certificate plane open on the one sentence
+/// AWS states for the plane, the half counted for the configurations with no complete CRL
+/// cites the OTHER half by the name that half is published under, and each closes on the
+/// clause AWS states for its own revocation configuration.
 #[tokio::test]
-async fn an_unsourced_sentence_is_the_class_form_the_service_words_it_in() {
+async fn both_halves_of_the_per_ca_plane_open_on_the_sentence_aws_publishes_for_it() {
     let engine = emulator();
     let caller = client(&engine, "us-east-1");
     let catalog = default_quotas_by_code(&caller, "acm-pca").await;
 
-    // The phrase both rows of the plane are counted by, read off the sourced sibling's own
-    // name rather than written out: a plane counted on each CA.
-    let plane = "private certificates that can be issued by each CA";
-    let complete_crl_clause =
-        "This quota applies only to certificates issued when the CA had complete CRLs enabled.";
+    // The sentence AWS publishes at the head of BOTH halves of the plane, before the clause
+    // that names the revocation configuration each half is counted for.
+    let opening = "The maximum number of private certificates that a certificate authority (CA) \
+                   can issue in an account in the current Region.";
     for code in ["L-5D3ECC67", "L-F99AB81B"] {
         let quota = catalog
             .get(code)
             .unwrap_or_else(|| panic!("case acm-pca/{code}: expected the row of this code"));
         let sentence = quota["Description"].as_str().unwrap_or_default();
         assert!(
-            sentence.starts_with(&format!("The maximum number of {plane}.")),
-            "case acm-pca/{code}: a row of this plane opens on the class's phrase, got {quota}"
+            sentence.starts_with(opening),
+            "case acm-pca/{code}: a row of this plane opens on the plane's own sentence, got \
+             {quota}"
         );
         assert!(
             (1..=DESCRIPTION_MAX_LENGTH).contains(&sentence.chars().count()),
@@ -419,11 +418,25 @@ async fn an_unsourced_sentence_is_the_class_form_the_service_words_it_in() {
             sentence.chars().count()
         );
     }
+    // The half counted for the configurations that keep no complete CRL cites the OTHER
+    // half by the name that half is published under, so a client reading the first can find
+    // the limit that applies instead.
+    let partitioned = catalog["L-5D3ECC67"]["Description"]
+        .as_str()
+        .unwrap_or_default();
+    let complete_crl_name = catalog["L-F99AB81B"]["QuotaName"].as_str().unwrap_or_default();
+    assert!(
+        partitioned.ends_with(&format!(
+            "When complete CRL is enabled, the \"{complete_crl_name}\" limit is applied."
+        )),
+        "case acm-pca/L-5D3ECC67: the row cites the complete-CRL half by its published name, \
+         got {partitioned:?}"
+    );
     let complete_crls = catalog["L-F99AB81B"]["Description"]
         .as_str()
         .unwrap_or_default();
     assert!(
-        complete_crls.ends_with(complete_crl_clause),
+        complete_crls.ends_with("This quota applies to CAs using complete CRLs."),
         "case acm-pca/L-F99AB81B: the complete-CRL plane closes on the clause this service \
          publishes for that CA configuration, got {complete_crls:?}"
     );
@@ -431,9 +444,12 @@ async fn an_unsourced_sentence_is_the_class_form_the_service_words_it_in() {
         .as_str()
         .unwrap_or_default();
     assert!(
-        revoked.ends_with(complete_crl_clause),
-        "case acm-pca/L-DFF54388: the clause above is the one this service publishes for that \
-         configuration, got {revoked:?}"
+        revoked.ends_with(
+            "This quota applies only to certificates issued when the CA had complete CRLs \
+             enabled."
+        ),
+        "case acm-pca/L-DFF54388: the clause this service publishes for that configuration, \
+         got {revoked:?}"
     );
 }
 

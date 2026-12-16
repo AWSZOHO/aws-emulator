@@ -89,15 +89,29 @@ const BOUND: &[Bound] = &[
     // size row is measured rather than counted, so its sentence names the unit the size is
     // measured in instead of counting a plane, and the project-MEMBER plane is a third code
     // that answered nothing, published as ADJUSTABLE where the rest of this service's rows
-    // are fixed and with no sentence stated under its code at all.
+    // are fixed and with the sentence the recorded listing states under its code.
     plane(
         "codecatalyst",
         "L-13707A17",
         "Project members",
         10_000.0,
         true,
-        None,
+        Some("The maximum number of members that can belong to a project."),
     ),
+    // The WORKFLOW DEFINITION file size, a fourth code that answered nothing: measured in
+    // kilobits and the one row of this table whose own published sentence no source
+    // available here states, so it carries none.
+    Bound {
+        unit: "Kilobits",
+        ..plane(
+            "codecatalyst",
+            "L-3A718BEC",
+            "Workflow definition file size",
+            256.0,
+            false,
+            None,
+        )
+    },
     plane(
         "codecatalyst",
         "L-4C7E2CDD",
