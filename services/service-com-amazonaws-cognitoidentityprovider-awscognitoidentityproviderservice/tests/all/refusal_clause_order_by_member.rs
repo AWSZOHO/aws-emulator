@@ -24,8 +24,9 @@
 //! `smithy_query(query="shape",shape="UserPoolNameType,ResourceServerScopeNameType,\
 //! PaginationKeyType,SearchPaginationTokenType,EmailVerificationSubjectType")`), where the
 //! member sits (a top-level member, a member of a nested structure, and a member inside each of
-//! the two positions of a list), which bound the value broke (a floor and a ceiling) and how
-//! many clauses the refusal carries at all.
+//! the two positions of a list), which bound the value broke (a floor and a ceiling), whether
+//! the submitted value is EMPTY or carries text outside the expression, and how many clauses
+//! the refusal carries at all.
 //!
 //! The boundary rows are the other half: the same member and value on an operation whose pair
 //! with it is not recorded that way is stated floor-first, ANOTHER member of an operation one
@@ -76,6 +77,19 @@ const EMAIL_SUBJECT_EXPRESSION: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}\s]+";
 /// The `@length` CEILING `ResourceServerScopeNameType` declares, from
 /// `smithy_query(query="shape",shape="ResourceServerScopeNameType")`.
 const SCOPE_NAME_CEILING: usize = 256;
+
+/// The `@length` CEILING `UserPoolNameType` declares, from
+/// `smithy_query(query="shape",shape="UserPoolNameType")`.
+const POOL_NAME_CEILING: usize = 128;
+
+/// A page token carrying TEXT and outside `PaginationKeyType`'s expression: a space is no
+/// `\S`. It is past that shape's floor of 1, so the expression is the one requirement it
+/// breaks.
+const TOKEN_CARRYING_WHITESPACE: &str = "page two";
+
+/// A pagination token of ONE character, outside `SearchPaginationTokenType`'s expression for
+/// the same reason and inside its floor of 1 as well.
+const TOKEN_OF_ONE_SPACE: &str = " ";
 
 /// The envelope the framework states SEVERAL broken constraints in: the count it announces,
 /// and the clauses joined the way it joins them, in the order the refused member is stated in.
@@ -224,6 +238,99 @@ async fn a_recorded_member_states_its_expression_ahead_of_the_bound_it_also_brok
                 clause("", "paginationToken", &must_match(NO_WHITESPACE_EXPRESSION)),
                 clause("", "paginationToken", &at_least(1)),
             ]),
+        },
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_recorded_member_states_its_expression_ahead_of_every_other_requirement() {
+    // A pool name one character past `UserPoolNameType`'s ceiling carrying a solidus, which
+    // `[\w\s+=,.@-]` does not admit: the member breaks its CEILING and its expression at once,
+    // and the value is no empty string at all.
+    let over_long_pool_name = format!(
+        "{}/{}",
+        "p".repeat(POOL_NAME_CEILING / 2),
+        "p".repeat(POOL_NAME_CEILING / 2)
+    );
+    // A scope name one character past `ResourceServerScopeNameType`'s ceiling carrying a
+    // space, which `[\x21\x23-\x2E\x30-\x5B\x5D-\x7E]` does not admit either.
+    let over_long_scope_name = format!(
+        "{} {}",
+        "s".repeat(SCOPE_NAME_CEILING / 2),
+        "s".repeat(SCOPE_NAME_CEILING / 2)
+    );
+
+    refused(vec![
+        Row {
+            case: "a pool name past its ceiling and outside its expression on the create of a \
+                   pool: the expression leads whichever bound the value broke",
+            operation: "CreateUserPool",
+            body: json!({ "PoolName": over_long_pool_name }),
+            expected: validation_errors(&[
+                clause(
+                    &over_long_pool_name,
+                    "poolName",
+                    &must_match(POOL_NAME_EXPRESSION),
+                ),
+                clause(&over_long_pool_name, "poolName", &at_most(POOL_NAME_CEILING)),
+            ]),
+        },
+        Row {
+            case: "a scope name past its ceiling and outside its expression in the first \
+                   scope of a resource server",
+            operation: "CreateResourceServer",
+            body: json!({
+                "UserPoolId": WELL_FORMED_POOL_ID,
+                "Identifier": WELL_FORMED_IDENTIFIER,
+                "Name": WELL_FORMED_RESOURCE_SERVER_NAME,
+                "Scopes": [scope(&over_long_scope_name)],
+            }),
+            expected: validation_errors(&[
+                clause(
+                    &over_long_scope_name,
+                    "scopes.1.member.scopeName",
+                    &must_match(SCOPE_NAME_EXPRESSION),
+                ),
+                clause(
+                    &over_long_scope_name,
+                    "scopes.1.member.scopeName",
+                    &at_most(SCOPE_NAME_CEILING),
+                ),
+            ]),
+        },
+        Row {
+            case: "a page token carrying text outside its expression on the listing of a \
+                   pool's resource servers: the shape declares no ceiling, so the expression \
+                   is the one requirement broken and there is nothing to order",
+            operation: "ListResourceServers",
+            body: json!({
+                "UserPoolId": WELL_FORMED_POOL_ID,
+                "MaxResults": 1,
+                "NextToken": TOKEN_CARRYING_WHITESPACE,
+            }),
+            expected: one_validation_error(&clause(
+                TOKEN_CARRYING_WHITESPACE,
+                "nextToken",
+                &must_match(NO_WHITESPACE_EXPRESSION),
+            )),
+        },
+        Row {
+            case: "a one-character pagination token outside its expression on the \
+                   administrative listing of a user's devices: inside the floor, so one \
+                   clause again",
+            operation: "AdminListDevices",
+            body: json!({
+                "UserPoolId": WELL_FORMED_POOL_ID,
+                "Username": WELL_FORMED_USERNAME,
+                "Limit": 5,
+                "PaginationToken": TOKEN_OF_ONE_SPACE,
+            }),
+            expected: one_validation_error(&clause(
+                TOKEN_OF_ONE_SPACE,
+                "paginationToken",
+                &must_match(NO_WHITESPACE_EXPRESSION),
+            )),
         },
     ])
     .await;
