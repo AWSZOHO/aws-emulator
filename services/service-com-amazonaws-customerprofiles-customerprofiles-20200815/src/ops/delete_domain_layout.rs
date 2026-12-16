@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDomainLayout
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDomainLayout`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Removes one layout from the domain that holds it: the (domain, `LayoutDefinitionName`)
+//! pair addresses exactly one stored layout
+//! ([`crate::state::StoredDomainLayout`]), so the delete takes that record out of the
+//! domain's layout collection and acknowledges with the fixed `Message` this API answers a
+//! completed delete with.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDomainLayout::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The removal IS the observable result: the whole payload is that acknowledgement, so the
+//! only way a caller sees the delete took effect is that the readers of the same collection
+//! (`GetDomainLayout`, `ListDomainLayouts`) stop reporting the layout. A name the domain
+//! holds no layout under therefore removes nothing and is refused — as the EDIT of a layout
+//! refuses it, since both address the layout by name to WRITE it.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +150,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDomainLayout` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDomainLayoutErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDomainLayout"))
+        // A domain is a regional resource, so it is reached only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let mut store = state.lock();
+        let domain = store
+            .domain_mut(&region, &input.domain_name)
+            .ok_or_else(|| {
+                not_found(crate::state::domain_layout_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
+        // The removal IS the check: a name the domain holds no layout under removes
+        // nothing, so it is refused rather than acknowledged as a delete that happened. Like
+        // the EDIT of a layout, the delete is a WRITE addressing the layout by name, so a
+        // name that names no layout is an invalid request rather than an absent resource
+        // ([`crate::state::domain_layout_does_not_exist`]); the READ of that same name
+        // reports it as the absent resource. Taking the record out here is what makes the
+        // readers of this collection stop reporting the layout.
+        domain
+            .domain_layouts
+            .remove(&input.layout_definition_name)
+            .ok_or_else(|| {
+                bad_request(crate::state::domain_layout_does_not_exist(
+                    &input.layout_definition_name,
+                ))
+            })?;
+
+        // `Message` is "A message that indicates the delete request is done" and is the
+        // whole payload, so it is this API's fixed acknowledgement of a completed delete,
+        // interpolating neither the domain nor the layout the request named
+        // ([`crate::state::DELETE_ACKNOWLEDGEMENT`]).
+        Ok(DeleteDomainLayoutOutput {
+            message: crate::state::DELETE_ACKNOWLEDGEMENT.to_string(),
+        })
     }
+}
+
+/// A domain the request names is not stored.
+fn not_found(message: String) -> DeleteDomainLayoutError {
+    DeleteDomainLayoutErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The request is invalid — HTTP 400, the refusal this surface words a write naming a
+/// layout the domain holds none under with.
+fn bad_request(message: String) -> DeleteDomainLayoutError {
+    DeleteDomainLayoutErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> DeleteDomainLayoutError {
+    DeleteDomainLayoutErrorModeled::InternalServerException(crate::state::store_unavailable()).into()
 }

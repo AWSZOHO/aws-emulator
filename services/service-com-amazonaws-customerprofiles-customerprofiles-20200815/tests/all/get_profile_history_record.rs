@@ -69,6 +69,18 @@ async fn list_records(emulator: &Emulator, case: &str, domain: &str, profile_id:
         .unwrap_or_else(|| panic!("case {case:?}: no ProfileHistoryRecords in {body:?}"))
 }
 
+/// The sentence the service words a history-record id its profile's history holds no record
+/// under with: fixed text naming the request's `ProfileId` first and its `Id` second, each
+/// under the request member it came from. Written out here rather than taken from the
+/// handler's own helper, so a change to the wording has to be made in both places
+/// deliberately.
+pub fn record_not_found_message(profile_id: &str, id: &str) -> String {
+    format!(
+        "The profile history record not found for profileId: {profile_id} and \
+         profileHistoryRecordId: {id}"
+    )
+}
+
 /// One string member of a response, or the empty string when it carries none.
 fn member(value: &Value, name: &str) -> String {
     value
@@ -475,7 +487,7 @@ async fn an_earlier_record_keeps_the_content_its_action_saw() {
 /// worded with the sentence this service reports a domain's absence with wherever one is
 /// addressed; a profile's with the sentence the history reads share, which names the domain
 /// the id was looked for in; and a record's with the record's own sentence, which names the
-/// id and the profile it was looked for on.
+/// profile the history was searched on and the id no record of it was stored under.
 ///
 /// The ids span the modelled `uuid` pattern `^[a-f0-9]{32}$` at both ends and by
 /// provenance — one nothing minted, one this domain minted and deleted, and one that is
@@ -542,37 +554,28 @@ async fn an_absent_domain_profile_or_record_is_not_found() {
             domain.to_string(),
             profile.clone(),
             "0".repeat(32),
-            format!(
-                "ProfileHistoryRecord with Id {} not found for profile {profile}",
-                "0".repeat(32)
-            ),
+            record_not_found_message(&profile, &"0".repeat(32)),
         ),
         (
             "the highest record id the pattern allows",
             domain.to_string(),
             profile.clone(),
             "f".repeat(32),
-            format!(
-                "ProfileHistoryRecord with Id {} not found for profile {profile}",
-                "f".repeat(32)
-            ),
+            record_not_found_message(&profile, &"f".repeat(32)),
         ),
         (
             "a record id mixing digits and hex letters",
             domain.to_string(),
             profile.clone(),
             "a1b2c3d4e5f60718293a4b5c6d7e8f90".to_string(),
-            format!(
-                "ProfileHistoryRecord with Id a1b2c3d4e5f60718293a4b5c6d7e8f90 not found for \
-                 profile {profile}"
-            ),
+            record_not_found_message(&profile, "a1b2c3d4e5f60718293a4b5c6d7e8f90"),
         ),
         (
             "a record of another profile's history",
             domain.to_string(),
             profile.clone(),
             others.clone(),
-            format!("ProfileHistoryRecord with Id {others} not found for profile {profile}"),
+            record_not_found_message(&profile, &others),
         ),
     ];
 
@@ -602,4 +605,72 @@ async fn an_absent_domain_profile_or_record_is_not_found() {
         held,
         "case \"the held record after the refusals\": expected the record asked for, got {body:?}"
     );
+}
+
+/// RULE: the sentence a record-lookup miss is refused with is fixed text whose two variable
+/// parts are the request's own `ProfileId` and `Id`, interpolated in that order — the
+/// profile whose history was searched first, the record id it holds nothing under second.
+///
+/// The rows span BOTH variable parts: several profiles the domain really holds (so the
+/// profile check passes and the record lookup is what misses), each combined with record
+/// ids spanning the modelled `uuid` pattern `^[a-f0-9]{32}$` at both ends, mixing digits
+/// and hex letters, and one that is really another profile's record.
+#[tokio::test]
+async fn the_record_lookup_miss_names_the_profile_then_the_record() {
+    let emulator = Emulator::new();
+    let domain = "recordmissdom";
+    emulator.create_domain(domain, 90).await;
+
+    let mut profiles: Vec<String> = Vec::new();
+    for first_name in ["Ada", "Grace", "Alan"] {
+        profiles.push(
+            emulator
+                .create_profile(domain, json!({ "FirstName": first_name }))
+                .await,
+        );
+    }
+    // A real record of the LAST profile, so one row asks a profile for an id that exists
+    // but belongs to another profile's history.
+    let foreign = member(
+        list_records(&emulator, "another profile's record", domain, &profiles[2])
+            .await
+            .first()
+            .expect("the creation recorded one action"),
+        "Id",
+    );
+
+    let record_ids: Vec<(&str, String)> = vec![
+        ("the lowest id the pattern allows", "0".repeat(32)),
+        ("the highest id the pattern allows", "f".repeat(32)),
+        (
+            "an id mixing digits and hex letters",
+            "0a1b2c3d4e5f60718293a4b5c6d7e8f9".to_string(),
+        ),
+        ("an id another profile's history holds", foreign),
+    ];
+
+    for profile_id in &profiles[..2] {
+        for (case, record_id) in &record_ids {
+            let (status, body) = get_record(&emulator, domain, profile_id, record_id).await;
+            assert_eq!(
+                (status, error_code(&body)),
+                (404, "ResourceNotFoundException"),
+                "case {case:?} on profile {profile_id}: expected 404 \
+                 ResourceNotFoundException, got {status} {body:?}"
+            );
+            let message = error_message(&body);
+            let expected = record_not_found_message(profile_id, record_id);
+            assert_eq!(
+                message, expected,
+                "case {case:?} on profile {profile_id}: expected {expected:?}, got {message:?}"
+            );
+            // The order of the two variable parts is part of the sentence: the profile is
+            // named before the record.
+            assert!(
+                message.find(profile_id.as_str()) < message.find(record_id.as_str()),
+                "case {case:?} on profile {profile_id}: expected the profile named before \
+                 the record id, got {message:?}"
+            );
+        }
+    }
 }

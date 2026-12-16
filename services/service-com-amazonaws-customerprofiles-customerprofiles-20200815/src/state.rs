@@ -3031,15 +3031,16 @@ fn echoed_tag_key(key: &str) -> String {
     key.chars().take(MAX_TAG_KEY_LENGTH).collect()
 }
 
-/// The success `Message` a completed delete of a DOMAIN, or of one of its object types,
-/// acknowledges with.
+/// The success `Message` a completed delete of a DOMAIN, or of one of its object types or
+/// layouts, acknowledges with.
 ///
-/// `DeleteDomainResponse$Message` and `DeleteProfileObjectTypeResponse$Message` are each
-/// documented only as "a message that indicates the delete request is done", and that
-/// acknowledgement is the WHOLE payload of those operations: the service answers one fixed
-/// word, identical for every completed delete, interpolating nothing — in particular not
-/// the domain or the object type the request named. The deletes of profile DATA word their
-/// acknowledgement with their own fixed value ([`PROFILE_DATA_DELETE_ACKNOWLEDGEMENT`]).
+/// `DeleteDomainResponse$Message`, `DeleteProfileObjectTypeResponse$Message` and
+/// `DeleteDomainLayoutResponse$Message` are each documented only as "a message that
+/// indicates the delete request is done", and that acknowledgement is the WHOLE payload of
+/// those operations: the service answers one fixed word, identical for every completed
+/// delete, interpolating nothing — in particular not the domain, the object type or the
+/// layout the request named. The deletes of profile DATA word their acknowledgement with
+/// their own fixed value ([`PROFILE_DATA_DELETE_ACKNOWLEDGEMENT`]).
 pub const DELETE_ACKNOWLEDGEMENT: &str = "Deleted";
 
 /// The success `Message` the deletes of profile DATA — a profile, one of its ingested

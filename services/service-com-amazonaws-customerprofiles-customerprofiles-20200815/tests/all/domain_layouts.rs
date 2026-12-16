@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for the domain-layout surface of a domain: `CreateDomainLayout`, the
-//! edit that changes one (`UpdateDomainLayout`) and the readers that serve what they
-//! stored (`GetDomainLayout`, `ListDomainLayouts`).
+//! edit that changes one (`UpdateDomainLayout`), the delete that removes one
+//! (`DeleteDomainLayout`) and the readers that serve what they stored (`GetDomainLayout`,
+//! `ListDomainLayouts`).
 //!
 //! The rule under test: a domain layout is a resource of its domain, identified by the
 //! (domain, `LayoutDefinitionName`) pair. A create persists the layout, the labels and the
@@ -13,11 +14,16 @@
 //! domain already holds is refused `BadRequestException` (400) with the stored layout
 //! untouched, a domain that is not stored is `ResourceNotFoundException` (404), and a
 //! layout the domain does not hold is `ResourceNotFoundException` (404) to a read and
-//! `BadRequestException` (400) to an edit, with nothing written either way.
+//! `BadRequestException` (400) to an edit or a delete, with nothing written either way. A
+//! delete takes
+//! the layout out of its domain's collection, so a layout is reported by the readers of
+//! that collection if and only if it still exists.
 //!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees. The HTTP plumbing and the create helpers are this crate's one test
 //! harness, in `tests/all/domain_profile_lifecycle.rs`.
+
+use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
@@ -903,6 +909,289 @@ async fn an_absent_domain_or_layout_is_refused() {
         create_request.get("Layout"),
         "case \"the stored layout\": expected its layout document untouched, got {:?}",
         read.get("Layout")
+    );
+}
+
+/// `DeleteDomainLayout` over the wire:
+/// `DELETE /domains/{DomainName}/layouts/{LayoutDefinitionName}`.
+async fn delete(emulator: &Emulator, domain: &str, name: &str) -> (u16, Value) {
+    emulator
+        .send("DELETE", &format!("/domains/{domain}/layouts/{name}"), None)
+        .await
+}
+
+/// RULE: a delete removes the named layout from its domain's layout collection, so a layout
+/// is reported by the readers of that collection if and only if it still exists; the delete
+/// acknowledges with the fixed `Message` this API answers a completed delete with, and a
+/// name the domain holds no layout under removes nothing and is refused
+/// (`deleting_an_absent_domain_or_layout_is_refused` pins that refusal).
+#[tokio::test]
+async fn a_deleted_layout_is_gone_from_its_domain() {
+    let emulator = Emulator::new();
+    emulator.create_domain("deldom", 90).await;
+    // A second domain, so what a delete in one domain does to the other's identically named
+    // layout is asserted too: the identity is the (domain, name) PAIR.
+    emulator.create_domain("keepdom", 90).await;
+
+    // The rows differ along the `LayoutDefinitionName` the request carries — each modelled
+    // bound of `name` (`@length(min: 1, max: 64)`) and every character class its pattern
+    // `^[a-zA-Z0-9_-]+$` admits — and along what the layout itself carries (its default
+    // flag and whether it has tags).
+    let rows: Vec<(&str, String, bool, Option<Value>)> = vec![
+        (
+            "the shortest name the model allows",
+            "a".to_string(),
+            false,
+            None,
+        ),
+        (
+            "the longest name the model allows",
+            format!("L{}", "o".repeat(63)),
+            true,
+            Some(json!({ "team": "crm" })),
+        ),
+        (
+            "a name using the charset's underscore, hyphen and digits",
+            "My_layout-9".to_string(),
+            false,
+            Some(json!({ "team": "support", "tier": "gold" })),
+        ),
+        (
+            "a name differing from another only in case",
+            "Cased".to_string(),
+            true,
+            None,
+        ),
+    ];
+
+    // Every row's layout is created in BOTH domains, so each delete is shown to touch one
+    // domain's collection only.
+    for (case, name, is_default, tags) in &rows {
+        for domain in ["deldom", "keepdom"] {
+            let mut body = json!({
+                "Description": format!("Layout {name}"),
+                "DisplayName": "Doomed",
+                "IsDefault": is_default,
+                "LayoutType": LAYOUT_TYPE,
+                "Layout": layout_document(&["_email"]),
+            });
+            // `TagMap` is `@length(min: 1)`, so a layout carrying no tags states no `Tags`
+            // member at all rather than an empty map.
+            if let Some(tags) = tags {
+                body["Tags"] = tags.clone();
+            }
+            let (status, body) = create(&emulator, domain, name, body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} in {domain:?}: expected CreateDomainLayout 200, got {status} \
+                 {body:?}"
+            );
+        }
+    }
+
+    let mut acknowledgements: BTreeSet<String> = BTreeSet::new();
+    let mut remaining: Vec<String> = rows.iter().map(|(_, name, _, _)| name.clone()).collect();
+    remaining.sort();
+
+    for (case, name, _, _) in &rows {
+        let (status, deleted) = delete(&emulator, "deldom", name).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DeleteDomainLayout 200, got {status} {deleted:?}"
+        );
+        let message = deleted
+            .get("Message")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !message.is_empty() && !message.contains(name.as_str()) && !message.contains("deldom"),
+            "case {case:?}: expected an acknowledgement naming neither the layout nor the \
+             domain, got {message:?}"
+        );
+        acknowledgements.insert(message);
+
+        // Backed by the delete: the reader of that one layout reports it absent, and the
+        // listing of its domain no longer carries it, while every layout not deleted yet is
+        // still listed.
+        let (status, read) = get(&emulator, "deldom", name).await;
+        assert_eq!(
+            (status, error_code(&read)),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the deleted layout to read back absent, got {status} \
+             {read:?}"
+        );
+        remaining.retain(|listed| listed != name);
+        let (status, listed) = list(&emulator, "deldom", None, None).await;
+        assert_eq!(
+            (status, listed_names(&listed)),
+            (200, remaining.clone()),
+            "case {case:?}: expected the listing to report only the layouts that still \
+             exist ({remaining:?}), got {listed:?}"
+        );
+
+        // The delete is of ONE layout of ONE domain: the identically named layout of the
+        // other domain is untouched.
+        let (status, elsewhere) = get(&emulator, "keepdom", name).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the other domain's layout of the same name to be \
+             untouched, got {status} {elsewhere:?}"
+        );
+
+        // The name is free again: a create under it is accepted, and the record it stores
+        // is the one the readers then serve.
+        let (status, recreated) = create(
+            &emulator,
+            "deldom",
+            name,
+            json!({
+                "Description": "Recreated",
+                "DisplayName": "Recreated",
+                "LayoutType": LAYOUT_TYPE,
+                "Layout": layout_document(&["_phone"]),
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the freed name to be creatable again, got {status} \
+             {recreated:?}"
+        );
+        let (status, read) = get(&emulator, "deldom", name).await;
+        assert_eq!(
+            (status, member(&read, "Description")),
+            (200, Some("Recreated".to_string())),
+            "case {case:?}: expected the re-created layout to be the one served, got {status} \
+             {read:?}"
+        );
+
+        // Removed again, so the next row's listing expectation holds.
+        let (status, deleted) = delete(&emulator, "deldom", name).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the re-created layout to be deletable, got {status} \
+             {deleted:?}"
+        );
+    }
+
+    assert_eq!(
+        acknowledgements.len(),
+        1,
+        "expected every successful DeleteDomainLayout to answer the same acknowledgement, got \
+         {acknowledgements:?}"
+    );
+
+    // Every layout of the domain has been deleted, so its listing reports none.
+    let (status, empty) = list(&emulator, "deldom", None, None).await;
+    assert_eq!(
+        (status, listed_names(&empty)),
+        (200, Vec::<String>::new()),
+        "case \"every layout deleted\": expected the listing to report none, got {empty:?}"
+    );
+    // The other domain never lost one.
+    let mut untouched: Vec<String> = rows.iter().map(|(_, name, _, _)| name.clone()).collect();
+    untouched.sort();
+    let (status, kept) = list(&emulator, "keepdom", None, None).await;
+    assert_eq!(
+        (status, listed_names(&kept)),
+        (200, untouched),
+        "case \"the other domain\": expected its layouts untouched, got {kept:?}"
+    );
+}
+
+/// RULE: a delete removes nothing unless the (domain, name) pair it addresses holds a
+/// layout, so a domain that is not stored is `ResourceNotFoundException` (404) and a name
+/// the domain holds no layout under is `BadRequestException` (400) — the refusal this
+/// surface words a WRITE addressing a layout that does not exist with — each with the
+/// sentence that refusal carries, and nothing else in the store moves.
+#[tokio::test]
+async fn deleting_an_absent_domain_or_layout_is_refused() {
+    let emulator = Emulator::new();
+    emulator.create_domain("refusedeldom", 90).await;
+    let (status, created) = create(
+        &emulator,
+        "refusedeldom",
+        "Stored",
+        json!({
+            "Description": "Kept",
+            "DisplayName": "Kept",
+            "LayoutType": LAYOUT_TYPE,
+            "Layout": layout_document(&["_email"]),
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "setup: expected CreateDomainLayout 200, got {status} {created:?}"
+    );
+
+    for (case, domain) in [
+        ("a domain that was never created", "nowheredom"),
+        ("a domain whose name differs in case", "RefuseDelDom"),
+    ] {
+        let (status, refused) = delete(&emulator, domain, "Stored").await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected 404 ResourceNotFoundException, got {status} {refused:?}"
+        );
+        let expected = format!("Domain with name {domain} not found");
+        assert_eq!(
+            error_message(&refused),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&refused)
+        );
+    }
+
+    // The layout the delete names does not exist: the write is refused as an invalid
+    // request, exactly as the EDIT of a layout that does not exist is.
+    for (case, name) in [
+        ("a layout that was never created", "Absent"),
+        ("a layout whose name differs in case", "stored"),
+        ("the shortest name the model allows", "z"),
+    ] {
+        let (status, refused) = delete(&emulator, "refusedeldom", name).await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (400, "BadRequestException"),
+            "case {case:?}: expected 400 BadRequestException, got {status} {refused:?}"
+        );
+        let expected = format!("Layout with name {name} doesn't exist");
+        assert_eq!(
+            error_message(&refused),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&refused)
+        );
+    }
+
+    // A second delete of a layout that WAS there is the same refusal: the first delete
+    // removed it, so there is nothing left to remove.
+    let (status, deleted) = delete(&emulator, "refusedeldom", "Stored").await;
+    assert_eq!(
+        status, 200,
+        "case \"the first delete\": expected 200, got {status} {deleted:?}"
+    );
+    let (status, again) = delete(&emulator, "refusedeldom", "Stored").await;
+    assert_eq!(
+        (status, error_code(&again), error_message(&again).to_string()),
+        (
+            400,
+            "BadRequestException",
+            "Layout with name Stored doesn't exist".to_string()
+        ),
+        "case \"a repeated delete\": expected the absent-layout refusal, got {status} {again:?}"
+    );
+
+    // Every refused delete left the domain's collection as it was: it holds no layout at
+    // all now, and the refusals created none.
+    let (status, listed) = list(&emulator, "refusedeldom", None, None).await;
+    assert_eq!(
+        (status, listed_names(&listed)),
+        (200, Vec::<String>::new()),
+        "case \"after the refusals\": expected no layout to have been created, got {listed:?}"
     );
 }
 

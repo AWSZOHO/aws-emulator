@@ -136,13 +136,14 @@ pub fn domain_layout_exists(layout_definition_name: &str) -> String {
     format!("Layout with name {layout_definition_name} already exists")
 }
 
-/// The `BadRequestException` message the EDIT of a layout words an absent layout with: the
-/// service answers an `UpdateDomainLayout` naming a layout that was never created as an
-/// INVALID REQUEST rather than as an absent resource, so the refusal is worded as the
-/// counterpart of [`domain_layout_exists`] — a name that names no layout cannot be edited —
-/// with the name the request's `{LayoutDefinitionName}` label carried as its only variable
-/// part. The READ of one layout reports that same absence as an absent resource
-/// ([`domain_layout_not_found`]).
+/// The `BadRequestException` message a WRITE addressing a layout by name — the EDIT of one
+/// (`UpdateDomainLayout`) and the DELETE of one (`DeleteDomainLayout`) — words an absent
+/// layout with: the service answers a write naming a layout that was never created, or that
+/// an earlier delete removed, as an INVALID REQUEST rather than as an absent resource, so
+/// the refusal is worded as the counterpart of [`domain_layout_exists`] — a name that names
+/// no layout cannot be written — with the name the request's `{LayoutDefinitionName}` label
+/// carried as its only variable part. The READ of one layout reports that same absence as an
+/// absent resource ([`domain_layout_not_found`]).
 pub fn domain_layout_does_not_exist(layout_definition_name: &str) -> String {
     format!("Layout with name {layout_definition_name} doesn't exist")
 }

@@ -193,8 +193,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .profile_history_record(&input.profile_id, &input.id)
             .ok_or_else(|| {
                 not_found(crate::state::history_record_not_found(
-                    &input.id,
                     &input.profile_id,
+                    &input.id,
                 ))
             })?;
 

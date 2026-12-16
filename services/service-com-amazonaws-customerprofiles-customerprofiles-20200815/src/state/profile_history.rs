@@ -497,14 +497,17 @@ pub fn profile_not_found_in_domain(profile_id: &str, domain_name: &str) -> Strin
 }
 
 /// The `ResourceNotFoundException` message a read of one history record words an absent
-/// record with: the resource kind as the API spells it, the `Id` the request carried, and
-/// the profile the record was looked for on.
+/// record with: a fixed sentence whose variable parts are BOTH identifiers the request's URI
+/// labels carried — the `ProfileId` whose history was searched and, after it, the `Id` no
+/// record of that history was stored under.
 ///
-/// The same shape this service words every other absent sub-resource of a parent with — the
-/// kind, the identifier it was addressed by, and the parent it was looked for in
-/// ([`super::event_stream_not_found`], [`super::replica_definition_not_found`]).
-pub fn history_record_not_found(id: &str, profile_id: &str) -> String {
-    format!("ProfileHistoryRecord with Id {id} not found for profile {profile_id}")
+/// The parent comes first and the sub-resource second, as the path addresses them, and each
+/// is named by the request member it came from rather than by the shape it targets.
+pub fn history_record_not_found(profile_id: &str, id: &str) -> String {
+    format!(
+        "The profile history record not found for profileId: {profile_id} and \
+         profileHistoryRecordId: {id}"
+    )
 }
 
 /// Drop the oldest records until at most `cap` are left.
