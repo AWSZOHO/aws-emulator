@@ -53,11 +53,16 @@
 //! requirements and the member paths are the shared renderer's and the framework's, so this and
 //! the walk behind it cannot drift.
 //!
-//! WHICH wording the restored clauses are then stated in is still the operation's: the chain
-//! this service words a boundary refusal with (`super::the_service_wide_wording`) is asked
-//! first, over the SAME restored violations, so a refusal that belongs to one of this service's
-//! own parameter faults keeps that class and that sentence and only its quoted value changes;
-//! everything it words nothing for keeps the request-validation class above. A clause GROUPED at
+//! WHICH wording the restored clauses are then stated in is still the OPERATION's: the chain that
+//! operation words a boundary refusal with is asked first, over the SAME restored violations, so
+//! a refusal that belongs to one of this service's own parameter faults keeps that class and that
+//! sentence and only its quoted value changes; everything it words nothing for keeps the
+//! request-validation class above. For most operations that chain is the service-wide one
+//! (`super::the_service_wide_wording`); an operation whose own refusals are recorded as the
+//! REQUEST-VALIDATION layer's alone is mounted with a narrower one
+//! ([`StatingTheSubmittedValue::judged_by_the_request_validation_layer`]) and is answered here for
+//! every clause, because the sequence behind this layer would reach the service-wide chain and
+//! reword what that layer simply states. A clause GROUPED at
 //! a collection member is the one case decided here rather than there, because no per-violation
 //! seam can group clauses.
 //!
@@ -91,12 +96,42 @@ use std::collections::HashMap;
 /// the framework hands no already-built input to an operation.
 pub struct StatingTheSubmittedValue<O> {
     operation: O,
+    /// Which of this service's OWN sentences this operation states, asked over the restored
+    /// violations: the whole chain (`super::the_service_wide_wording`) for an operation whose
+    /// refusals are recorded naming one of them, and a narrower one for an operation whose
+    /// refusals are the request-validation layer's.
+    wording: fn(&Refusal) -> Option<Refused>,
+    /// Whether a refusal `wording` states nothing for is worded HERE rather than left to the
+    /// sequence behind this layer. An operation whose refusals are the request-validation
+    /// layer's has to be answered here: the chain behind this layer words sentences of this
+    /// service's own for classes that layer simply states a clause for.
+    states_every_clause: bool,
 }
 
 impl<O> StatingTheSubmittedValue<O> {
-    /// Wrap the operation, already constructed from the shared engine.
+    /// Wrap the operation, already constructed from the shared engine: a refusal of it is
+    /// worded by the chain this service words one by, and one that chain words nothing for is
+    /// left to the sequence behind this layer.
     pub fn new(operation: O) -> Self {
-        Self { operation }
+        Self {
+            operation,
+            wording: super::the_service_wide_wording,
+            states_every_clause: false,
+        }
+    }
+
+    /// The same, for an operation whose own refusals are recorded as the REQUEST-VALIDATION
+    /// layer's: every requirement the submitted value broke is stated in that layer's clause,
+    /// and only the sentences `wording` still words are this service's own.
+    pub fn judged_by_the_request_validation_layer(
+        operation: O,
+        wording: fn(&Refusal) -> Option<Refused>,
+    ) -> Self {
+        Self {
+            operation,
+            wording,
+            states_every_clause: true,
+        }
     }
 }
 
@@ -122,8 +157,14 @@ where
                     service_common::validation::refusing_violations_with_mapped_echoes::<O>(
                         protocol, req,
                     );
-                submitted_value_refusal(&refusing, &lists, O::INPUT_SCHEMA)
-                    .and_then(|refused| super::refusal_response(protocol, &refused))
+                submitted_value_refusal(
+                    &refusing,
+                    &lists,
+                    O::INPUT_SCHEMA,
+                    self.wording,
+                    self.states_every_clause,
+                )
+                .and_then(|refused| super::refusal_response(protocol, &refused))
             };
             match refused {
                 Some(response) => response,
@@ -136,6 +177,33 @@ where
     /// which schemes sign it.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
+    }
+}
+
+/// The wrapped operation's own modelled surface, so this wrapper can itself be wrapped by a
+/// layer that reads the request into the operation's input shape (`super::RefusingAValueFirst`).
+///
+/// Every item is the wrapped operation's: the shapes, the name, the success status and the
+/// handler. Wording a boundary refusal must not change what the operation IS.
+impl<O> Operation for StatingTheSubmittedValue<O>
+where
+    O: Operation,
+{
+    type Input = O::Input;
+    type Output = O::Output;
+    type Error = O::Error;
+
+    const NAME: &'static str = O::NAME;
+    const INPUT_SCHEMA: &'static Schema = O::INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static Schema = O::OUTPUT_SCHEMA;
+    const SUCCESS_STATUS: u16 = O::SUCCESS_STATUS;
+
+    async fn handle(
+        &self,
+        input: Self::Input,
+        ctx: &OperationContext<'_>,
+    ) -> Result<Self::Output, Self::Error> {
+        self.operation.handle(input, ctx).await
     }
 }
 
@@ -153,15 +221,23 @@ where
 /// and a request whose only violations are those is left to the sequence behind this layer.
 ///
 /// WHICH wording a refusal takes is not decided here: a refusal this service words itself for
-/// the class of one of its violations is worded by the one chain that words every such refusal
-/// (`super::the_service_wide_wording`), over the SAME restored violations, so a value restored
-/// here cannot change the class or the sentence a request earns. Only a refusal that chain
-/// states nothing for takes the shared renderer's envelope below — except where a COLLECTION is
-/// what the clause is about, which is the half this layer owns and the chain cannot state.
+/// the class of one of its violations is worded by the chain this OPERATION words one by
+/// (`wording`, the service-wide chain for an operation recorded naming one of this service's
+/// sentences), over the SAME restored violations, so a value restored here cannot change the
+/// class or the sentence a request earns. Only a refusal that chain states nothing for takes the
+/// shared renderer's envelope below — except where a COLLECTION is what the clause is about,
+/// which is the half this layer owns and the chain cannot state.
+///
+/// `states_every_clause` is what an operation whose refusals are the request-validation layer's
+/// sets: such a request is answered HERE even when the walk's own clauses already quote what the
+/// request carried, because the sequence behind this layer would reach the service-wide chain and
+/// reword a clause that layer simply states.
 fn submitted_value_refusal(
     refusing: &[(Violation, SubmittedEcho)],
     lists: &HashMap<String, String>,
     input_schema: &'static Schema,
+    wording: fn(&Refusal) -> Option<Refused>,
+    states_every_clause: bool,
 ) -> Option<Refused> {
     let enforced: Vec<&(Violation, SubmittedEcho)> = refusing
         .iter()
@@ -182,12 +258,12 @@ fn submitted_value_refusal(
         .iter()
         .zip(&restored)
         .any(|((violation, _), stated)| stated.value != violation.value);
-    if !about_a_collection && !restored_a_value {
+    if !about_a_collection && !restored_a_value && !states_every_clause {
         return None;
     }
     let stated = Refusal::Invalid(restored);
     if !about_a_collection {
-        if let Some(reworded) = super::the_service_wide_wording(&stated) {
+        if let Some(reworded) = wording(&stated) {
             return Some(reworded);
         }
     }
@@ -209,7 +285,10 @@ fn submitted_value_refusal(
 }
 
 /// `violation` with the value half of its clause stated as the REQUEST carried it: the
-/// collection where the walk summarised one, and the whole value where the walk elided one.
+/// collection where the walk summarised one, and the whole value where the walk elided one — and
+/// with an enumerated type's value set stated as this service enumerates one
+/// (`super::in_the_published_value_set`), which is the dialect every clause of this service states
+/// such a requirement in, whichever layer worded the refusal.
 ///
 /// Both restorations are the shared rules' ([the module docs](self)); applied in that order
 /// because they answer different renderings of the walk's and neither can undo the other — a
@@ -222,7 +301,7 @@ fn submitted_value_refusal(
 /// no value at all — which is what the walk already wrote, and restoring it would disclose.
 fn as_the_request_carried_it(violation: &Violation, echo: &SubmittedEcho) -> Violation {
     let quoting_the_collection = service_common::validation_message::quoting_the_submitted_collection(
-        violation.clone(),
+        super::in_the_published_value_set(violation),
         echo.clone(),
     );
     if quoting_the_collection.sensitive {
@@ -257,7 +336,9 @@ fn is_a_stated_element(violation: &Violation, input_schema: &'static Schema) -> 
 /// Asked of the chain that words such a refusal rather than restated here, so the one place that
 /// decides which violations this service words itself stays the one place. A violation it covers
 /// is left out of the GROUPING above as well as of the clauses: that sentence is not a constraint
-/// clause, so there is nothing to group and no collection for a clause to quote.
+/// clause, so there is nothing to group and no collection for a clause to quote. Only those fixed
+/// sentences are asked: every other wording this service states IS a constraint clause, so a
+/// violation it covers still groups at the collection member it belongs to.
 fn words_its_own_sentence(violation: &Violation) -> bool {
     super::the_alarm_parameter_wording(&Refusal::Invalid(vec![violation.clone()])).is_some()
 }
@@ -375,14 +456,18 @@ fn declared_element_constraints(
 /// for the one lookup that cannot go through an operation's own input schema
 /// ([`declared_element_constraints`]).
 ///
-/// Two shapes are the whole of that set: `ResourceMetricSelection`, the element shape of the
-/// selection list the two resource-metrics writes take, whose metric names are the only collection
-/// of constrained scalars any input of this service declares inside a LIST ELEMENT; and
-/// `MuteTargets`, the structure a mute rule's write carries, whose alarm names are the only such
-/// collection an input declares inside a STRUCTURE MEMBER
+/// Three shapes are the whole of that set, each declaring the only collection of constrained
+/// scalars reached the way it is reached: `ResourceMetricSelection`, the element shape of the
+/// selection list the two resource-metrics writes take; `MetricStreamFilter`, the element shape
+/// of the include and exclude filter lists a metric stream is written with, whose metric names
+/// target the metric-name shape (`MetricStreamFilterMetricNames`' member targets `MetricName`,
+/// `@length 1..255`, `smithy_query(query="shape",shape="MetricStreamFilter,MetricStreamFilterMetricNames")`);
+/// and `MuteTargets`, the structure a mute rule's write carries, whose alarm names are the only
+/// such collection an input declares inside a STRUCTURE MEMBER
 /// (`smithy_query(query="shape",shape="MuteTargets,MuteTargetAlarmNameList")`).
 static NESTED_COLLECTION_SHAPES: &[&Schema] = &[
     &crate::ops::types::ResourceMetricSelection::SCHEMA,
+    &crate::ops::types::MetricStreamFilter::SCHEMA,
     &crate::ops::types::MuteTargets::SCHEMA,
 ];
 

@@ -295,13 +295,20 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // `PutMetricStream` judges the two members CloudWatch judges as parameter VALUES —
         // the IAM role the stream delivers through and the stream's own name — BEFORE the
         // framework's constraint walk, so one of those refusals wins over a modelled
-        // constraint the walk would otherwise answer first ([`RefusingAValueFirst`]).
+        // constraint the walk would otherwise answer first ([`RefusingAValueFirst`]). Behind
+        // that judgement it states the value a refused request carried like every other write
+        // of this service ([`StatingTheSubmittedValue`]): the metric names one of its filters
+        // selects are a collection of constrained scalars, so a name of theirs the model does
+        // not admit is stated at the COLLECTION member, quoting the collection and naming the
+        // element shape's whole set.
         overridden.add_operation(
             "PutMetricStream",
             served(
                 &engine,
                 RefusingAValueFirst::new(
-                    crate::ops::put_metric_stream::PutMetricStream::new(Arc::clone(&engine)),
+                    StatingTheSubmittedValue::new(
+                        crate::ops::put_metric_stream::PutMetricStream::new(Arc::clone(&engine)),
+                    ),
                     crate::ops::put_metric_stream::parameter_value_refusal,
                 ),
             ),
@@ -486,7 +493,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             put_alarm_mute_rule::PutAlarmMuteRule,
             put_composite_alarm::PutCompositeAlarm,
             put_log_alarm::PutLogAlarm,
-            put_metric_alarm::PutMetricAlarm,
             start_o_tel_enrichment::StartOTelEnrichment,
             update_o_tel_enrichment::UpdateOTelEnrichment,
             create_resource_metrics_configuration::CreateResourceMetricsConfiguration,
@@ -504,10 +510,47 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             // The reads and writes whose input declares a collection of constrained scalars
             // (`AlarmMuteRuleStatuses`) or a member past that ceiling (`StateReason`,
             // `InsightRuleDefinition`, `DefinitionPath`).
-            list_alarm_mute_rules::ListAlarmMuteRules,
             set_alarm_state::SetAlarmState,
             put_insight_rule::PutInsightRule,
             put_metric_data_query_definition::PutMetricDataQueryDefinition,
+        );
+        // The two operations whose own refusals are recorded as the REQUEST-VALIDATION layer's
+        // alone, and whose models declare none of this service's parameter faults
+        // (`smithy_query(query="operation",operation="PutMetricAlarm,ListAlarmMuteRules")`): a
+        // value of theirs the model does not admit is stated in that layer's constraint clause —
+        // the value the request carried, the member path it sat at and every requirement it broke
+        // — rather than in one of the parameter sentences the service-wide chain words for the
+        // operations whose recordings name them
+        // ([`StatingTheSubmittedValue::judged_by_the_request_validation_layer`]).
+        //
+        // WHICH of this service's own sentences each still states is the other half of it. The
+        // alarm WRITE names the alarm it acts on, so it keeps the sentences CloudWatch states for
+        // that parameter ([`the_alarm_sentences_and_the_expression_rendering`]). The mute-rule
+        // LISTING keeps none of them: the alarm name it carries is a FILTER on the rules it lists,
+        // typed by a shape of its own (`ListAlarmMuteRulesInput$AlarmName` targets `Name`, where
+        // every member an operation names the alarms it acts on by targets `AlarmName`,
+        // `smithy_query(query="operation",operation="ListAlarmMuteRules")`), so it names no alarm
+        // a call acts on — only the EXPRESSION rendering every pattern clause of this service
+        // carries is left ([`unanchored_pattern_refusal`]).
+        overridden.add_operation(
+            "PutMetricAlarm",
+            served(
+                &engine,
+                StatingTheSubmittedValue::judged_by_the_request_validation_layer(
+                    crate::ops::put_metric_alarm::PutMetricAlarm::new(Arc::clone(&engine)),
+                    the_alarm_sentences_and_the_expression_rendering,
+                ),
+            ),
+        );
+        overridden.add_operation(
+            "ListAlarmMuteRules",
+            served(
+                &engine,
+                StatingTheSubmittedValue::judged_by_the_request_validation_layer(
+                    crate::ops::list_alarm_mute_rules::ListAlarmMuteRules::new(Arc::clone(&engine)),
+                    unanchored_pattern_refusal,
+                ),
+            ),
         );
         // The two of that set whose RESPONSE reports an alarm, and so can carry a
         // floating-point member — a reported alarm's `Threshold` — are served through the
@@ -666,9 +709,18 @@ fn parameter_fault(refusal: &Refusal) -> Option<Refused> {
 /// something longer.
 ///
 /// It is keyed on the CLASS of violation and nothing else — a minimum length the submitted
-/// value broke by being empty — so it holds for every member of every operation whose model
-/// declares such a minimum, at any depth: the dimension name and value a metric is published
-/// with are the recorded case.
+/// value broke by being empty — so it holds for every member of every operation that REACHES
+/// it, at any depth: the dimension name and value a metric is published with are the recorded
+/// case.
+///
+/// WHICH operations reach it is the point, because the class of a boundary refusal is a property
+/// of the OPERATION: an operation whose model declares this service's parameter faults does
+/// (`smithy_query(query="operation",operation="PutMetricData,GetMetricStream")`, each declaring
+/// `MissingRequiredParameterException`), and an operation whose model declares none of them is
+/// recorded stating what the layer in front of the service states — the requirement the empty
+/// value broke, at the member it sat at — so it is mounted with a chain that does not word this
+/// fault ([`the_alarm_sentences_and_the_expression_rendering`], and the metric-math expression an
+/// alarm watches and the alarm name a mute-rule listing filters by are the recorded cases).
 ///
 /// EXCEPT where the same member also declares a FORM the value does not satisfy
 /// ([`breaks_the_members_form`]): a member the model gives a `@pattern` states what its values
@@ -1323,7 +1375,8 @@ const REFUSAL_STATUS: u16 = 400;
 /// parameter is bad or out-of-range", the class [`PARAMETER_VALUE`]) beside
 /// the combination and missing-parameter faults, so a client of it branches on that code and
 /// the sentence is this service's own: a collection over its cap first
-/// ([`collection_cap_refusal`], the same rule the service-wide seam applies), then a required
+/// ([`collection_cap_refusal`], the same rule the service-wide seam applies), then a metric
+/// DIMENSION past the length its member admits ([`dimension_length_refusal`]), then a required
 /// value supplied
 /// empty, then a required member the request left out, then a granularity that names no span of
 /// time ([`non_positive_period_refusal`]), then a value outside an
@@ -1336,10 +1389,62 @@ fn parameter_fault_for(violations: &[aws_smithy_schema_server::Violation]) -> Op
     violations
         .iter()
         .find_map(collection_cap_refusal)
+        .or_else(|| violations.iter().find_map(dimension_length_refusal))
         .or_else(|| empty_required_value_refusal(violations))
         .or_else(|| violations.iter().find_map(omitted_required_member_refusal))
         .or_else(|| violations.iter().find_map(non_positive_period_refusal))
         .or_else(|| violations.iter().find_map(enum_value_refusal))
+}
+
+/// The refusal of a metric DIMENSION whose name or value is longer than the member it arrived on
+/// admits, or `None` when `violation` is not one.
+///
+/// CloudWatch judges a dimension's text against that bound itself and states the result as the
+/// parameter VALUE it is ([`PARAMETER_VALUE`]): the request member path the value arrived on and
+/// the first length the parameter does NOT accept — one past the member's own maximum
+/// ([`crate::state::parameter_shorter_than_message`], the sentence this service states a parameter
+/// past its length in, which is also what its handlers state for a value they judge themselves) —
+/// and nothing of the value, which is what keeps up to a kilobyte of caller data out of the
+/// answer where the constraint clause of the layer in front of the service would have quoted it.
+///
+/// Keyed on the CLASS of violation and the member — a maximum length broken by the NAME or the
+/// VALUE of one entry of a dimension collection ([`is_dimension_member`]) — so it holds at any
+/// depth of every operation that REACHES it: a dimension published under an entity and one
+/// submitted at the top of a publish are the recorded cases, and the dimensions a statistics read
+/// names its series by are the same rule. WHICH operations reach it is the point, because the
+/// class of a boundary refusal is a property of the OPERATION: the operations whose model declares
+/// this service's parameter faults are mounted with this policy, and an operation that declares
+/// none states the constraint clause of the layer in front of the service instead.
+fn dimension_length_refusal(violation: &aws_smithy_schema_server::Violation) -> Option<Refused> {
+    let aws_smithy_schema_server::ViolationKind::MaxLength(declared) = violation.kind else {
+        return None;
+    };
+    if !is_dimension_member(&violation.path) {
+        return None;
+    }
+    Some(Refused {
+        code: PARAMETER_VALUE.shape_name.to_string(),
+        message: crate::state::parameter_shorter_than_message(
+            &crate::state::query_parameter_path(&violation.path),
+            usize::try_from(declared).ok()?.checked_add(1)?,
+        ),
+    })
+}
+
+/// Whether `path` points at the NAME or the VALUE of one ENTRY of a metric's dimension
+/// collection, in the spelling the validating walk reports — at any position of it and at any
+/// depth, since a metric's dimension set is one shape wherever it is submitted.
+///
+/// The collection step is required, so the member of a dimension FILTER structure that is not an
+/// entry of a dimension collection is not one, and neither is a member spelled `name` or `value`
+/// anywhere else.
+fn is_dimension_member(path: &str) -> bool {
+    let Some((element, member)) = path.rsplit_once('.') else {
+        return false;
+    };
+    matches!(member, "name" | "value")
+        && service_common::validation::list_of_element(element)
+            .is_some_and(is_dimension_collection)
 }
 
 /// The refusal of a `Period` that names no span of time at all, or `None` when `violation` is
@@ -1783,6 +1888,22 @@ fn the_service_wide_wording(refusal: &Refusal) -> Option<Refused> {
         .or_else(|| unanchored_pattern_refusal(refusal))
 }
 
+/// How an operation whose own refusals are the REQUEST-VALIDATION layer's words the part of one
+/// that is still this service's: the sentences CloudWatch states for what a request's ALARM-NAME
+/// parameter broke ([`the_alarm_parameter_wording`]), and the EXPRESSION rendering every pattern
+/// clause of this service carries ([`unanchored_pattern_refusal`]).
+///
+/// The chain above MINUS the parameter faults ([`parameter_fault`]): a parameter the request
+/// supplied no value for and a collection over its cap are stated in CloudWatch's own parameter
+/// sentences by the operations whose recordings name them — the operations whose model declares
+/// those faults — and an operation that declares none states what the layer in front of it states,
+/// which is the requirement the submitted value broke at the member it sat at. The alarm-name
+/// sentences stay because they are keyed on the MEMBER rather than on the operation: every member
+/// an operation names the alarms it acts on by carries them, whichever operation that is.
+fn the_alarm_sentences_and_the_expression_rendering(refusal: &Refusal) -> Option<Refused> {
+    the_alarm_parameter_wording(refusal).or_else(|| unanchored_pattern_refusal(refusal))
+}
+
 /// How this service words a boundary refusal about the alarm names a call names its alarms by: an
 /// alarm NAME longer than an alarm's name may be ([`alarm_name_length_refusal`]), and a request
 /// naming more alarms than one call may act on ([`alarm_count_refusal`]) — the two sentences
@@ -1929,6 +2050,14 @@ fn alarm_count_refusal(refusal: &Refusal) -> Option<Refused> {
 /// rule targets are elements of `MuteTargetAlarmNameList`, whose member targets `Name`
 /// (`smithy_query(query="shape",shape="MuteTargets,MuteTargetAlarmNameList")`) — so such a value
 /// keeps the constraint clause the layer in front of the service writes.
+///
+/// A member spelled `alarmName` that FILTERS by an alarm rather than naming one the call acts on
+/// is not one either, and is told apart where the operation is known rather than here: the
+/// mute-rule listing's own filter targets `Name` as well
+/// (`smithy_query(query="operation",operation="ListAlarmMuteRules")`), and that operation is
+/// mounted with a chain that states none of these sentences
+/// (`submitted_collection_refusal::StatingTheSubmittedValue::judged_by_the_request_validation_layer`),
+/// so this predicate never sees its violations.
 ///
 /// An alarm name PREFIX is not an alarm name either: it targets a shape of its own
 /// (`DescribeAlarmsInput$AlarmNamePrefix`) and names no alarm, so a prefix over its own bound
