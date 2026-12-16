@@ -177,6 +177,18 @@ impl crate::state::TagInputRefusal for CreateConnectionError {
     }
 }
 
+/// Which variant of this operation's error channel a bandwidth-availability refusal
+/// travels in. WHICH refusal a verdict about the bandwidth a request would allocate calls
+/// for, and how it is worded, is `crate::state::judge_bandwidth_availability`'s to say.
+impl crate::state::BandwidthRefusal for CreateConnectionError {
+    fn bandwidth_unavailable(message: String) -> Self {
+        CreateConnectionErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `CreateConnection` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -336,20 +348,19 @@ fn judge_against_store(
     }
 
     // The bandwidth the connection would be allocated at, judged by the one rule
-    // every writer of a connection's bandwidth uses: it has to be one the
+    // every writer of a connection's bandwidth uses
+    // (`crate::state::judge_bandwidth_availability`): it has to be one the
     // Environment it is allocated on currently offers. The create that allocates
     // the first bandwidth is therefore bounded exactly as the update that
-    // re-allocates one is, so neither path can store a value the other would refuse.
-    if let Some(message) = crate::state::bandwidth_availability_violation(
+    // re-allocates one is, so neither path can store a value the other would refuse,
+    // and the class and the wording that fault travels in are that shared judgement's,
+    // so this handler supplies only which variant of its own channel the refusal
+    // travels in.
+    crate::state::judge_bandwidth_availability::<CreateConnectionError>(
         Some(&environment),
         &environment.environment_id,
-        &input.bandwidth,
-    ) {
-        return Err(CreateConnectionErrorModeled::InterconnectValidationException(
-            InterconnectValidationException { message },
-        )
-        .into());
-    }
+        Some(&input.bandwidth),
+    )?;
 
     // `Environment$remoteIdentifierType` names the kind of identifying information
     // the partner of THIS Environment will verify the remote side by, so an

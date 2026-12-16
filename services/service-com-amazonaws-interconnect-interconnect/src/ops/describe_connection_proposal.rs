@@ -107,6 +107,18 @@ impl From<DescribeConnectionProposalErrorModeled> for DescribeConnectionProposal
     }
 }
 
+/// Which variant of this operation's error channel an activation-key refusal travels in.
+/// WHICH refusal a verdict about the text the member carries calls for, and how it is
+/// worded, is `crate::state::judge_activation_key`'s to say.
+impl crate::state::ActivationKeyRefusal for DescribeConnectionProposalError {
+    fn invalid_activation_key(message: String) -> Self {
+        DescribeConnectionProposalErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `DescribeConnectionProposal` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -162,19 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // capture and could never name a proposal of any account — a fault in the input
         // (the modelled `InterconnectValidationException`, HTTP 400), not a resource
         // this Region does not hold. The judgement is
-        // `crate::state::activation_key_encoding_violation`, the one rule both
-        // operations that take the member apply, so the sibling acceptance refuses the
-        // same text the same way and with the same wording; the key itself is
-        // `@sensitive`, so the refusal reproduces nothing of it.
-        if let Some(message) = crate::state::activation_key_encoding_violation(&input.activation_key)
-        {
-            return Err(
-                DescribeConnectionProposalErrorModeled::InterconnectValidationException(
-                    InterconnectValidationException { message },
-                )
-                .into(),
-            );
-        }
+        // `crate::state::judge_activation_key`, the one both operations that take the
+        // member apply, which also decides the class and the wording naming such text is
+        // refused with, so this handler supplies only which variant of its own channel
+        // that refusal travels in and the sibling acceptance refuses the same text the
+        // same way; the key itself is `@sensitive`, so the refusal reproduces nothing of
+        // it.
+        crate::state::judge_activation_key::<DescribeConnectionProposalError>(
+            &input.activation_key,
+        )?;
 
         // Reporting only (`@readonly`): the one write below settles transitions the
         // clock had ALREADY made due and drops records whose retention had run out —

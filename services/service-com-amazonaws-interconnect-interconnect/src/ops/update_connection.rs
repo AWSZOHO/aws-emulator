@@ -109,6 +109,18 @@ impl From<UpdateConnectionErrorModeled> for UpdateConnectionError {
     }
 }
 
+/// Which variant of this operation's error channel a bandwidth-availability refusal
+/// travels in. WHICH refusal a verdict about the bandwidth a request would allocate calls
+/// for, and how it is worded, is `crate::state::judge_bandwidth_availability`'s to say.
+impl crate::state::BandwidthRefusal for UpdateConnectionError {
+    fn bandwidth_unavailable(message: String) -> Self {
+        UpdateConnectionErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `UpdateConnection` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -218,24 +230,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let environment_id = stored.connection.environment_id.clone();
 
         // A new bandwidth is allocated on the SAME environment, so it is held to
-        // that environment's currently available set by the one rule both writers
-        // of a connection's bandwidth judge their input with
-        // (`crate::state::bandwidth_availability_violation`): create and update
-        // cannot drift apart over which bandwidths a connection may hold. The
+        // that environment's currently available set by the one judgement both writers
+        // of a connection's bandwidth apply
+        // (`crate::state::judge_bandwidth_availability`): create and update
+        // cannot drift apart over which bandwidths a connection may hold, nor over the
+        // class and the wording a size the environment does not offer is refused with,
+        // so this handler supplies only which variant of its own channel that refusal
+        // travels in. A request carrying no `bandwidth` allocates none, which is why the
+        // member is handed to the judgement as the `Option` it arrived as. The
         // environment is read from the catalog of the Region the connection belongs
         // to, which is the Region its create resolved it in.
-        if let Some(bandwidth) = input.bandwidth.as_deref() {
-            if let Some(message) = crate::state::bandwidth_availability_violation(
-                crate::state::environment_in_region(&region, &environment_id).as_ref(),
-                &environment_id,
-                bandwidth,
-            ) {
-                return Err(UpdateConnectionErrorModeled::InterconnectValidationException(
-                    InterconnectValidationException { message },
-                )
-                .into());
-            }
-        }
+        crate::state::judge_bandwidth_availability::<UpdateConnectionError>(
+            crate::state::environment_in_region(&region, &environment_id).as_ref(),
+            &environment_id,
+            input.bandwidth.as_deref(),
+        )?;
 
         // Mutate the stored record in place; a member the request omits is left
         // exactly as it was.

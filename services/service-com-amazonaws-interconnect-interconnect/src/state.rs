@@ -1318,6 +1318,51 @@ pub fn bandwidth_availability_violation(
     })
 }
 
+/// The refusal a BANDWIDTH-AVAILABILITY verdict can call for, in the error channel of
+/// the operation that asked for it.
+///
+/// Every operation of this service carries its own modelled error enum, so the rule
+/// deciding WHICH refusal a verdict about the bandwidth a request would allocate
+/// ([`bandwidth_availability_violation`]) calls for and what it says lives once — in
+/// [`judge_bandwidth_availability`] — and an operation that writes a connection's
+/// bandwidth supplies only this: which variant of its own channel that refusal travels
+/// in. A handler therefore cannot classify or word this refusal differently from its
+/// neighbour.
+pub trait BandwidthRefusal: Sized {
+    /// The bandwidth the request asked for is not one the Environment it would be
+    /// allocated on currently offers, so the REQUEST is at fault and nothing is
+    /// allocated for it: the modelled `InterconnectValidationException` (HTTP 400),
+    /// worded by the verdict that refused it.
+    fn bandwidth_unavailable(message: String) -> Self;
+}
+
+/// Judge the `bandwidth` a request would allocate on the Environment `environment_id`,
+/// answering `Ok(())` when that Environment currently offers it.
+///
+/// The ONE judgement every writer of a connection's bandwidth applies, so which
+/// bandwidths a stored connection can hold does not depend on which operation reached
+/// it: the verdict is [`bandwidth_availability_violation`]'s and the class and wording of
+/// the refusal it calls for are this function's, which is why a handler supplies only
+/// which variant of its own channel that refusal travels in. `bandwidth` is taken as an
+/// `Option` because the member is optional on the update: a request carrying no
+/// `bandwidth` at all allocates none and so asks for no size an Environment does not
+/// offer. `environment` is an `Option` for the same reason it is one on the verdict — a
+/// writer that reaches the catalog by id may find no record there, and `environment_id`
+/// is taken separately for exactly that case.
+pub fn judge_bandwidth_availability<E: BandwidthRefusal>(
+    environment: Option<&Environment>,
+    environment_id: &str,
+    bandwidth: Option<&str>,
+) -> Result<(), E> {
+    let verdict = bandwidth.and_then(|bandwidth| {
+        bandwidth_availability_violation(environment, environment_id, bandwidth)
+    });
+    match verdict {
+        Some(message) => Err(E::bandwidth_unavailable(message)),
+        None => Ok(()),
+    }
+}
+
 /// The `ConnectionId` prefix an Environment's provider kind dictates.
 ///
 /// The model's `Provider` members say it: a `cloudServiceProvider` environment
@@ -1510,6 +1555,40 @@ pub fn is_base64_activation_key(activation_key: &str) -> bool {
 /// text I pasted is not a key" from "that proposal does not exist".
 pub fn activation_key_encoding_violation(activation_key: &str) -> Option<String> {
     (!is_base64_activation_key(activation_key)).then(activation_key_not_base64_message)
+}
+
+/// The refusal an ACTIVATION-KEY ENCODING verdict can call for, in the error channel of
+/// the operation that asked for it.
+///
+/// Every operation of this service carries its own modelled error enum, so the rule
+/// deciding WHICH refusal a verdict about the text an `activationKey` carries
+/// ([`activation_key_encoding_violation`]) calls for and what it says lives once — in
+/// [`judge_activation_key`] — and an operation that takes the member supplies only this:
+/// which variant of its own channel that refusal travels in. A handler therefore cannot
+/// classify or word this refusal differently from its neighbour.
+pub trait ActivationKeyRefusal: Sized {
+    /// The text the `activationKey` carried is not the encoding the member is written
+    /// in, so it carries no capture to read and names no proposal of any account: the
+    /// REQUEST is at fault and nothing is resolved for it — the modelled
+    /// `InterconnectValidationException` (HTTP 400), worded by the verdict that refused
+    /// it.
+    fn invalid_activation_key(message: String) -> Self;
+}
+
+/// Judge the `activation_key` a request carried, answering `Ok(())` when its text is the
+/// encoding the member is written in and so could name a proposal.
+///
+/// The ONE judgement both operations that take the member apply, so what makes a value an
+/// activation key at all does not depend on which of them was called: the verdict is
+/// [`activation_key_encoding_violation`]'s and the class and wording of the refusal it
+/// calls for are this function's, which is why a handler supplies only which variant of
+/// its own channel that refusal travels in. Judged on the REQUEST alone, so it is applied
+/// before the key is resolved against this store.
+pub fn judge_activation_key<E: ActivationKeyRefusal>(activation_key: &str) -> Result<(), E> {
+    match activation_key_encoding_violation(activation_key) {
+        Some(message) => Err(E::invalid_activation_key(message)),
+        None => Ok(()),
+    }
 }
 
 /// How the service words an `activationKey` whose text is not base64.

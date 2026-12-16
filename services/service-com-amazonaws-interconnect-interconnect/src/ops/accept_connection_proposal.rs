@@ -159,6 +159,18 @@ impl crate::state::TagInputRefusal for AcceptConnectionProposalError {
     }
 }
 
+/// Which variant of this operation's error channel an activation-key refusal travels in.
+/// WHICH refusal a verdict about the text the member carries calls for, and how it is
+/// worded, is `crate::state::judge_activation_key`'s to say.
+impl crate::state::ActivationKeyRefusal for AcceptConnectionProposalError {
+    fn invalid_activation_key(message: String) -> Self {
+        AcceptConnectionProposalErrorModeled::InterconnectValidationException(
+            InterconnectValidationException { message },
+        )
+        .into()
+    }
+}
+
 /// The `AcceptConnectionProposal` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -193,7 +205,7 @@ impl<Eng> AcceptConnectionProposal<Eng> {
 /// already accepted". The same ordering both
 /// sibling tag writers of this crate (`TagResource`, `UntagResource`) and the sibling
 /// reader of this union (`ListConnections`) apply, through the same three rules
-/// (`crate::state::activation_key_encoding_violation`,
+/// (`crate::state::judge_activation_key`,
 /// `crate::state::judge_tag_write`, `crate::state::judge_attach_point_value`).
 ///
 /// Nothing is written and nothing is resolved here, so a refused acceptance leaves the
@@ -203,23 +215,17 @@ impl<Eng> AcceptConnectionProposal<Eng> {
 fn judge_request(
     input: &AcceptConnectionProposalInput,
 ) -> Result<(), AcceptConnectionProposalError> {
-    // The `activationKey`'s own well-formedness, by the one rule both operations that
-    // take the member apply to it
-    // (`crate::state::activation_key_encoding_violation`): the member carries the
-    // partner portal's encoded capture of what a creation request chose, so text that is
-    // not base64 carries no capture and could never name a proposal of any account.
-    // Judged HERE, ahead of every resolution below, so the probe a client runs first
-    // (`DescribeConnectionProposal`) and the acceptance that follows it answer the same
-    // text identically; the key is `@sensitive`, so the refusal reproduces nothing of
+    // The `activationKey`'s own well-formedness, by the one judgement both operations
+    // that take the member apply to it (`crate::state::judge_activation_key`): the
+    // member carries the partner portal's encoded capture of what a creation request
+    // chose, so text that is not base64 carries no capture and could never name a
+    // proposal of any account. Judged HERE, ahead of every resolution below, so the probe
+    // a client runs first (`DescribeConnectionProposal`) and the acceptance that follows
+    // it answer the same text identically — the class and the wording are that shared
+    // judgement's, so this handler supplies only which variant of its own channel the
+    // refusal travels in; the key is `@sensitive`, so the refusal reproduces nothing of
     // it.
-    if let Some(message) = crate::state::activation_key_encoding_violation(&input.activation_key) {
-        return Err(
-            AcceptConnectionProposalErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into(),
-        );
-    }
+    crate::state::judge_activation_key::<AcceptConnectionProposalError>(&input.activation_key)?;
 
     // The entries the request carries, each inside the lengths the model gives `TagKey`
     // and `TagValue` and none of them in the namespace AWS reserves for its own system
