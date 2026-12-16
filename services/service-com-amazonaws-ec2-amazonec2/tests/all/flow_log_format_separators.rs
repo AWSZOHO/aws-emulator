@@ -8,10 +8,13 @@
 //! token a single `${field-id}` marker — "specify the fields using the `${field-id}` format,
 //! separated by spaces" (`CreateFlowLogsRequest$LogFormat`). So a token that is anything else
 //! — two markers joined by a separator of its own, two markers with nothing between them, a
-//! marker with text beside it, or a field id written with no marker at all — names a field no
-//! flow log record has, and the create carrying it is refused HTTP 400 `InvalidParameter`
-//! naming that text, with NOTHING stored: the monitored resource is left with exactly the flow
-//! logs it already had, which is what the following `DescribeFlowLogs` reports.
+//! marker with text beside it, or a field id written with no marker at all — leaves the FORM
+//! the parameter takes, and the create carrying it is refused HTTP 400
+//! `InvalidParameterValue` with the clause EC2's request-parameter layer words for a value
+//! outside a parameter's form — `1 validation error detected: Value '<the LogFormat sent>' at
+//! 'logFormat' has an invalid format` — with NOTHING stored: the monitored resource is left
+//! with exactly the flow logs it already had, which is what the following `DescribeFlowLogs`
+//! reports.
 //!
 //! The rows span the class: the separators a caller might reach for instead of a space (a
 //! comma, a semicolon, a pipe, no separator at all), where in the format the glued token sits,
@@ -19,7 +22,10 @@
 //! marker — against served formats that differ in how many spaces separate their fields and
 //! in whether a field reads a tag of the monitored resource. One refusal row names an Amazon
 //! S3 destination the account holds no bucket for, so the format is shown to be read BEFORE
-//! the destination is resolved: a refused create resolves nothing and stores nothing.
+//! the destination is resolved: a refused create resolves nothing and stores nothing. A last
+//! row holds the two format refusals apart: a token that IS one well-formed marker, whose
+//! field id names no published field, is the other class (`InvalidParameter`, `Unknown fields
+//! provided: …`) — the form of the value and the vocabulary it draws from are two rules.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -67,23 +73,18 @@ async fn flow_log_ids(router: &MultiServiceRouter, case: &str, vpc_id: &str) -> 
     elements(&body, "flowLogId")
 }
 
-/// The sentence a refusal of this class carries, for the texts it names.
-fn unknown_fields_message(unknown: &[&str]) -> String {
-    let mut sorted: Vec<&str> = unknown.to_vec();
-    sorted.sort_unstable();
-    format!(
-        "Unknown fields provided: {fields}",
-        fields = sorted
-            .iter()
-            .map(|field| format!("'{field}'"))
-            .collect::<Vec<String>>()
-            .join(", "),
-    )
+/// The clause EC2's request-parameter layer refuses a value outside a parameter's form with,
+/// for the `LogFormat` the request sent: the count of faults, the value in single quotes, the
+/// parameter's own path (the member's wire name with a lower-case initial) and the fixed
+/// `has an invalid format`. Written out here rather than read from the crate, so a crate that
+/// re-worded the clause still fails.
+fn invalid_format_message(log_format: &str) -> String {
+    format!("1 validation error detected: Value '{log_format}' at 'logFormat' has an invalid format")
 }
 
-/// RULE: a format whose fields are not separated by spaces names no field under the token that
-/// glues them, so the create is refused and the monitored resource keeps exactly the flow logs
-/// it had.
+/// RULE: a format whose fields are not separated by spaces carries a token outside the
+/// `${field-id}` form the parameter takes, so the create is refused for the VALUE it sent and
+/// the monitored resource keeps exactly the flow logs it had.
 #[tokio::test]
 async fn a_format_that_does_not_separate_its_fields_with_spaces_is_refused_and_stores_nothing() {
     let (router, engine) = super::ec2_query::emulator();
@@ -103,62 +104,39 @@ async fn a_format_that_does_not_separate_its_fields_with_spaces_is_refused_and_s
         "before the refusals: expected the one seeded flow log, got {before:?}"
     );
 
-    // Each row: what it covers, the format the create asks for, and the texts the refusal must
-    // name as fields the record does not have.
-    let rows: Vec<(&str, &str, Vec<&str>)> = vec![
-        (
-            "two markers joined by a comma",
-            "${srcaddr},${dstaddr}",
-            vec!["srcaddr},${dstaddr"],
-        ),
-        (
-            "two markers joined by a semicolon",
-            "${srcaddr};${dstaddr}",
-            vec!["srcaddr};${dstaddr"],
-        ),
-        (
-            "two markers joined by a pipe",
-            "${srcaddr}|${dstaddr}",
-            vec!["srcaddr}|${dstaddr"],
-        ),
-        (
-            "two markers with nothing between them",
-            "${srcaddr}${dstaddr}",
-            vec!["srcaddr}${dstaddr"],
-        ),
+    // Each row: what it covers, and the format the create asks for — every one of them
+    // carrying a token that is not one `${field-id}` marker.
+    let rows: Vec<(&str, &str)> = vec![
+        ("two markers joined by a comma", "${srcaddr},${dstaddr}"),
+        ("two markers joined by a semicolon", "${srcaddr};${dstaddr}"),
+        ("two markers joined by a pipe", "${srcaddr}|${dstaddr}"),
+        ("two markers with nothing between them", "${srcaddr}${dstaddr}"),
         (
             "a glued token after a well-separated one",
             "${version} ${srcaddr},${dstaddr}",
-            vec!["srcaddr},${dstaddr"],
         ),
         (
             "a glued token before a well-separated one",
             "${srcaddr},${dstaddr} ${version}",
-            vec!["srcaddr},${dstaddr"],
         ),
         (
             "two glued tokens among well-separated ones",
             "${version} ${srcaddr},${dstaddr} ${action} ${start},${end}",
-            vec!["srcaddr},${dstaddr", "start},${end"],
         ),
         (
             "a published field id written with no marker at all",
             "${srcaddr} dstaddr",
-            vec!["dstaddr"],
         ),
-        (
-            "a marker carrying text beside it",
-            "${srcaddr} packets=${packets}",
-            vec!["packets=${packets}"],
-        ),
+        ("a marker carrying text beside it", "${srcaddr} packets=${packets}"),
         (
             "a whole format of three markers the caller comma-separated",
             "${interface-id},${action},${log-status}",
-            vec!["interface-id},${action},${log-status"],
         ),
+        ("a marker enclosing no field id at all", "${srcaddr} ${}"),
+        ("a marker left unclosed", "${srcaddr} ${dstaddr"),
     ];
 
-    for (case, log_format, unknown) in &rows {
+    for (case, log_format) in &rows {
         let (status, body) = create_with_format(&router, &vpc_id, log_format).await;
         assert_eq!(
             status, 400,
@@ -167,10 +145,10 @@ async fn a_format_that_does_not_separate_its_fields_with_spaces_is_refused_and_s
         );
         assert_eq!(
             error_code(&body),
-            "InvalidParameter",
-            "case {case:?}: expected InvalidParameter for {log_format:?}, got {body}"
+            "InvalidParameterValue",
+            "case {case:?}: expected InvalidParameterValue for {log_format:?}, got {body}"
         );
-        let expected = unknown_fields_message(unknown);
+        let expected = invalid_format_message(log_format);
         assert_eq!(
             error_message(&body),
             expected,
@@ -183,6 +161,26 @@ async fn a_format_that_does_not_separate_its_fields_with_spaces_is_refused_and_s
              {after:?}"
         );
     }
+
+    // The boundary of the rule: a token that IS one well-formed marker is read for the field
+    // it names, which is the OTHER refusal — the vocabulary rule, not the form rule.
+    let (status, body) = create_with_format(&router, &vpc_id, "${srcaddr} ${not-a-field}").await;
+    assert_eq!(
+        status, 400,
+        "a well-formed marker naming no published field: expected HTTP 400, got {status} with \
+         body {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidParameter",
+        "a well-formed marker naming no published field: expected InvalidParameter, got {body}"
+    );
+    assert_eq!(
+        error_message(&body),
+        "Unknown fields provided: 'not-a-field'",
+        "a well-formed marker naming no published field: expected the vocabulary refusal, got \
+         {body}"
+    );
 
     assert_eq!(
         engine
@@ -218,12 +216,12 @@ async fn a_glued_token_is_refused_before_the_destination_is_resolved() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidParameter",
-        "case {case:?}: expected InvalidParameter, got {body}"
+        "InvalidParameterValue",
+        "case {case:?}: expected InvalidParameterValue, got {body}"
     );
     assert_eq!(
         error_message(&body),
-        unknown_fields_message(&["srcaddr},${dstaddr"]),
+        invalid_format_message("${srcaddr},${dstaddr}"),
         "case {case:?}: expected the format refusal rather than the destination's, got {body}"
     );
     let held = flow_log_ids(&router, case, &vpc_id).await;

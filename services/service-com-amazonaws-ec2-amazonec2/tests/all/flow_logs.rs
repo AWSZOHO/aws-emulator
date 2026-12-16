@@ -1289,6 +1289,8 @@ async fn a_create_is_held_to_the_members_its_resource_and_destination_require() 
             "InvalidParameter",
         ),
         refusal(
+            // The member the destination type in force REQUIRES, left out: not a parameter
+            // the request forgot, one the type it asked for makes mandatory.
             "no destination for an S3 destination type",
             vec![
                 param("ResourceType", "VPC"),
@@ -1296,7 +1298,7 @@ async fn a_create_is_held_to_the_members_its_resource_and_destination_require() 
                 param("TrafficType", "ALL"),
                 param("LogDestinationType", "s3"),
             ],
-            "MissingParameter",
+            "InvalidParameter",
         ),
         refusal(
             // The group alone: naming a destination ARN beside it is the destination-named-

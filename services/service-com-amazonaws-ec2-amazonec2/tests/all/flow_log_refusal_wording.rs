@@ -12,19 +12,24 @@
 //!   `cloud-watch-logs`, specify the ARN of a CloudWatch Logs log group … if the destination
 //!   type is `s3`, specify the ARN of an S3 bucket … if the destination type is
 //!   `kinesis-data-firehose`, specify the ARN of a Kinesis Data Firehose delivery stream"
-//!   (`CreateFlowLogsRequest$LogDestination`). A destination that is not of that type is
+//!   (`CreateFlowLogsRequest$LogDestination`). An ARN that is not of that type is
 //!   refused HTTP 400 `InvalidParameter` with the sentence recorded for THAT destination
 //!   type — the Kinesis Data Firehose path naming its service in prose and the modelled
 //!   member (`Invalid Kinesis Data Firehose LogDestination: <destination>`), every other type
 //!   naming the destination-type token (`Invalid <destination type> destination:
 //!   <destination>`) — and nothing is stored. The rows differ in the destination type, in
 //!   which other service's ARN was given for it, and in whether the ARN named a resource of
-//!   its own service that the type cannot publish to.
+//!   its own service that the type cannot publish to. A value that is no ARN at all is a fault
+//!   of the parameter's FORM rather than of the type it was given under, and is covered by
+//!   the parameter-form suite.
 //! * A member that destination type does not take AT ALL — a log group name for anything but
 //!   CloudWatch Logs, destination options for anything but Amazon S3 — is refused the same
-//!   way, with `<Member> is not supported when LogDestinationType is <destination type>`. The
-//!   rows differ in the member, the destination type, and whether the type was asked for or
-//!   defaulted.
+//!   way, with the sentence recorded for THAT member: the log group name with
+//!   `LogDestination type must be cloud-watch-logs if LogGroupName is provided.`, which names
+//!   the type the member REQUIRES and nothing the request sent, and the destination options
+//!   with `DestinationOptions is not supported when LogDestinationType is <destination type>`,
+//!   which names the type in force. The rows differ in the member, the destination type, and
+//!   whether the type was asked for or defaulted.
 //! * An unrecognised `Filter` NAME on `DescribeFlowLogs` is refused by the
 //!   request-parameter layer: HTTP 400 `InvalidParameterValue` with `1 validation error
 //!   detected: Value '<name>' at 'filter.<position>.member.name' has an invalid format`,
@@ -141,6 +146,27 @@ fn expected_invalid_destination_message(log_destination_type: &str, log_destinat
     format!("Invalid {log_destination_type} destination: {log_destination}")
 }
 
+/// The sentence EC2 refuses a member the destination type in force does not take with, which
+/// is recorded per MEMBER: the log group name is refused by naming the destination type that
+/// member requires — "This parameter is valid only if the destination type is
+/// cloud-watch-logs" (`CreateFlowLogsRequest$LogGroupName`) — with nothing of the request in
+/// the sentence, while the destination options, which describe "flow logs stored in Amazon
+/// S3" (`DestinationOptionsRequest$HiveCompatiblePartitions`), are refused by naming the type
+/// in force. Written out here rather than read from the crate, so a crate that re-worded
+/// either sentence still fails.
+fn expected_unsupported_member_message(member: &str, log_destination_type: &str) -> String {
+    match member {
+        "LogGroupName" => {
+            "LogDestination type must be cloud-watch-logs if LogGroupName is provided.".to_string()
+        }
+        "DestinationOptions" => format!(
+            "DestinationOptions is not supported when LogDestinationType is \
+             {log_destination_type}"
+        ),
+        other => panic!("no refusal is recorded for the member {other:?}"),
+    }
+}
+
 /// A destination that is not an ARN of the destination its type publishes to is refused
 /// `InvalidParameter`, with the sentence that destination type is refused under, carrying the
 /// destination the request sent — and the account is left with no flow log at all.
@@ -151,7 +177,7 @@ async fn a_destination_of_another_kind_than_its_type_is_refused_naming_the_type(
 
     // Each row: the destination type the request names (or none, for the documented
     // default), and the destination it gives under it.
-    let cases: [(&str, Option<&str>, &str); 13] = [
+    let cases: [(&str, Option<&str>, &str); 11] = [
         ("a bucket for cloud-watch-logs", Some("cloud-watch-logs"), BUCKET_ARN),
         ("a delivery stream for cloud-watch-logs", Some("cloud-watch-logs"), STREAM_ARN),
         // The default destination type, which is cloud-watch-logs: the same refusal, with
@@ -182,10 +208,6 @@ async fn a_destination_of_another_kind_than_its_type_is_refused_naming_the_type(
             Some("kinesis-data-firehose"),
             "arn:aws:firehose:us-east-1:000000000000:deliverystream:",
         ),
-        // Not an ARN at all, under each type whose refusal is worded its own way.
-        ("a bare name for kinesis-data-firehose", Some("kinesis-data-firehose"), "flow-logs"),
-        // Not an ARN at all, under the type whose other spelling is a bare name.
-        ("a bare name for cloud-watch-logs", Some("cloud-watch-logs"), "/aws/vpc/flow-logs"),
     ];
 
     for (case, log_destination_type, log_destination) in cases {
@@ -260,9 +282,11 @@ async fn each_destination_type_serves_the_arn_its_documentation_gives_it() {
 /// "valid only if the destination type is cloud-watch-logs"
 /// (`CreateFlowLogsRequest$LogGroupName`) and the destination options describe the objects an
 /// Amazon S3 delivery writes (`DestinationOptionsRequest`), so every other destination type is
-/// refused them — HTTP 400 `InvalidParameter`, naming the member and the destination type in
-/// force — and nothing is stored. The rows differ in the member, in the destination type, and
-/// in whether the type came from the request or from the member's documented default.
+/// refused them — HTTP 400 `InvalidParameter`, with the sentence recorded for that member — and
+/// nothing is stored. The rows differ in the member, in the destination type, and in whether
+/// the type came from the request or from the member's documented default; the two rows that
+/// carry a log group name under different destination types expect ONE sentence, the type the
+/// request asked for being no part of it.
 ///
 /// A row about `LogGroupName` names NO destination ARN beside it: naming the destination twice
 /// is its own refusal, asked first (`a_destination_named_twice_is_refused_naming_both_members`
@@ -349,9 +373,10 @@ async fn a_member_the_destination_type_does_not_take_is_refused_naming_both() {
             "InvalidParameter",
             "case {case:?}: expected InvalidParameter, got {body}"
         );
-        let named_type = log_destination_type.unwrap_or("cloud-watch-logs");
-        let expected =
-            format!("{member} is not supported when LogDestinationType is {named_type}");
+        let expected = expected_unsupported_member_message(
+            member,
+            log_destination_type.unwrap_or("cloud-watch-logs"),
+        );
         assert_eq!(
             error_message(&body),
             expected,

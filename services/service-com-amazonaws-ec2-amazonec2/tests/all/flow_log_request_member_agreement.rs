@@ -140,11 +140,14 @@ struct MismatchCase<'row> {
 
 /// A `ResourceIds` entry that is no id of the kind `ResourceType` names is refused as a
 /// request whose members cannot be honoured together — `InvalidParameter`, naming the entry
-/// and the type — and nothing is stored.
+/// and the type — and nothing is stored. Every row's entry IS a well-formed EC2 resource id:
+/// a value outside that form is a fault of the parameter rather than of the pair, and is
+/// refused by the request-parameter layer instead
+/// (`a_monitored_resource_id_outside_the_id_form_is_refused_as_a_malformed_parameter`).
 ///
 /// The rows differ in the resource KIND named (every `FlowLogsResourceType` member whose id
-/// form EC2 publishes), in the kind the id actually belongs to, in how the value leaves the id
-/// form altogether, and in where in the batch the faulty entry sits.
+/// form EC2 publishes), in the kind the id actually belongs to, and in where in the batch the
+/// faulty entry sits.
 #[tokio::test]
 async fn a_monitored_resource_id_of_another_kind_is_refused_as_a_parameter_fault() {
     let (router, engine) = super::ec2_query::emulator();
@@ -209,27 +212,6 @@ async fn a_monitored_resource_id_of_another_kind_is_refused_as_a_parameter_fault
             vec!["vpc-0123456789abcdef0"],
             "vpc-0123456789abcdef0",
         ),
-        // Values that are no resource id at all: the kind's own prefix with a suffix outside
-        // the issued forms, no prefix, and nothing whatever.
-        case(
-            "a word for a suffix under VPC",
-            "VPC",
-            vec!["vpc-bogus"],
-            "vpc-bogus",
-        ),
-        case(
-            "upper-case hexadecimal digits under VPC",
-            "VPC",
-            vec!["vpc-0123456789ABCDEF0"],
-            "vpc-0123456789ABCDEF0",
-        ),
-        case(
-            "no prefix at all under VPC",
-            "VPC",
-            vec!["0123456789abcdef0"],
-            "0123456789abcdef0",
-        ),
-        case("an empty value under VPC", "VPC", vec![""], ""),
         // The faulty entry after, and before, an entry of the right kind: the whole call is
         // refused either way.
         MismatchCase {
@@ -266,6 +248,65 @@ async fn a_monitored_resource_id_of_another_kind_is_refused_as_a_parameter_fault
         );
         let expected = format!(
             "Invalid Resource id {mismatched} for resource-type {resource_type}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case:?}: expected the message {expected:?}, got {body}"
+        );
+        assert!(
+            engine.state::<Ec2State>().lock().flow_logs.is_empty(),
+            "case {case:?}: a refused create must store nothing"
+        );
+    }
+}
+
+/// A `ResourceIds` entry that is not shaped like an EC2 resource id AT ALL is a fault of the
+/// PARAMETER, not of the pair of members: the request-parameter layer refuses it — HTTP 400
+/// `InvalidParameterValue` with `1 validation error detected: Value '<the whole list>' at
+/// 'resourceId' has an invalid format`, the list rendered as its entries in brackets — before
+/// the value is read against `ResourceType`, and nothing is stored.
+///
+/// The rows differ in how the value leaves the id form: the kind's own prefix with a suffix
+/// outside the issued hexadecimal forms, upper-case digits, no prefix at all, and nothing
+/// whatever.
+#[tokio::test]
+async fn a_monitored_resource_id_outside_the_id_form_is_refused_as_a_malformed_parameter() {
+    let (router, engine) = super::ec2_query::emulator();
+
+    // Each row: the case, the ids the request lists under `VPC`, and the value the clause
+    // must name — the whole list, as that layer renders a list parameter.
+    let cases: [(&str, &[&str], &str); 5] = [
+        ("a word for a suffix", &["vpc-bogus"], "[vpc-bogus]"),
+        (
+            "upper-case hexadecimal digits",
+            &["vpc-0123456789ABCDEF0"],
+            "[vpc-0123456789ABCDEF0]",
+        ),
+        ("no prefix at all", &["0123456789abcdef0"], "[0123456789abcdef0]"),
+        ("nothing whatever", &[""], "[]"),
+        (
+            "an unreadable entry behind a well-formed one",
+            &["vpc-0123456789abcdef0", "vpc-bogus"],
+            "[vpc-0123456789abcdef0, vpc-bogus]",
+        ),
+    ];
+
+    for (case, resource_ids, expected_value) in cases {
+        let params = create_params("VPC", resource_ids);
+        let (status, body) = create_flow_logs(&router, &params).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValue",
+            "case {case:?}: expected InvalidParameterValue, got {body}"
+        );
+        let expected = format!(
+            "1 validation error detected: Value '{expected_value}' at 'resourceId' has an \
+             invalid format"
         );
         assert_eq!(
             error_message(&body),

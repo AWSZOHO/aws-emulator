@@ -169,6 +169,62 @@ pub fn invalid_flow_log_destination<E>(
     Scaffolded::service_error(INVALID_PARAMETER, 400, message)
 }
 
+/// Refuse a `LogDestination` whose value is no ARN at all: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`], with the one clause EC2's request-parameter layer words for a
+/// value outside the form its parameter takes ([`invalid_parameter_format`]) — the value the
+/// request sent, in single quotes, the parameter's own path, and the fixed `has an invalid
+/// format`.
+///
+/// "The meaning of this parameter depends on the destination type. If the destination type is
+/// `cloud-watch-logs`, specify the ARN of a CloudWatch Logs log group … If the destination
+/// type is `s3`, specify the ARN of an S3 bucket … If the destination type is
+/// `kinesis-data-firehose`, specify the ARN of a Kinesis Data Firehose delivery stream"
+/// (`CreateFlowLogsRequest$LogDestination`): EVERY destination type names its destination by
+/// ARN, so a value that is no ARN is outside the form the member takes whichever type is in
+/// force — a question about the SHAPE of the value, which that layer answers before the
+/// destination type gets to read it. A value that IS an ARN and names the wrong service or the
+/// wrong resource of the right one is in the form and wrong for the type, which is
+/// [`invalid_flow_log_destination`]'s per-type sentence instead.
+///
+/// The clause paths the member the way that layer paths every parameter ([`parameter_path`] of
+/// [`LOG_DESTINATION_MEMBER`], the wire name with a lower-case initial) and echoes the value as
+/// the request wrote it, bounded the way every refusal of this crate bounds a value the caller
+/// chose the length of ([`echoed_resource_id`]).
+pub fn malformed_flow_log_destination<E>(log_destination: &str) -> Scaffolded<E> {
+    invalid_parameter_format(
+        &parameter_path(LOG_DESTINATION_MEMBER),
+        &echoed_resource_id(log_destination),
+    )
+}
+
+/// Refuse a member the `LogDestinationType` in force makes MANDATORY and the request left out:
+/// HTTP 400 [`INVALID_PARAMETER`], with the sentence a recorded refusal of this class pins —
+/// the member's own name, the fixed ` can't be empty if LogDestinationType is `, the
+/// destination type that required it, and a full stop.
+///
+/// The mirror of [`flow_log_member_unsupported_for_destination`]: each destination type takes
+/// its own members, and the ones it takes it REQUIRES — a delivery role ("This parameter is
+/// required if the destination type is `cloud-watch-logs`",
+/// `CreateFlowLogsRequest$DeliverLogsPermissionArn`) and the destination itself ("If the
+/// destination type is `s3`, specify the ARN of an S3 bucket … If the destination type is
+/// `kinesis-data-firehose`, specify the ARN of a Kinesis Data Firehose delivery stream",
+/// `$LogDestination`). So the member is not absent from a request that needed nothing of it: it
+/// is absent from one whose `LogDestinationType` makes it mandatory, which is why the sentence
+/// names that type and why the code is [`INVALID_PARAMETER`] rather than [`MISSING_PARAMETER`].
+///
+/// ONE template for every member of this operation that a destination type requires, so two
+/// members cannot word one class two ways.
+pub fn flow_log_member_cannot_be_empty_for_destination<E>(
+    member: &str,
+    log_destination_type: &str,
+) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_PARAMETER,
+        400,
+        format!("{member} can't be empty if LogDestinationType is {log_destination_type}."),
+    )
+}
+
 /// Refuse a `CreateFlowLogs` that named its destination TWICE — a CloudWatch Logs log group by
 /// name and a destination ARN — : HTTP 400 [`INVALID_PARAMETER`], with the sentence a recorded
 /// refusal of this class pins: wholly fixed text naming both modelled members, with no part
@@ -189,29 +245,43 @@ pub fn flow_log_destination_named_twice<E>() -> Scaffolded<E> {
     )
 }
 
-/// Refuse a member the destination type in force does not take at all: HTTP 400
-/// [`INVALID_PARAMETER`], with the sentence a recorded refusal of this class pins — the
-/// member's own name, the fixed ` is not supported when LogDestinationType is `, and the
-/// destination type the request asked for.
+/// The member a request names a CloudWatch Logs log group with (`$LogGroupName`), as the
+/// refusals that name the member spell it — the model member's own name.
+pub const LOG_GROUP_NAME_MEMBER: &str = "LogGroupName";
+
+/// Refuse a member only ONE destination type takes, carried while another type is in force:
+/// HTTP 400 [`INVALID_PARAMETER`], with the sentence recorded for THAT member.
 ///
 /// Each destination type takes its own members: a log group is named only for CloudWatch Logs
 /// ("This parameter is valid only if the destination type is `cloud-watch-logs`" —
 /// `CreateFlowLogsRequest$LogGroupName`), and the destination options describe the objects an
 /// Amazon S3 delivery writes (`DestinationOptionsRequest`: a file format, Hive-compatible
-/// prefixes and per-hour partitioning, all of them properties of the delivered OBJECTS). So a
-/// request carrying a member its destination type has no use for is refused rather than served
-/// a flow log that would ignore it. `member` is the member as the REQUEST names it, which is
-/// how the sentence names it; the type is the one in force, so a request that named none is
-/// told the default it got.
+/// prefixes for "flow logs stored in Amazon S3" and per-hour partitioning, all of them
+/// properties of the delivered OBJECTS). So a request carrying a member its destination type
+/// has no use for is refused rather than served a flow log that would ignore it.
+///
+/// Two forms, one per recorded member, because each member's rule is read by the delivery path
+/// that owns that member and each of those paths words the fault its own way — the same reason
+/// [`invalid_flow_log_destination`] is worded per destination type:
+///
+/// * the member whose refusal states the destination type it REQUIRES — the fixed
+///   `LogDestination type must be `, that type, the fixed ` if `, the member and the fixed
+///   ` is provided.`, which names nothing the request sent, so the sentence does not vary with
+///   the destination type that was actually asked for;
+/// * every other member — the member's own name, the fixed
+///   ` is not supported when LogDestinationType is `, and the destination type in force, so a
+///   request that named none is told the default it got.
 pub fn flow_log_member_unsupported_for_destination<E>(
     member: &str,
+    required_destination_type: &str,
     log_destination_type: &str,
 ) -> Scaffolded<E> {
-    Scaffolded::service_error(
-        INVALID_PARAMETER,
-        400,
-        format!("{member} is not supported when LogDestinationType is {log_destination_type}"),
-    )
+    let message = if member == LOG_GROUP_NAME_MEMBER {
+        format!("LogDestination type must be {required_destination_type} if {member} is provided.")
+    } else {
+        format!("{member} is not supported when LogDestinationType is {log_destination_type}")
+    };
+    Scaffolded::service_error(INVALID_PARAMETER, 400, message)
 }
 
 /// Whether the request's two delivery-role members name CROSS-ACCOUNT delivery without
@@ -317,11 +387,13 @@ mod tests {
 
     /// The refusal of a destination that is not of its type is worded per destination TYPE:
     /// the recorded Kinesis Data Firehose sentence names that service and the modelled member,
-    /// every other type's names the type token — whatever the value's own form.
+    /// every other type's names the type token — whatever the ARN's own shape. A value that is
+    /// no ARN at all never reaches this sentence: it is outside the FORM the member takes and
+    /// is refused by [`malformed_flow_log_destination`] instead.
     #[test]
     fn the_destination_refusal_is_worded_for_the_destination_type_in_force() {
         // (case, destination type, destination, the sentence that type is refused with)
-        let cases: [(&str, &str, &str, &str); 8] = [
+        let cases: [(&str, &str, &str, &str); 6] = [
             (
                 "a bucket under kinesis-data-firehose",
                 LOG_DESTINATION_TYPE_KINESIS_DATA_FIREHOSE,
@@ -343,22 +415,10 @@ mod tests {
                  arn:aws:firehose:us-west-2:000000000000:destination:flow",
             ),
             (
-                "no ARN at all under kinesis-data-firehose",
-                LOG_DESTINATION_TYPE_KINESIS_DATA_FIREHOSE,
-                "flow-logs",
-                "Invalid Kinesis Data Firehose LogDestination: flow-logs",
-            ),
-            (
                 "a bucket under cloud-watch-logs",
                 LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS,
                 "arn:aws:s3:::flow-logs-bucket",
                 "Invalid cloud-watch-logs destination: arn:aws:s3:::flow-logs-bucket",
-            ),
-            (
-                "no ARN at all under cloud-watch-logs",
-                LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS,
-                "flow-logs",
-                "Invalid cloud-watch-logs destination: flow-logs",
             ),
             (
                 "a log group under s3",
@@ -395,6 +455,104 @@ mod tests {
                 error.message
             );
         }
+    }
+
+    /// A value that is no ARN at all is refused for its FORM, by the request-parameter layer's
+    /// clause on the member's own path — one wording whatever destination type is in force, and
+    /// whatever the value looks like, with the value echoed as the request wrote it.
+    #[test]
+    fn a_destination_that_is_no_arn_is_refused_for_its_form() {
+        // (case, the value the request sent)
+        let cases: [(&str, &str); 5] = [
+            ("a bare bucket name", "flow-logs-bucket"),
+            ("a log group name", "/aws/vpc/flow-logs"),
+            ("a bucket URL", "s3://flow-logs-bucket/vpc/"),
+            ("an ARN with no service segment", "arn:aws::::"),
+            ("an empty value", ""),
+        ];
+        for (case, value) in cases {
+            let refusal: Scaffolded<()> = malformed_flow_log_destination(value);
+            let crate::scaffolded::Scaffolded::ServiceError(error) = refusal else {
+                panic!("case {case:?}: expected a service error refusal");
+            };
+            assert_eq!(
+                error.code, INVALID_PARAMETER_VALUE,
+                "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {:?}",
+                error.code
+            );
+            assert_eq!(
+                error.status, 400,
+                "case {case:?}: expected HTTP 400, got {}",
+                error.status
+            );
+            let expected = format!(
+                "1 validation error detected: Value '{value}' at 'logDestination' has an \
+                 invalid format"
+            );
+            assert_eq!(
+                error.message, expected,
+                "case {case:?}: expected the message {expected:?}, got {:?}",
+                error.message
+            );
+        }
+    }
+
+    /// A member the destination type in force REQUIRES and the request left out is refused by
+    /// one template, naming that member and that type — the same sentence whichever member it
+    /// is, so the delivery role and the destination cannot be worded two ways.
+    #[test]
+    fn a_member_the_destination_type_requires_is_refused_by_one_template() {
+        // (case, member, destination type, the sentence it is refused with)
+        let cases: [(&str, &str, &str, &str); 3] = [
+            (
+                "the destination of an Amazon S3 flow log",
+                LOG_DESTINATION_MEMBER,
+                LOG_DESTINATION_TYPE_S3,
+                "LogDestination can't be empty if LogDestinationType is s3.",
+            ),
+            (
+                "the destination of a Firehose flow log",
+                LOG_DESTINATION_MEMBER,
+                LOG_DESTINATION_TYPE_KINESIS_DATA_FIREHOSE,
+                "LogDestination can't be empty if LogDestinationType is kinesis-data-firehose.",
+            ),
+            (
+                "the delivery role of a CloudWatch Logs flow log",
+                DELIVER_LOGS_PERMISSION_ARN_MEMBER,
+                LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS,
+                "DeliverLogsPermissionArn can't be empty if LogDestinationType is \
+                 cloud-watch-logs.",
+            ),
+        ];
+        for (case, member, log_destination_type, expected) in cases {
+            let refusal: Scaffolded<()> =
+                flow_log_member_cannot_be_empty_for_destination(member, log_destination_type);
+            let crate::scaffolded::Scaffolded::ServiceError(error) = refusal else {
+                panic!("case {case:?}: expected a service error refusal");
+            };
+            assert_eq!(
+                error.code, INVALID_PARAMETER,
+                "case {case:?}: expected {INVALID_PARAMETER}, got {:?}",
+                error.code
+            );
+            assert_eq!(
+                error.message, expected,
+                "case {case:?}: expected the message {expected:?}, got {:?}",
+                error.message
+            );
+        }
+        // The delivery role's own entry point words the same sentence.
+        let role: Scaffolded<()> =
+            super::super::flow_log_delivery_role_required(LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS);
+        let crate::scaffolded::Scaffolded::ServiceError(error) = role else {
+            panic!("the delivery role refusal: expected a service error");
+        };
+        assert_eq!(
+            error.message,
+            "DeliverLogsPermissionArn can't be empty if LogDestinationType is cloud-watch-logs.",
+            "the delivery role refusal: got {:?}",
+            error.message
+        );
     }
 
     /// The service segment is read by position, and only out of a value that is an ARN.

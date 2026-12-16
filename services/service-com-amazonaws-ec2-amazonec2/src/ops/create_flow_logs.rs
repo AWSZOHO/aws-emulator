@@ -251,6 +251,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One resource gets one flow log however many times the batch names it.
         let resource_ids = state::deduplicate_ids(&input.resource_ids);
 
+        // The FORM of each id, read before it is read against the resource TYPE: a value that
+        // is not shaped like an EC2 resource id at all ([`state::resource_id_shaped`]) names no
+        // resource of any kind, so it is refused as the unreadable parameter it is — the
+        // request-parameter layer's clause, naming the whole id parameter the way that layer
+        // renders a list, exactly as `DeleteFlowLogs` refuses an unreadable `FlowLogId`. A
+        // value that IS shaped like an id but carries another kind's prefix is readable and
+        // disagrees with `ResourceType`, which is the refusal below.
+        if !input
+            .resource_ids
+            .iter()
+            .all(|resource_id| state::resource_id_shaped(resource_id))
+        {
+            return Err(state::invalid_parameter_format(
+                &state::parameter_path(RESOURCE_ID_PARAMETER_WIRE_NAME),
+                &state::rendered_parameter_list(&input.resource_ids),
+            ));
+        }
+
         // "The IDs of the resources to monitor" (`$ResourceIds`) and "the type of resource to
         // monitor" (`$ResourceType`) describe one resource TOGETHER, so an entry carrying an id
         // of another kind describes no resource at all: the two members cannot both be
@@ -308,11 +326,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The name of a new or existing CloudWatch Logs log group where Amazon EC2
         // publishes your flow logs. This parameter is valid only if the destination type is
         // cloud-watch-logs" (`$LogGroupName`) — a member the destination type in force does
-        // not take at all, which is refused rather than ignored
         // ([`state::flow_log_member_unsupported_for_destination`]).
         if !publishes_to_log_group && input.log_group_name.is_some() {
             return Err(state::flow_log_member_unsupported_for_destination(
-                LOG_GROUP_NAME_MEMBER,
+                state::LOG_GROUP_NAME_MEMBER,
+                state::LOG_DESTINATION_TYPE_CLOUD_WATCH_LOGS,
                 &log_destination_type,
             ));
         }
@@ -326,17 +344,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(state::flow_log_member_unsupported_for_destination(
                 DESTINATION_OPTIONS_MEMBER,
+                state::LOG_DESTINATION_TYPE_S3,
                 &log_destination_type,
             ));
         }
 
         // "The meaning of this parameter depends on the destination type" — a log group ARN
         // for cloud-watch-logs, a bucket ARN for s3, a delivery stream ARN for
-        // kinesis-data-firehose (`$LogDestination`). A destination naming any other service
-        // is no destination of the type this request asked for, so it is refused here —
-        // before the store is reached — rather than stored as a flow log whose records
-        // nothing could receive ([`state::flow_log_destination_names_its_type`]).
+        // kinesis-data-firehose (`$LogDestination`). Every destination type names its
+        // destination by ARN, so a value that is no ARN at all is outside the FORM the
+        // parameter takes, whatever type is in force, and is refused by the request-parameter
+        // layer ([`state::malformed_flow_log_destination`]) — which names the parameter and
+        // the value rather than a destination. A value that IS an ARN but names another
+        // service, or another resource of the type's own service, is a destination of the
+        // wrong kind for the type asked for and is refused as that
+        // ([`state::flow_log_destination_names_its_type`]). Both are settled here — before
+        // the store is reached — rather than stored as a flow log whose records nothing could
+        // receive.
         if let Some(destination) = input.log_destination.as_deref() {
+            if state::arn_service_segment(destination).is_none() {
+                return Err(state::malformed_flow_log_destination(destination));
+            }
             if !state::flow_log_destination_names_its_type(&log_destination_type, destination) {
                 return Err(state::invalid_flow_log_destination(
                     &log_destination_type,
@@ -400,8 +428,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (Some(name), input.log_destination.clone())
         } else {
             let Some(destination) = input.log_destination.clone() else {
-                return Err(state::missing_parameter(
-                    "The request must contain the parameter LogDestination",
+                // "If the destination type is `s3`, specify the ARN of an S3 bucket … If the
+                // destination type is `kinesis-data-firehose`, specify the ARN of a Kinesis
+                // Data Firehose delivery stream" (`$LogDestination`) — under every type but
+                // CloudWatch Logs the destination is named by THIS member alone, so a request
+                // that left it out gave the type no destination at all: the member the
+                // `LogDestinationType` in force makes mandatory
+                // ([`state::flow_log_member_cannot_be_empty_for_destination`]).
+                return Err(state::flow_log_member_cannot_be_empty_for_destination(
+                    state::LOG_DESTINATION_MEMBER,
+                    &log_destination_type,
                 ));
             };
             (None, Some(destination))
@@ -447,17 +483,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     max = state::MAX_FLOW_LOG_FORMAT_CHARS,
                 )));
             }
-            // "Specify the fields using the ${field-id} format, separated by spaces"
-            // (`$LogFormat`): a field marker is an opening `${` with a closing `}` after
-            // it, so a format that carries no complete marker names no field at all. This
-            // is the documented rule, not a parse of the field ids themselves.
-            if !log_format
-                .split_once("${")
-                .is_some_and(|(_, rest)| rest.contains('}'))
-            {
+            // "If you specify this parameter, you must include at least one field"
+            // (`$LogFormat`) — a value that carries no token at all names no field, which is
+            // the one fault about the format that is not about the form of a token.
+            if log_format.split_whitespace().next().is_none() {
                 return Err(state::invalid_parameter_value(
                     "LogFormat must include at least one ${field-id} field",
                 ));
+            }
+            // "Specify the fields using the ${field-id} format, separated by spaces"
+            // (`$LogFormat`): every space-separated token of the format has to be ONE
+            // `${field-id}` marker. A value outside that FORM names no field ids to look up
+            // in the published vocabulary, so it is refused as the malformed parameter it is
+            // — the request-parameter layer's clause, naming the parameter and the value the
+            // caller has to fix ([`state::malformed_flow_log_format`]) — rather than as a
+            // format naming a field that does not exist.
+            if !state::flow_log_format_is_well_formed(log_format) {
+                return Err(state::malformed_flow_log_format(log_format));
             }
             // "For more information about the available fields, see Flow log records …"
             // (`$LogFormat`): the format lays out PUBLISHED fields, so a token naming none
@@ -802,10 +844,10 @@ fn store_admits_flow_logs(
     Ok(())
 }
 
-/// The member a request names a CloudWatch Logs log group with (`$LogGroupName`), as a
+/// The member a request names the destination options with (`$DestinationOptions`), as a
 /// refusal that names the member spells it — the request's own spelling.
-const LOG_GROUP_NAME_MEMBER: &str = "LogGroupName";
-
-/// The member a request names the destination options with (`$DestinationOptions`), spelled
-/// the same way.
 const DESTINATION_OPTIONS_MEMBER: &str = "DestinationOptions";
+
+/// The name the request-parameter layer paths the `ResourceIds` list by: the WIRE name the
+/// request sends its entries under (`ResourceId.N`), which is what that layer reads.
+const RESOURCE_ID_PARAMETER_WIRE_NAME: &str = "ResourceId";

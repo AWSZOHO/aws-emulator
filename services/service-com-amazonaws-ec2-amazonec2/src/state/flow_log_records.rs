@@ -126,10 +126,11 @@ const FLOW_LOG_TAG_FIELD_SEPARATOR: char = ':';
 /// (`CreateFlowLogsRequest$LogFormat`): a format lays out ONE field per space-separated token,
 /// each written as a single `${field-id}` marker — so a token that glues two markers together
 /// with a separator of its own, or that carries text beside the marker, is not a marker and
-/// names no field. The text between the markers of such a token is part of the name it tried
-/// to give, which is why a marker's text may not carry `$`, `{` or `}` itself.
+/// names no field. A marker's text may not carry `$`, `{` or `}` itself, and it may not be
+/// empty: the documented form is `${field-id}`, so a marker encloses a field id.
 fn flow_log_format_token_field(token: &str) -> Option<&str> {
-    flow_log_format_token_text(token).filter(|field| !field.contains(['$', '{', '}']))
+    flow_log_format_token_text(token)
+        .filter(|field| !field.is_empty() && !field.contains(['$', '{', '}']))
 }
 
 /// The text a token encloses between a leading `${` and a trailing `}` — the field name it
@@ -162,15 +163,18 @@ pub fn flow_log_format_fields(log_format: &str) -> Vec<&str> {
 /// The tokens of `log_format` that name no field a flow log record has, each listed once and
 /// in the order the format names them — as the refusal spells them back to the caller.
 ///
-/// The format is read as the member documents it: one field per SPACE-SEPARATED token
-/// ([`flow_log_format_token_field`]). A token is recognised when it is a single marker whose
-/// text names an entry of [`FLOW_LOG_RECORD_FIELDS`], or reads a tag of the monitored resource
-/// ([`FLOW_LOG_TAG_FIELD_SEPARATOR`], whose tag key is the caller's and so is not in any
-/// published table). Every other token names a field that does not exist — a misspelled id, a
-/// field this service does not publish, and a run of markers the format did not separate with
-/// a space alike — and the create that carries it is refused with [`unknown_flow_log_fields`],
-/// which names the text the token tried to give as a field: what its outermost `${`…`}`
-/// enclose where it has them, and the token itself where it has none.
+/// The format is read as the member documents it: one field per SPACE-SEPARATED token, each
+/// token one `${field-id}` marker ([`flow_log_format_token_field`]). A token is recognised
+/// when its text names an entry of [`FLOW_LOG_RECORD_FIELDS`], or reads a tag of the
+/// monitored resource ([`FLOW_LOG_TAG_FIELD_SEPARATOR`], whose tag key is the caller's and so
+/// is not in any published table). Every other marker names a field that does not exist — a
+/// misspelled id, or a field this service does not publish — and the create that carries it
+/// is refused with [`unknown_flow_log_fields`], naming the field id the marker gave.
+///
+/// A token that is not one well-formed marker at all is outside the FORM the member takes
+/// rather than a name of a field: it is refused before this reading
+/// ([`flow_log_format_is_well_formed`], [`malformed_flow_log_format`]), so it names nothing
+/// here.
 pub fn unknown_flow_log_format_fields(log_format: &str) -> Vec<&str> {
     let mut unknown: Vec<&str> = Vec::new();
     for token in log_format.split_whitespace() {
@@ -187,6 +191,46 @@ pub fn unknown_flow_log_format_fields(log_format: &str) -> Vec<&str> {
         }
     }
     unknown
+}
+
+/// The member a `CreateFlowLogs` lays its record format out in (`$LogFormat`), as the API
+/// spells it — the name the refusals that name the member path it from.
+pub const LOG_FORMAT_MEMBER: &str = "LogFormat";
+
+/// Whether every token of `log_format` is written in the FORM the member documents for a
+/// field: "Specify the fields using the `${field-id}` format, separated by spaces"
+/// (`CreateFlowLogsRequest$LogFormat`).
+///
+/// So the format is read as space-separated tokens and each one has to be a single
+/// `${field-id}` marker ([`flow_log_format_token_field`]): a token that joins two markers
+/// with a separator of its own, that runs two markers together, that carries text beside a
+/// marker, or that writes a field id with no marker at all is not in that form. This is a
+/// question about the SHAPE of the value, asked before the field ids it gives are looked up
+/// in the published vocabulary — a value outside the form names no field ids to look up.
+pub fn flow_log_format_is_well_formed(log_format: &str) -> bool {
+    log_format
+        .split_whitespace()
+        .all(|token| flow_log_format_token_field(token).is_some())
+}
+
+/// Refuse a `LogFormat` whose value is outside that documented form: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`], with the one clause EC2's request-parameter layer words for a
+/// value outside the form its parameter takes ([`invalid_parameter_format`]) — the value the
+/// request sent, in single quotes, the parameter's own path, and the fixed `has an invalid
+/// format`.
+///
+/// That layer refuses the VALUE rather than naming a field, because a value outside the form
+/// gives no field to name: the whole `LogFormat` is what the caller has to fix, and the clause
+/// paths it the way that layer paths every parameter ([`parameter_path`] of
+/// [`LOG_FORMAT_MEMBER`], the member's wire name with a lower-case initial). The value is
+/// echoed exactly as the request wrote it — nothing of it is re-spelled — bounded the way
+/// every refusal of this crate bounds a value the caller chose the length of
+/// ([`echoed_resource_id`]).
+pub fn malformed_flow_log_format<E>(log_format: &str) -> Scaffolded<E> {
+    invalid_parameter_format(
+        &parameter_path(LOG_FORMAT_MEMBER),
+        &echoed_resource_id(log_format),
+    )
 }
 
 /// Refuse a `CreateFlowLogs` whose `LogFormat` names fields a flow log record does not have:

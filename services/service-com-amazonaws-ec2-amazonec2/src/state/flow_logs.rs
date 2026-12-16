@@ -253,20 +253,20 @@ pub fn invalid_flow_log_resource_id<E>(resource_type: &str, resource_id: &str) -
 /// destination. This parameter is required if the destination type is cloud-watch-logs"
 /// (`CreateFlowLogsRequest$DeliverLogsPermissionArn`) — so the member is not absent from a
 /// request that needed nothing of it, it is absent from one whose `LogDestinationType`
-/// makes it mandatory. That is [`INVALID_PARAMETER`] rather than [`MISSING_PARAMETER`],
-/// and the message is the service's wording for a member another member makes mandatory:
-/// it names `LogDestinationType` and the value `log_destination_type` that required the
-/// role, whichever member the request named the destination itself with.
+/// makes it mandatory. That is the class every member a destination type requires is refused
+/// under ([`flow_log_member_cannot_be_empty_for_destination`], which words it): the sentence
+/// names `LogDestinationType` and the value `log_destination_type` that required the role,
+/// whichever member the request named the destination itself with.
 pub fn flow_log_delivery_role_required<E>(log_destination_type: &str) -> Scaffolded<E> {
-    Scaffolded::service_error(
-        INVALID_PARAMETER,
-        400,
-        format!(
-            "DeliverLogsPermissionArn can't be empty if LogDestinationType is \
-             {log_destination_type}."
-        ),
+    flow_log_member_cannot_be_empty_for_destination(
+        DELIVER_LOGS_PERMISSION_ARN_MEMBER,
+        log_destination_type,
     )
 }
+
+/// The member a request names the delivery role with (`$DeliverLogsPermissionArn`), as the
+/// refusals that name the member spell it — the model member's own name.
+pub const DELIVER_LOGS_PERMISSION_ARN_MEMBER: &str = "DeliverLogsPermissionArn";
 
 /// Refuse a `CreateFlowLogs` whose `MaxAggregationInterval` is not an interval a flow log
 /// may be created with: HTTP 400 [`INVALID_PARAMETER`], with the sentence a recorded refusal
