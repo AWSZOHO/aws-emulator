@@ -167,9 +167,22 @@ async fn describe_replays_the_stored_job_for_every_problem_type_config() {
             created.get("AutoMLJobArn"),
             "case {case}: the described ARN must be the created one, got {described:?}"
         );
+        // The configuration comes back as the job RUNS under it: what the request sent,
+        // plus the one member of this union the service resolves a value for when the
+        // request named none (`TabularJobConfig$GenerateCandidateDefinitionsOnly`, pinned
+        // over its own table in `automl_job_v2_stop`).
+        let mut expected = config.clone();
+        if let Some(tabular) = expected
+            .get_mut("TabularJobConfig")
+            .and_then(Value::as_object_mut)
+        {
+            tabular
+                .entry("GenerateCandidateDefinitionsOnly")
+                .or_insert(json!(false));
+        }
         assert_eq!(
             described.get("AutoMLProblemTypeConfig"),
-            Some(&config),
+            Some(&expected),
             "case {case}: AutoMLProblemTypeConfig must replay what was stored, got {described:?}"
         );
         assert_eq!(

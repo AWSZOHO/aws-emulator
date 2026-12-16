@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteMlflowApp
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteMlflowApp`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Takes the MLflow app `CreateMlflowApp` persisted down: it moves into the transient
+//! `Deleting` status and the clock owes it `Deleted`
+//! ([`crate::state::MlflowApp::begin_delete`]), so a client that waits for the teardown
+//! before releasing the app's artifact store and role reads `Deleted` and terminates.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteMlflowApp::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The record itself stays readable in that terminal status, which is what a client
+//! polling `DescribeMlflowApp` for the delete to finish reads it from, and a second delete
+//! of an app already down is refused naming the state it is in.
 //!
 //! ## Shape of an operation
 //!
@@ -138,18 +137,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteMlflowApp` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteMlflowAppErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteMlflowApp"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        // The identity behind this call, built the way every other attribution in this crate
+        // is: the IAM identity only, and never the credential itself.
+        let deleted_by = crate::state::caller_user_context(&*self.engine, ctx);
+
+        let mut store = state.lock();
+        let Some(app) = store.mlflow_apps.get_mut(&input.arn) else {
+            // The one wording this service has for an ARN no MLflow app was created under,
+            // shared with every operation addressed by `MlflowAppArn`.
+            return Err(DeleteMlflowAppErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::mlflow_app_not_found(&input.arn)),
+            })
+            .into());
+        };
+
+        // Whatever the clock already owed this app is materialised FIRST, so the delete acts
+        // on the status a read would report at this instant rather than on a stale one.
+        let settled = app.settle_status(now);
+        let arn = app.arn.clone();
+        // An app the service is already moving takes no teardown: an app that is already down
+        // has nothing left to take down, and one whose own creation, update or teardown is
+        // still in flight is not done being moved. Recorded wire behaviour is a 400
+        // `ValidationException` naming the state in the way — not the `ResourceNotFound` the
+        // model lists, which states a different fact — and the app survives it untouched, so a
+        // cleanup loop reads the same state back.
+        if !app.accepts_change() {
+            let refusal = crate::scaffolded::Scaffolded::validation(
+                crate::state::mlflow_app_state_refusal("delete", &app.status),
+            );
+            drop(store);
+            if settled {
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            return Err(refusal);
+        }
+
+        app.begin_delete(now, deleted_by);
+        // Every decision is taken under the one guard; it is released before anything is
+        // recorded, so no record is emitted while the store is locked.
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteMlflowAppOutput { arn: Some(arn) })
     }
 }

@@ -190,8 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let Some(app) = store.mlflow_apps.get_mut(&input.arn) else {
+            // The one wording this service has for an ARN no MLflow app was created under,
+            // shared with every operation addressed by `MlflowAppArn`.
             return Err(DescribeMlflowAppErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(format!("Could not find MLflow App \"{}\".", input.arn)),
+                message: Some(crate::state::mlflow_app_not_found(&input.arn)),
             })
             .into());
         };
@@ -218,11 +220,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: Some(crate::state::timestamp(app.creation_time)),
             created_by: Some(app.created_by.clone()),
             last_modified_time: Some(crate::state::timestamp(app.last_modified_time)),
-            // The only modification an app has had so far is its own creation (the
-            // clock-owed status transition is the service's, made on the creator's
-            // behalf, and no update operation is implemented), so the last modifier is
-            // the creator.
-            last_modified_by: Some(app.created_by.clone()),
+            // The identity behind the last call that CHANGED the app: the creator until an
+            // update or a delete records its own (a clock-owed status transition is the
+            // service's, made on that identity's behalf, so it does not move this member).
+            last_modified_by: Some(app.last_modified_by.clone()),
             weekly_maintenance_window_start: Some(app.weekly_maintenance_window_start.clone()),
             maintenance_status: None,
         };

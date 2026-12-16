@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateMlflowApp
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateMlflowApp`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Assigns the members the request names to the MLflow app `CreateMlflowApp` persisted
+//! and puts it into the transient `Updating` status the clock owes `Updated`
+//! ([`crate::state::MlflowApp::begin_update`]), so `DescribeMlflowApp` replays the new
+//! values and the status the clock has materialised.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateMlflowApp::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A member the request leaves out is not a request to clear it: the app keeps what it
+//! holds, and `Arn` identifies the app rather than naming a new value.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +157,81 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateMlflowApp` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateMlflowAppErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateMlflowApp"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        // The identity behind this call, built the way every other attribution in this crate
+        // is: the IAM identity only, and never the credential itself.
+        let modified_by = crate::state::caller_user_context(&*self.engine, ctx);
+
+        let mut store = state.lock();
+        let Some(app) = store.mlflow_apps.get_mut(&input.arn) else {
+            // The one wording this service has for an ARN no MLflow app was created under,
+            // shared with every operation addressed by `MlflowAppArn`.
+            return Err(UpdateMlflowAppErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::mlflow_app_not_found(&input.arn)),
+            })
+            .into());
+        };
+
+        // The transition the clock already owed is materialised BEFORE the status is judged,
+        // so an app whose `Created` — or whose last update's `Updated` — had fallen due takes
+        // this change rather than being refused for a status it had already left. Whether it
+        // moved the app needs no record of its own: every status it settles into is one this
+        // call then changes, and the record below names the same resource at the same instant.
+        let _ = app.settle_status(now);
+
+        // An app the service is still moving cannot take a second change at the same time:
+        // that is the conflict this operation models. A caller that repeats this call inside
+        // the span the clock owes the first one lands here, since the app is `Updating` until
+        // then; so does one that updates an app whose creation is still in flight, or one
+        // that has been taken down. The sentence is the family's one wording for a change the
+        // app's state does not admit.
+        if !app.accepts_change() {
+            let status = app.status.clone();
+            return Err(UpdateMlflowAppErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::mlflow_app_state_refusal("update", &status)),
+            })
+            .into());
+        }
+
+        // Every member the request names replaces the stored one; a member it leaves out is
+        // not a request to clear that member, so the app keeps what it holds. The model gives
+        // this operation no member for the role, the KMS key or the MLflow version, so those
+        // stay as the create stored them.
+        if let Some(name) = input.name {
+            app.name = name;
+        }
+        if let Some(artifact_store_uri) = input.artifact_store_uri {
+            app.artifact_store_uri = artifact_store_uri;
+        }
+        if let Some(mode) = input.model_registration_mode {
+            app.model_registration_mode = mode;
+        }
+        if let Some(window_start) = input.weekly_maintenance_window_start {
+            app.weekly_maintenance_window_start = window_start;
+        }
+        if let Some(domains) = input.default_domain_id_list {
+            app.default_domain_id_list = Some(domains);
+        }
+        if let Some(account_default_status) = input.account_default_status {
+            app.account_default_status = Some(account_default_status);
+        }
+        if let Some(access_control_configuration) = input.access_control_configuration {
+            app.access_control_configuration = Some(access_control_configuration);
+        }
+
+        // SageMaker applies the change by moving the app through a transient status, so the
+        // record carries `Updating` until the instant the clock owes it `Updated` — stored
+        // here, never slept on. Nothing is added to the store, so no quota is consumed.
+        app.begin_update(now, modified_by);
+        let arn = app.arn.clone();
+        // Every decision is taken under the one guard; it is released before anything is
+        // recorded, so no record is emitted while the store is locked.
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateMlflowAppOutput { arn: Some(arn) })
     }
 }

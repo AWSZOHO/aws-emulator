@@ -267,10 +267,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 default_domain_id_list: input.default_domain_id_list,
                 tags: input.tags.unwrap_or_default(),
                 status: crate::state::MLFLOW_APP_CREATING.to_string(),
+                // The only change the app has had so far is its own creation, so the
+                // identity that made it is also the last to have modified it.
+                last_modified_by: created_by.clone(),
                 created_by,
                 creation_time: now,
                 last_modified_time: now,
                 created_at,
+                // Nothing has asked an app that has just been created to change or to go
+                // away, so the clock owes neither transition.
+                updated_at: None,
+                deleted_at: None,
                 // Nothing has presigned a URL for an app that has just been created.
                 grants: Vec::new(),
             },

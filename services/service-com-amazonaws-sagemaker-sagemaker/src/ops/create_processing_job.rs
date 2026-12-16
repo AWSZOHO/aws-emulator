@@ -328,12 +328,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller reads a 200 for a job it did not create and loses the one it did. Checked
         // before the store's bound, so the per-name rule answers the same whatever the
         // store holds.
-        if store.processing_jobs.contains_key(&input.processing_job_name) {
+        if let Some(existing) = store.processing_jobs.get(&input.processing_job_name) {
             return Err(CreateProcessingJobErrorModeled::ResourceInUse(ResourceInUse {
+                // Recorded wire behaviour: the fixed text, with the ARN of the job already
+                // holding the name in round brackets as its only variable part.
                 message: Some(format!(
-                    "Processing job names must be unique within an Amazon Web Services \
-                     account and Region, and \"{}\" already exists.",
-                    input.processing_job_name
+                    "Job name must be unique within an AWS account and region, and a job \
+                     with this name already exists ({})",
+                    existing.arn
                 )),
             })
             .into());

@@ -337,12 +337,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The V1 `CreateAutoMLJob` shares that account-level name space on AWS; it is
             // still a scaffold answering 501 here (its own stub issue), so this one store
             // holds every AutoML job that can exist and is the whole name space to check.
-            if let Some(existing) = store.auto_ml_jobs_v2.get(&key) {
+            if store.auto_ml_jobs_v2.contains_key(&key) {
                 return Err(CreateAutoMLJobV2ErrorModeled::ResourceInUse(ResourceInUse {
+                    // Recorded wire behaviour: the fixed text, with the `AutoMLJobName` the
+                    // request presented as its only variable part.
                     message: Some(format!(
-                        "An AutoML job already exists with the name {}: AutoMLJobName must be \
-                         unique to your account and is case insensitive.",
-                        existing.name
+                        "An AutoML job with the name {} already exists. Choose a different \
+                         name.",
+                        input.auto_ml_job_name
                     )),
                 })
                 .into());
@@ -371,7 +373,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     arn: arn.clone(),
                     input_data_config: input.auto_ml_job_input_data_config.clone(),
                     output_data_config: input.output_data_config.clone(),
-                    problem_type_config: input.auto_ml_problem_type_config.clone(),
+                    // The configuration the job RUNS under: the request's, with the one
+                    // member the service resolves a value for resolved, so every later read
+                    // replays what was stored rather than re-deriving it.
+                    problem_type_config: crate::state::resolved_problem_type_config(
+                        input.auto_ml_problem_type_config.clone(),
+                    ),
                     role_arn: input.role_arn.clone(),
                     objective: input.auto_ml_job_objective.clone(),
                     model_deploy_config: input.model_deploy_config.clone(),
@@ -386,6 +393,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     last_modified_time: now,
                     end_time: None,
                     terminal_at: now + crate::state::AUTO_ML_JOB_TERMINAL_AFTER,
+                    // Nothing has asked a job that has just been accepted to stop.
+                    stopped_at: None,
                     // Filled in by the run below, once it has reported.
                     run: None,
                     // The job is accepted in `Starting` and enters the stages of its work as

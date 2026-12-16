@@ -79,14 +79,30 @@ const AUTO_ML_JOB_WALK_STAGES: u32 = AUTO_ML_JOB_WORK_STAGES + 1;
 pub const AUTO_ML_JOB_TERMINAL_AFTER: Duration =
     AUTO_ML_JOB_PHASE_SPAN.saturating_mul(AUTO_ML_JOB_WALK_STAGES);
 
+/// How long after `StopAutoMLJob` the clock owes the job's `Stopping` -> `Stopped` move.
+///
+/// AWS documents no duration for the stop either, so the span is this emulator's own, on the
+/// same terms as every other stop span in this crate
+/// ([`super::NOTEBOOK_INSTANCE_STOPPED_AFTER`], [`super::PROCESSING_JOB_STOPS_AFTER`]): never
+/// zero, so a caller that describes the job straight after asking it to stop still observes
+/// the transient `Stopping`, and one that waits observes `Stopped`, so a waiter terminates.
+/// The due instant is stored, never slept on.
+pub const AUTO_ML_JOB_STOPPED_AFTER: Duration = Duration::from_millis(300);
+
 /// `AutoMLJobStatus`'s members an AutoML job V2 created here passes through
 /// (`smithy_query` shape=AutoMLJobStatus: Completed | InProgress | Failed | Stopped |
-/// Stopping — the stop states belong to `StopAutoMLJob`, still a stub).
+/// Stopping).
 pub const AUTO_ML_STATUS_IN_PROGRESS: &str = "InProgress";
 /// See [`AUTO_ML_STATUS_IN_PROGRESS`]: the status of a job whose run finished.
 pub const AUTO_ML_STATUS_COMPLETED: &str = "Completed";
 /// See [`AUTO_ML_STATUS_IN_PROGRESS`].
 pub const AUTO_ML_STATUS_FAILED: &str = "Failed";
+/// See [`AUTO_ML_STATUS_IN_PROGRESS`]: the transient status `StopAutoMLJob` leaves a running
+/// job in while SageMaker is shutting its work down.
+pub const AUTO_ML_STATUS_STOPPING: &str = "Stopping";
+/// See [`AUTO_ML_STATUS_IN_PROGRESS`]: the terminal status the clock owes a job a caller
+/// asked to stop.
+pub const AUTO_ML_STATUS_STOPPED: &str = "Stopped";
 /// `AutoMLJobSecondaryStatus`'s members an AutoML job V2 created here passes through
 /// (`smithy_query` shape=AutoMLJobSecondaryStatus), each named once here so no handler
 /// compares a bare string literal: the job has started, the data is being analysed, it is
@@ -108,6 +124,26 @@ pub const AUTO_ML_SECONDARY_STATUS_COMPLETED: &str = "Completed";
 /// See [`AUTO_ML_SECONDARY_STATUS_STARTING`]: the member that goes with
 /// [`AUTO_ML_STATUS_FAILED`].
 pub const AUTO_ML_SECONDARY_STATUS_FAILED: &str = "Failed";
+/// See [`AUTO_ML_SECONDARY_STATUS_STARTING`]: the member that goes with
+/// [`AUTO_ML_STATUS_STOPPING`].
+pub const AUTO_ML_SECONDARY_STATUS_STOPPING: &str = "Stopping";
+/// See [`AUTO_ML_SECONDARY_STATUS_STARTING`]: the member that goes with
+/// [`AUTO_ML_STATUS_STOPPED`].
+pub const AUTO_ML_SECONDARY_STATUS_STOPPED: &str = "Stopped";
+
+/// Why stopping an AutoML job whose work is already over is refused, naming the job and the
+/// status it had already reached.
+///
+/// A job in a status nothing leaves on its own has no work left to stop. `StopAutoMLJob`
+/// models only `ResourceNotFound` and the job IS found, so the refusal is a 400
+/// `ValidationException` carrying this sentence — the form this crate's other stops use
+/// (see [`super::processing_job_not_running`]).
+#[must_use]
+pub fn auto_ml_job_not_running(name: &str, status: &str) -> String {
+    format!(
+        "The AutoML job \"{name}\" is {status} and is not running, so there is nothing to stop."
+    )
+}
 
 /// How an operation that cannot resolve the AutoML job a request names states it: the
 /// sentence SageMaker words for this resource, with the `AutoMLJobName` the request carried
@@ -160,6 +196,11 @@ pub struct AutoMLJobV2 {
     pub last_modified_time: SystemTime,
     pub end_time: Option<SystemTime>,
     pub terminal_at: SystemTime,
+    /// The instant the clock owes the `Stopping` -> `Stopped` transition a `StopAutoMLJob`
+    /// asked for, and `None` while no stop is in flight. Kept beside `terminal_at` rather
+    /// than replacing it, so the instant the job's own work was owed is not lost when a
+    /// caller stops it.
+    pub stopped_at: Option<SystemTime>,
     /// What the job's RUN reported ([`super::run_auto_ml_job_v2`]), recorded by the create
     /// that started it and revealed by the clock ([`Self::settle_status`]). `None` while the
     /// run has not reported.
@@ -200,6 +241,10 @@ impl AutoMLJobV2 {
     /// pushes the due instant out to the moment it reports, so no reader can turn a run that
     /// is still going into a failure.
     ///
+    /// A job a caller ASKED to stop is on its own schedule: the run's outcome is no longer
+    /// what the job settles into, so the only transition owed is `Stopping` -> `Stopped`, at
+    /// the instant the stop recorded ([`Self::request_stop`]).
+    ///
     /// The stages of the work the clock has already made due are materialised on the same
     /// terms, in the order the run went through them, so a caller polling a running job
     /// observes the analysis, the feature engineering and the tuning before the terminal
@@ -207,6 +252,17 @@ impl AutoMLJobV2 {
     ///
     /// Answers whether the transition happened on this call, so the caller can record it.
     pub fn settle_status(&mut self, now: SystemTime) -> bool {
+        if self.status == AUTO_ML_STATUS_STOPPING {
+            let Some(due) = self.stopped_at.filter(|due| now >= *due) else {
+                return false;
+            };
+            self.status = AUTO_ML_STATUS_STOPPED.to_string();
+            self.secondary_status = AUTO_ML_SECONDARY_STATUS_STOPPED.to_string();
+            self.stopped_at = None;
+            self.last_modified_time = due;
+            self.end_time = Some(due);
+            return true;
+        }
         if self.status != AUTO_ML_STATUS_IN_PROGRESS {
             return false;
         }
@@ -290,6 +346,59 @@ impl AutoMLJobV2 {
             Some(super::AutoMLRunOutcome::Completed(result)) => Some(result),
             _ => None,
         }
+    }
+
+    /// Whether `StopAutoMLJob` has work to shut down, i.e. the job is still running.
+    ///
+    /// "A method for forcing a running job to shut down" (`StopAutoMLJob`'s own doc): from a
+    /// terminal status there is no work left, and a job already `Stopping` is being shut down
+    /// by the stop that is in flight.
+    #[must_use]
+    pub fn is_stoppable(&self) -> bool {
+        self.status == AUTO_ML_STATUS_IN_PROGRESS
+    }
+
+    /// Force the job's work to shut down: the status moves to `Stopping` now and the clock
+    /// owes `Stopped` [`AUTO_ML_JOB_STOPPED_AFTER`] later, which [`Self::settle_status`]
+    /// materialises once it comes due — stored as an instant, never slept on, and never zero,
+    /// so a caller that describes the job straight after the stop still observes `Stopping`.
+    ///
+    /// The walk through the stages of the work ENDS here: a job that was shut down never
+    /// reaches the stages it had not entered yet, so none of them is materialised later, and
+    /// the status it settles into is the stop's rather than the one its run reported.
+    pub fn request_stop(&mut self, now: SystemTime) {
+        self.status = AUTO_ML_STATUS_STOPPING.to_string();
+        self.secondary_status = AUTO_ML_SECONDARY_STATUS_STOPPING.to_string();
+        self.entered = self.phases.len();
+        self.last_modified_time = now;
+        self.stopped_at = Some(now + AUTO_ML_JOB_STOPPED_AFTER);
+    }
+}
+
+/// The `AutoMLProblemTypeConfig` as the SERVICE resolved it from the one the request carried:
+/// the configuration the job actually runs under, which is what `DescribeAutoMLJobV2` reports.
+///
+/// A configuration member the request left out is not left out of the ANSWER when the service
+/// resolved a value for it — the same reading every other create in this crate applies to the
+/// members it defaults (a notebook instance's root access, an MLflow app's maintenance window):
+/// the resolved value is stored once, at create time, so every later read replays what the job
+/// runs under rather than re-deriving it.
+///
+/// `TabularJobConfig$GenerateCandidateDefinitionsOnly` is the one such member of this union: a
+/// boolean switch that "generates possible candidates without training the models", whose OFF
+/// position is the only behaviour a job that trained its candidates can have run under, so a
+/// request that named no value runs — and reads back — as `false`. Every other member of every
+/// member of the union is stored exactly as the request sent it, because the model documents
+/// no value the service resolves for it.
+#[must_use]
+pub fn resolved_problem_type_config(config: AutoMLProblemTypeConfig) -> AutoMLProblemTypeConfig {
+    match config {
+        AutoMLProblemTypeConfig::TabularJobConfig(mut tabular) => {
+            tabular.generate_candidate_definitions_only =
+                Some(tabular.generate_candidate_definitions_only.unwrap_or(false));
+            AutoMLProblemTypeConfig::TabularJobConfig(tabular)
+        }
+        other => other,
     }
 }
 

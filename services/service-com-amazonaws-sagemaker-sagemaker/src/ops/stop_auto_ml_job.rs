@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopAutoMLJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopAutoMLJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Forces a running AutoML job to shut down: the job moves into the transient `Stopping`
+//! status and the clock owes it `Stopped`
+//! ([`crate::state::AutoMLJobV2::request_stop`], materialised by
+//! [`crate::state::AutoMLJobV2::settle_status`]), so a client polling
+//! `DescribeAutoMLJobV2` for the terminal status observes `Stopping` and then `Stopped`
+//! rather than the result the job's own run had produced.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopAutoMLJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The V1 `CreateAutoMLJob` is still a scaffold here, so the one AutoML job store this
+//! operation reaches holds every job that can exist — the same store
+//! `DescribeAutoMLJobV2` reports from.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +151,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopAutoMLJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopAutoMLJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopAutoMLJob"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        // Every decision is taken under ONE guard, released before anything is recorded, so
+        // no record is emitted while the store is locked.
+        let mut store = state.lock();
+        // "The name must be unique to your account and is case insensitive"
+        // (`AutoMLJobName`), so the lookup folds the name the way the create keyed it: a
+        // stop addressing the job in another casing addresses the SAME job every reader of
+        // this store resolves.
+        let Some(job) = store
+            .auto_ml_jobs_v2
+            .get_mut(&crate::state::entity_key(&input.auto_ml_job_name))
+        else {
+            // A name nothing created names no job, so there is nothing to stop and nothing
+            // is mutated. The fact is stated the way every other operation of this resource
+            // states it: the modelled `ResourceNotFound`, carrying the AutoML family's own
+            // sentence over the name the request sent.
+            return Err(StopAutoMLJobErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::auto_ml_job_not_found(&input.auto_ml_job_name)),
+            })
+            .into());
+        };
+
+        // Whatever the clock already owed this job is materialised FIRST, so the stop is
+        // judged against the status a read would report at this instant rather than against a
+        // stale one: a job whose work has just ended is refused here even though no read has
+        // reported it yet. That transition is a state change in its own right, so it leaves
+        // the same record here as it does on a reporting path.
+        let settled = job.settle_status(now);
+        let arn = job.arn.clone();
+        if !job.is_stoppable() {
+            // There is no running work to force down, and the stored status stands untouched.
+            // This operation models only `ResourceNotFound` and the job IS found, so the
+            // refusal is a 400 `ValidationException`.
+            let refusal = crate::scaffolded::Scaffolded::validation(
+                crate::state::auto_ml_job_not_running(&job.name, &job.status),
+            );
+            drop(store);
+            if settled {
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            return Err(refusal);
+        }
+
+        // The job is shutting down from here on: `Stopping` now, `Stopped` at the instant the
+        // clock owes it, and never the status its own run reported.
+        job.request_stop(now);
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(StopAutoMLJobOutput)
     }
 }

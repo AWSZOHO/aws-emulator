@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteProcessingJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteProcessingJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Releases the processing-job record `CreateProcessingJob` wrote, so "all of the
+//! metadata for the processing job is lost": `DescribeProcessingJob` then answers as it
+//! did before the job existed and the name is free for another create.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteProcessingJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The documented precondition is the one thing weighed first — "you can delete only
+//! processing jobs that are in a terminal state (Stopped, Failed, or Completed)" — and a
+//! job still running survives the refusal untouched.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +155,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteProcessingJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteProcessingJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteProcessingJob"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // `ProcessingJobName` is unique within an account and Region and is keyed as sent,
+        // so the lookup is the same one every processing-job reader performs.
+        let Some(job) = store.processing_jobs.get_mut(&input.processing_job_name) else {
+            // A name nothing created names no job, so there is nothing to release and
+            // nothing is mutated. Recorded wire behaviour for the delete is the same 400
+            // `ValidationException` and the same sentence the READER answers a missing job
+            // with — not the `Could not find job to update with name:` template the stop
+            // answers, and not the `ResourceNotFound` the model lists.
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::job_not_found_for_read(&input.processing_job_name),
+            ));
+        };
+
+        // Whatever the clock already owed this job is materialised FIRST, so the delete is
+        // judged against the status a read would report at this instant rather than against a
+        // stale one: a job whose run has just ended is deletable here even though no read has
+        // reported it yet. That transition is a state change in its own right, so it leaves
+        // the same record here as it does on a reporting path.
+        let settled = job.settle_status(now);
+        let arn = job.arn.clone();
+        // "You can delete only processing jobs that are in a terminal state (Stopped, Failed,
+        // or Completed). You cannot delete a job that is in the InProgress or Stopping
+        // state": the one precondition, read off the record. Both halves are reachable —
+        // every non-terminal span is never zero — and the job SURVIVES the refusal, so a
+        // later read still replays it. The sentence states the rule, then the job the request
+        // named, the account it was looked up in and the status standing in the way, all read
+        // off the request and the record, the way the training-job delete beside it words the
+        // same refusal of the same precondition.
+        if !job.is_terminal() {
+            let refusal = DeleteProcessingJobErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(format!(
+                    "A processing job must be in a terminal state to be deleted. Job with name \
+                     {} and account {} is in {} status.",
+                    job.name,
+                    ::emulator_server::EMULATOR_ACCOUNT_ID,
+                    job.status
+                )),
+            });
+            drop(store);
+            if settled {
+                crate::state::record_state_change(Self::NAME, &arn, ctx);
+            }
+            return Err(refusal.into());
+        }
+
+        // "After Amazon SageMaker deletes a processing job, all of the metadata for the
+        // processing job is lost": the record itself is all there is to release, so the name
+        // is free for another create from here on ("after deleting the job, you can reuse its
+        // name to create another processing job") and every reader of it answers as it did
+        // before the job existed. What the job's container WROTE is not the job's metadata
+        // and stays where it was written.
+        store.processing_jobs.remove(&input.processing_job_name);
+        // Every decision is taken under the one guard; it is released before anything is
+        // recorded, so no record is emitted while the store is locked.
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteProcessingJobOutput)
     }
 }
