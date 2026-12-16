@@ -22,10 +22,19 @@
 //!   this service's own AWS endpoint host, a container host that names a service, and no
 //!   `Host` at all;
 //! * the Region the engine was created in, which is what the published form carries;
-//! * the FACE that reports it — the create, the read, the listing entry and the delete —
-//!   since every one of them projects the same stored engine.
+//! * the FACE that reports it — the create, the read, the listing entry, the CHANGE and the
+//!   delete — since every one of them projects the same stored engine.
+//!
+//! The change is in the table because `UpdatePolicyEngine` reports the engine the same way
+//! the other four faces do: its answer carries the provider map, the description the request
+//! just wrote (`UpdatePolicyEngineResponse$description` targets `Description`,
+//! `@length(1, 4096)`), and — the change being metadata only, which needs no asynchronous
+//! work — the SETTLED status, which is what a client polling the modelled status field waits
+//! for. So each row also asserts that the engine the update answered about is the engine the
+//! following read reports.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -39,6 +48,19 @@ const BUILT_IN_PROVIDER: &str = "BedrockGuardrails";
 /// The first label of Amazon Bedrock's runtime endpoint, which is the endpoint the built-in
 /// provider is called at.
 const BEDROCK_RUNTIME_PREFIX: &str = "bedrock-runtime";
+
+/// The status a policy engine whose own asynchronous work is done reports, and the one a
+/// change to its metadata leaves it in (`PolicyEngineStatus` is `CREATING | ACTIVE |
+/// UPDATING | DELETING | CREATE_FAILED | UPDATE_FAILED | DELETE_FAILED`).
+const STATUS_ACTIVE: &str = "ACTIVE";
+
+/// How long a row waits for the create's own clock-owed transition to `ACTIVE` before it
+/// gives up. The span itself is the policy plane's; this only bounds a hang, so it is
+/// generous.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(15);
+
+/// How long the poll loop waits before looking again.
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -118,6 +140,11 @@ fn built_in_url(case: &str, body: &Value) -> String {
     .to_string()
 }
 
+/// The text `body` reports for `member`, or `None` when the member is absent.
+fn text(body: &Value, member: &str) -> Option<String> {
+    body.get(member).and_then(Value::as_str).map(str::to_string)
+}
+
 /// One row: the `Host` a request arrived with, and the authority the reported URL then names
 /// — `None` where the caller reached no address of this emulator's own, which is the
 /// published regional endpoint of AWS's own.
@@ -163,17 +190,67 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// One row's engine, created and awaiting the clock-owed transition its create started.
+struct Engine {
+    case: String,
+    host: Option<&'static str>,
+    region: &'static str,
+    /// The store this row's engine lives in, one per row, so one row's engine cannot explain
+    /// another's.
+    router: MultiServiceRouter,
+    policy_engine_id: String,
+    /// The URL every face of this engine must report for the built-in provider.
+    expected_url: String,
+    /// The create's own answer, which is the first face of the five.
+    created: Value,
+}
+
+/// Look again until the engine reports the settled status, which is what a caller polling the
+/// status field does. The deadline only catches an engine that never settles at all.
+async fn poll_until_active(engine: &Engine) {
+    let started = Instant::now();
+    loop {
+        let (status, body) = send(
+            &engine.router,
+            "GET",
+            &format!("/policy-engines/{}", engine.policy_engine_id),
+            engine.region,
+            engine.host,
+            None,
+        )
+        .await;
+        if status == 200 && text(&body, "status").as_deref() == Some(STATUS_ACTIVE) {
+            return;
+        }
+        assert!(
+            started.elapsed() < SETTLE_DEADLINE,
+            "case {:?}: the engine never reached {STATUS_ACTIVE}, last answer {status} ({body})",
+            engine.case
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Every face of a policy engine reports the built-in provider at the endpoint the asking
-/// call reached, over every form an authority takes and in more than one Region.
+/// call reached, over every form an authority takes and in more than one Region — and the
+/// change among those faces reports, beside that provider map, the description it just wrote
+/// and the settled status, which the following read then repeats.
 #[tokio::test]
 async fn the_built_in_provider_is_reported_at_the_endpoint_the_call_reached() {
+    // The description each row's change writes. `Description` is `@length(1, 4096)`, so this
+    // is a value the member admits, and it is the value the update's answer and every later
+    // read of that engine must carry.
+    const WRITTEN_DESCRIPTION: &str = "calls the built-in guardrails provider";
+
+    // Every row's engine is created first, so the rows share the one clock-owed create span
+    // instead of waiting out one each.
+    let mut engines = Vec::new();
     for region in ["us-east-1", "eu-west-1"] {
         let published = format!("https://{BEDROCK_RUNTIME_PREFIX}.{region}.amazonaws.com");
         for (index, row) in rows().into_iter().enumerate() {
-            // A store per row, so one row's engine cannot explain another's.
             let router = router();
             let case = format!("{} in {region}", row.case);
-            let expected = match row.reached {
+            let expected_url = match row.reached {
                 Some(authority) => format!("https://{authority}"),
                 None => published.clone(),
             };
@@ -187,64 +264,132 @@ async fn the_built_in_provider_is_reported_at_the_endpoint_the_call_reached() {
                 Some(&json!({ "name": format!("EndpointEngine{index}") })),
             )
             .await;
-            let engine_id = created
+            let policy_engine_id = created
                 .get("policyEngineId")
                 .and_then(Value::as_str)
                 .unwrap_or_else(|| panic!("case {case:?}: the create reports no id, got {created}"))
                 .to_string();
 
-            let read = ok(
-                &router,
-                "GET",
-                &format!("/policy-engines/{engine_id}"),
+            engines.push(Engine {
+                case,
+                host: row.host,
                 region,
-                row.host,
-                None,
-            )
-            .await;
-            let listed = ok(
-                &router,
-                "GET",
-                "/policy-engines?maxResults=100",
-                region,
-                row.host,
-                None,
-            )
-            .await;
-            let entry = listed
-                .pointer("/policyEngines")
-                .and_then(Value::as_array)
-                .and_then(|engines| {
-                    engines.iter().find(|entry| {
-                        entry.get("policyEngineId").and_then(Value::as_str) == Some(&engine_id)
-                    })
-                })
-                .cloned()
-                .unwrap_or_else(|| panic!("case {case:?}: the page holds no engine, got {listed}"));
-            let deleted = ok(
-                &router,
-                "DELETE",
-                &format!("/policy-engines/{engine_id}"),
-                region,
-                row.host,
-                None,
-            )
-            .await;
+                router,
+                policy_engine_id,
+                expected_url,
+                created,
+            });
+        }
+    }
+    for engine in &engines {
+        poll_until_active(engine).await;
+    }
 
-            for (face, body) in [
-                ("CreatePolicyEngine", &created),
-                ("GetPolicyEngine", &read),
-                ("ListPolicyEngines entry", &entry),
-                ("DeletePolicyEngine", &deleted),
-            ] {
-                let row_case = format!("{case} through {face}");
-                let reported = built_in_url(&row_case, body);
-                assert_eq!(
-                    reported, expected,
-                    "case {row_case:?}: expected the built-in provider at {expected:?}, got \
-                     {reported:?}"
-                );
-            }
+    for engine in &engines {
+        let Engine {
+            case,
+            host,
+            region,
+            router,
+            policy_engine_id,
+            expected_url,
+            created,
+        } = engine;
+
+        let read = ok(
+            router,
+            "GET",
+            &format!("/policy-engines/{policy_engine_id}"),
+            region,
+            *host,
+            None,
+        )
+        .await;
+        let listed = ok(
+            router,
+            "GET",
+            "/policy-engines?maxResults=100",
+            region,
+            *host,
+            None,
+        )
+        .await;
+        let entry = listed
+            .pointer("/policyEngines")
+            .and_then(Value::as_array)
+            .and_then(|engines| {
+                engines.iter().find(|entry| {
+                    entry.get("policyEngineId").and_then(Value::as_str)
+                        == Some(policy_engine_id.as_str())
+                })
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the page holds no engine, got {listed}"));
+        let updated = ok(
+            router,
+            "PATCH",
+            &format!("/policy-engines/{policy_engine_id}"),
+            region,
+            *host,
+            Some(&json!({ "description": { "optionalValue": WRITTEN_DESCRIPTION } })),
+        )
+        .await;
+        // What the change left behind, read back through the engine's own read: the metadata
+        // it reported is stored metadata and not a value invented for that one answer.
+        let read_after_update = ok(
+            router,
+            "GET",
+            &format!("/policy-engines/{policy_engine_id}"),
+            region,
+            *host,
+            None,
+        )
+        .await;
+        let deleted = ok(
+            router,
+            "DELETE",
+            &format!("/policy-engines/{policy_engine_id}"),
+            region,
+            *host,
+            None,
+        )
+        .await;
+
+        for (face, body) in [
+            ("CreatePolicyEngine", created),
+            ("GetPolicyEngine", &read),
+            ("ListPolicyEngines entry", &entry),
+            ("UpdatePolicyEngine", &updated),
+            ("GetPolicyEngine after the change", &read_after_update),
+            ("DeletePolicyEngine", &deleted),
+        ] {
+            let row_case = format!("{case} through {face}");
+            let reported = built_in_url(&row_case, body);
+            assert_eq!(
+                &reported, expected_url,
+                "case {row_case:?}: expected the built-in provider at {expected_url:?}, got \
+                 {reported:?}"
+            );
+        }
+
+        // The change needs no asynchronous work, so it is complete when it answers: the
+        // status it reports is the settled one a client polls for, and the description it was
+        // handed is the one it reports and the one the next read reports.
+        for (face, body) in [
+            ("UpdatePolicyEngine", &updated),
+            ("GetPolicyEngine after the change", &read_after_update),
+        ] {
+            assert_eq!(
+                text(body, "status").as_deref(),
+                Some(STATUS_ACTIVE),
+                "case {case:?}: {face} reports the settled status for a metadata-only change, \
+                 got {body}"
+            );
+            assert_eq!(
+                text(body, "description").as_deref(),
+                Some(WRITTEN_DESCRIPTION),
+                "case {case:?}: {face} reports the description the change wrote, got {body}"
+            );
         }
     }
 }
