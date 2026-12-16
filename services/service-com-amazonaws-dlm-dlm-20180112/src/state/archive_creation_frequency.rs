@@ -162,7 +162,12 @@ fn interval_frequency(interval: i32, unit: Option<&str>) -> Option<::chrono::Tim
 /// The creation frequency a CRON-form creation rule states — the shortest span
 /// between two of the instants its expression names — or `None` when the
 /// expression is not one this service can compute instants from.
-fn cron_frequency(expression: &str) -> Option<::chrono::TimeDelta> {
+///
+/// It is the ONE reading of what a cron expression states, so the member's own
+/// documented domain is judged off the same span
+/// ([`super::cron_schedule_interval`]) as the sentences about the frequency a
+/// schedule creates at are.
+pub(super) fn cron_frequency(expression: &str) -> Option<::chrono::TimeDelta> {
     let schedule = parse_cron_expression(expression)?;
     let after = ::chrono::DateTime::from_timestamp(SAMPLE_START_SECONDS, 0)?;
     let mut shortest: Option<::chrono::TimeDelta> = None;

@@ -198,7 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `RetainRule`, the `FastRestoreRule`, the `DeprecateRule` and the
         // `ArchiveRule`'s archive-tier retention — states exactly one of them
         // and states it completely, the retention is at least as much as the
-        // schedule's other rules require, and a schedule that archives the
+        // schedule's other rules require, a cron-driven creation rule states a
+        // schedule interval within the domain its own member publishes, and a
+        // schedule that archives the
         // snapshots it creates creates them at least as rarely as the
         // `ArchiveRule` requires. They run BEFORE the store is touched, so a
         // refused update leaves the stored policy exactly as it was.

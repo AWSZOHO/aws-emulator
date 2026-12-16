@@ -30,6 +30,18 @@ pub use archive_creation_frequency::{
     archive_creation_frequency_violation, ARCHIVE_CREATION_FREQUENCY_MIN_DAYS,
 };
 
+/// The documented domain of the schedule interval a CRON-form creation rule
+/// states — `CreateRule$CronExpression`'s own "between 1 hour and 1 year" —
+/// which [`schedule_rule_violation`] judges beside the form rules, as the
+/// sibling form's domain is judged by
+/// [`schedule_with_unsupported_create_interval`].
+mod cron_schedule_interval;
+
+pub use cron_schedule_interval::{
+    cron_schedule_interval_violation, CRON_SCHEDULE_INTERVAL_MAX_YEARS,
+    CRON_SCHEDULE_INTERVAL_MIN_HOURS,
+};
+
 /// A span of time a schedule rule states, and the arithmetic every documented
 /// bound on such a span — the ceilings and the floors the modules below judge —
 /// compares it by.
@@ -3199,6 +3211,15 @@ fn plural(count: usize) -> (&'static str, &'static str) {
 ///   snapshot remains in the archive tier for at least 90 days") — see
 ///   [`archive_tier_magnitude_violation`]. It too is judged after the forms,
 ///   since the retention is read from the form the tier stated.
+/// * `CreateRule$CronExpression`, for the domain the member itself publishes on
+///   the schedule interval the expression states — "The schedule interval must
+///   be between 1 hour and 1 year" — see [`cron_schedule_interval_violation`].
+///   It is the cron form's counterpart of the supported value set
+///   `CreateRule$Interval` publishes for the interval form
+///   ([`schedule_with_unsupported_create_interval`], which both write paths run
+///   beside this), so it is judged right after the form rule decided the rule
+///   states the cron form at all, and before the sentences that read the same
+///   frequency as a magnitude.
 /// * `CreateRule` again, for the SECOND bullet of its note — "If you need to
 ///   specify an ArchiveRule for the schedule, then you must specify a creation
 ///   frequency of at least 28 days." A schedule carrying an `ArchiveRule` states
@@ -3239,6 +3260,7 @@ pub fn schedule_rule_violation(details: Option<&PolicyDetails>) -> Option<Invali
             let label = schedule_label(position, schedule);
             let path = schedule_path(position);
             create_rule_violation(&label, &path, schedule.create_rule.as_ref())
+                .or_else(|| cron_schedule_interval_violation(&label, schedule))
                 .or_else(|| retain_rule_violation(&label, &path, schedule))
                 .or_else(|| fast_restore_rule_violation(&label, &path, schedule))
                 .or_else(|| deprecate_rule_violation(&label, &path, schedule))
