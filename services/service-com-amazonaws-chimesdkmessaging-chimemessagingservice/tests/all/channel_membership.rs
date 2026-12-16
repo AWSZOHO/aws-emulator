@@ -145,6 +145,17 @@ impl Emulator {
         publish_identities(&self.engine, &[identity_arn]);
     }
 
+    /// The engine this harness mounted the service on — the one store every request in a
+    /// case observes.
+    ///
+    /// `pub(crate)` for a suite whose rule is about what the CLOCK owes a stored record
+    /// rather than about a response: nothing in the API moves a channel's own timestamps, so
+    /// placing one in the past is the only way to drive an interval measured in days without
+    /// waiting for one.
+    pub(crate) fn engine(&self) -> &engine::InMemoryEngine {
+        &self.engine
+    }
+
     /// Publish `app_instance_arn` as an app instance the family HOLDS, the way
     /// [`crate::channel_messaging::publish_app_instance`] does, for a case that addresses an
     /// app instance of its own.

@@ -10,6 +10,18 @@
 //! message, so that pairing is refused before anything is written
 //! ([`crate::state::expiration_settings_refusal`]).
 //!
+//! What those settings then OWE — the channel's deletion once the configured interval has
+//! elapsed, counted from the instant the criterion names — is served by the store's own
+//! sweep ([`crate::state::delete_expired_channels`]), so a channel this call gives an
+//! interval to stops being readable and listable once that interval runs out, however the
+//! settings were written. The settings this call writes are the ones in force from then on
+//! — "the system honors the new settings" — so a longer interval put over a shorter one
+//! keeps a channel the shorter one would have deleted. What it cannot do is bring one back:
+//! the sweep runs whenever a request reaches the store, which is this emulator's choice of
+//! "within 6 hours of expiration", so by the time this call is served a channel whose
+//! interval had already elapsed is one the service no longer holds and the call is refused
+//! for it, exactly as it is for a channel `DeleteChannel` took away.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

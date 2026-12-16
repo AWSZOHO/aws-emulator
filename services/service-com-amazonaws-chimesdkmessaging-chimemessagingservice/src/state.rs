@@ -2605,6 +2605,13 @@ pub use tagging_refusal::{
     absent_tagged_resource_message, withdrawal_for, ABSENT_TAGGED_RESOURCE_CODE,
 };
 
+/// The automatic DELETION a channel's `ExpirationSettings` owe, and the sweep that
+/// materialises the ones the clock has made due — see [`channel_expiry`].
+mod channel_expiry;
+pub use channel_expiry::{
+    delete_expired_channels, CREATED_TIMESTAMP_CRITERION, MILLIS_PER_EXPIRATION_DAY,
+};
+
 /// Why a request's `SubChannelId` is not admitted on the channel it addresses —
 /// [`ChannelRecord::sub_channel_admission`]'s verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2948,13 +2955,27 @@ const TOKEN_BASE64: ::base64::engine::GeneralPurpose = ::base64::engine::General
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
+/// Every handler reaches the store through here, which is also where the deletions the CLOCK
+/// owes are materialised: a channel whose `ExpirationSettings` interval has already elapsed
+/// is removed before the handler sees the store
+/// ([`delete_expired_channels`]). That is this emulator's "background process [that] deletes
+/// expired channels", and placing it here is what makes it one process rather than a rule
+/// each of the service's fifty-odd handlers would have to remember: a channel is removed only
+/// once the interval the caller configured has elapsed, so every request sees the store it
+/// would have seen had the deletion run the instant it fell due.
+///
+/// The sweep takes and releases the store lock before the handle is answered, so a caller
+/// that goes on to lock the store itself — which every handler does — cannot deadlock on it.
+///
 /// Answer `None` with a modelled server error, never with a fresh engine.
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsChimesdkmessagingChimemessagingserviceState>> {
-    (engine as &dyn ::std::any::Any)
+    let store = (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
-        .map(::engine::InMemoryEngine::state::<ComAmazonawsChimesdkmessagingChimemessagingserviceState>)
+        .map(::engine::InMemoryEngine::state::<ComAmazonawsChimesdkmessagingChimemessagingserviceState>)?;
+    delete_expired_channels(engine, &store);
+    Some(store)
 }
 
 /// The SHARED app-instance ADMIN directory in the shared engine: call it with a

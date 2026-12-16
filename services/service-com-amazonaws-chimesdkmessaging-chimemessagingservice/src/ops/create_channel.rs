@@ -29,10 +29,11 @@
 //! — and a `ModeratorArns` entry that names none is refused the same way, for the same
 //! reason `CreateChannelModerator` refuses it.
 //!
-//! `ExpirationSettings` is persisted and reported by `DescribeChannel`, which is the
-//! provisioning half of the feature; the automatic deletion that interval owes is NOT
-//! implemented here, and belongs with `PutChannelExpirationSettings` (still a 501) and
-//! its own gap issue. `ElasticChannelConfiguration` is persisted and reported the same
+//! `ExpirationSettings` is persisted and reported by `DescribeChannel`, and the interval it
+//! configures is HONOURED: a channel whose interval has elapsed is deleted, whether the
+//! settings were given here or written later by `PutChannelExpirationSettings`
+//! ([`crate::state::delete_expired_channels`]). `ElasticChannelConfiguration` is persisted
+//! and reported the same
 //! way, and is what makes a channel ELASTIC: its memberships are placed in its
 //! SUB-CHANNELS as the configuration directs — the creator and every seeded `MemberArns`
 //! included — which is the set `ListSubChannels` counts. A request addressed to ONE
