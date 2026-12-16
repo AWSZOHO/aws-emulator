@@ -70,6 +70,12 @@ mod boundary_constraint_clauses;
 #[path = "refusal_wording/validation_exception_body.rs"]
 mod validation_exception_body;
 
+// The COUNT PREFIX each class of constraint refusal is stated with — the count, the count
+// word inflected for it, and the parenthesised plural the resource-name class keeps — is its
+// own suite, declared the same way.
+#[path = "refusal_wording/validation_count_prefix.rs"]
+mod validation_count_prefix;
+
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
