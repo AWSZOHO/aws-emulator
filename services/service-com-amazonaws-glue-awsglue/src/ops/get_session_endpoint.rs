@@ -1,15 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSessionEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetSessionEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetSessionEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! Reports WHERE the Spark Connect client of one interactive session connects and WHAT it
+//! connects with ([`crate::state::spark_connect_endpoint_url`],
+//! [`crate::state::mint_spark_connect_auth_token`]): the connection string this emulator is
+//! dialled at for that session, a token drawn for this call by the emulator's own credential
+//! store, and the instant that token expires. The session is read out of the one store every
+//! session-addressed operation reads
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::sessions`]), so an id this Region holds no
+//! session under is the modelled entity miss rather than an address for a session that is not
+//! there.
+//!
+//! An endpoint exists only while the session's remote Spark runtime environment is UP: a
+//! session the service is still provisioning, one being taken down and one that has ENDED each
+//! have nothing to connect to, so those are refused with the modelled
+//! `IllegalSessionStateException`, worded with the sentence this service states a session that
+//! is not ready in ([`crate::state::messages::session_not_ready`]). The status judged is the one
+//! the CLOCK had already reached ([`crate::state::SessionEntry::settle_if_due`]), which is the
+//! only write this read makes. A session whose `SessionType` is not Spark Connect exposes no
+//! such interface at all and is refused as invalid input.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +164,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetSessionEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetSessionEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetSessionEndpoint"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported
+            // as that rather than as a client error the caller could act on.
+            return Err(GetSessionEndpointErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Glue session store is unavailable".into()),
+                },
+            )
+            .into());
+        };
+
+        // A session is served only through the endpoint that created it, so the Region and the
+        // id together are the whole address this read resolves.
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        // The whole decision is taken under ONE guard, in a scope of its own, so no guard is
+        // held while the token is drawn. What leaves the scope is the STORED session's own id,
+        // which is what the address reported names.
+        let session_id = {
+            let mut store = state.lock();
+            let Some(entry) = store.session_mut(&region, &input.session_id) else {
+                return Err(GetSessionEndpointErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        // The refusal names the id that resolved to nothing, which is the whole
+                        // address of a session.
+                        message: Some(crate::state::messages::session_not_found(
+                            &input.session_id,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            };
+            // The only write this read makes: the status change the clock had already made
+            // due. The session was due to finish being provisioned, or to finish being taken
+            // down, whether or not anybody called, and that is the status this read reports an
+            // endpoint for or refuses on — judging a stale record would refuse a session whose
+            // environment the clock had already brought up.
+            entry.settle_if_due(now);
+
+            // "The period in which a remote Spark runtime environment is running" (`Session`):
+            // a session whose status is not READY has no runtime up for a client to connect
+            // to — the service is still bringing one up, is taking it down, or the session has
+            // ENDED and nothing brings one back — so the read is refused rather than answering
+            // an address that reaches no runtime. RECORDED: the refusal is this operation's
+            // modelled `IllegalSessionStateException` — the session is in a state that leaves
+            // it no endpoint — worded with the sentence this service states a session that is
+            // not ready in, which names the session and the status it is actually in.
+            if entry.status != crate::state::SESSION_STATUS_READY {
+                return Err(
+                    GetSessionEndpointErrorModeled::IllegalSessionStateException(
+                        IllegalSessionStateException {
+                            message: Some(crate::state::messages::session_not_ready(
+                                &input.session_id,
+                                &entry.status,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            // "The Spark Connect endpoint details for the session": only a session of that
+            // TYPE speaks Spark Connect at all — the other kind takes its code through the
+            // statement surface — so a session that has no such interface is refused as
+            // invalid input instead of being handed an endpoint for one it does not expose.
+            if entry.session_type != crate::state::SESSION_TYPE_SPARK_CONNECT {
+                return Err(GetSessionEndpointErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(
+                            crate::state::messages::session_has_no_spark_connect_endpoint(
+                                &entry.session_type,
+                            ),
+                        ),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+            entry.id.clone()
+        };
+
+        // A fresh token per call: the answer states when the token expires, so a client whose
+        // token has expired calls again for another. Nothing in a service constructs a secret
+        // itself — the emulator's credential store draws it and this read reports it.
+        let Some(auth_token) =
+            crate::state::mint_spark_connect_auth_token(ctx.credential_store())
+        else {
+            return Err(GetSessionEndpointErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some(
+                        "no authentication token could be issued for the session endpoint".into(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        ::tracing::info!(
+            operation = "GetSessionEndpoint",
+            region = %region,
+            session = %session_id,
+            "issued a Spark Connect endpoint for a Glue interactive session"
+        );
+
+        Ok(GetSessionEndpointOutput {
+            spark_connect: SessionEndpoint {
+                // The address THIS emulator is reached at, carrying the stored session's own
+                // id: a client takes this value and dials it, so it leads back here rather
+                // than to a host AWS publishes its own endpoints at.
+                url: crate::state::spark_connect_endpoint_url(
+                    ctx.endpoint().as_str(),
+                    &session_id,
+                ),
+                auth_token,
+                // "The time at which the authentication token expires", counted from the call
+                // that issued it.
+                auth_token_expiration_time: crate::state::to_date_time(
+                    now.checked_add(crate::state::SPARK_CONNECT_AUTH_TOKEN_VALIDITY)
+                        .unwrap_or(now),
+                ),
+            },
+        })
     }
 }

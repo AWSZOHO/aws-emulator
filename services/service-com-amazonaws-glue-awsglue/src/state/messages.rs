@@ -902,8 +902,8 @@ pub const TAGGED_RESOURCE_NOT_FOUND: &str = "Entity not found";
 pub const UNPLACEABLE_RESOURCE_ARN_NOT_FOUND: &str = "Entity Not Found";
 
 /// A session lookup addressed by `Id` for an id this account holds no session under —
-/// `GetSession`'s miss, and the miss of every operation that resolves a session the same
-/// way and words it the same.
+/// `GetSession`'s miss, the miss of the read of a session's Spark Connect endpoint, and the
+/// miss of every operation that resolves a session the same way and words it the same.
 ///
 /// RECORDED template: fixed text around its one variable part, the id the request
 /// addressed, taken from the request exactly as sent, with a trailing period.
@@ -3526,17 +3526,31 @@ pub fn session_in_illegal_state(status: &str) -> String {
     format!("Session is in {status} status")
 }
 
+/// A read of the Spark Connect endpoint of a session whose `SessionType` is not
+/// [`super::SESSION_TYPE_SPARK_CONNECT`]: the other kind of session runs its code through the
+/// statement surface and exposes no Spark Connect interface, so it has no endpoint to report.
+///
+/// NOT recorded. What is pinned is the behaviour — 400 with the read's modelled
+/// `InvalidInputException`, the error this service refuses a request naming a resource it
+/// cannot serve the call for with — and a sentence naming the type the session actually IS,
+/// read off the store; the session is not named, because the caller already addressed it.
+pub fn session_has_no_spark_connect_endpoint(session_type: &str) -> String {
+    format!("Session is of type {session_type} and has no Spark Connect endpoint")
+}
+
 /// A statement run on a session whose `SessionStatus` is not
 /// [`super::SESSION_STATUS_READY`], which is the only status a remote Spark runtime
-/// can take code in.
+/// can take code in — and the read of such a session's Spark Connect endpoint, which is the
+/// only status a client can connect one in.
 ///
 /// RECORDED template: the fixed sentence around its two variable parts, written as the
 /// service words them — the `SessionId` the request addressed and the status the session is
-/// actually in, read off the store, each stated as `<member>=<value>`. The behaviour it goes
-/// with is 400 with the run's modelled `InvalidInputException`, which is the refusal this
-/// service is recorded answering a run on a session that is not ready with, whether the
-/// service is still bringing its runtime up and the status may yet change or the session has
-/// ENDED ([`super::session_has_ended`]) and its id names no runtime at all.
+/// actually in, read off the store, each stated as `<member>=<value>`. It is the sentence both
+/// of those calls are recorded answering, where the error each is recorded carrying it under
+/// differs: 400 with the run's modelled `InvalidInputException`, and 400 with the endpoint
+/// read's modelled `IllegalSessionStateException`. Either way the refusal is the same whether
+/// the service is still bringing the session's runtime up and the status may yet change or the
+/// session has ENDED ([`super::session_has_ended`]) and its id names no runtime at all.
 pub fn session_not_ready(id: &str, status: &str) -> String {
     format!("Session is not ready, session_id={id}, status={status}")
 }

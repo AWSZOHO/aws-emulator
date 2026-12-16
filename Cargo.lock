@@ -17318,6 +17318,7 @@ dependencies = [
  "http",
  "miette",
  "parquet",
+ "percent-encoding",
  "protox-parse",
  "regex",
  "serde_json",
