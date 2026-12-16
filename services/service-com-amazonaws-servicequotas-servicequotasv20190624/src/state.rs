@@ -3272,11 +3272,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         // `logs/DescribeLogStreamsThrottleLimitInTransactionsPerSecond`,
         // `medialive/ChannelsPerRegion` and `mediapackage/ChannelsPerRegion`. Of
         // those, the rows whose AWS code the recording states are RE-KEYED onto it
-        // rather than dropped (`kafka` and `kms` below); for the others the recording
-        // states no code for the quota the row names, and a code identifies ONE
-        // quota, so the row is dropped rather than paired with a code this catalog
-        // would be guessing at, and the rest of those services' published quotas stay
-        // in the default-quota-set gap.
+        // rather than dropped (`kafka` and `kms` below, and the administrator plane
+        // of `lakeformation` and the bot plane of `lex`, each published under AWS's
+        // own code in [`lakeformation_quotas`] and [`lex_quotas`]); for the others
+        // the recording states no code for the quota the row names, and a code
+        // identifies ONE quota, so the row is dropped rather than paired with a code
+        // this catalog would be guessing at, and the rest of those services'
+        // published quotas stay in the default-quota-set gap.
         //
         // The same evidence covers ten further services, whose recorded
         // default-quota listings report this catalog's descriptive row as a surplus
@@ -3601,6 +3603,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         // The Model Context Protocol plane of Amazon EKS, a service code of its own beside
         // `eks` that publishes its own request-rate quotas.
         service("eks-mcp", "Amazon EKS MCP", eks_mcp_quotas()),
+        service(
+            // The ACCELERATOR plane of Elastic Inference, a service code of its own beside
+            // the Elemental plane's `elemental-inference`.
+            "elastic-inference",
+            "Amazon Elastic Inference",
+            elastic_inference_quotas(),
+        ),
         service("elasticache", "Amazon ElastiCache", elasticache_quotas()),
         service(
             "elasticbeanstalk",
@@ -3704,6 +3713,7 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
         // The CLASSIC plane of Amazon Inspector, a service code of its own beside
         // `inspector2` with a catalog of its own.
         service("inspector", "Amazon Inspector Classic", inspector_quotas()),
+        service("interconnect", "AWS Interconnect", interconnect_quotas()),
         service(
             "internetmonitor",
             "CloudWatch Internet Monitor",
@@ -3733,6 +3743,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "ivs",
             "Amazon Interactive Video Service",
             vec![quota("Channels per account", 5000.0)],
+        ),
+        service(
+            "ivschat",
+            // The CHAT plane of Interactive Video Service, a service code of its own beside
+            // `ivs` with a catalog of its own.
+            "Amazon Interactive Video Service Chat",
+            ivschat_quotas(),
         ),
         service(
             "kafka",
@@ -3779,6 +3796,21 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             ],
         ),
         service(
+            // The CONNECT plane of Managed Streaming for Kafka, a service code of its own
+            // beside `kafka` with a catalog of its own.
+            "kafkaconnect",
+            "Managed Streaming for Kafka Connect",
+            kafkaconnect_quotas(),
+        ),
+        service("kendra", "Amazon Kendra", kendra_quotas()),
+        service(
+            // The INTELLIGENT RANKING plane of Kendra, a service code of its own beside
+            // `kendra` with a catalog of its own.
+            "kendra-ranking",
+            "Amazon Kendra Intelligent Ranking",
+            kendra_ranking_quotas(),
+        ),
+        service(
             "kinesis",
             "Amazon Kinesis Data Streams",
             vec![quota("Shards per Region", 20000.0)
@@ -3808,7 +3840,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "AWS Key Management Service (AWS KMS)",
             kms_quotas(),
         ),
+        service(
+            "lakeformation",
+            "AWS Lake Formation",
+            lakeformation_quotas(),
+        ),
         service("lambda", "AWS Lambda", lambda_quotas()),
+        service("lex", "Amazon Lex", lex_quotas()),
         service(
             "lightsail",
             "Amazon Lightsail",
