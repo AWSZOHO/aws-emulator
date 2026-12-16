@@ -970,3 +970,662 @@ async fn a_registered_transit_gateway_is_the_network_resource_amazon_ec2_holds()
         );
     }
 }
+
+/// The Availability Zone the subnets of the route-analysis fixture sit in: one zone of
+/// [`GATEWAY_REGION`], an attachment admitting one subnet per zone.
+const ZONE: &str = "us-west-2a";
+
+/// The resource type the inventory lists an ATTACHMENT of a registered transit gateway under,
+/// from the enumeration in `GetNetworkResourcesRequest$ResourceType`'s own documentation.
+const ATTACHMENT_TYPE: &str = "transit-gateway-attachment";
+
+/// See [`ATTACHMENT_TYPE`]: the type it lists one of that gateway's ROUTE TABLES under.
+const ROUTE_TABLE_TYPE: &str = "transit-gateway-route-table";
+
+/// One ec2Query call through `router`, answered with the body as text.
+async fn ec2(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
+    let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
+    for (name, value) in params {
+        body.push_str(&format!("&{name}={}", escape(value)));
+    }
+    let (status, answered) = call(
+        router,
+        "POST",
+        "ec2",
+        "/",
+        "application/x-www-form-urlencoded",
+        body.into_bytes(),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: {action} expected 200, got {status} with {answered}"
+    );
+    answered
+}
+
+/// The published ARN of a resource that hangs off the transit gateway `gateway_arn` names:
+/// `arn:<partition>:ec2:<region>:<account>:<type>/<id>` — the skeleton every Amazon VPC ARN
+/// reads (`smithy_query shape="VpcArn"` publishes it as a pattern), which for a resource of
+/// one gateway is that gateway's own ARN with its resource segment replaced.
+fn hanging_off(gateway_arn: &str, resource_type: &str, resource_id: &str) -> String {
+    let (prefix, _) = gateway_arn
+        .rsplit_once(':')
+        .unwrap_or_else(|| panic!("{gateway_arn} is no ARN"));
+    format!("{prefix}:{resource_type}/{resource_id}")
+}
+
+/// The network resources of `global_network_id` reached through `gateway_arn` of
+/// `resource_type`, across EVERY page — which is how a client that waits for a registered
+/// gateway's attachments to appear reads the inventory.
+async fn inventory_of_type(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    global_network_id: &str,
+    gateway_arn: &str,
+    resource_type: &str,
+) -> Vec<Value> {
+    let mut listed = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut uri = format!(
+            "/global-networks/{global_network_id}/network-resources\
+             ?resourceType={resource_type}&registeredGatewayArn={}",
+            escape(gateway_arn)
+        );
+        if let Some(token) = &token {
+            uri.push_str(&format!("&nextToken={}", escape(token)));
+        }
+        let (status, body) = networkmanager(router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetNetworkResources expected 200, got {status} with {body}"
+        );
+        listed.extend(
+            body["NetworkResources"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no NetworkResources array in {body}"))
+                .iter()
+                .cloned(),
+        );
+        match body["NextToken"].as_str() {
+            Some(next) => token = Some(next.to_string()),
+            None => return listed,
+        }
+    }
+}
+
+/// The `ResourceArn`s one inventory page lists, in the order reported.
+fn resource_arns(resources: &[Value]) -> Vec<String> {
+    resources
+        .iter()
+        .map(|resource| {
+            resource["ResourceArn"]
+                .as_str()
+                .unwrap_or_else(|| panic!("expected a ResourceArn in {resource}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// Look again until the inventory of `global_network_id` lists `wanted` among the ARNs it
+/// reaches through `gateway_arn` of `resource_type`, answering what it then lists.
+///
+/// A registration taking effect, an attachment coming up and its route table association
+/// settling are all transitions the clock owes, so this waits for the CONDITION and never for a
+/// span.
+async fn listed_arns_settle(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    global_network_id: &str,
+    gateway_arn: &str,
+    resource_type: &str,
+    wanted: &[String],
+) -> Vec<Value> {
+    let started = ::std::time::Instant::now();
+    loop {
+        let held = inventory_of_type(router, case, global_network_id, gateway_arn, resource_type)
+            .await;
+        let listed = resource_arns(&held);
+        if wanted.iter().all(|arn| listed.contains(arn)) {
+            return held;
+        }
+        assert!(
+            started.elapsed() < ::std::time::Duration::from_secs(60),
+            "case {case:?}: the inventory never listed {wanted:?} under {resource_type}, last read {listed:?}"
+        );
+        tokio::time::sleep(::std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Look again until the transit gateway route table `route_table_id` carries a route for every
+/// prefix of `wanted`, as the service that OWNS the table answers it.
+///
+/// The propagation of an attachment's prefixes into its gateway's default route table is a
+/// transition that service owes, so a client that is about to analyse a route waits for the
+/// table to carry it; nothing here sleeps for a span.
+async fn propagated_routes_settle(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    route_table_id: &str,
+    wanted: &[&str],
+) {
+    let started = ::std::time::Instant::now();
+    loop {
+        let body = ec2(
+            router,
+            case,
+            "SearchTransitGatewayRoutes",
+            &[
+                ("TransitGatewayRouteTableId", route_table_id),
+                ("Filter.1.Name", "type"),
+                ("Filter.1.Value.1", "propagated"),
+            ],
+        )
+        .await;
+        if wanted
+            .iter()
+            .all(|prefix| body.contains(&format!("<destinationCidrBlock>{prefix}<")))
+        {
+            return;
+        }
+        assert!(
+            started.elapsed() < ::std::time::Duration::from_secs(60),
+            "case {case:?}: the route table never carried {wanted:?}, last read {body}"
+        );
+        tokio::time::sleep(::std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Look again until the route analysis `analysis_id` of `global_network_id` reports the status
+/// the clock owes it — `SUCCEEDED` — answering the analysis as it then reads.
+///
+/// The same wait as `crate::route_analysis::settles`, over the router this suite drives rather
+/// than over that suite's harness: both read `GetRouteAnalysis` until it reports the status a
+/// finished analysis carries, so neither can wait for a status the other does not.
+async fn analysis_completes(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    global_network_id: &str,
+    analysis_id: &str,
+) -> Value {
+    let started = ::std::time::Instant::now();
+    loop {
+        let (status, body) = networkmanager(
+            router,
+            "GET",
+            &format!("/global-networks/{global_network_id}/route-analyses/{analysis_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetRouteAnalysis expected 200, got {status} with {body}"
+        );
+        if body["RouteAnalysis"]["Status"] == json!("SUCCEEDED") {
+            return body["RouteAnalysis"].clone();
+        }
+        assert!(
+            started.elapsed() < ::std::time::Duration::from_secs(60),
+            "case {case:?}: the analysis never completed, last read {body}"
+        );
+        tokio::time::sleep(::std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// One VPC attached to the fixture's gateway: the attachment, the VPC it attaches, the prefix
+/// that VPC announces and an address inside it.
+#[derive(Debug, Clone)]
+struct Attached {
+    attachment_id: String,
+    attachment_arn: String,
+    vpc_id: String,
+    cidr_block: &'static str,
+    address: &'static str,
+}
+
+/// What a row of the table below expects of the path it analyses.
+#[derive(Debug, Clone, Copy)]
+enum Expected {
+    /// The path reached the destination, forwarded over the route for this prefix.
+    Connected { over: &'static str },
+    /// The path stopped, with this `RouteAnalysisCompletion$ReasonCode`.
+    NotConnected { reason: &'static str },
+}
+
+/// One row of the route-analysis table: which attachment the path runs from and to, the
+/// address it runs towards, whether the return path is asked for, and the completion expected.
+#[derive(Debug, Clone, Copy)]
+struct AnalysisRow {
+    case: &'static str,
+    from: usize,
+    to: usize,
+    /// The `IpAddress` the destination endpoint names, or `None` for an endpoint named by
+    /// attachment alone.
+    towards: Option<&'static str>,
+    include_return_path: bool,
+    expected: Expected,
+}
+
+/// Assert that `path` traversed the three resources a routing path through one transit gateway
+/// traverses: the attachment it entered through, the route table that forwarded it, and the
+/// attachment it left through, that last one carrying the prefix of the route it matched.
+fn assert_connected_path(
+    case: &str,
+    path: &Value,
+    gateway_arn: &str,
+    route_table_arn: &str,
+    from: &Attached,
+    to: &Attached,
+    over: &str,
+) {
+    assert_eq!(
+        path["CompletionStatus"],
+        json!({ "ResultCode": "CONNECTED" }),
+        "case {case:?}: a path that reached the destination is CONNECTED and carries no reason, got {path}"
+    );
+    let components = path["Path"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no Path array in {path}"));
+    let expected: [(&str, &str, Value); 3] = [
+        (ATTACHMENT_TYPE, &from.attachment_arn, Value::Null),
+        (ROUTE_TABLE_TYPE, route_table_arn, Value::Null),
+        (ATTACHMENT_TYPE, &to.attachment_arn, json!(over)),
+    ];
+    assert_eq!(
+        components.len(),
+        expected.len(),
+        "case {case:?}: expected {} hops, got {path}",
+        expected.len()
+    );
+    for (sequence, (resource_type, resource_arn, destination)) in expected.into_iter().enumerate() {
+        let component = &components[sequence];
+        for (member, want) in [
+            ("Sequence", json!(sequence)),
+            ("DestinationCidrBlock", destination),
+        ] {
+            assert_eq!(
+                component[member], want,
+                "case {case:?}: hop {sequence} expected {member} {want}, got {component}"
+            );
+        }
+        for (member, want) in [
+            ("ResourceType", json!(resource_type)),
+            ("ResourceArn", json!(resource_arn)),
+            ("RegisteredGatewayArn", json!(gateway_arn)),
+            ("IsMiddlebox", json!(false)),
+        ] {
+            assert_eq!(
+                component["Resource"][member], want,
+                "case {case:?}: hop {sequence} expected Resource.{member} {want}, got {component}"
+            );
+        }
+    }
+}
+
+/// A route analysis over a registered transit gateway follows the routes that gateway's own
+/// route tables carry.
+///
+/// The rule under test: everything the service that owns a registered transit gateway holds for
+/// it — the gateway, its attachments, its route tables — is part of the global network's
+/// network-resource inventory for as long as the registration is live, and a route analysis
+/// between two of those attachments is CONNECTED exactly when the route table the source
+/// attachment is associated with forwards the destination over the destination's own
+/// attachment, reporting the three resources it traversed.
+///
+/// The table spans that class: rows differing in which attachment is the source and which the
+/// destination, in whether the destination is named by address or by attachment alone, in
+/// whether the return path is asked for, and in whether the table holds a route for the address
+/// at all.
+#[tokio::test]
+async fn a_route_analysis_follows_the_routes_of_a_registered_gateway() {
+    let case = "a route analysis over a registered transit gateway";
+    let router = emulator_with_ec2();
+
+    // The gateway and the two VPCs it attaches, created through the operations of the service
+    // that owns them.
+    let created = ec2(&router, case, "CreateTransitGateway", &[]).await;
+    let gateway_id = element(&created, "transitGatewayId");
+    let gateway_arn = element(&created, "transitGatewayArn");
+    let route_table_id = element(&created, "associationDefaultRouteTableId");
+    let route_table_arn = hanging_off(&gateway_arn, ROUTE_TABLE_TYPE, &route_table_id);
+
+    let mut attached: Vec<Attached> = Vec::new();
+    for (index, (cidr_block, subnet_cidr, address)) in [
+        ("10.21.0.0/16", "10.21.1.0/24", "10.21.1.10"),
+        ("10.22.0.0/16", "10.22.1.0/24", "10.22.1.10"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let vpc = ec2(&router, case, "CreateVpc", &[("CidrBlock", cidr_block)]).await;
+        let vpc_id = element(&vpc, "vpcId");
+        let subnet = ec2(
+            &router,
+            case,
+            "CreateSubnet",
+            &[
+                ("VpcId", &vpc_id),
+                ("CidrBlock", subnet_cidr),
+                ("AvailabilityZone", ZONE),
+            ],
+        )
+        .await;
+        let subnet_id = element(&subnet, "subnetId");
+        let attachment = ec2(
+            &router,
+            case,
+            "CreateTransitGatewayVpcAttachment",
+            &[
+                ("TransitGatewayId", &gateway_id),
+                ("VpcId", &vpc_id),
+                ("SubnetIds.1", &subnet_id),
+            ],
+        )
+        .await;
+        let attachment_id = element(&attachment, "transitGatewayAttachmentId");
+        assert!(
+            !attachment_id.is_empty(),
+            "case {case:?}: attachment {index} was minted no id: {attachment}"
+        );
+        attached.push(Attached {
+            attachment_arn: hanging_off(&gateway_arn, ATTACHMENT_TYPE, &attachment_id),
+            attachment_id,
+            vpc_id,
+            cidr_block,
+            address,
+        });
+    }
+
+    // The global network, and the registration that makes the gateway part of it.
+    let (status, created) = networkmanager(
+        &router,
+        "POST",
+        "/global-networks",
+        Some(json!({ "Description": case })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateGlobalNetwork expected 200, got {status} with {created}"
+    );
+    let global_network_id = created["GlobalNetwork"]["GlobalNetworkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no GlobalNetworkId in {created}"))
+        .to_string();
+    let (status, registered) = networkmanager(
+        &router,
+        "POST",
+        &format!("/global-networks/{global_network_id}/transit-gateway-registrations"),
+        Some(json!({ "TransitGatewayArn": gateway_arn })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: RegisterTransitGateway expected 200, got {status} with {registered}"
+    );
+
+    // The inventory of the global network reports the gateway's own attachments, each under
+    // the Amazon VPC type it is, with the ARN that service's id gives it and the registration
+    // it is reached through.
+    let wanted: Vec<String> = attached
+        .iter()
+        .map(|vpc| vpc.attachment_arn.clone())
+        .collect();
+    let listed = listed_arns_settle(
+        &router,
+        case,
+        &global_network_id,
+        &gateway_arn,
+        ATTACHMENT_TYPE,
+        &wanted,
+    )
+    .await;
+    assert_eq!(
+        resource_arns(&listed),
+        wanted,
+        "case {case:?}: the inventory lists exactly the gateway's attachments, got {listed:?}"
+    );
+    for (vpc, resource) in attached.iter().zip(&listed) {
+        for (member, want) in [
+            ("ResourceType", json!(ATTACHMENT_TYPE)),
+            ("ResourceId", json!(vpc.attachment_id)),
+            ("ResourceArn", json!(vpc.attachment_arn)),
+            ("RegisteredGatewayArn", json!(gateway_arn)),
+            ("AwsRegion", json!(GATEWAY_REGION)),
+        ] {
+            assert_eq!(
+                resource[member], want,
+                "case {case:?}: expected the attachment's {member} {want}, got {resource}"
+            );
+        }
+        // The definition is the owning service's own description of the attachment, keyed by
+        // THAT service's member names: the resource it attaches, that resource's type, and the
+        // route table association the gateway's defaults gave it.
+        let definition: Value = serde_json::from_str(
+            resource["Definition"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: no Definition in {resource}")),
+        )
+        .unwrap_or_else(|_| panic!("case {case:?}: the Definition must be JSON, got {resource}"));
+        for (member, want) in [
+            ("transitGatewayAttachmentId", json!(vpc.attachment_id)),
+            ("transitGatewayId", json!(gateway_id)),
+            ("resourceType", json!("vpc")),
+            ("resourceId", json!(vpc.vpc_id)),
+        ] {
+            assert_eq!(
+                definition[member], want,
+                "case {case:?}: expected the description's {member} {want}, got {definition}"
+            );
+        }
+        assert_eq!(
+            definition["association"]["transitGatewayRouteTableId"],
+            json!(route_table_id),
+            "case {case:?}: the attachment belongs to the gateway's default route table, got {definition}"
+        );
+    }
+
+    // ... and that route table itself, which is what the path below is forwarded over.
+    let tables = listed_arns_settle(
+        &router,
+        case,
+        &global_network_id,
+        &gateway_arn,
+        ROUTE_TABLE_TYPE,
+        ::std::slice::from_ref(&route_table_arn),
+    )
+    .await;
+    assert_eq!(
+        resource_arns(&tables),
+        vec![route_table_arn.clone()],
+        "case {case:?}: the inventory lists the gateway's route table, got {tables:?}"
+    );
+
+    // The analysis is run against the routing the gateway's table actually carries, so the
+    // propagation of each VPC's prefix into it is waited for through that service's own reader.
+    let prefixes: Vec<&str> = attached.iter().map(|vpc| vpc.cidr_block).collect();
+    propagated_routes_settle(&router, case, &route_table_id, &prefixes).await;
+
+    let rows = [
+        AnalysisRow {
+            case: "forward, towards an address of the destination's VPC",
+            from: 0,
+            to: 1,
+            towards: Some(attached[1].address),
+            include_return_path: false,
+            expected: Expected::Connected {
+                over: attached[1].cidr_block,
+            },
+        },
+        AnalysisRow {
+            case: "the other direction, over the other VPC's prefix",
+            from: 1,
+            to: 0,
+            towards: Some(attached[0].address),
+            include_return_path: false,
+            expected: Expected::Connected {
+                over: attached[0].cidr_block,
+            },
+        },
+        AnalysisRow {
+            case: "the destination named by attachment alone, with no address",
+            from: 0,
+            to: 1,
+            towards: None,
+            include_return_path: false,
+            expected: Expected::Connected {
+                over: attached[1].cidr_block,
+            },
+        },
+        AnalysisRow {
+            case: "the return path asked for as well",
+            from: 0,
+            to: 1,
+            towards: Some(attached[1].address),
+            include_return_path: true,
+            expected: Expected::Connected {
+                over: attached[1].cidr_block,
+            },
+        },
+        AnalysisRow {
+            case: "an address no route of the gateway's table holds",
+            from: 0,
+            to: 1,
+            towards: Some("192.0.2.10"),
+            include_return_path: true,
+            expected: Expected::NotConnected {
+                reason: "ROUTE_NOT_FOUND",
+            },
+        },
+    ];
+
+    for row in rows {
+        let from = &attached[row.from];
+        let to = &attached[row.to];
+        let mut destination = json!({ "TransitGatewayAttachmentArn": to.attachment_arn });
+        if let Some(address) = row.towards {
+            destination["IpAddress"] = json!(address);
+        }
+        let (status, started) = networkmanager(
+            &router,
+            "POST",
+            &format!("/global-networks/{global_network_id}/route-analyses"),
+            Some(json!({
+                "Source": {
+                    "TransitGatewayAttachmentArn": from.attachment_arn,
+                    "IpAddress": from.address,
+                },
+                "Destination": destination,
+                "IncludeReturnPath": row.include_return_path,
+                "UseMiddleboxes": false,
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: StartRouteAnalysis expected 200, got {status} with {started}",
+            row.case
+        );
+        let analysis = &started["RouteAnalysis"];
+        // Each endpoint is reported with the transit gateway the inventory RESOLVED its
+        // attachment to, which the request never carried.
+        for (member, endpoint) in [("Source", from), ("Destination", to)] {
+            assert_eq!(
+                analysis[member]["TransitGatewayAttachmentArn"],
+                json!(endpoint.attachment_arn),
+                "case {:?}: expected {member} to echo the attachment ARN, got {started}",
+                row.case
+            );
+            assert_eq!(
+                analysis[member]["TransitGatewayArn"],
+                json!(gateway_arn),
+                "case {:?}: expected {member} enriched with the gateway it belongs to, got {started}",
+                row.case
+            );
+        }
+        for (member, want) in [
+            ("GlobalNetworkId", json!(global_network_id)),
+            ("Status", json!("RUNNING")),
+            ("IncludeReturnPath", json!(row.include_return_path)),
+            ("UseMiddleboxes", json!(false)),
+        ] {
+            assert_eq!(
+                analysis[member], want,
+                "case {:?}: expected {member} {want}, got {started}",
+                row.case
+            );
+        }
+        let analysis_id = analysis["RouteAnalysisId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {:?}: no RouteAnalysisId in {started}", row.case))
+            .to_string();
+
+        let completed =
+            analysis_completes(&router, row.case, &global_network_id, &analysis_id).await;
+        match row.expected {
+            Expected::Connected { over } => {
+                assert_connected_path(
+                    row.case,
+                    &completed["ForwardPath"],
+                    &gateway_arn,
+                    &route_table_arn,
+                    from,
+                    to,
+                    over,
+                );
+                if row.include_return_path {
+                    // The return path is analysed only because the forward path succeeded, and
+                    // it is the same walk the other way round.
+                    assert_connected_path(
+                        row.case,
+                        &completed["ReturnPath"],
+                        &gateway_arn,
+                        &route_table_arn,
+                        to,
+                        from,
+                        from.cidr_block,
+                    );
+                } else {
+                    assert_eq!(
+                        completed["ReturnPath"],
+                        Value::Null,
+                        "case {:?}: no return path was asked for, got {completed}",
+                        row.case
+                    );
+                }
+            }
+            Expected::NotConnected { reason } => {
+                assert_eq!(
+                    completed["ForwardPath"]["CompletionStatus"]["ResultCode"],
+                    json!("NOT_CONNECTED"),
+                    "case {:?}: expected NOT_CONNECTED, got {completed}",
+                    row.case
+                );
+                assert_eq!(
+                    completed["ForwardPath"]["CompletionStatus"]["ReasonCode"],
+                    json!(reason),
+                    "case {:?}: expected the reason the path stopped for, got {completed}",
+                    row.case
+                );
+                assert_eq!(
+                    completed["ForwardPath"]["Path"],
+                    json!([]),
+                    "case {:?}: a path that stopped traversed nothing, got {completed}",
+                    row.case
+                );
+                assert_eq!(
+                    completed["ReturnPath"],
+                    Value::Null,
+                    "case {:?}: the return path is not analysed when the forward path fails, got {completed}",
+                    row.case
+                );
+            }
+        }
+    }
+}

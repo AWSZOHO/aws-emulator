@@ -5,21 +5,45 @@
 //!
 //! A transit gateway is not a resource of this service: it is Amazon EC2's. A client creates
 //! it with `ec2:CreateTransitGateway` and then registers it with a global network
-//! (`RegisterTransitGateway`), and from then on the gateway is part of that global
-//! network's network-resource inventory — "Network Manager gets this information by
-//! describing the resource using its Describe API call" (`smithy_query shape=NetworkResource`
-//! member=Definition). So the record reported here is the one Amazon EC2 holds, read from
-//! THAT service's own store ([`::service_com_amazonaws_ec2_amazonec2::state::service_state`])
-//! rather than from a second copy kept beside the registration — the same way the services of
-//! this tree that report another service's resource reach it.
+//! (`RegisterTransitGateway`), and from then on the gateway AND EVERYTHING THAT HANGS OFF IT
+//! are part of that global network's network-resource inventory — "Network Manager gets this
+//! information by describing the resource using its Describe API call" (`smithy_query
+//! shape=NetworkResource` member=Definition). So the records reported here are the ones Amazon
+//! EC2 holds, read from THAT service's own store
+//! ([`::service_com_amazonaws_ec2_amazonec2::state::service_state`]) rather than from a second
+//! copy kept beside the registration — the same way the services of this tree that report
+//! another service's resource reach it.
+//!
+//! What hangs off a transit gateway is every Amazon VPC resource whose own record names it:
+//! its ATTACHMENTS ([`TRANSIT_GATEWAY_ATTACHMENT_TYPE`]), its ROUTE TABLES
+//! ([`TRANSIT_GATEWAY_ROUTE_TABLE_TYPE`]), the CONNECT PEERS built on its Connect attachments
+//! ([`TRANSIT_GATEWAY_CONNECT_PEER_TYPE`]) and the VPN CONNECTIONS terminating on it
+//! ([`VPN_CONNECTION_TYPE`]) — five of the six Amazon VPC types
+//! `GetNetworkResourcesRequest$ResourceType` enumerates, the gateway itself included. The
+//! sixth, a customer gateway, names no transit gateway of its own: this service reports one
+//! through the customer gateway ASSOCIATION a client makes with a device
+//! ([`ComAmazonawsNetworkmanagerNetworkmanagerState::network_resources_of`]).
 //!
 //! Nothing is cached and nothing is stored here: the registration this service holds is the
-//! only record it keeps, and every read resolves it against Amazon EC2 again, so a gateway
+//! only record it keeps, and every read resolves it against Amazon EC2 again, so a resource
 //! that service no longer holds stops being reported at once and one whose tags changed
 //! reports the tags it now carries. A registration no gateway of that store answers
 //! contributes NOTHING, rather than a record this service made up for it.
+//!
+//! The same read also answers what a ROUTE ANALYSIS needs of those resources — which route
+//! table each attachment is associated with, and what each of those tables routes — so the
+//! analysis and the inventory cannot disagree about the routing a global network reaches
+//! through its registrations ([`RegisteredGatewayInventory`]).
 
 use super::*;
+
+use ::std::time::Instant;
+
+/// The service that OWNS a transit gateway and everything hanging off it, reached the way
+/// every other cross-service read of this tree reaches the store it reports from.
+use ::service_com_amazonaws_ec2_amazonec2::ops::types as ec2_types;
+/// See [`ec2_types`].
+use ::service_com_amazonaws_ec2_amazonec2::state as ec2_state;
 
 /// One registration of this global network, as the inventory resolves it: the ARN it was
 /// registered under, and the Region and gateway id that ARN names.
@@ -69,29 +93,132 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
     }
 }
 
-/// The network resources the registrations `gateways` reach, as of `now`, keyed by
-/// [`network_resource_key`] so they merge into the global network's inventory in the same
-/// order every other resource of it is listed in.
+/// One route of one route table of a registered transit gateway, as the service that owns the
+/// table answers it: the prefix it matches, the state it is in, and the attachments it is
+/// carried over.
 ///
-/// One entry per registered gateway Amazon EC2 still holds a record for, typed
-/// [`TRANSIT_GATEWAY_TYPE`]: its id and ARN as that service spells them, the account it says
-/// owns it, the Region the registration's ARN names, the tags it holds for it, and
-/// `Definition` the JSON of its own description of it ([`gateway_definition`]).
-/// `RegisteredGatewayArn` is the ARN the registration was made under, which is what makes the
-/// resource reachable through the `RegisteredGatewayArn` filter of a read.
+/// The three facts a routing PATH through that gateway is decided by (see
+/// [`RegisteredGatewayInventory::route_towards`]), and nothing else: a route this service
+/// never stores is read from that table's own answer every time it is needed.
+#[derive(Debug, Clone)]
+pub struct GatewayRoute {
+    /// The prefix the route matches, as the table names it.
+    pub destination_cidr_block: String,
+    /// The route's state, a member of the owning service's `TransitGatewayRouteState`
+    /// (`active`, `blackhole`).
+    pub state: String,
+    /// The attachments the route is carried over, by attachment id.
+    pub attachment_ids: Vec<String>,
+}
+
+/// Everything a global network reaches through its registered transit gateways, as the
+/// services that own those resources held them at ONE instant.
 ///
-/// FAIL-CLOSED: a gateway that store does not hold contributes nothing, so a gateway this
-/// service cannot show to exist is never reported as a resource of the global network. This
-/// writes nothing, to either store.
+/// One read answers both of the questions this service asks of them, so the two cannot
+/// disagree: the network-resource inventory reports [`Self::resources`], and a route analysis
+/// walks the associations and routes beside them ([`Self::route_table_of`],
+/// [`Self::route_towards`]).
+#[derive(Debug, Default, Clone)]
+pub struct RegisteredGatewayInventory {
+    /// The network resources reached through the registrations, keyed by
+    /// [`network_resource_key`] so they merge into the global network's inventory in the same
+    /// order every other resource of it is listed in.
+    pub resources: BTreeMap<String, NetworkResource>,
+    /// The route table each attachment whose association is IN FORCE belongs to, by
+    /// attachment id — "You can associate only one route table with an attachment"
+    /// (`AssociateTransitGatewayRouteTable`), so at most one per attachment.
+    pub associated_route_tables: BTreeMap<String, String>,
+    /// The routes each of those route tables holds, by route table id.
+    pub route_tables: BTreeMap<String, Vec<GatewayRoute>>,
+}
+
+impl RegisteredGatewayInventory {
+    /// The resources as a reader of the inventory lists them: one entry per resource, keyed
+    /// by [`network_resource_key`].
+    pub fn into_resources(self) -> Vec<(String, NetworkResource)> {
+        self.resources.into_iter().collect()
+    }
+
+    /// The resource of type `resource_type` with the id `resource_id`, or `None` where the
+    /// registrations reach none.
+    pub fn resource(&self, resource_type: &str, resource_id: &str) -> Option<&NetworkResource> {
+        self.resources
+            .get(&network_resource_key(resource_type, resource_id))
+    }
+
+    /// The route table the attachment `attachment_id` is associated with, or `None` for one
+    /// whose association is not in force — an attachment with no route table of its own
+    /// carries traffic nowhere ([`REASON_TRANSIT_GATEWAY_ATTACHMENT_STABLE_ROUTE_TABLE_NOT_FOUND`]).
+    pub fn route_table_of(&self, attachment_id: &str) -> Option<&str> {
+        self.associated_route_tables
+            .get(attachment_id)
+            .map(String::as_str)
+    }
+
+    /// The route the route table `route_table_id` sends traffic for `destination` over, where
+    /// `destination` is the address the analysis is run towards and `towards_attachment` the
+    /// attachment it is run towards.
+    ///
+    /// A route table forwards one address over its MOST SPECIFIC route whose prefix holds it
+    /// — the longest-prefix match every IP router makes — so an address is answered by that
+    /// one route and by no other. An analysis that names no address at all names its
+    /// destination only by attachment, so the table's most specific route REACHING that
+    /// attachment is the one it would be forwarded over.
+    pub fn route_towards(
+        &self,
+        route_table_id: &str,
+        destination: Option<&str>,
+        towards_attachment: Option<&str>,
+    ) -> Option<&GatewayRoute> {
+        let held = self.route_tables.get(route_table_id)?;
+        let selects = |route: &GatewayRoute| match destination.and_then(prefix) {
+            Some(address) => prefix(&route.destination_cidr_block)
+                .is_some_and(|block| block.contains(&address)),
+            None => towards_attachment
+                .is_some_and(|attachment| route.attachment_ids.iter().any(|held| held == attachment)),
+        };
+        held.iter()
+            .filter(|route| selects(route))
+            .max_by_key(|route| {
+                prefix(&route.destination_cidr_block).map_or(0, |block| block.prefix_len())
+            })
+    }
+}
+
+/// The network resources the registrations `gateways` reach, as of `now` — the inventory half
+/// of [`registered_gateway_inventory`], for the readers that report the resources themselves.
 pub fn registered_gateway_resources<Eng: Send + Sync + 'static>(
     engine: &Eng,
     gateways: &[RegisteredGateway],
     now: SystemTime,
 ) -> Vec<(String, NetworkResource)> {
+    registered_gateway_inventory(engine, gateways, now).into_resources()
+}
+
+/// Everything the registrations `gateways` reach, as the services that own it hold it at
+/// `now`.
+///
+/// One entry per resource those services still hold a record for, typed as the Amazon VPC
+/// resource type it is: its id and ARN as the owning service spells them, the account it says
+/// owns the gateway they hang off, the Region the registration's ARN names, the tags it holds
+/// for them, and `Definition` the JSON of its own description of each ([`gateway_definition`]
+/// and its siblings). `RegisteredGatewayArn` is the ARN the registration was made under, which
+/// is what makes every one of them reachable through the `RegisteredGatewayArn` filter of a
+/// read.
+///
+/// FAIL-CLOSED: a gateway that store does not hold contributes nothing, so a gateway this
+/// service cannot show to exist is never reported as a resource of the global network, and
+/// neither is anything that would hang off it. This writes nothing, to either store.
+pub fn registered_gateway_inventory<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    gateways: &[RegisteredGateway],
+    now: SystemTime,
+) -> RegisteredGatewayInventory {
+    let mut inventory = RegisteredGatewayInventory::default();
     if gateways.is_empty() {
-        return Vec::new();
+        return inventory;
     }
-    let Some(state) = ::service_com_amazonaws_ec2_amazonec2::state::service_state(engine) else {
+    let Some(state) = ec2_state::service_state(engine) else {
         // At `warn`: the inventory of a global network that holds registrations cannot
         // report them when the store that owns transit gateways cannot be reached, and that
         // IS why a registered gateway is missing from the answer.
@@ -99,27 +226,288 @@ pub fn registered_gateway_resources<Eng: Send + Sync + 'static>(
             "the store that owns transit gateways is unavailable, so the gateways registered \
              with a global network are not reported"
         );
-        return Vec::new();
+        return inventory;
     };
     let held = state.lock();
-    // The gateway's own clock: Amazon EC2 owes a gateway it answered `pending` the move to
-    // `available`, and materialises it on its own next call, so a read taken before that call
-    // reports the state that move is owed AT rather than the one the record still carries.
-    let settled = ::std::time::Instant::now();
-    gateways
+    // The owning service's own clock: Amazon EC2 owes a resource it answered in a transient
+    // state the move to its terminal one, and materialises it on its own next call, so a read
+    // taken before that call reports the state that move is owed AT rather than the one the
+    // record still carries.
+    let settled = Instant::now();
+    for registration in gateways {
+        reached_through(&held, registration, now, settled, &mut inventory);
+    }
+    inventory
+}
+
+/// Merge everything the registration `registration` reaches into `inventory`.
+///
+/// Everything whose own record names this gateway: the gateway, its attachments, its route
+/// tables with the routes each holds, the Connect peers of its Connect attachments, and the
+/// VPN connections terminating on it. A gateway the owning store does not hold reaches
+/// nothing at all.
+fn reached_through(
+    held: &ec2_state::ComAmazonawsEc2Amazonec2State,
+    registration: &RegisteredGateway,
+    now: SystemTime,
+    settled: Instant,
+    inventory: &mut RegisteredGatewayInventory,
+) {
+    let Some(gateway) = held.transit_gateways.get(&registration.id) else {
+        return;
+    };
+    let state_owed = held
+        .transit_gateway_available_at
+        .get(&registration.id)
+        .is_some_and(|due| settled >= *due);
+    let account = gateway
+        .owner_id
+        .clone()
+        .unwrap_or_else(|| ::engine::emulator_account_id().to_string());
+    inventory.resources.insert(
+        network_resource_key(TRANSIT_GATEWAY_TYPE, &registration.id),
+        gateway_resource(gateway, state_owed, registration, now),
+    );
+
+    // The attachments of this gateway, each with the route table association it has: the
+    // association is what decides which table carries the attachment's traffic, so it is read
+    // here, beside the attachment it belongs to.
+    let mut attachments: BTreeSet<String> = BTreeSet::new();
+    for attachment_id in held.transit_gateway_attachments_of(&registration.id) {
+        let Some(record) = held.transit_gateway_attachments.get(attachment_id) else {
+            continue;
+        };
+        attachments.insert(attachment_id.to_string());
+        let state = reported_state(record.view.state(), record.pending.as_ref(), settled);
+        let association = held.transit_gateway_route_table_association_of_attachment(attachment_id);
+        let association_state = association.map(|association| {
+            reported_state(
+                Some(association.state.as_str()),
+                association.pending.as_ref(),
+                settled,
+            )
+        });
+        if let (Some(association), Some(state)) = (association, association_state.as_ref()) {
+            // "The state of the route table association is not associated"
+            // (`RouteAnalysisCompletionReasonCode$TRANSIT_GATEWAY_ATTACHMENT_STABLE_ROUTE_TABLE_NOT_FOUND`):
+            // an association still being made carries nothing yet, so the attachment has no
+            // route table until it is in force.
+            if state.as_deref() == Some(ec2_state::TRANSIT_GATEWAY_ASSOCIATION_STATE_ASSOCIATED) {
+                inventory.associated_route_tables.insert(
+                    attachment_id.to_string(),
+                    association.transit_gateway_route_table_id.clone(),
+                );
+            }
+        }
+        let definition = attachment_definition(
+            attachment_id,
+            record,
+            state.as_deref(),
+            association,
+            association_state.flatten().as_deref(),
+            &account,
+        );
+        inventory.resources.insert(
+            network_resource_key(TRANSIT_GATEWAY_ATTACHMENT_TYPE, attachment_id),
+            reached_resource(
+                TRANSIT_GATEWAY_ATTACHMENT_TYPE,
+                attachment_id,
+                registration,
+                &account,
+                record.view.tags().map(Vec::as_slice).unwrap_or_default(),
+                definition,
+                now,
+            ),
+        );
+    }
+
+    // The route tables of this gateway, each with the routes it holds — that table's own
+    // answer to "what is in this route table", so a route reported here is one the owning
+    // service reports too.
+    for (route_table_id, route_table) in held
+        .transit_gateway_route_tables
         .iter()
-        .filter_map(|registration| {
-            let gateway = held.transit_gateways.get(&registration.id)?;
-            let state_owed = held
-                .transit_gateway_available_at
-                .get(&registration.id)
-                .is_some_and(|due| settled >= *due);
-            Some((
-                network_resource_key(TRANSIT_GATEWAY_TYPE, &registration.id),
-                gateway_resource(gateway, state_owed, registration, now),
-            ))
+        .filter(|(_, table)| table.transit_gateway_id.as_deref() == Some(registration.id.as_str()))
+    {
+        inventory.route_tables.insert(
+            route_table_id.clone(),
+            held.transit_gateway_route_set(route_table_id)
+                .into_iter()
+                .map(|(destination, route)| GatewayRoute {
+                    destination_cidr_block: destination,
+                    state: route.state.unwrap_or_default(),
+                    attachment_ids: route
+                        .transit_gateway_attachments
+                        .iter()
+                        .flatten()
+                        .filter_map(|attachment| attachment.transit_gateway_attachment_id.clone())
+                        .collect(),
+                })
+                .collect(),
+        );
+        // A table a create answered `pending` is owed `available`; the DEFAULT table of a
+        // gateway comes up with the gateway itself, so the instant owed to it is the
+        // gateway's.
+        let table_owed = held
+            .transit_gateway_route_table_available_at
+            .get(route_table_id)
+            .or_else(|| held.transit_gateway_available_at.get(&registration.id))
+            .is_some_and(|due| settled >= *due);
+        inventory.resources.insert(
+            network_resource_key(TRANSIT_GATEWAY_ROUTE_TABLE_TYPE, route_table_id),
+            reached_resource(
+                TRANSIT_GATEWAY_ROUTE_TABLE_TYPE,
+                route_table_id,
+                registration,
+                &account,
+                route_table.tags.as_deref().unwrap_or_default(),
+                route_table_definition(route_table_id, route_table, table_owed),
+                now,
+            ),
+        );
+    }
+
+    // The Connect peers built on this gateway's Connect attachments: a peer names the
+    // attachment it is carried over ("Creates a Connect peer for a specified transit gateway
+    // Connect attachment"), which is how it is resolved to the gateway.
+    for (peer_id, record) in held.transit_gateway_connect_peers.iter().filter(|(_, peer)| {
+        peer.view
+            .transit_gateway_attachment_id
+            .as_deref()
+            .is_some_and(|attachment_id| attachments.contains(attachment_id))
+            && !ec2_state::transit_gateway_connect_peer_is_deleting(&peer.view)
+    }) {
+        let state = reported_state(record.view.state.as_deref(), record.pending.as_ref(), settled);
+        inventory.resources.insert(
+            network_resource_key(TRANSIT_GATEWAY_CONNECT_PEER_TYPE, peer_id),
+            reached_resource(
+                TRANSIT_GATEWAY_CONNECT_PEER_TYPE,
+                peer_id,
+                registration,
+                &account,
+                record.view.tags.as_deref().unwrap_or_default(),
+                connect_peer_definition(peer_id, &record.view, state.as_deref()),
+                now,
+            ),
+        );
+    }
+
+    // The VPN connections terminating on this gateway, which name it themselves
+    // (`VpnConnection$TransitGatewayId`). One the owning service reports `deleted` terminates
+    // on nothing any more, so it is not reached through the registration.
+    for (vpn_connection_id, record) in held.vpn_connections.iter().filter(|(_, connection)| {
+        connection.view.transit_gateway_id.as_deref() == Some(registration.id.as_str())
+            && connection.state() != ec2_state::VPN_STATE_DELETED
+    }) {
+        let state = reported_state(record.view.state.as_deref(), record.pending.as_ref(), settled);
+        inventory.resources.insert(
+            network_resource_key(VPN_CONNECTION_TYPE, vpn_connection_id),
+            reached_resource(
+                VPN_CONNECTION_TYPE,
+                vpn_connection_id,
+                registration,
+                &account,
+                record.view.tags.as_deref().unwrap_or_default(),
+                vpn_connection_definition(vpn_connection_id, &record.view, state.as_deref()),
+                now,
+            ),
+        );
+    }
+}
+
+/// The state the owning service REPORTS for a record as of `settled`: the state the clock owes
+/// it where that move has already fallen due, and the state the record still carries
+/// otherwise.
+///
+/// The one reading of an owed move this module makes, so every kind reached through a
+/// registration is reported in the state its own describe would report rather than in the one
+/// its record happens to still hold. Nothing is written: the move stays owed until the owning
+/// service's own next call materialises it.
+fn reported_state(
+    held: Option<&str>,
+    pending: Option<&ec2_state::PendingStateMove>,
+    settled: Instant,
+) -> Option<String> {
+    match pending.filter(|move_owed| settled >= move_owed.due_at) {
+        Some(move_owed) => Some(move_owed.to.clone()),
+        None => held.map(str::to_string),
+    }
+}
+
+/// The modelled `NetworkResource` for one resource reached through `registration`, as of
+/// `now`.
+///
+/// Every member comes from the record the owning service holds or from the registration this
+/// service holds: the type and id that service spells, the ARN of that id in the partition,
+/// Region and account the registration's own ARN names ([`reached_resource_arn`]), the account
+/// that owns the gateway it hangs off, the Region the registration names, and the tags it
+/// holds. `CoreNetworkId` is absent: a resource reached through a registration hangs off the
+/// GLOBAL network, not off a core network.
+fn reached_resource(
+    resource_type: &str,
+    resource_id: &str,
+    registration: &RegisteredGateway,
+    account_id: &str,
+    tags: &[ec2_types::Tag],
+    definition: Option<String>,
+    now: SystemTime,
+) -> NetworkResource {
+    NetworkResource {
+        registered_gateway_arn: Some(registration.arn.clone()),
+        core_network_id: None,
+        aws_region: Some(registration.region.clone()),
+        account_id: Some(account_id.to_string()),
+        resource_type: Some(resource_type.to_string()),
+        resource_id: Some(resource_id.to_string()),
+        resource_arn: Some(reached_resource_arn(
+            &registration.arn,
+            resource_type,
+            resource_id,
+        )),
+        definition,
+        // "The time that the resource definition was retrieved"
+        // (`smithy_query shape=NetworkResource`): the definition is that store's description
+        // as this call read it, so the instant is this call's.
+        definition_timestamp: Some(epoch_seconds(now)),
+        tags: Some(reached_tags(tags)),
+        metadata: None,
+    }
+}
+
+/// The ARN of the resource `resource_type`/`resource_id` that hangs off the transit gateway
+/// `gateway_arn` names.
+///
+/// Everything hanging off a gateway sits in the same partition, Region and account as the
+/// gateway itself, and every Amazon VPC ARN reads
+/// `arn:<partition>:ec2:<region>:<account>:<type>/<id>` (`smithy_query shape=VpcArn`), so the
+/// ARN is that gateway's with its own resource segment in place. The gateway's ARN is the one
+/// the REGISTRATION carries and is known to read that way
+/// ([`ComAmazonawsNetworkmanagerNetworkmanagerState::registered_gateways_of`] resolves its
+/// Region before the registration reaches this module); a string without a resource segment at
+/// all would leave nothing to replace, so the ARN is then the type and id alone rather than a
+/// gateway's ARN with another resource's id.
+fn reached_resource_arn(gateway_arn: &str, resource_type: &str, resource_id: &str) -> String {
+    match gateway_arn.rsplit_once(':') {
+        Some((prefix, _)) => format!("{prefix}:{resource_type}/{resource_id}"),
+        None => format!("{resource_type}/{resource_id}"),
+    }
+}
+
+/// The tags of a resource reached through a registration, as the modelled `TagList` of this
+/// service carries them, in the order the owning service holds them.
+fn reached_tags(tags: &[ec2_types::Tag]) -> Vec<Tag> {
+    tags.iter()
+        .map(|tag| Tag {
+            key: tag.key.clone(),
+            value: tag.value.clone(),
         })
         .collect()
+}
+
+/// The gateway's tags as the modelled `TagList` of this service carries them, in the order
+/// Amazon EC2 holds them.
+fn gateway_tags(gateway: &ec2_types::TransitGateway) -> Vec<Tag> {
+    reached_tags(gateway.tags.as_deref().unwrap_or_default())
 }
 
 /// The modelled `NetworkResource` for the registered gateway `gateway`, as of `now`.
@@ -130,7 +518,7 @@ pub fn registered_gateway_resources<Eng: Send + Sync + 'static>(
 /// the Region the registration's ARN names, and the tags it holds. `CoreNetworkId` is absent:
 /// a registered gateway hangs off the GLOBAL network, not off a core network.
 fn gateway_resource(
-    gateway: &::service_com_amazonaws_ec2_amazonec2::ops::types::TransitGateway,
+    gateway: &ec2_types::TransitGateway,
     state_owed: bool,
     registration: &RegisteredGateway,
     now: SystemTime,
@@ -168,20 +556,276 @@ fn gateway_resource(
     }
 }
 
-/// The gateway's tags as the modelled `TagList` of this service carries them, in the order
-/// Amazon EC2 holds them.
-fn gateway_tags(
-    gateway: &::service_com_amazonaws_ec2_amazonec2::ops::types::TransitGateway,
-) -> Vec<Tag> {
-    gateway
-        .tags
-        .iter()
-        .flatten()
-        .map(|tag| Tag {
-            key: tag.key.clone(),
-            value: tag.value.clone(),
-        })
-        .collect()
+/// A description under construction: the members of one resource as the service that OWNS it
+/// names them, in the order its own model declares them, each under the lower-camel spelling
+/// that service's wire carries it under, and a member it holds nothing for left out.
+///
+/// "Information about the resource, in JSON format. Network Manager gets this information by
+/// describing the resource using its Describe API call" (`smithy_query shape=NetworkResource`
+/// member=Definition), so a definition holds what the owning service holds about the resource
+/// and nothing this service decided — which is why every definition below is built through
+/// this one writer rather than through this service's own PascalCase codec.
+#[derive(Debug, Default)]
+struct Described(::serde_json::Map<String, ::serde_json::Value>);
+
+impl Described {
+    /// Hold `value` under `key`, or nothing at all where the record holds none.
+    fn put(&mut self, key: &str, value: Option<impl Into<::serde_json::Value>>) {
+        if let Some(value) = value {
+            self.0.insert(key.to_string(), value.into());
+        }
+    }
+
+    /// The description as the JSON a `Definition` carries, or `None` where the codec could
+    /// not render it.
+    fn json(self) -> Option<String> {
+        ::serde_json::to_string(&::serde_json::Value::Object(self.0)).ok()
+    }
+}
+
+/// The tags of a resource as its own description states them: the list the owning service
+/// holds, the EMPTY one included, because a description states a resource with no tags as an
+/// empty list rather than as a missing member.
+fn described_tags(tags: &[ec2_types::Tag]) -> ::serde_json::Value {
+    ::serde_json::Value::Array(
+        tags.iter()
+            .map(|tag| {
+                ::serde_json::json!({
+                    "key": tag.key.clone().unwrap_or_default(),
+                    "value": tag.value.clone().unwrap_or_default(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The JSON a `NetworkResource$Definition` carries for one ATTACHMENT of a registered transit
+/// gateway: Amazon EC2's own description of it, member for member as
+/// `DescribeTransitGatewayAttachments` reports an attachment of any kind — the attachment and
+/// the gateway it is on, the resource it attaches with that resource's type and owner, the
+/// state it is in and the route table association it has.
+///
+/// Like [`gateway_definition`], the creation time is not part of the description: the one
+/// instant this inventory reports for a resource is `NetworkResource$DefinitionTimestamp`, the
+/// instant the definition was retrieved.
+fn attachment_definition(
+    attachment_id: &str,
+    record: &ec2_state::TransitGatewayAttachmentRecord,
+    state: Option<&str>,
+    association: Option<&ec2_state::TransitGatewayRouteTableAssociationRecord>,
+    association_state: Option<&str>,
+    gateway_account_id: &str,
+) -> Option<String> {
+    let mut described = Described::default();
+    described.put("transitGatewayAttachmentId", Some(attachment_id.to_string()));
+    described.put(
+        "transitGatewayId",
+        record.view.transit_gateway_id().map(str::to_string),
+    );
+    // "The ID of the Amazon Web Services account that owns the transit gateway"
+    // (`TransitGatewayAttachment$TransitGatewayOwnerId`), read off the attachment for the one
+    // kind that records it and off the gateway for every other, so the two reports of one
+    // gateway's owner cannot disagree.
+    described.put(
+        "transitGatewayOwnerId",
+        Some(
+            record
+                .view
+                .transit_gateway_owner_id()
+                .unwrap_or(gateway_account_id)
+                .to_string(),
+        ),
+    );
+    described.put(
+        "resourceOwnerId",
+        record.view.resource_owner_id().map(str::to_string),
+    );
+    described.put(
+        "resourceType",
+        Some(record.view.resource_type().to_string()),
+    );
+    described.put("resourceId", record.view.resource_id().map(str::to_string));
+    described.put("state", state.map(str::to_string));
+    described.put(
+        "association",
+        association.map(|association| {
+            let mut stated = Described::default();
+            stated.put(
+                "transitGatewayRouteTableId",
+                Some(association.transit_gateway_route_table_id.clone()),
+            );
+            stated.put("state", association_state.map(str::to_string));
+            ::serde_json::Value::Object(stated.0)
+        }),
+    );
+    described.put(
+        "tags",
+        Some(described_tags(
+            record.view.tags().map(Vec::as_slice).unwrap_or_default(),
+        )),
+    );
+    described.json()
+}
+
+/// The JSON a `NetworkResource$Definition` carries for one ROUTE TABLE of a registered transit
+/// gateway: Amazon EC2's own description of it, member for member as
+/// `DescribeTransitGatewayRouteTables` reports one. `state_owed` says whether the `available`
+/// move its clock owes the table has fallen due, which is the state its own describe would
+/// report.
+fn route_table_definition(
+    route_table_id: &str,
+    route_table: &ec2_types::TransitGatewayRouteTable,
+    state_owed: bool,
+) -> Option<String> {
+    let mut described = Described::default();
+    described.put(
+        "transitGatewayRouteTableId",
+        Some(route_table_id.to_string()),
+    );
+    described.put("transitGatewayId", route_table.transit_gateway_id.clone());
+    described.put(
+        "state",
+        route_table.state.clone().map(|state| {
+            if state_owed && state == ec2_state::TRANSIT_GATEWAY_ROUTE_TABLE_STATE_PENDING {
+                ec2_state::TRANSIT_GATEWAY_ROUTE_TABLE_STATE_AVAILABLE.to_string()
+            } else {
+                state
+            }
+        }),
+    );
+    described.put(
+        "defaultAssociationRouteTable",
+        route_table.default_association_route_table,
+    );
+    described.put(
+        "defaultPropagationRouteTable",
+        route_table.default_propagation_route_table,
+    );
+    described.put(
+        "tags",
+        Some(described_tags(
+            route_table.tags.as_deref().unwrap_or_default(),
+        )),
+    );
+    described.json()
+}
+
+/// The JSON a `NetworkResource$Definition` carries for one CONNECT PEER of a registered
+/// transit gateway: Amazon EC2's own description of it, member for member as
+/// `DescribeTransitGatewayConnectPeers` reports one, the peering's own configuration included.
+fn connect_peer_definition(
+    peer_id: &str,
+    peer: &ec2_types::TransitGatewayConnectPeer,
+    state: Option<&str>,
+) -> Option<String> {
+    let mut described = Described::default();
+    described.put(
+        "transitGatewayAttachmentId",
+        peer.transit_gateway_attachment_id.clone(),
+    );
+    described.put("transitGatewayConnectPeerId", Some(peer_id.to_string()));
+    described.put("state", state.map(str::to_string));
+    described.put(
+        "connectPeerConfiguration",
+        peer.connect_peer_configuration.as_ref().map(|configuration| {
+            let mut stated = Described::default();
+            stated.put(
+                "transitGatewayAddress",
+                configuration.transit_gateway_address.clone(),
+            );
+            stated.put("peerAddress", configuration.peer_address.clone());
+            stated.put(
+                "insideCidrBlocks",
+                Some(::serde_json::json!(configuration
+                    .inside_cidr_blocks
+                    .clone()
+                    .unwrap_or_default())),
+            );
+            stated.put("protocol", configuration.protocol.clone());
+            stated.put(
+                "bgpConfigurations",
+                Some(::serde_json::Value::Array(
+                    configuration
+                        .bgp_configurations
+                        .iter()
+                        .flatten()
+                        .map(|bgp| {
+                            let mut peering = Described::default();
+                            peering.put("transitGatewayAsn", bgp.transit_gateway_asn);
+                            peering.put("peerAsn", bgp.peer_asn);
+                            peering
+                                .put("transitGatewayAddress", bgp.transit_gateway_address.clone());
+                            peering.put("peerAddress", bgp.peer_address.clone());
+                            peering.put("bgpStatus", bgp.bgp_status.clone());
+                            ::serde_json::Value::Object(peering.0)
+                        })
+                        .collect(),
+                )),
+            );
+            ::serde_json::Value::Object(stated.0)
+        }),
+    );
+    described.put(
+        "tags",
+        Some(described_tags(peer.tags.as_deref().unwrap_or_default())),
+    );
+    described.json()
+}
+
+/// The JSON a `NetworkResource$Definition` carries for one VPN CONNECTION terminating on a
+/// registered transit gateway: Amazon EC2's own description of it, member for member as
+/// `DescribeVpnConnections` reports one, MINUS the device configuration — "The results include
+/// information from the corresponding Describe call for the resource, minus any sensitive
+/// information such as pre-shared keys" (`smithy_query query="doc"
+/// shape="GetNetworkResources"`), and that configuration is where a connection's pre-shared
+/// keys are.
+fn vpn_connection_definition(
+    vpn_connection_id: &str,
+    connection: &ec2_types::VpnConnection,
+    state: Option<&str>,
+) -> Option<String> {
+    let mut described = Described::default();
+    described.put("vpnConnectionId", Some(vpn_connection_id.to_string()));
+    described.put("state", state.map(str::to_string));
+    described.put("customerGatewayId", connection.customer_gateway_id.clone());
+    described.put("category", connection.category.clone());
+    described.put("vpnGatewayId", connection.vpn_gateway_id.clone());
+    described.put("transitGatewayId", connection.transit_gateway_id.clone());
+    described.put("coreNetworkArn", connection.core_network_arn.clone());
+    described.put(
+        "coreNetworkAttachmentArn",
+        connection.core_network_attachment_arn.clone(),
+    );
+    described.put(
+        "gatewayAssociationState",
+        connection.gateway_association_state.clone(),
+    );
+    described.put("type", connection.r#type.clone());
+    described.put(
+        "routes",
+        Some(::serde_json::Value::Array(
+            connection
+                .routes
+                .iter()
+                .flatten()
+                .map(|route| {
+                    let mut stated = Described::default();
+                    stated.put(
+                        "destinationCidrBlock",
+                        route.destination_cidr_block.clone(),
+                    );
+                    stated.put("source", route.source.clone());
+                    stated.put("state", route.state.clone());
+                    ::serde_json::Value::Object(stated.0)
+                })
+                .collect(),
+        )),
+    );
+    described.put(
+        "tags",
+        Some(described_tags(connection.tags.as_deref().unwrap_or_default())),
+    );
+    described.json()
 }
 
 /// The JSON a `NetworkResource$Definition` carries for a registered transit gateway: Amazon
@@ -204,64 +848,39 @@ fn gateway_tags(
 ///
 /// The members are rendered in the order Amazon EC2's model declares them, which is the order
 /// its description lists them in.
-fn gateway_definition(
-    gateway: &::service_com_amazonaws_ec2_amazonec2::ops::types::TransitGateway,
-    state_owed: bool,
-) -> Option<String> {
-    let mut described = ::serde_json::Map::new();
-    let mut put = |key: &str, value: Option<::serde_json::Value>| {
-        if let Some(value) = value {
-            described.insert(key.to_string(), value);
-        }
-    };
-    put(
-        "transitGatewayId",
-        gateway.transit_gateway_id.clone().map(::serde_json::Value::from),
-    );
-    put(
-        "transitGatewayArn",
-        gateway.transit_gateway_arn.clone().map(::serde_json::Value::from),
-    );
-    put(
+fn gateway_definition(gateway: &ec2_types::TransitGateway, state_owed: bool) -> Option<String> {
+    let mut described = Described::default();
+    described.put("transitGatewayId", gateway.transit_gateway_id.clone());
+    described.put("transitGatewayArn", gateway.transit_gateway_arn.clone());
+    described.put(
         "state",
         gateway.state.clone().map(|state| {
-            let reached = if state_owed
+            if state_owed
                 && matches!(
                     state.as_str(),
-                    ::service_com_amazonaws_ec2_amazonec2::state::TRANSIT_GATEWAY_STATE_PENDING
-                        | ::service_com_amazonaws_ec2_amazonec2::state::TRANSIT_GATEWAY_STATE_MODIFYING
-                ) {
-                ::service_com_amazonaws_ec2_amazonec2::state::TRANSIT_GATEWAY_STATE_AVAILABLE
-                    .to_string()
+                    ec2_state::TRANSIT_GATEWAY_STATE_PENDING
+                        | ec2_state::TRANSIT_GATEWAY_STATE_MODIFYING
+                )
+            {
+                ec2_state::TRANSIT_GATEWAY_STATE_AVAILABLE.to_string()
             } else {
                 state
-            };
-            ::serde_json::Value::from(reached)
+            }
         }),
     );
-    put("ownerId", gateway.owner_id.clone().map(::serde_json::Value::from));
-    put(
-        "description",
-        gateway.description.clone().map(::serde_json::Value::from),
-    );
-    put(
+    described.put("ownerId", gateway.owner_id.clone());
+    described.put("description", gateway.description.clone());
+    described.put(
         "options",
         gateway.options.as_ref().map(|options| {
-            let mut stated = ::serde_json::Map::new();
-            let mut state = |key: &str, value: Option<::serde_json::Value>| {
-                if let Some(value) = value {
-                    stated.insert(key.to_string(), value);
-                }
-            };
-            state(
-                "amazonSideAsn",
-                options.amazon_side_asn.map(::serde_json::Value::from),
-            );
-            state(
+            let mut stated = Described::default();
+            stated.put("amazonSideAsn", options.amazon_side_asn);
+            stated.put(
                 "transitGatewayCidrBlocks",
-                Some(::serde_json::json!(
-                    options.transit_gateway_cidr_blocks.clone().unwrap_or_default()
-                )),
+                Some(::serde_json::json!(options
+                    .transit_gateway_cidr_blocks
+                    .clone()
+                    .unwrap_or_default())),
             );
             for (key, value) in [
                 (
@@ -292,37 +911,23 @@ fn gateway_definition(
                 ),
                 ("multicastSupport", options.multicast_support.clone()),
             ] {
-                state(key, value.map(::serde_json::Value::from));
+                stated.put(key, value);
             }
-            state(
+            stated.put(
                 "encryptionSupport",
                 options.encryption_support.as_ref().map(|support| {
-                    let mut reported = ::serde_json::Map::new();
-                    for (key, value) in [
-                        ("encryptionState", support.encryption_state.clone()),
-                        ("stateMessage", support.state_message.clone()),
-                    ] {
-                        if let Some(value) = value {
-                            reported.insert(key.to_string(), ::serde_json::Value::from(value));
-                        }
-                    }
-                    ::serde_json::Value::Object(reported)
+                    let mut reported = Described::default();
+                    reported.put("encryptionState", support.encryption_state.clone());
+                    reported.put("stateMessage", support.state_message.clone());
+                    ::serde_json::Value::Object(reported.0)
                 }),
             );
-            ::serde_json::Value::Object(stated)
+            ::serde_json::Value::Object(stated.0)
         }),
     );
-    let tags: Vec<::serde_json::Value> = gateway
-        .tags
-        .iter()
-        .flatten()
-        .map(|tag| {
-            ::serde_json::json!({
-                "key": tag.key.clone().unwrap_or_default(),
-                "value": tag.value.clone().unwrap_or_default(),
-            })
-        })
-        .collect();
-    put("tags", Some(::serde_json::Value::Array(tags)));
-    ::serde_json::to_string(&::serde_json::Value::Object(described)).ok()
+    described.put(
+        "tags",
+        Some(described_tags(gateway.tags.as_deref().unwrap_or_default())),
+    );
+    described.json()
 }

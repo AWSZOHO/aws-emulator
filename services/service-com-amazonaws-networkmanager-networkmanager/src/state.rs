@@ -106,7 +106,8 @@ use crate::ops::types::{
     CoreNetworkSegment,
     Device, DirectConnectGatewayAttachment, GlobalNetwork, Link, LinkAssociation, Location,
     NatRule, NatRuleRequest,
-    NetworkResource, NetworkTelemetry, OrganizationStatus, Peering, Relationship,
+    NetworkResource, NetworkResourceSummary, NetworkTelemetry, OrganizationStatus, PathComponent,
+    Peering, Relationship,
     ResourceNotFoundException, RouteAnalysis, RouteAnalysisCompletion,
     RouteAnalysisEndpointOptions, RouteAnalysisEndpointOptionsSpecification, RouteAnalysisPath,
     ServiceInsertionSegments, Site, SiteToSiteVpnAttachment, Tag,
@@ -132,6 +133,8 @@ mod registered_gateways;
 mod routes;
 mod sse;
 mod store;
+mod route_analysis;
+pub use route_analysis::*;
 
 pub use attachments::*;
 pub use cidr::*;
@@ -951,6 +954,11 @@ pub const CONNECTION_STATUS_DOWN: &str = "DOWN";
 /// refused and nothing is stored. The comparison is case-insensitive, as AWS's own
 /// reserved-prefix check is.
 pub const RESERVED_TAG_PREFIX: &str = "aws:";
+
+/// The tag key whose value a resource is NAMED by: the one tag AWS's own consoles and APIs
+/// read a display name out of, and what `NetworkResourceSummary$NameTag` reports ("the value
+/// for the Name tag", `smithy_query shape=NetworkResourceSummary`).
+pub const NAME_TAG_KEY: &str = "Name";
 
 /// The two IP address families, spelled the way this service's documentation spells them
 /// ("must be the same IP address family (IPv4 or IPv6)", `smithy_query query="doc"
@@ -1867,281 +1875,6 @@ impl OrganizationServiceAccessRecord {
             account_status_list: Some(account_status_list),
         }
     }
-}
-
-/// The members of `RouteAnalysisStatus` a route analysis of this service reports
-/// (`smithy_query shape=RouteAnalysisStatus`: RUNNING, COMPLETED, FAILED — mirrored in
-/// `ops::types::ROUTE_ANALYSIS_STATUS_VALUES`).
-///
-/// An analysis starts `RUNNING` and reaches `COMPLETED` when the transition the clock owes
-/// falls due ([`RouteAnalysisRecord::status_at`]). `FAILED` is the analysis itself failing
-/// rather than finding no route — a path that does not reach the destination COMPLETES,
-/// carrying [`ROUTE_ANALYSIS_NOT_CONNECTED`] — so nothing here reports it.
-pub const ROUTE_ANALYSIS_RUNNING: &str = "RUNNING";
-/// See [`ROUTE_ANALYSIS_RUNNING`].
-pub const ROUTE_ANALYSIS_COMPLETED: &str = "COMPLETED";
-
-/// The members of `RouteAnalysisCompletionResultCode` (`smithy_query
-/// shape=RouteAnalysisCompletionResultCode`: CONNECTED, NOT_CONNECTED — mirrored in
-/// `ops::types::ROUTE_ANALYSIS_COMPLETION_RESULT_CODE_VALUES`): whether the analysed path
-/// reached its destination. A `NOT_CONNECTED` path also carries the reason code for where
-/// it stopped ("The reason code. Available only if a connection is not found.",
-/// `smithy_query query="doc" shape="RouteAnalysisCompletion" member="ReasonCode"`).
-pub const ROUTE_ANALYSIS_CONNECTED: &str = "CONNECTED";
-/// See [`ROUTE_ANALYSIS_CONNECTED`].
-pub const ROUTE_ANALYSIS_NOT_CONNECTED: &str = "NOT_CONNECTED";
-
-/// The members of `RouteAnalysisCompletionReasonCode` a path of this service completes
-/// with, each documented on the member itself (`smithy_query query="doc"
-/// shape="RouteAnalysisCompletion" member="ReasonCode"`, mirrored in
-/// `ops::types::ROUTE_ANALYSIS_COMPLETION_REASON_CODE_VALUES`):
-///
-/// * this one — the request named no attachment ARN for the endpoint the path runs
-///   TOWARDS, so there is no destination to analyse a path to;
-/// * [`REASON_TRANSIT_GATEWAY_ATTACHMENT_NOT_FOUND`] — "Cannot find an attachment": the
-///   ARN an endpoint named is not an attachment the global network holds;
-/// * [`REASON_TRANSIT_GATEWAY_ATTACHMENT_NOT_IN_TRANSIT_GATEWAY`] — "Found an attachment,
-///   but not to the correct transit gateway": the ARN names an attachment of the global
-///   network that is not one on a transit gateway;
-/// * [`REASON_ROUTE_NOT_FOUND`] — "Cannot find a route table with the destination CIDR
-///   block": both endpoints are attachments on transit gateways of the global network, and
-///   no route table of them carries the destination.
-pub const REASON_NO_DESTINATION_ARN_PROVIDED: &str = "NO_DESTINATION_ARN_PROVIDED";
-/// See [`REASON_NO_DESTINATION_ARN_PROVIDED`].
-pub const REASON_TRANSIT_GATEWAY_ATTACHMENT_NOT_FOUND: &str =
-    "TRANSIT_GATEWAY_ATTACHMENT_NOT_FOUND";
-/// See [`REASON_NO_DESTINATION_ARN_PROVIDED`].
-pub const REASON_TRANSIT_GATEWAY_ATTACHMENT_NOT_IN_TRANSIT_GATEWAY: &str =
-    "TRANSIT_GATEWAY_ATTACHMENT_NOT_IN_TRANSIT_GATEWAY";
-/// See [`REASON_NO_DESTINATION_ARN_PROVIDED`].
-pub const REASON_ROUTE_NOT_FOUND: &str = "ROUTE_NOT_FOUND";
-
-/// The request members a route analysis's two endpoints come from, which is how a reason
-/// context names the endpoint whose attachment ARN a path could not get past
-/// ([`RouteEndpoint::reason_context`]).
-pub const ENDPOINT_SOURCE: &str = "Source";
-/// See [`ENDPOINT_SOURCE`].
-pub const ENDPOINT_DESTINATION: &str = "Destination";
-
-/// The reason-context key naming the `TransitGatewayAttachmentArn` of the endpoint
-/// [`ENDPOINT_SOURCE`] / [`ENDPOINT_DESTINATION`] names.
-///
-/// `ReasonContext` is "Additional information about the path. Available only if a
-/// connection is not found." (`smithy_query query="doc" shape="RouteAnalysisCompletion"
-/// member="ReasonContext"`) — an unconstrained map — so the key names the request member
-/// whose value the analysis could not resolve, and the value is that ARN.
-pub fn reason_context_key(endpoint_member: &str) -> String {
-    format!("{endpoint_member}.TransitGatewayAttachmentArn")
-}
-
-/// What the global network's network-resource inventory holds for the
-/// `TransitGatewayAttachmentArn` one endpoint of a route analysis names.
-///
-/// A routing path runs between two attachments on transit gateways registered with the
-/// global network, so this is what decides whether the path can start at an endpoint at
-/// all, and the reason code it completes with when it cannot.
-#[derive(Debug, Clone)]
-enum RouteEndpointResolution {
-    /// The endpoint named no attachment ARN at all.
-    Unspecified,
-    /// The ARN names no network resource of this global network.
-    Unknown,
-    /// The ARN names an attachment on a transit gateway registered with this global
-    /// network ([`TRANSIT_GATEWAY_ATTACHMENT_TYPE`]), carrying the ARN of the gateway it
-    /// was registered through where the inventory records one.
-    TransitGatewayAttachment { transit_gateway_arn: Option<String> },
-    /// The ARN names a network resource of this global network of some OTHER type,
-    /// carrying that `NetworkResource$ResourceType`.
-    OtherResource { resource_type: String },
-}
-
-/// One endpoint of a route analysis: the request member it came from, what it named, and
-/// what the global network knows about the attachment ARN it named.
-#[derive(Debug, Clone)]
-struct RouteEndpoint {
-    /// [`ENDPOINT_SOURCE`] or [`ENDPOINT_DESTINATION`].
-    member: &'static str,
-    /// The `TransitGatewayAttachmentArn` the endpoint named, if any.
-    attachment_arn: Option<String>,
-    /// The `IpAddress` the endpoint named, if any. The analysis carries it through to the
-    /// endpoint options it reports; no route table of this global network holds a CIDR to
-    /// match it against (see [`REASON_ROUTE_NOT_FOUND`]).
-    ip_address: Option<String>,
-    /// See [`RouteEndpointResolution`].
-    resolution: RouteEndpointResolution,
-}
-
-impl RouteEndpoint {
-    /// The modelled endpoint options this endpoint reports: the ARN and the IP address the
-    /// request named, plus the transit gateway the attachment belongs to — which is
-    /// RESOLVED from the inventory, not supplied by the caller, and is therefore absent
-    /// for an endpoint the global network holds no such attachment for.
-    fn options(&self) -> RouteAnalysisEndpointOptions {
-        RouteAnalysisEndpointOptions {
-            transit_gateway_attachment_arn: self.attachment_arn.clone(),
-            transit_gateway_arn: match &self.resolution {
-                RouteEndpointResolution::TransitGatewayAttachment {
-                    transit_gateway_arn,
-                } => transit_gateway_arn.clone(),
-                _ => None,
-            },
-            ip_address: self.ip_address.clone(),
-        }
-    }
-
-    /// The reason code a path stops with at this endpoint, or `None` for one a path can run
-    /// through — an attachment on a transit gateway of this global network.
-    fn reason_code(&self) -> Option<&'static str> {
-        match &self.resolution {
-            RouteEndpointResolution::TransitGatewayAttachment { .. } => None,
-            // An attachment of the global network that is not one on a transit gateway: a
-            // Cloud WAN attachment ([`ATTACHMENT_KIND`]) is an attachment, so the reason is
-            // the "found an attachment, but not to the correct transit gateway" one rather
-            // than "cannot find an attachment".
-            RouteEndpointResolution::OtherResource { resource_type }
-                if resource_type == ATTACHMENT_KIND =>
-            {
-                Some(REASON_TRANSIT_GATEWAY_ATTACHMENT_NOT_IN_TRANSIT_GATEWAY)
-            }
-            _ => Some(REASON_TRANSIT_GATEWAY_ATTACHMENT_NOT_FOUND),
-        }
-    }
-
-    /// The reason context a path carries when it stopped at this endpoint: the request
-    /// member and the ARN the analysis could not resolve, or `None` for an endpoint that
-    /// named no ARN at all — there is nothing further to report about it.
-    fn reason_context(&self) -> Option<std::collections::HashMap<String, String>> {
-        let arn = self.attachment_arn.clone()?;
-        Some(std::collections::HashMap::from([(
-            reason_context_key(self.member),
-            arn,
-        )]))
-    }
-}
-
-/// A stored route analysis: the Route Analyzer job one `StartRouteAnalysis` records on its
-/// global network, which `GetRouteAnalysis` reads back.
-///
-/// The paths are computed ONCE, by the call that starts the analysis, out of what the
-/// global network held at that instant — an analysis is a snapshot of the routing it
-/// found, so a resource created afterwards cannot change the answer a completed analysis
-/// reports. What the CLOCK owes is the `RUNNING` -> `COMPLETED` transition
-/// ([`Self::completed_at`]), so `Status` is a function of the clock rather than a stored
-/// field and reading an analysis never writes.
-#[derive(Debug, Clone)]
-pub struct RouteAnalysisRecord {
-    /// The minted `route-analysis-<hex>` id, this record's identity.
-    pub id: String,
-    /// The global network the analysis was started on: the only one it can be read back
-    /// through.
-    pub global_network_id: String,
-    /// "The time that the analysis started" (`smithy_query query="doc"
-    /// shape="RouteAnalysis" member="StartTimestamp"`).
-    pub started_at: SystemTime,
-    /// The instant the `RUNNING` -> `COMPLETED` transition the clock owes falls due:
-    /// [`SETTLE_DELAY`] after the call that started the analysis, so a caller that reads
-    /// straight afterwards still sees it `RUNNING`.
-    pub completed_at: SystemTime,
-    /// The source as the analysis ran it: the ARN and IP address the request named, plus
-    /// the transit gateway resolved for that attachment.
-    pub source: RouteAnalysisEndpointOptions,
-    /// The destination as the analysis ran it; see [`Self::source`].
-    pub destination: RouteAnalysisEndpointOptions,
-    pub include_return_path: bool,
-    pub use_middleboxes: bool,
-    /// The forward path, as the analysis completed it.
-    pub forward_path: RouteAnalysisPath,
-    /// The return path, or `None` where none was analysed: "The return path is not
-    /// analyzed if the forward path analysis does not succeed" (`smithy_query query="doc"
-    /// shape="RouteAnalysis" member="IncludeReturnPath"`), and none is analysed at all
-    /// unless the request asked for one.
-    pub return_path: Option<RouteAnalysisPath>,
-}
-
-impl RouteAnalysisRecord {
-    /// This analysis's status as of `now`: [`ROUTE_ANALYSIS_RUNNING`] until the transition
-    /// the clock owes falls due, [`ROUTE_ANALYSIS_COMPLETED`] after it.
-    pub fn status_at(&self, now: SystemTime) -> &'static str {
-        if now >= self.completed_at {
-            ROUTE_ANALYSIS_COMPLETED
-        } else {
-            ROUTE_ANALYSIS_RUNNING
-        }
-    }
-
-    /// The modelled `RouteAnalysis` for this record as of `now`.
-    ///
-    /// The paths are "The status of the analysis at completion" (`smithy_query query="doc"
-    /// shape="RouteAnalysisPath" member="CompletionStatus"`), so they are reported only
-    /// once the analysis has completed; while it is still `RUNNING` there is no completion
-    /// to report. Both are already stored, so no read computes them a second time.
-    pub fn to_shape(&self, now: SystemTime) -> RouteAnalysis {
-        let completed = self.status_at(now) == ROUTE_ANALYSIS_COMPLETED;
-        RouteAnalysis {
-            global_network_id: Some(self.global_network_id.clone()),
-            // "The ID of the AWS account that created the route analysis": this emulator
-            // presents exactly one account, which is the one every call runs as.
-            owner_account_id: Some(::engine::emulator_account_id().to_string()),
-            route_analysis_id: Some(self.id.clone()),
-            start_timestamp: Some(epoch_seconds(self.started_at)),
-            status: Some(self.status_at(now).to_string()),
-            source: Some(self.source.clone()),
-            destination: Some(self.destination.clone()),
-            include_return_path: self.include_return_path,
-            use_middleboxes: self.use_middleboxes,
-            forward_path: completed.then(|| self.forward_path.clone()),
-            return_path: completed.then(|| self.return_path.clone()).flatten(),
-        }
-    }
-}
-
-/// The path `from` -> `to`, as the analysis completes it.
-///
-/// A routing path runs from one attachment on a transit gateway of the global network to
-/// another, so the completion is decided by what the global network holds for the two
-/// endpoints ([`RouteEndpoint::reason_code`]), in the order the path depends on them:
-///
-/// 1. the endpoint the path runs TOWARDS must name an attachment ARN at all, or there is
-///    no destination to analyse towards ([`REASON_NO_DESTINATION_ARN_PROVIDED`]);
-/// 2. the endpoint it starts FROM must be an attachment on a transit gateway of this
-///    global network, then the one it runs towards must be too;
-/// 3. with both of them attachments on transit gateways of this global network, the path
-///    needs a route table of those gateways carrying the destination. A transit gateway's
-///    route tables are Amazon VPC's, learned through the gateway's registration with the
-///    global network, and the inventory holds none, so no route table carries it
-///    ([`REASON_ROUTE_NOT_FOUND`]).
-///
-/// The path carries no component: nothing was traversed, since the analysis stopped at an
-/// endpoint or at the missing route table. `UseMiddleboxes` asks for "the location of
-/// middlebox appliances in the route analysis" (`smithy_query query="doc"
-/// shape="RouteAnalysis" member="UseMiddleboxes"`), which is a property of the components
-/// of a path, so it changes nothing about a path that has none.
-fn analyze_route_path(from: &RouteEndpoint, to: &RouteEndpoint) -> RouteAnalysisPath {
-    let (reason_code, reason_context) = if to.attachment_arn.is_none() {
-        (REASON_NO_DESTINATION_ARN_PROVIDED, None)
-    } else if let Some(reason) = from.reason_code() {
-        (reason, from.reason_context())
-    } else if let Some(reason) = to.reason_code() {
-        (reason, to.reason_context())
-    } else {
-        (REASON_ROUTE_NOT_FOUND, to.reason_context())
-    };
-    RouteAnalysisPath {
-        completion_status: Some(RouteAnalysisCompletion {
-            result_code: Some(ROUTE_ANALYSIS_NOT_CONNECTED.to_string()),
-            reason_code: Some(reason_code.to_string()),
-            reason_context,
-        }),
-        path: Some(Vec::new()),
-    }
-}
-
-/// Whether `path` reached its destination.
-fn route_path_connected(path: &RouteAnalysisPath) -> bool {
-    path.completion_status
-        .as_ref()
-        .and_then(|completion| completion.result_code.as_deref())
-        == Some(ROUTE_ANALYSIS_CONNECTED)
 }
 
 /// The key the telemetry store holds one registration under: the global network, then the

@@ -14,7 +14,7 @@
 //!
 //! A second table pins the reporting side of that rule on its own: `GetRouteAnalysis`
 //! reports the status the clock owes the analysis — `RUNNING` until that analysis's own due
-//! instant, `COMPLETED` after it — so reading it, however many times, moves nothing a later
+//! instant, `SUCCEEDED` after it — so reading it, however many times, moves nothing a later
 //! caller sees.
 //!
 //! The table below spans that class: rows differing in which endpoint carries an attachment
@@ -32,7 +32,7 @@ use crate::attachment_lifecycle::{
     attachment_id, core_network_at, create_vpc_attachment, subnet_arn, vpc_arn,
 };
 use crate::device_lifecycle::create_device_ok;
-use crate::global_network_lifecycle::{error_code, expected_arn, is_minted_id, Emulator, PAST_SETTLE};
+use crate::global_network_lifecycle::{error_code, expected_arn, is_minted_id, poll_until, Emulator};
 
 /// The resource kind a route analysis is: the id prefix `StartRouteAnalysis` mints and the
 /// `ResourceType` a not-found refusal reports (`crate::state::ROUTE_ANALYSIS_KIND`).
@@ -67,6 +67,20 @@ fn analyses_uri(network: &str) -> String {
 /// The `GetRouteAnalysis` URI of `analysis` under `network`.
 fn analysis_uri(network: &str, analysis: &str) -> String {
     format!("/global-networks/{network}/route-analyses/{analysis}")
+}
+
+/// Look again at the analysis `id` until it reports the status the clock owes it.
+///
+/// The transition is owed by the CLOCK rather than by a read, so the wait is for that
+/// condition and never for a span: a loaded or a faster host changes nothing about what is
+/// asserted, and reading an analysis any number of times moves nothing a later caller sees —
+/// which is exactly what the second table below pins.
+async fn settles(emulator: &Emulator, case: &str, network: &str, id: &str) {
+    poll_until(&format!("{case}: the analysis reaches its due instant"), || async {
+        let (status, body) = emulator.get(&analysis_uri(network, id)).await;
+        status == 200 && body["RouteAnalysis"]["Status"] == json!("SUCCEEDED")
+    })
+    .await;
 }
 
 /// One endpoint of a request: the attachment ARN and the IP address it names, either of
@@ -387,7 +401,7 @@ fn assert_identity(case: &AnalysisCase, network: &str, analysis: &Value) {
     );
 }
 
-/// The completion a COMPLETED analysis of `case` must report.
+/// The completion a FINISHED analysis of `case` must report.
 fn assert_completion(case: &AnalysisCase, analysis: &Value) {
     let forward = &analysis["ForwardPath"];
     assert_eq!(
@@ -470,10 +484,8 @@ async fn an_analysis_reports_the_path_the_global_network_holds_for_its_endpoints
         started.push((case, id));
     }
 
-    // The transition is owed by the clock, not by the read: nothing polls for it.
-    std::thread::sleep(PAST_SETTLE);
-
     for (case, id) in &started {
+        settles(&emulator, case.case, &fixture.network, id).await;
         let (status, body) = emulator.get(&analysis_uri(&fixture.network, id)).await;
         assert_eq!(
             status, 200,
@@ -490,8 +502,8 @@ async fn an_analysis_reports_the_path_the_global_network_holds_for_its_endpoints
         assert_identity(case, &fixture.network, analysis);
         assert_eq!(
             analysis["Status"],
-            json!("COMPLETED"),
-            "case {:?}: expected COMPLETED after the span the clock owes, got {body}",
+            json!("SUCCEEDED"),
+            "case {:?}: expected SUCCEEDED after the span the clock owes, got {body}",
             case.case
         );
         assert_completion(case, analysis);
@@ -543,7 +555,7 @@ fn transition_rows(fixture: &Fixture) -> Vec<TransitionRow> {
 
 /// `GetRouteAnalysis` reports the status the clock owes, and reading never moves it: an
 /// analysis read any number of times before its due instant is still `RUNNING`, with no
-/// completion to report, and is `COMPLETED` after that instant whether it was read before
+/// completion to report, and is `SUCCEEDED` after that instant whether it was read before
 /// or not.
 #[tokio::test]
 async fn a_read_reports_the_status_the_clock_owes_and_never_moves_it() {
@@ -614,11 +626,9 @@ async fn a_read_reports_the_status_the_clock_owes_and_never_moves_it() {
         started.push((row, id, body));
     }
 
-    // The transition is owed by the clock, not by the reads above: nothing polls for it.
-    std::thread::sleep(PAST_SETTLE);
-
     for (row, id, start_body) in &started {
         let case = &row.analysis;
+        settles(&emulator, case.case, &fixture.network, id).await;
         let (status, body) = emulator.get(&analysis_uri(&fixture.network, id)).await;
         assert_eq!(
             status, 200,
@@ -628,8 +638,8 @@ async fn a_read_reports_the_status_the_clock_owes_and_never_moves_it() {
         let analysis = &body["RouteAnalysis"];
         assert_eq!(
             analysis["Status"],
-            json!("COMPLETED"),
-            "case {:?}: expected COMPLETED after the span the clock owes, read {} times before it, got {body}",
+            json!("SUCCEEDED"),
+            "case {:?}: expected SUCCEEDED after the span the clock owes, read {} times before it, got {body}",
             case.case,
             row.reads_before_due
         );

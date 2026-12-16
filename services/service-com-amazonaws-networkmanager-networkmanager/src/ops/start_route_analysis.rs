@@ -157,13 +157,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 retry_after_seconds: None,
             })
         })?;
-        let mut store = state.lock();
 
-        // The analysis is a NEW record stored under the global network the path addresses
-        // (`POST /global-networks/{GlobalNetworkId}/route-analyses`), so that parent
-        // reference is validated before anything is stored: an id naming no stored global
-        // network is a FIELD failure on the member that carried it
-        // ([`crate::state::unknown_reference`]), exactly as `AssociateLink` answers.
+        let now = ::std::time::SystemTime::now();
+        // This service's store is read inside a BLOCK, so its guard is gone before the
+        // gateways are resolved against the store that owns them: no two stores are held at
+        // once.
+        let registered = {
+            let store = state.lock();
+
+            // The analysis is a NEW record stored under the global network the path addresses
+            // (`POST /global-networks/{GlobalNetworkId}/route-analyses`), so that parent
+            // reference is validated before anything is stored: an id naming no stored global
+            // network is a FIELD failure on the member that carried it
+            // ([`crate::state::unknown_reference`]), exactly as `AssociateLink` answers.
+            if !store.global_networks.contains_key(&input.global_network_id) {
+                return Err(StartRouteAnalysisErrorModeled::ValidationException(
+                    crate::state::unknown_reference(
+                        crate::state::FIELD_GLOBAL_NETWORK_ID,
+                        crate::state::GLOBAL_NETWORK_KIND,
+                    ),
+                )
+                .into());
+            }
+            store.registered_gateways_of(&input.global_network_id, now)
+        };
+
+        // The endpoints of a route analysis are attachments on transit gateways registered
+        // with the global network, and those attachments — with the route tables that forward
+        // their traffic — belong to Amazon EC2, so they are resolved against the service that
+        // OWNS them, exactly as the network-resource inventory of the same global network
+        // resolves them.
+        let inventory =
+            crate::state::registered_gateway_inventory(&*self.engine, &registered, now);
+
+        let mut store = state.lock();
+        // Re-checked against the store the record is actually written to: the global network
+        // may have gone while the gateways were being resolved.
         if !store.global_networks.contains_key(&input.global_network_id) {
             return Err(StartRouteAnalysisErrorModeled::ValidationException(
                 crate::state::unknown_reference(
@@ -200,13 +229,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record, and a resource created after this call cannot change what it reports.
         // Only the `RUNNING` -> `COMPLETED` transition is left to the clock, so the answer
         // below reports the analysis still running.
-        let now = ::std::time::SystemTime::now();
         let record = store.start_route_analysis(
             &input.global_network_id,
-            &input.source,
-            &input.destination,
-            input.include_return_path,
-            input.use_middleboxes,
+            crate::state::RouteAnalysisRequest {
+                source: &input.source,
+                destination: &input.destination,
+                include_return_path: input.include_return_path,
+                use_middleboxes: input.use_middleboxes,
+            },
+            &inventory,
             now,
         );
 

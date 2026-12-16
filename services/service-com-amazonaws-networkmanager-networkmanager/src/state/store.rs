@@ -1308,14 +1308,15 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
     /// [`ENDPOINT_DESTINATION`]) and the ARN and IP address it named.
     ///
     /// The endpoint's attachment ARN is looked up in the global network's one
-    /// network-resource inventory ([`Self::network_resources_of`]) — the same inventory
+    /// network-resource inventory — the resources this service holds itself
+    /// ([`Self::network_resources_of`]) together with the ones it reaches through its
+    /// registered transit gateways (`inventory`), which is exactly what
     /// `GetNetworkResources` reports and `GetNetworkResourceCounts` counts — so a route
     /// analysis and that inventory cannot disagree about which attachments the global
-    /// network holds. An attachment on a transit gateway is a resource of Amazon VPC, of
-    /// which this service holds no inventory — registering the gateway with the global
-    /// network records the registration and no attachment of it — so no such ARN resolves to
-    /// one and the analysis reports the "cannot find an attachment" it really found rather
-    /// than a placeholder.
+    /// network holds. An attachment on a transit gateway is a resource of Amazon VPC, so it
+    /// is in that second half: an ARN naming one resolves only while the registration it is
+    /// reached through is live, and the analysis otherwise reports the "cannot find an
+    /// attachment" it really found rather than a placeholder.
     ///
     /// The endpoint's attachment ARN is an OPTIONAL reference member, so it is read through
     /// [`optional_reference`]: the empty string its modelled `len 0..` admits names no
@@ -1326,31 +1327,30 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
         global_network_id: &str,
         member: &'static str,
         spec: &RouteAnalysisEndpointOptionsSpecification,
+        inventory: &RegisteredGatewayInventory,
         now: SystemTime,
     ) -> RouteEndpoint {
         let attachment_arn = optional_reference(spec.transit_gateway_attachment_arn.clone());
-        let resolution = match attachment_arn.as_deref() {
-            None => RouteEndpointResolution::Unspecified,
-            Some(arn) => {
-                let held = self
-                    .network_resources_of(global_network_id, now)
-                    .into_iter()
-                    .map(|(_, resource)| resource)
-                    .find(|resource| resource.resource_arn.as_deref() == Some(arn));
-                match held {
-                    None => RouteEndpointResolution::Unknown,
-                    Some(resource) => {
-                        let resource_type = resource.resource_type.unwrap_or_default();
-                        if resource_type == TRANSIT_GATEWAY_ATTACHMENT_TYPE {
-                            RouteEndpointResolution::TransitGatewayAttachment {
-                                // The gateway the attachment was registered through, which
-                                // is the transit gateway it belongs to.
-                                transit_gateway_arn: resource.registered_gateway_arn,
-                            }
-                        } else {
-                            RouteEndpointResolution::OtherResource { resource_type }
-                        }
+        let held = attachment_arn.as_deref().and_then(|arn| {
+            self.network_resources_of(global_network_id, now)
+                .into_iter()
+                .map(|(_, resource)| resource)
+                .chain(inventory.resources.values().cloned())
+                .find(|resource| resource.resource_arn.as_deref() == Some(arn))
+        });
+        let resolution = match (attachment_arn.as_deref(), &held) {
+            (None, _) => RouteEndpointResolution::Unspecified,
+            (Some(_), None) => RouteEndpointResolution::Unknown,
+            (Some(_), Some(resource)) => {
+                let resource_type = resource.resource_type.clone().unwrap_or_default();
+                if resource_type == TRANSIT_GATEWAY_ATTACHMENT_TYPE {
+                    RouteEndpointResolution::TransitGatewayAttachment {
+                        // The gateway the attachment was registered through, which
+                        // is the transit gateway it belongs to.
+                        transit_gateway_arn: resource.registered_gateway_arn.clone(),
                     }
+                } else {
+                    RouteEndpointResolution::OtherResource { resource_type }
                 }
             }
         };
@@ -1359,6 +1359,7 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
             attachment_arn,
             ip_address: spec.ip_address.clone(),
             resolution,
+            held,
         }
     }
 
@@ -1366,31 +1367,42 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
     /// record it leaves behind.
     ///
     /// The analysis is run HERE, by the starting call, against what the global network
-    /// holds at `now` ([`analyze_route_path`]): the paths are stored with the record, so
-    /// every later read of the analysis reports the routing it found and nothing created
-    /// afterwards changes it. The record is the whole answer — `StartRouteAnalysis` and
-    /// `GetRouteAnalysis` both report it through [`RouteAnalysisRecord::to_shape`] — so the
-    /// two cannot disagree about one analysis.
+    /// holds at `now` ([`analyze_route_path`]) — the resources this store holds and the
+    /// routing it reaches through its registered transit gateways, which the caller resolved
+    /// against the service that owns them ([`registered_gateway_inventory`]) before taking
+    /// this store's guard, so no two stores are held at once. The paths are stored with the
+    /// record, so every later read of the analysis reports the routing it found and nothing
+    /// created afterwards changes it. The record is the whole answer — `StartRouteAnalysis`
+    /// and `GetRouteAnalysis` both report it through [`RouteAnalysisRecord::to_shape`] — so
+    /// the two cannot disagree about one analysis.
     pub fn start_route_analysis(
         &mut self,
         global_network_id: &str,
-        source: &RouteAnalysisEndpointOptionsSpecification,
-        destination: &RouteAnalysisEndpointOptionsSpecification,
-        include_return_path: bool,
-        use_middleboxes: bool,
+        requested: RouteAnalysisRequest<'_>,
+        inventory: &RegisteredGatewayInventory,
         now: SystemTime,
     ) -> RouteAnalysisRecord {
-        let source_endpoint =
-            self.resolve_route_endpoint(global_network_id, ENDPOINT_SOURCE, source, now);
-        let destination_endpoint =
-            self.resolve_route_endpoint(global_network_id, ENDPOINT_DESTINATION, destination, now);
-        let forward_path = analyze_route_path(&source_endpoint, &destination_endpoint);
+        let source_endpoint = self.resolve_route_endpoint(
+            global_network_id,
+            ENDPOINT_SOURCE,
+            requested.source,
+            inventory,
+            now,
+        );
+        let destination_endpoint = self.resolve_route_endpoint(
+            global_network_id,
+            ENDPOINT_DESTINATION,
+            requested.destination,
+            inventory,
+            now,
+        );
+        let forward_path = analyze_route_path(&source_endpoint, &destination_endpoint, inventory);
         // "The return path is not analyzed if the forward path analysis does not succeed"
         // (`smithy_query query="doc" shape="RouteAnalysis" member="IncludeReturnPath"`), so
         // a forward path that did not reach the destination leaves the return path absent
         // even where the request asked for one.
-        let return_path = (include_return_path && route_path_connected(&forward_path))
-            .then(|| analyze_route_path(&destination_endpoint, &source_endpoint));
+        let return_path = (requested.include_return_path && route_path_connected(&forward_path))
+            .then(|| analyze_route_path(&destination_endpoint, &source_endpoint, inventory));
         let id = self.next_id(ROUTE_ANALYSIS_KIND);
         let record = RouteAnalysisRecord {
             id: id.clone(),
@@ -1399,8 +1411,8 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
             completed_at: now + SETTLE_DELAY,
             source: source_endpoint.options(),
             destination: destination_endpoint.options(),
-            include_return_path,
-            use_middleboxes,
+            include_return_path: requested.include_return_path,
+            use_middleboxes: requested.use_middleboxes,
             forward_path,
             return_path,
         };
