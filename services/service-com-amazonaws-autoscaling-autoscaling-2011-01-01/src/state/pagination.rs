@@ -3,7 +3,7 @@
 //! How a paginated read of this service pages over the list it answers from.
 //!
 //! One SELECTION, one position in it: a `NextToken` this service issues carries the position
-//! the next page starts at, SEALED under the secret its own store holds and bound to the
+//! the next page starts at, ENCIPHERED under the secret its own store holds and bound to the
 //! selection the page was computed under ([`PageCursor`]) — so nothing of the position is
 //! readable in the token, no caller can assemble one, and a token issued for another
 //! selection resumes nothing. A token this service did not issue for the read presenting it
@@ -14,9 +14,11 @@
 
 use super::*;
 
+use ::service_common::page_tokens::POSITION_BLOCK_BYTES;
+
 use crate::ops::types::Filter;
 
-/// The secret ONE store's continuation tokens are sealed under: the workspace's own reading
+/// The secret ONE store's continuation tokens are carried under: the workspace's own reading
 /// of a page-token key, re-exported here so this service's state holds one of those rather
 /// than a secret of its own invention.
 pub use ::service_common::page_tokens::PageTokenKey;
@@ -231,22 +233,23 @@ const CRITERION_VALUE_SEPARATOR: &str = "\u{1f}";
 /// [`Self::page`] or [`Self::token_for`] and resolves with [`Self::offset_of`].
 #[derive(Debug)]
 pub struct PageCursor {
-    /// The secret this store seals its cursors under ([`PageTokenKey`]).
+    /// The secret this store carries its cursors under ([`PageTokenKey`]).
     key: PageTokenKey,
     /// A fixed-width stand-in for the selection the page belongs to, so the token a read
-    /// issues is the same size whatever the request spent stating its criteria.
-    selection: String,
+    /// issues is the same size whatever the request spent stating its criteria
+    /// ([`SELECTION_TAG_BYTES`]).
+    selection: [u8; SELECTION_TAG_BYTES],
     /// How many items one page of this read holds ([`page_limit`]).
     limit: usize,
 }
 
 impl PageCursor {
-    /// The cursor of a read of `selection`, paging with the request's `max_records`, sealed
+    /// The cursor of a read of `selection`, paging with the request's `max_records`, carried
     /// under the secret `key` its store holds.
     pub fn new(key: PageTokenKey, selection: &PageSelection, max_records: Option<i32>) -> Self {
         Self {
             key,
-            selection: ::service_common::page_tokens::scope_digest(selection.text()),
+            selection: selection_tag(selection),
             limit: page_limit(max_records),
         }
     }
@@ -265,31 +268,47 @@ impl PageCursor {
     /// previous call.)" (`DescribeScalingActivitiesType$NextToken`) is the whole of what a
     /// caller is told about a token: it is a CURSOR this service resolves back into a
     /// position ([`Self::offset_of`]) and nothing a caller reads, counts or constructs. So
-    /// the position travels SEALED under this store's secret, beside the selection it is a
-    /// position in: a caller reads no position out of the token it is holding, cannot
+    /// the position travels ENCIPHERED under this store's secret, beside the selection it is
+    /// a position in: a caller reads no position out of the token it is holding, cannot
     /// produce the token for a position this read never offered, and cannot carry a token
-    /// over to a read of another selection. The sealed bytes are rendered the ONE way this
-    /// workspace renders a sealed cursor, so a token is one string of base64 characters
-    /// whatever the selection it belongs to.
+    /// over to a read of another selection.
+    ///
+    /// The enciphered block is rendered in the 8-4-4-4-12 hexadecimal form THIS service
+    /// renders every opaque value it mints for a client to hand back in — the id of a scaling
+    /// activity, the id of an instance refresh, the resource segment of an ARN (the state's
+    /// own `uuid_shaped`) — so a continuation token of EVERY paginated read of
+    /// the service is one value of that one form, 32 hexadecimal digits in five groups,
+    /// whatever the selection it belongs to. The form is this service's own and is recorded
+    /// behaviour rather than a modelled rule: the model says nothing of how a token is
+    /// written beyond the character class `XmlString` admits, and what the recorded answers
+    /// of its paginated reads carry is a value of that identifier form.
     pub fn token_for(&self, offset: usize) -> String {
-        ::service_common::page_tokens::sealed_page_token(&self.key, &self.payload(offset))
+        ::uuid::Uuid::from_bytes(self.key.encipher(self.position_block(offset))).to_string()
     }
 
     /// The position a `NextToken` resumes at, or `None` for every value THIS read did not
-    /// issue: one this store did not seal at all, one sealed for another selection, and one
-    /// that is not the exact string handed out for the position it carries.
+    /// issue: one that is not of the issued form at all, one that carries another selection,
+    /// and one that is not the exact string handed out for the position it carries.
     ///
-    /// The identity check re-seals the position read out of the payload and requires the
-    /// result to equal the token presented, character for character — which refuses every
-    /// other spelling of the same position a payload `str::parse::<usize>()` would also
-    /// accept (a leading `+`, leading zeros). The position 0 is refused with them: the first
-    /// page is reached with no token at all, so no token for it is ever issued.
+    /// A token carries no authenticator beside its position — the form is one block wide —
+    /// so what tells a token this read issued from a value a caller assembled is the
+    /// SELECTION the deciphered block carries: a block this key did not encipher carries this
+    /// read's selection only by chance (one value in 2^64). The identity check then re-mints
+    /// the position read out of the block and requires the result to equal the token
+    /// presented, character for character, which refuses every other spelling of the same
+    /// block (upper case, the unhyphenated form, a braced one). The position 0 is refused
+    /// with them: the first page is reached with no token at all, so no token for it is ever
+    /// issued.
     pub fn offset_of(&self, token: &str) -> Option<usize> {
-        let payload = ::service_common::page_tokens::sealed_page_cursor(&self.key, token)?;
-        let (selection, offset) = payload.split_once(CURSOR_FIELD_SEPARATOR)?;
-        let offset: usize = offset.parse().ok()?;
-        (selection == self.selection && offset > 0 && self.token_for(offset) == token)
-            .then_some(offset)
+        let block = self
+            .key
+            .decipher(::uuid::Uuid::try_parse(token).ok()?.into_bytes());
+        let (selection, offset) = block.split_at(SELECTION_TAG_BYTES);
+        if selection != self.selection {
+            return None;
+        }
+        let offset = usize::try_from(u64::from_be_bytes(offset.try_into().ok()?)).ok()?;
+        (offset > 0 && self.token_for(offset) == token).then_some(offset)
     }
 
     /// One page of `items` from `offset`, plus the `NextToken` that follows it.
@@ -304,15 +323,40 @@ impl PageCursor {
         (items[start..end].to_vec(), next)
     }
 
-    /// What one token seals: the selection the position belongs to, then the position.
-    fn payload(&self, offset: usize) -> String {
-        format!("{}{CURSOR_FIELD_SEPARATOR}{offset}", self.selection)
+    /// What one token carries: the selection the position belongs to, then the position, in
+    /// the one block the issued form is wide.
+    fn position_block(&self, offset: usize) -> [u8; POSITION_BLOCK_BYTES] {
+        let mut block = [0_u8; POSITION_BLOCK_BYTES];
+        let (selection, position) = block.split_at_mut(SELECTION_TAG_BYTES);
+        selection.copy_from_slice(&self.selection);
+        position.copy_from_slice(&(offset as u64).to_be_bytes());
+        block
     }
 }
 
-/// How the selection a sealed cursor belongs to is separated from the position inside it: a
-/// unit separator, which the fixed-width stand-in for a selection never carries.
-const CURSOR_FIELD_SEPARATOR: char = '\u{1f}';
+/// How many bytes of the block a token carries name the SELECTION the position belongs to:
+/// half of it, with the position in the other half.
+///
+/// The selection is what tells a token this service issued for one list from a value a caller
+/// assembled or carried over from another list, since the form leaves no room for an
+/// authenticator beside the position ([`PageCursor::offset_of`]), and the position is the
+/// ordinal of an item, which this many bytes holds for any list a read could page.
+const SELECTION_TAG_BYTES: usize = POSITION_BLOCK_BYTES / 2;
+
+/// The stand-in `selection` travels inside a token as: the leading bytes of the digest the
+/// workspace identifies a paging scope by
+/// ([`::service_common::page_tokens::scope_digest_bytes`]), which is built from request text
+/// of no bounded length and is therefore digested rather than carried.
+///
+/// Taking the LEADING bytes of that digest keeps the property the digest has — two different
+/// selections agree only by accident, now at one chance in 2^64 rather than one in 2^256 —
+/// while fitting the half of the block the position does not use.
+fn selection_tag(selection: &PageSelection) -> [u8; SELECTION_TAG_BYTES] {
+    let digest = ::service_common::page_tokens::scope_digest_bytes(selection.text());
+    let mut tag = [0_u8; SELECTION_TAG_BYTES];
+    tag.copy_from_slice(&digest[..SELECTION_TAG_BYTES]);
+    tag
+}
 
 /// How many items one page holds, from the request's `MaxRecords`: absent or
 /// non-positive it falls back to [`DEFAULT_MAX_RECORDS`], and it is capped at

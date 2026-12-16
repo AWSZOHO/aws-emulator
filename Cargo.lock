@@ -723,6 +723,7 @@ dependencies = [
  "service-com-amazonaws-cloudwatchevents-awsevents",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-cloudwatchomni-cloudwatchomnifrontend",
+ "service-com-amazonaws-coda-coda-20261007",
  "service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice",
  "service-com-amazonaws-codebuild-codebuild-20161006",
  "service-com-amazonaws-codecatalyst-codecatalyst",
@@ -13974,6 +13975,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "service-com-amazonaws-coda-coda-20261007"
+version = "0.1.0"
+dependencies = [
+ "automod",
+ "aws-emulator-build-support",
+ "aws-emulator-emulator-telemetry",
+ "aws-emulator-engine",
+ "aws-emulator-server",
+ "aws-emulator-smithy-macros",
+ "aws-emulator-smithy-schema-server",
+ "aws-emulator-smithy-server-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 0.2.1",
+ "aws-smithy-types",
+ "bytes",
+ "hex",
+ "http",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "service-com-amazonaws-codeartifact-codeartifactcontrolplaneservice"
 version = "0.1.0"
 dependencies = [
@@ -25339,6 +25364,7 @@ dependencies = [
 name = "service-common"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "apache-avro",
  "awk",
  "aws-credential-types",

@@ -2070,7 +2070,7 @@ pub struct ComAmazonawsAutoscalingAutoscaling20110101State {
     /// group's collected metrics are next published at, and when that minute comes due
     /// ([`group_metrics`]). A group that collects nothing has no schedule here.
     group_metrics: GroupMetricPublisher,
-    /// The secret this store's continuation tokens are sealed under, drawn from the system's
+    /// The secret this store's continuation tokens are carried under, drawn from the system's
     /// randomness when the store is created and never reported: it is what tells a
     /// `NextToken` a paginated read of this service ISSUED from one a caller assembled
     /// ([`PageCursor`], and [`PageTokenKey`], whose own `Debug` renders nothing of it).

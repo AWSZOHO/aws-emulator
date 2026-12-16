@@ -264,6 +264,12 @@ serde_json_path = "0.7"
 # Not a pure-Rust elliptic-curve stack, whose `crypto-bigint` this repository's dependency
 # audit blocks (RUSTSEC-2026-0387).
 ring = "0.17"
+# `page_tokens`: the keyed PERMUTATION over one 16-byte block a continuation token of a
+# fixed-width identifier form carries its position in (`PageTokenKey::encipher`). `ring`
+# exposes only authenticated encryption, which grows a token past that width, so the single
+# block comes from the maintained block-cipher implementation this workspace already locks
+# (its AES-GCM users pull the same crate), rather than from a permutation written here.
+aes = "0.8"
 # `jws_signing`: the SIGNING half of the JOSE primitives above — the RSA and P-384 key
 # pairs an emulated OIDC issuer signs its tokens with, and those signatures. `ring` cannot
 # GENERATE an RSA key pair, so the generation and the signature come from the other

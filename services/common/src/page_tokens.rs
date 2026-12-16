@@ -190,6 +190,58 @@ pub fn sealed_page_cursor(key: &PageTokenKey, token: &str) -> Option<String> {
     key.unseal(&bytes)
 }
 
+/// How wide the block a POSITION travels in is, for a service whose continuation tokens are
+/// one fixed-width identifier rather than a value that grows with its cursor: the block width
+/// of the keyed permutation below ([`PageTokenKey::encipher`]), which is also the width of
+/// the 8-4-4-4-12 identifier form such a service renders them in.
+pub const POSITION_BLOCK_BYTES: usize = 16;
+
+impl PageTokenKey {
+    /// `block` enciphered under this key: a keyed PERMUTATION of one block, which a service
+    /// whose `NextToken` is a fixed-width identifier carries a position in.
+    ///
+    /// [`Self::mint`] and [`Self::seal`] each grow with the cursor they carry, so neither fits
+    /// a token the service renders as an identifier of one fixed width. Enciphering one block
+    /// under the store's own secret is what carries a position in exactly those bytes, and it
+    /// keeps everything a continuation token owes a caller: the map is INVERTIBLE
+    /// ([`Self::decipher`]), so the issuing service reads its own position back with no page
+    /// kept on the side; it is DETERMINISTIC, so one position of one listing always travels as
+    /// the same token, which is what a read repeated owes a client; and it is a permutation
+    /// under a secret nobody else holds, so nothing of the position is readable in the token.
+    ///
+    /// What it does not carry is an authenticator — there is no room for one beside the
+    /// position — so a value a caller assembled deciphers to SOME block too. The caller
+    /// therefore puts REDUNDANCY in the plaintext, the listing the position belongs to, and
+    /// checks it before reading a position out: a value this key did not encipher carries that
+    /// redundancy only by chance.
+    ///
+    /// Exactly ONE block, with no mode and no chaining: a token carries one position, so there
+    /// is no second block for a mode to relate it to. The cipher is the maintained
+    /// implementation this workspace already locks, keyed by the whole of this key.
+    pub fn encipher(&self, block: [u8; POSITION_BLOCK_BYTES]) -> [u8; POSITION_BLOCK_BYTES] {
+        let mut block = ::aes::cipher::generic_array::GenericArray::from(block);
+        ::aes::cipher::BlockEncrypt::encrypt_block(&self.permutation(), &mut block);
+        block.into()
+    }
+
+    /// The block `token` enciphers under this key ([`Self::encipher`]), which the caller reads
+    /// its own position out of only after the redundancy it put beside that position checks
+    /// out.
+    pub fn decipher(&self, token: [u8; POSITION_BLOCK_BYTES]) -> [u8; POSITION_BLOCK_BYTES] {
+        let mut token = ::aes::cipher::generic_array::GenericArray::from(token);
+        ::aes::cipher::BlockDecrypt::decrypt_block(&self.permutation(), &mut token);
+        token.into()
+    }
+
+    /// This key as the permutation's own key type, built per call for the reason
+    /// [`Self::key`] is built per call.
+    fn permutation(&self) -> ::aes::Aes256 {
+        <::aes::Aes256 as ::aes::cipher::KeyInit>::new(
+            &::aes::cipher::generic_array::GenericArray::from(self.0),
+        )
+    }
+}
+
 /// The `NextToken` a listing hands back to resume at `cursor`, rendered base64.
 ///
 /// Opaque: the caller reads no position out of it and hands it back verbatim. Authenticated
@@ -235,9 +287,23 @@ pub fn page_cursor(key: &PageTokenKey, token: &str) -> Option<String> {
 /// already computes both with, so a service that scopes its cursors names this one
 /// function rather than spelling a digest of its own.
 pub fn scope_digest(scope: &str) -> String {
-    use ::sha2::Digest as _;
-    ::hex::encode(::sha2::Sha256::digest(scope.as_bytes()))
+    ::hex::encode(scope_digest_bytes(scope))
 }
+
+/// The same stand-in as BYTES, for a cursor whose form carries a fixed number of them rather
+/// than the whole digest's hexadecimal rendering.
+///
+/// The one computation behind [`scope_digest`], so a service that carries the digest and one
+/// that carries its rendering identify a sequence the same way. A service that has room for
+/// fewer bytes than the digest holds takes its LEADING ones, which identifies the sequence as
+/// exactly as the digest does up to the chance two scopes agree in that many bytes.
+pub fn scope_digest_bytes(scope: &str) -> [u8; SCOPE_DIGEST_BYTES] {
+    use ::sha2::Digest as _;
+    ::sha2::Sha256::digest(scope.as_bytes()).into()
+}
+
+/// How many bytes the digest identifying a paging scope is: SHA-256's output width.
+pub const SCOPE_DIGEST_BYTES: usize = 32;
 
 /// Redacted: the key authenticates a store's page tokens, so it belongs in no log line
 /// and in no debug dump of the state that holds it.
@@ -439,6 +505,71 @@ mod tests {
                 sealed_page_cursor(&key, &forged),
                 None,
                 "case {case}: a value this store did not seal must name no position"
+            );
+        }
+    }
+
+    /// One block of position round-trips under the key that enciphered it, is nothing like
+    /// the position it carries, and deciphers to something else under every other key.
+    #[test]
+    fn a_position_block_round_trips_and_discloses_nothing() {
+        let key = PageTokenKey::new();
+        let other = PageTokenKey::new();
+        // Blocks spanning what a service lays out in one: all zero, all ones, a listing tag
+        // beside the first position, the same tag at a far position, and another tag at that
+        // same position.
+        let blocks: [(&str, [u8; POSITION_BLOCK_BYTES]); 5] = [
+            ("all zero", [0_u8; POSITION_BLOCK_BYTES]),
+            ("all ones", [0xff_u8; POSITION_BLOCK_BYTES]),
+            (
+                "a listing and its first position",
+                [1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 1],
+            ),
+            (
+                "the same listing far along",
+                [1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 1, 0, 0],
+            ),
+            (
+                "another listing at that position",
+                [8, 7, 6, 5, 4, 3, 2, 1, 0, 0, 0, 0, 0, 1, 0, 0],
+            ),
+        ];
+        let mut issued: std::collections::HashMap<[u8; POSITION_BLOCK_BYTES], &str> =
+            std::collections::HashMap::new();
+        for (case, block) in blocks {
+            let token = key.encipher(block);
+            assert_eq!(
+                key.decipher(token),
+                block,
+                "case {case}: a block must round-trip under the key that enciphered it"
+            );
+            // One position of one listing always travels as the same token, so a read
+            // repeated answers the same way.
+            assert_eq!(
+                key.encipher(block),
+                token,
+                "case {case}: one block enciphers as one token"
+            );
+            // Nothing of the position is in the token, and no other key reads it back.
+            assert_ne!(
+                token, block,
+                "case {case}: the token must not be the block itself"
+            );
+            assert_ne!(
+                other.decipher(token),
+                block,
+                "case {case}: another store's key must not read the block back"
+            );
+            if let Some(shared) = issued.insert(token, case) {
+                panic!("case {case}: expected a token no other block produces, got {shared}'s");
+            }
+            // And a value a caller assembled is some other block: what tells it apart from a
+            // position is the redundancy the caller put beside the position, never the
+            // deciphering itself.
+            assert_ne!(
+                key.decipher([0x5a_u8; POSITION_BLOCK_BYTES]),
+                block,
+                "case {case}: an assembled value must not decipher to this block"
             );
         }
     }
