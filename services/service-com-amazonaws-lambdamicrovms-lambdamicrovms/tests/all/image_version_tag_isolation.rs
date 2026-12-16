@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the tag set a MicroVM image VERSION carries, driven over the
+//! End-to-end tests for the tag set a MicroVM image VERSION reports, driven over the
 //! same router the emulator boots.
 //!
 //! RULE: a version's `tags` are "Key-value pairs associated with the version"
-//! (`smithy_query(query="operation", operation="GetMicrovmImageVersion")`), and what a
-//! version is associated with is what the request that MINTED it supplied: a version has no
-//! ARN of its own and this API's tagging operations address an image ARN only
-//! (`smithy_query(query="operation", operation="TagResource")`), so nothing tags a version
-//! after the fact. The version a tagged `CreateMicrovmImage` mints therefore reports that
-//! create's pairs on every projection of it — its own read, its row in the version listing
-//! and the answer to a status publication — while a further generation minted by
-//! `UpdateMicrovmImage`, which takes no `tags` at all, reports none; and tagging or untagging
-//! the IMAGE afterwards moves the image's own set, which the image-addressed operations
-//! report, without touching any version's.
+//! (`smithy_query(query="operation", operation="GetMicrovmImageVersion")`), and the only
+//! resource those pairs can live on is the IMAGE holding the version: a version has no ARN
+//! of its own and this API's tagging operations address an image ARN only
+//! (`smithy_query(query="operation", operation="TagResource")`). So every projection of a
+//! version — its own read, its row in the version listing and the answer to a status
+//! publication — reports the tag set its image carries AT THAT MOMENT, whichever call
+//! minted the version and whichever call last edited the tags, and therefore always agrees
+//! with the image-addressed read paths (`GetMicrovmImage` and `ListTags`).
 //!
 //! Each test states that rule and exercises it over a SET of inputs; the values any one
 //! row happens to carry are examples, not the specification. The wire harness
@@ -35,7 +33,7 @@ use crate::image_version_deletion::{delete_version, poll_until_version_gone};
 use crate::image_version_listing::list_versions;
 use crate::list_tags_read_path::list_tags;
 use crate::microvm_image_and_instance_paths::get_image;
-use crate::microvm_lifecycle::{call, emulator, expected_image_arn, image_body};
+use crate::microvm_lifecycle::{as_uri_value, call, emulator, expected_image_arn, image_body};
 use crate::resource_tagging::{numbered_tags, tag_map, tag_resource};
 
 /// `POST /2025-09-09/microvm-images` with whatever `extra` adds, asserting the create.
@@ -54,6 +52,24 @@ async fn create_image(router: &MultiServiceRouter, case: &str, name: &str, extra
     body
 }
 
+/// `DELETE /2017-03-31/tags/{Resource}?tagKeys=…` — the tag-removal URI this model binds,
+/// with one repeated query parameter per key (`TagKeys` is `@httpQuery("tagKeys")` on a
+/// list; `smithy_query(query="operation", operation="UntagResource")`). The keys these
+/// tests remove are plain ASCII, so they travel as they are written.
+async fn untag_resource(
+    router: &MultiServiceRouter,
+    resource: &str,
+    tag_keys: &[&str],
+) -> (u16, Value) {
+    let query = tag_keys
+        .iter()
+        .map(|key| format!("tagKeys={key}"))
+        .collect::<Vec<String>>()
+        .join("&");
+    let uri = format!("/2017-03-31/tags/{}?{query}", as_uri_value(resource));
+    call(router, "DELETE", &uri, None).await
+}
+
 /// The rows the version listing of `identifier` reports, newest first.
 async fn listed_rows(router: &MultiServiceRouter, case: &str, identifier: &str) -> Vec<Value> {
     let (status, body) = list_versions(router, identifier, "").await;
@@ -70,8 +86,8 @@ async fn listed_rows(router: &MultiServiceRouter, case: &str, identifier: &str) 
 /// Assert that every projection of the version `image_version` of the image `identifier`
 /// — its own read and its row in the version listing — reports `expected` as its `tags`.
 ///
-/// `expected` is `Value::Null` for a version associated with no pairs at all, which is the
-/// member left out of the body rather than written as an empty map.
+/// `expected` is `Value::Null` for an image carrying no pairs at all, which is the member
+/// left out of a version projection rather than written as an empty map.
 async fn assert_version_tags(
     router: &MultiServiceRouter,
     case: &str,
@@ -86,7 +102,7 @@ async fn assert_version_tags(
     );
     assert_eq!(
         read["tags"], *expected,
-        "case {case:?}: version {image_version}'s read reports the pairs its mint supplied \
+        "case {case:?}: version {image_version}'s read reports its image's tag set \
          ({expected}), got {:?}",
         read["tags"]
     );
@@ -106,17 +122,47 @@ async fn assert_version_tags(
     );
 }
 
-/// RULE: the version a create mints is associated with the pairs that create supplied, so
-/// its read and its listing row report exactly them — the same set the image-addressed
-/// projections report for the image resource.
+/// Assert that both IMAGE-addressed tag read paths report `expected` for `identifier`.
+async fn assert_image_tags(
+    router: &MultiServiceRouter,
+    case: &str,
+    identifier: &str,
+    expected: &Value,
+) {
+    let (status, image) = get_image(router, identifier).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: reading {identifier:?} back got {status} {image}"
+    );
+    assert_eq!(
+        image["tags"], *expected,
+        "case {case:?}: the image read reports the image's tag set ({expected}), got {:?}",
+        image["tags"]
+    );
+
+    let (status, listed) = list_tags(router, &expected_image_arn(identifier)).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: listing {identifier:?}'s tags got {status} {listed}"
+    );
+    assert_eq!(
+        listed["Tags"], *expected,
+        "case {case:?}: the tag listing reports the image's tag set ({expected}), got {:?}",
+        listed["Tags"]
+    );
+}
+
+/// RULE: every projection of a version reports the tag set of the image holding it, so the
+/// version a create mints reports exactly the pairs that create put on the image — the same
+/// set the image-addressed projections report.
 #[tokio::test]
-async fn a_created_version_reports_the_pairs_its_create_supplied() {
+async fn a_created_version_reports_its_image_s_tag_set() {
     let router = emulator();
 
-    // Rows differ in the tag set the create supplies, which is what the version it mints is
-    // associated with: none at all, the empty map, one pair, several pairs, and the most
-    // pairs one resource may carry (`state::MAX_TAGS_PER_RESOURCE`). A create that supplies
-    // no pair leaves the version associated with none, which is the member left out.
+    // Rows differ in the tag set the create puts on the image, which is what the version it
+    // mints reports: none at all, the empty map, one pair, several pairs, and the most pairs
+    // one resource may carry (`state::MAX_TAGS_PER_RESOURCE`). An image carrying no pair
+    // leaves a version projection with nothing to report, which is the member left out.
     let rows: Vec<(&str, &str, Value, Value, Value)> = vec![
         (
             "no tags member at all",
@@ -161,43 +207,34 @@ async fn a_created_version_reports_the_pairs_its_create_supplied() {
             .as_str()
             .unwrap_or(FIRST_IMAGE_VERSION)
             .to_string();
-
-        // The image's own set is reported by the image-addressed operations, unchanged.
-        let (status, image) = get_image(&router, name).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: reading {name:?} back got {status} {image}"
-        );
-        assert_eq!(
-            image["tags"], image_tags,
-            "case {case:?}: the image read reports the image's tag set, got {:?}",
-            image["tags"]
-        );
-        let (status, listed) = list_tags(&router, &expected_image_arn(name)).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: listing {name:?}'s tags got {status} {listed}"
-        );
-        assert_eq!(
-            listed["Tags"], image_tags,
-            "case {case:?}: the tag listing reports the image's tag set, got {:?}",
-            listed["Tags"]
+            created["tags"],
+            if image_tags == json!({}) {
+                Value::Null
+            } else {
+                image_tags.clone()
+            },
+            "case {case:?}: the create echoes the pairs it put on the image, got {:?}",
+            created["tags"]
         );
 
-        // And the version that create minted reports the pairs the create supplied.
+        // The image's own set, through both image-addressed read paths …
+        assert_image_tags(&router, case, name, &image_tags).await;
+        // … and the version that create minted reports that same set.
         assert_version_tags(&router, case, name, &version, &version_tags).await;
     }
 }
 
-/// RULE: what a version is associated with is settled when it is MINTED — so the generation
-/// a create minted keeps that create's pairs, the generation an update mints is associated
-/// with none (the update takes no `tags`), and tagging the IMAGE afterwards changes neither.
-/// The answer to a status publication projects the same set the version's read does.
+/// RULE: a version's reported tag set is its image's AT THE MOMENT OF THE READ, not a copy
+/// taken when the version was minted — so a generation an update mints (the update carries
+/// no `tags` of its own) reports the image's set, a `TagResource` or `UntagResource` on the
+/// image moves every version projection with it, the answer to a status publication reports
+/// the same set the version's read does, and deleting a sibling version moves none of it.
 #[tokio::test]
-async fn a_generation_keeps_the_pairs_its_own_mint_supplied() {
+async fn a_tag_edit_moves_every_version_projection_with_the_image() {
     let router = emulator();
 
-    let case = "two generations of a tagged image";
+    let case = "two generations of a tagged image through a tag edit";
     let name = "generations";
     let created = create_image(
         &router,
@@ -213,7 +250,8 @@ async fn a_generation_keeps_the_pairs_its_own_mint_supplied() {
         .to_string();
 
     // An update mints a FURTHER version, which is the second path a version record is
-    // written by; it takes no `tags` input at all.
+    // written by; it takes no `tags` input at all, and the version it mints still belongs to
+    // the same image resource, so it reports that image's set.
     poll_until_updatable(&router, name, case).await;
     let (status, updated) = update_image(&router, name, name, json!({})).await;
     assert_eq!(
@@ -229,12 +267,19 @@ async fn a_generation_keeps_the_pairs_its_own_mint_supplied() {
         "case {case:?}: the update mints a further generation, got {updated}"
     );
 
+    assert_image_tags(&router, case, name, &created_tags).await;
     assert_version_tags(&router, case, name, &first, &created_tags).await;
-    assert_version_tags(&router, case, name, &second, &Value::Null).await;
+    assert_version_tags(&router, case, name, &second, &created_tags).await;
 
-    // Tagging the IMAGE adds pairs to the image resource, not to any version of it: the
-    // taggable-resource ARNs this API accepts name an image
-    // (`smithy_query(query="operation", operation="TagResource")`).
+    // Each step edits the IMAGE's tag set — the only resource this API's tagging operations
+    // can address — and every projection of every version moves with it: a merge that adds a
+    // pair, a removal of one key, and a removal of the rest, which leaves the image carrying
+    // nothing and the version projections with no member to write.
+    let added = tag_map(&[
+        ("team", "platform"),
+        ("tier", "gold"),
+        ("owner", "payments"),
+    ]);
     let (status, tagged) = tag_resource(
         &router,
         &expected_image_arn(name),
@@ -245,25 +290,13 @@ async fn a_generation_keeps_the_pairs_its_own_mint_supplied() {
         status, 204,
         "case {case:?}: tagging the image expected 204, got {status} {tagged}"
     );
-    let (status, image) = get_image(&router, name).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: reading {name:?} back got {status} {image}"
-    );
-    assert_eq!(
-        image["tags"],
-        tag_map(&[
-            ("team", "platform"),
-            ("tier", "gold"),
-            ("owner", "payments")
-        ]),
-        "case {case:?}: the image carries the pairs the tagging merged, got {:?}",
-        image["tags"]
-    );
-    assert_version_tags(&router, case, name, &first, &created_tags).await;
-    assert_version_tags(&router, case, name, &second, &Value::Null).await;
+    assert_image_tags(&router, case, name, &added).await;
+    assert_version_tags(&router, case, name, &first, &added).await;
+    assert_version_tags(&router, case, name, &second, &added).await;
 
-    // The publication that answers for a version projects the same tag set its read does.
+    // The publication that answers for a version projects the same set the version's read
+    // does, so a client that publishes a status and reads `tags` off the answer sees the
+    // tag set the image carries right then.
     poll_until_updatable(&router, name, case).await;
     let (status, published) = update_version_status(&router, name, &second, "ACTIVE").await;
     assert_eq!(
@@ -271,56 +304,47 @@ async fn a_generation_keeps_the_pairs_its_own_mint_supplied() {
         "case {case:?}: publishing version {second} expected 200, got {status} {published}"
     );
     assert_eq!(
-        published["tags"],
-        Value::Null,
-        "case {case:?}: the publication reports version {second}'s own (empty) set, got {:?}",
+        published["tags"], added,
+        "case {case:?}: the publication reports the image's tag set ({added}), got {:?}",
         published["tags"]
     );
-    let (status, republished) = update_version_status(&router, name, &first, "ACTIVE").await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: publishing version {first} expected 200, got {status} {republished}"
-    );
-    assert_eq!(
-        republished["tags"], created_tags,
-        "case {case:?}: the publication reports version {first}'s own set, got {:?}",
-        republished["tags"]
-    );
-}
 
-/// RULE: the tag set a version projection reports is read off that version's own record, so
-/// deleting a sibling version moves neither the pairs the survivor's own mint supplied nor
-/// the image's own set.
-#[tokio::test]
-async fn the_version_surviving_a_delete_keeps_its_own_pairs() {
-    let router = emulator();
+    let reduced = tag_map(&[("team", "platform"), ("owner", "payments")]);
+    let (status, untagged) = untag_resource(&router, &expected_image_arn(name), &["tier"]).await;
+    assert_eq!(
+        status, 204,
+        "case {case:?}: removing one key expected 204, got {status} {untagged}"
+    );
+    assert_image_tags(&router, case, name, &reduced).await;
+    assert_version_tags(&router, case, name, &first, &reduced).await;
+    assert_version_tags(&router, case, name, &second, &reduced).await;
 
-    let case = "the version left after a sibling is deleted";
-    let name = "survivor";
-    let created = create_image(
+    let (status, cleared) = untag_resource(
         &router,
-        case,
-        name,
-        json!({"tags": {"team": "platform"}}),
+        &expected_image_arn(name),
+        &["team", "owner"],
     )
     .await;
-    let created_tags = tag_map(&[("team", "platform")]);
-    let first = created["imageVersion"]
-        .as_str()
-        .unwrap_or(FIRST_IMAGE_VERSION)
-        .to_string();
-
-    poll_until_updatable(&router, name, case).await;
-    let (status, updated) = update_image(&router, name, name, json!({})).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: the update expected 200, got {status} {updated}"
+        status, 204,
+        "case {case:?}: removing the remaining keys expected 204, got {status} {cleared}"
     );
-    let second = updated["imageVersion"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    assert_image_tags(&router, case, name, &json!({})).await;
+    assert_version_tags(&router, case, name, &first, &Value::Null).await;
+    assert_version_tags(&router, case, name, &second, &Value::Null).await;
 
+    // Deleting a version takes that version's record and nothing else: the image keeps the
+    // tag set it carries, and the surviving version reports it.
+    let (status, retagged) = tag_resource(
+        &router,
+        &expected_image_arn(name),
+        tag_map(&[("team", "platform")]),
+    )
+    .await;
+    assert_eq!(
+        status, 204,
+        "case {case:?}: tagging the image again expected 204, got {status} {retagged}"
+    );
     let (status, deleted) = delete_version(&router, name, &first).await;
     assert_eq!(
         status, 200,
@@ -328,24 +352,7 @@ async fn the_version_surviving_a_delete_keeps_its_own_pairs() {
     );
     poll_until_version_gone(&router, case, name, &first).await;
 
-    let rows = listed_rows(&router, case, name).await;
-    assert_eq!(
-        rows.len(),
-        1,
-        "case {case:?}: one version survives the delete, got {rows:?}"
-    );
-    // The survivor was minted by the update, which supplies no pairs, so it reports none —
-    // and the IMAGE still carries the set its create supplied, which the delete of a
-    // version never touched.
-    assert_version_tags(&router, case, name, &second, &Value::Null).await;
-    let (status, image) = get_image(&router, name).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: reading {name:?} back got {status} {image}"
-    );
-    assert_eq!(
-        image["tags"], created_tags,
-        "case {case:?}: the image keeps its own tag set, got {:?}",
-        image["tags"]
-    );
+    let survivor_tags = tag_map(&[("team", "platform")]);
+    assert_image_tags(&router, case, name, &survivor_tags).await;
+    assert_version_tags(&router, case, name, &second, &survivor_tags).await;
 }

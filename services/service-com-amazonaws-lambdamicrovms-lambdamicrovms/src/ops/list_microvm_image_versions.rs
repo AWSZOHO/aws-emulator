@@ -275,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `items` is `@required`, so it is always projected — an empty page included.
             items: page
                 .into_iter()
-                .map(|version| summary_of(&image.image_arn, version))
+                .map(|version| summary_of(image, version))
                 .collect(),
         })
     }
@@ -369,22 +369,22 @@ impl ::aws_smithy_schema::serde::SerializableStruct for ListMicrovmImageVersions
 /// record's one projection of it, so a listing row and the single-version read cannot
 /// disagree about the bucket a version settled in.
 fn summary_of(
-    image_arn: &str,
+    image: &crate::state::MicrovmImage,
     version: &crate::state::MicrovmImageVersion,
 ) -> MicrovmImageVersionRow {
     MicrovmImageVersionRow::new(
-        payload_of(image_arn, version),
+        payload_of(image, version),
         version.recorded_state_time_bucket_member(&VERSION_STATE_TIME_BUCKET_ON_VERSION_SUMMARY),
     )
 }
 
 /// The modelled half of one listing row.
 fn payload_of(
-    image_arn: &str,
+    image: &crate::state::MicrovmImage,
     version: &crate::state::MicrovmImageVersion,
 ) -> MicrovmImageVersionSummary {
     MicrovmImageVersionSummary {
-        image_arn: image_arn.to_string(),
+        image_arn: image.image_arn.clone(),
         image_version: version.image_version.clone(),
         state: version.state.clone(),
         status: version.status.clone(),
@@ -406,7 +406,11 @@ fn payload_of(
         // The stored reason, through the record's own one projection of it
         // (`crate::state::MicrovmImageVersion::reported_state_reason`).
         state_reason: version.reported_state_reason(),
-        tags: crate::state::wire_map(&version.tags),
+        // "Key-value pairs associated with the version": the tag set of the image resource
+        // holding it, through that record's one projection of it
+        // (`crate::state::MicrovmImage::reported_version_tags`), so a listing row, the
+        // version's own read and the image's tag read paths cannot disagree.
+        tags: image.reported_version_tags(),
     }
 }
 

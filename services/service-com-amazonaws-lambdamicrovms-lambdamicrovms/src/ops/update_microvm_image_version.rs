@@ -274,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(version) = image.versions.get(&input.image_version) else {
             return Err(unavailable());
         };
-        Ok(rendered(&image.image_arn, version))
+        Ok(rendered(image, version))
     }
 }
 
@@ -310,11 +310,11 @@ pub type UpdateMicrovmImageVersionResponse = RecordedMembers<UpdateMicrovmImageV
 /// same record the version's own read answers with, so what this call reports and what a
 /// later `GetMicrovmImageVersion` reports cannot disagree.
 fn rendered(
-    image_arn: &str,
+    image: &crate::state::MicrovmImage,
     version: &crate::state::MicrovmImageVersion,
 ) -> UpdateMicrovmImageVersionResponse {
     UpdateMicrovmImageVersionResponse::new(
-        payload_of(image_arn, version),
+        payload_of(image, version),
         // The state and bucket the version settled in, through the record's own one
         // projection of them, so this answer and a later read of the version report the
         // same value — and a version whose build is still in flight reports none.
@@ -326,11 +326,11 @@ fn rendered(
 
 /// The modelled half of the response for a stored version.
 fn payload_of(
-    image_arn: &str,
+    image: &crate::state::MicrovmImage,
     version: &crate::state::MicrovmImageVersion,
 ) -> UpdateMicrovmImageVersionOutput {
     UpdateMicrovmImageVersionOutput {
-        image_arn: image_arn.to_string(),
+        image_arn: image.image_arn.clone(),
         image_version: version.image_version.clone(),
         state: version.state.clone(),
         status: version.status.clone(),
@@ -353,6 +353,10 @@ fn payload_of(
         // reason its builds recorded, so a failed build's diagnosis stays readable
         // through a status change.
         state_reason: version.reported_state_reason(),
-        tags: crate::state::wire_map(&version.tags),
+        // "Key-value pairs associated with the version": the tag set of the image resource
+        // holding it, through that record's one projection of it
+        // (`crate::state::MicrovmImage::reported_version_tags`), so this answer, a later read
+        // of the version and the image's own tag read paths cannot disagree.
+        tags: image.reported_version_tags(),
     }
 }

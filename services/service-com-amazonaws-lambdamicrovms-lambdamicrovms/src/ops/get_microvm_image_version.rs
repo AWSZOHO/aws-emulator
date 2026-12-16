@@ -274,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        Ok(rendered(&image.image_arn, version))
+        Ok(rendered(image, version))
     }
 }
 
@@ -302,11 +302,11 @@ pub type GetMicrovmImageVersionResponse = RecordedMembers<GetMicrovmImageVersion
 /// same projection of the same record one row of the version listing carries, so a read
 /// of one version and a listing that carries it cannot disagree.
 fn rendered(
-    image_arn: &str,
+    image: &crate::state::MicrovmImage,
     version: &crate::state::MicrovmImageVersion,
 ) -> GetMicrovmImageVersionResponse {
     GetMicrovmImageVersionResponse::new(
-        payload_of(image_arn, version),
+        payload_of(image, version),
         // The bucket the version's state settled in, through the record's own one
         // projection of it, so this read and a listing row for the version report the
         // same bucket — and a version whose build is still in flight reports none.
@@ -316,11 +316,11 @@ fn rendered(
 
 /// The modelled half of the response for a stored version.
 fn payload_of(
-    image_arn: &str,
+    image: &crate::state::MicrovmImage,
     version: &crate::state::MicrovmImageVersion,
 ) -> GetMicrovmImageVersionOutput {
     GetMicrovmImageVersionOutput {
-        image_arn: image_arn.to_string(),
+        image_arn: image.image_arn.clone(),
         image_version: version.image_version.clone(),
         state: version.state.clone(),
         status: version.status.clone(),
@@ -340,7 +340,11 @@ fn payload_of(
         created_at: version.created_at,
         updated_at: version.updated_at,
         state_reason: version.reported_state_reason(),
-        tags: crate::state::wire_map(&version.tags),
+        // "Key-value pairs associated with the version": the tag set of the image resource
+        // holding it, through that record's one projection of it
+        // (`crate::state::MicrovmImage::reported_version_tags`), so this read, a listing row
+        // for the version and the image's own tag read paths cannot disagree.
+        tags: image.reported_version_tags(),
     }
 }
 

@@ -407,12 +407,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // also its first write, so both stamps are this instant.
             created_at: updated_at,
             updated_at: Some(updated_at),
-            // "Key-value pairs associated with the version": a version's tag set is the one
-            // the request that MINTED it supplied, and this operation takes no `tags` at
-            // all — so the version it mints is associated with no pairs. The IMAGE's tag
-            // set, which the tagging operations maintain on the image resource, is reported
-            // by the image-addressed operations.
-            tags: ::std::collections::BTreeMap::new(),
             // The build is asynchronous: the version completes, and with it the image's
             // UPDATING -> UPDATED move, once the clock makes it due. Until then the
             // version the image was serving stays its active one.

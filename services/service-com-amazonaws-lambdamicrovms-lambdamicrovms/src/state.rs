@@ -1684,14 +1684,6 @@ pub struct MicrovmImageVersion {
     pub kms_key_identifier: Option<String>,
     pub created_at: DateTime,
     pub updated_at: Option<DateTime>,
-    /// "Key-value pairs associated with the version": the tag set associated with THIS
-    /// version, which is the one the request that MINTED it supplied. A version has no ARN
-    /// of its own and this API's tagging operations address an image ARN only, so nothing
-    /// tags a version after the fact: a version minted by `CreateMicrovmImage` reports that
-    /// create's pairs, and one minted by `UpdateMicrovmImage` — which takes no `tags` —
-    /// reports none. The IMAGE's own tag set ([`MicrovmImage::tags`]) is the mutable one
-    /// the tagging operations write and the image-addressed projections report.
-    pub tags: BTreeMap<String, String>,
     /// When the asynchronous build completes; `None` once it has.
     pub build_due_at: Option<Instant>,
     /// When this version's asynchronous removal takes the record
@@ -1827,6 +1819,22 @@ impl MicrovmImage {
         member: &'static ::aws_smithy_schema::Schema,
     ) -> Vec<RecordedMember> {
         vec![RecordedMember::Text(member, self.id.clone())]
+    }
+
+    /// The `tags` member every projection of a VERSION this image holds answers with: the
+    /// tag set associated with the IMAGE resource that holds the version, read at the
+    /// moment of the answer.
+    ///
+    /// "Key-value pairs associated with the version": a version has no ARN of its own and
+    /// this API's tagging operations address an image ARN only, so the only resource a
+    /// version's pairs can live on is the image holding it — its tag set IS the version's.
+    /// Resolving it here, rather than copying it onto each version record, is what keeps a
+    /// version's projections and the image-addressed ones ([`Self::tags`], reported by
+    /// `GetMicrovmImage` and `ListTags`) in agreement through every later tag edit, and
+    /// gives a version minted by an update — which carries no pairs of its own — the tag
+    /// set of the image it was minted on.
+    pub fn reported_version_tags(&self) -> Option<HashMap<String, String>> {
+        wire_map(&self.tags)
     }
 
     /// Publish `status` for this image's version `image_version`, at `at`.
