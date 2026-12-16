@@ -21,7 +21,11 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
     ///
     /// A table's live items AND the item versions its continuous backups retain
     /// ([`PointInTimeRecovery::retained_bytes`]): both are item data this process holds
-    /// because a caller wrote it, so one ceiling bounds the two together.
+    /// because a caller wrote it, so one ceiling bounds the two together. The tables accepted
+    /// imports' tasks are due to create count too ([`PendingImportTable`]): their items were
+    /// read out of the source and are held by this process already, so admission control
+    /// measures against the growth this store has committed to rather than only the growth it
+    /// has materialised.
     pub fn stored_bytes(&self) -> i64 {
         self.regions
             .values()
@@ -32,6 +36,7 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
                     .saturating_add(table.point_in_time_recovery.retained_bytes())
             })
             .fold(0, i64::saturating_add)
+            .saturating_add(self.pending_import_bytes())
     }
 
     /// Write one item into `name`, replacing whatever that key held.

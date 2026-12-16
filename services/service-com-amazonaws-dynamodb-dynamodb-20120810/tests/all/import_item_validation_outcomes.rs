@@ -64,7 +64,7 @@ async fn emulator_with_source() -> MultiServiceRouter {
 /// How long a poll for the import's terminal status may take before this suite calls it a
 /// hang: generous slack over the emulator's transition span, because the point of the bound
 /// is that the wait ENDS rather than how fast it does.
-const TERMINAL_DEADLINE: Duration = Duration::from_secs(10);
+const TERMINAL_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Poll `DescribeImport` until the import reports a TERMINAL status, and answer the
 /// description it reported then — the loop a client runs after an `ImportTable`.

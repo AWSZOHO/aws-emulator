@@ -29,14 +29,13 @@
 //! S3 and CloudWatch Logs on ONE engine — the source objects and the log group are those
 //! services' own resources, so they are read where those services hold them.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{
-    create_bucket, dispatch_as, emulator_with_s3_and_logs, ok, put_object, REGION,
+    create_bucket, dispatch_as, emulator_with_s3_and_logs, import_when_terminal, ok, put_object,
+    REGION,
 };
 
 /// The bucket every source of this suite is read from.
@@ -61,12 +60,6 @@ async fn ok_logs(router: &MultiServiceRouter, operation: &str, body: Value) -> V
         "case CloudWatch Logs {operation}: expected HTTP 200, got {status} with {parsed}"
     );
     parsed
-}
-
-/// Wait out one transition span, so the `IN_PROGRESS` -> terminal transition the clock owes
-/// a started import is due.
-async fn settle() {
-    tokio::time::sleep(state::STATUS_TRANSITION + Duration::from_millis(250)).await;
 }
 
 /// One source object's bytes in the DynamoDB JSON form a table export writes: one item per
@@ -213,10 +206,7 @@ async fn every_import_reader_reports_the_source_the_log_group_and_the_processed_
             row.case
         );
 
-        settle().await;
-        let described = ok(&router, "DescribeImport", json!({"ImportArn": arn.clone()})).await
-            ["ImportTableDescription"]
-            .clone();
+        let described = import_when_terminal(&router, row.case, &arn).await;
         // Rule 3: a finished task reports the figure, the 0 of a task that read nothing
         // included.
         let processed = described["ProcessedSizeBytes"].as_i64();

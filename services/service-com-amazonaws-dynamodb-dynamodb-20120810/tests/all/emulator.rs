@@ -552,11 +552,11 @@ pub async fn ok(router: &MultiServiceRouter, operation: &str, body: Value) -> Va
     ok_in(router, REGION, operation, body).await
 }
 
-/// How long a poll for the documented `CREATING` -> `ACTIVE` transition may take before
-/// a suite calls it a hang. Generous slack over the emulator's own transition span: a
-/// loaded machine is not a defect, and the point of the bound is that the wait ENDS,
-/// which is what a client's `table_exists` waiter needs.
-pub const ACTIVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a poll for a transition the clock owes may take before a suite calls it a hang.
+/// Generous slack over the emulator's own transition spans — a table an import creates takes
+/// one span per level of that work — since a loaded machine is not a defect, and the point of
+/// the bound is that the wait ENDS, which is what a client's `table_exists` waiter needs.
+pub const ACTIVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long [`describe_when_active`] sleeps between `DescribeTable` calls.
 pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
@@ -610,6 +610,34 @@ pub async fn table_when(
     panic!(
         "case {case:?}: {name} in {region} never settled within {ACTIVE_DEADLINE:?}, last {last}"
     )
+}
+
+/// Poll `DescribeTable` in `region` until the account holds the table `name`, answering the
+/// `Table` description it reported then.
+///
+/// The loop a client runs after a call that asks another TASK to create a table — an
+/// `ImportTable` — where the table comes into being after the call was answered: a name no
+/// table stands under yet is answered as a table that is not there, so a miss is a reason to
+/// look again rather than a failure, which is what tells this waiter apart from
+/// [`table_when`]. Bounded by [`ACTIVE_DEADLINE`], and a table that never appears panics
+/// naming the last answer rather than hanging.
+pub async fn table_once_created(
+    router: &MultiServiceRouter,
+    case: &str,
+    region: &str,
+    name: &str,
+) -> Value {
+    let started = std::time::Instant::now();
+    let mut last = Value::Null;
+    while started.elapsed() < ACTIVE_DEADLINE {
+        let (status, body) = call_in(router, region, "DescribeTable", json!({"TableName": name})).await;
+        if status == 200 {
+            return body["Table"].clone();
+        }
+        last = body;
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("case {case:?}: no table {name} was ever created in {region}, last answer {last}")
 }
 
 /// The attribute names the `SearchVectors` result at `at` carries, sorted — the reading every

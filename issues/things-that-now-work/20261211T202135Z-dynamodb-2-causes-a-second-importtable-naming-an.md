@@ -8,10 +8,40 @@ Issue-Key: dynamodb.batchwriteitem-request-over-16mib-rejected-413-before-auth|r
 Issue-Finder-Service: com.amazonaws.dynamodb#DynamoDB_20120810
 Issue-Trace-Services: com.amazonaws.dynamodb#DynamoDB_20120810
 Issue-Commit: a7a3f20cc30d5da5751411c475f910a3cd3bb648
+Issue-Resolution: PARTIAL — cause 1 is fixed (its replay key reports `fixed`); cause 2, the pre-auth 413's reason phrase, stays still_failing and is blocked in the read-only core at `vendor/server/src/lib.rs:975-1018` (see "Resolution" below)
 
 # dynamodb: 2 causes — a second ImportTable naming an already-existing destination table is accepted instead of refused ResourceInUseException, and the pre-auth 16 MiB 413 still carries the 'Payload Too Large' reason phrase
 
 > _Note: this issue was identified against the code base at commit `a7a3f20cc30d5da5751411c475f910a3cd3bb648`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Resolution — cause 1 fixed, cause 2 blocked in the core
+
+* **Cause 1 (a second ImportTable naming an existing destination table) — fixed.** Creating the
+  destination table is the import TASK's work rather than the request's, so the table comes into
+  being one transition span after the accepted call and is `CREATING` until the import that fills
+  it has finished one span later
+  (`services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/state/imports.rs`
+  `PendingImportTable` / `apply_due_import_tables`, `src/ops/import_table.rs` `target_name`,
+  `src/ops/describe_table.rs`). From the instant the task has created it, a table of that name is
+  there and a further `ImportTable` naming it is refused synchronously with
+  `ResourceInUseException` and `Table already exists: <TableName>`; a name no table stands under
+  yet is still accepted as a job of its own, and the loser settles `FAILED` with `FailureCode`
+  `TableAlreadyExists`. Suites: `tests/all/import_into_a_table_a_task_created.rs`,
+  `tests/all/import_destination_name_conflicts.rs`, `tests/all/import_target_name_race.rs`.
+* **Cause 2 (the pre-auth 413's reason phrase) — NOT fixed, blocked in `vendor/`.** The refusal is
+  written by the core before any service sees the request: `read_production_body` / `refused_unread`
+  answer `http::StatusCode::PAYLOAD_TOO_LARGE`, which
+  `emulator_service_fallback` turns into a status-only `axum` response
+  (`vendor/server/src/lib.rs:975-1018`), bounded by the private
+  `const MAX_PRODUCTION_BODY_BYTES` (`vendor/server/src/lib.rs:913`) with no per-service override;
+  the phrase on the status line is then hyper's canonical phrase for 413, settable only by a
+  `hyper::ext::ReasonPhrase` attached to that response. `vendor/` is read-only, so no edit under
+  `services/` can change the gate or the phrase. **Required core change:** have that 413 carry the
+  reason phrase AWS writes, and/or expose the cap and its response writer per service. Previously
+  recorded as still_failing in
+  `issues/things-that-now-work/20261204T210834Z-dynamodb-4-net-new-causes-413-reason-phrase.md`
+  (cause 1) and open as cause 1 of
+  `issues/things-that-do-not-work/20261118T090000Z-s3-2-causes-left-open-a-32-mib-putobject-and-the-v1-metadata-table-sentence.md`.
 
 ## Operation
 ImportTable

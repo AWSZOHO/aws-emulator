@@ -175,21 +175,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // whose DeleteTable span has elapsed is gone, and this is a read, so that is
             // the only write it makes.
             store.apply_due_transitions(now);
-            let settles_in = store
-                .table(&region, &name)
-                .map_err(lift)?
-                .creation_settles_in(now);
-            // A table another TASK is still filling is reported AS IT STANDS instead: an
-            // import CREATES its target table and loads it — "the table is created ... while
-            // the import is in progress" — so that table is `CREATING` for as long as the
-            // import runs, and a caller polling it is asking whether the import has
-            // finished. Waiting that span out here would report the table ready while the
-            // task that fills it is still running, which is exactly what the poll is for.
-            // The job that OWNS the table is the one that created it
-            // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::import_creating_table`]):
-            // another job running against the same name created nothing, so it is not work
-            // this table waits for.
-            settles_in.filter(|_| !store.import_creating_table(&region, &name, now))
+            match store.table(&region, &name) {
+                Ok(table) => {
+                    let settles_in = table.creation_settles_in(now);
+                    // A table another TASK is still filling is reported AS IT STANDS
+                    // instead: an import CREATES its target table and loads it — "the table
+                    // is created ... while the import is in progress" — so that table is
+                    // `CREATING` for as long as the import runs, and a caller polling it is
+                    // asking whether the import has finished. Waiting that span out here
+                    // would report the table ready while the task that fills it is still
+                    // running, which is exactly what the poll is for. The job that OWNS the
+                    // table is the one that created it
+                    // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::import_creating_table`]):
+                    // another job running against the same name created nothing, so it is
+                    // not work this table waits for.
+                    settles_in.filter(|_| !store.import_creating_table(&region, &name, now))
+                }
+                // The table a running import's task is due to create is not there YET, which
+                // is this same wait one step earlier: creating it is the task's own work
+                // ([`crate::state::PendingImportTable`]), so a poll landing inside that span
+                // is answered once the table has come into being rather than told it is
+                // missing a fraction of a second before it is there.
+                Err(missing) => match store.import_table_due_in(&region, &name, now) {
+                    Some(left) => Some(left),
+                    None => return Err(lift(missing)),
+                },
+            }
         };
         // A client confirms a new table is usable by polling THIS operation, at an
         // interval orders of magnitude longer than the span the emulator compresses the

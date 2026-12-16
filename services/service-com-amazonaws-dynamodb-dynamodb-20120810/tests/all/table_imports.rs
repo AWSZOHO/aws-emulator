@@ -43,7 +43,6 @@
 //! replayed token changed — rather than one example.
 
 use std::io::Write;
-use std::time::Duration;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -51,8 +50,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_dynamodb_dynamodb_20120810::state;
 
 use crate::emulator::{
-    call, call_in, describe_when_active, emulator_with_s3, error_code, message, ok, put_object,
-    REGION,
+    call, call_in, describe_when_active, emulator_with_s3, error_code, import_when_terminal,
+    message, ok, put_object, REGION,
 };
 
 /// A second region, for the rule that an import record is addressable only from the
@@ -61,12 +60,6 @@ const OTHER_REGION: &str = "eu-west-1";
 
 /// The bucket a case that is not about the bucket imports from.
 const BUCKET: &str = "table-imports";
-
-/// Wait out one transition span, so the `IN_PROGRESS` -> terminal transition the clock
-/// owes a started import is due.
-async fn settle() {
-    tokio::time::sleep(state::STATUS_TRANSITION + Duration::from_millis(250)).await;
-}
 
 /// `bytes` GZIP-compressed, which is what a `GZIP` source object holds.
 fn gzipped(bytes: &[u8]) -> Vec<u8> {
@@ -601,8 +594,7 @@ async fn the_record_reports_the_import_and_both_readers_answer_from_it() {
         "a running import reports no EndTime to either reader, got {listed}"
     );
 
-    settle().await;
-    let finished = described(&ok(&router, "DescribeImport", json!({"ImportArn": arn})).await);
+    let finished = import_when_terminal(&router, "the readers agree on one record", &arn).await;
     assert_eq!(
         finished["ImportStatus"],
         json!("COMPLETED"),
@@ -612,9 +604,9 @@ async fn the_record_reports_the_import_and_both_readers_answer_from_it() {
         .as_f64()
         .expect("a finished import reports its EndTime");
     assert!(
-        (end_time - start_time - state::STATUS_TRANSITION.as_secs_f64()).abs() < 0.5,
-        "the import ends one transition span after it began: started {start_time}, ended \
-         {end_time}"
+        (end_time - start_time - state::STATUS_TRANSITION.as_secs_f64() * 2.0).abs() < 0.5,
+        "the import that created a table ends one span after the table it created came into \
+         being, which is two after it began: started {start_time}, ended {end_time}"
     );
     let listed = ok(&router, "ListImports", json!({})).await;
     assert_eq!(
@@ -736,7 +728,6 @@ async fn a_target_that_is_already_a_table_is_refused_however_it_came_to_be() {
     let mut imported = simple_request("Imported");
     imported["S3BucketSource"]["S3KeyPrefix"] = json!("busy/");
     ok(&router, "ImportTable", imported.clone()).await;
-    settle().await;
     describe_when_active(&router, "a table an import created", "Imported").await;
 
     let mut other_format = simple_request("Settled");
@@ -813,15 +804,12 @@ async fn a_target_that_is_already_a_table_is_refused_however_it_came_to_be() {
         "the target both imports named holds both of their jobs, got {racing}"
     );
 
-    settle().await;
-    let winner = described(
-        &ok(
-            &router,
-            "DescribeImport",
-            json!({"ImportArn": import_arn(&first)}),
-        )
-        .await,
-    );
+    let winner = import_when_terminal(
+        &router,
+        "the import that took the name",
+        &import_arn(&first),
+    )
+    .await;
     assert_eq!(
         winner["ImportStatus"],
         json!("COMPLETED"),
@@ -950,8 +938,7 @@ async fn a_source_the_object_store_holds_no_bucket_for_fails_the_task() {
         "an import of a missing source is accepted and runs, got {started}"
     );
 
-    settle().await;
-    let reported = described(&ok(&router, "DescribeImport", json!({"ImportArn": arn})).await);
+    let reported = import_when_terminal(&router, "a source nothing holds", &arn).await;
     assert_eq!(
         reported["ImportStatus"],
         json!("FAILED"),

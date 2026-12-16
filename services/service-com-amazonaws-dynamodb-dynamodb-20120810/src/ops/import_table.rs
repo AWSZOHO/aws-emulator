@@ -12,10 +12,11 @@
 //!
 //! The table is created in the same declaration `CreateTable` creates one from, through
 //! the same rules ([`super::create_table::DeclaredTable`]), so an import cannot create a
-//! table a create could not. It is reported `CREATING` and the import `IN_PROGRESS` for
-//! the one span every clock-owed transition of this project takes, and both settle
-//! together: the table an import creates is ready exactly when the import that fills it
-//! has finished.
+//! table a create could not. CREATING IT IS THE TASK'S OWN WORK rather than the request's:
+//! the call is answered with no table of that name in the account, the task creates it one
+//! span later ([`crate::state::PendingImportTable`]) and it is reported `CREATING` from
+//! then until the import that fills it has finished a span after that — one span per level
+//! of the work, and the table an import creates is ready exactly when that import is.
 //!
 //! What the TASK runs into is reported on the record rather than answered to the caller:
 //! a source bucket the object store holds none of, a source the policies in force do not let
@@ -28,8 +29,9 @@
 //! A target name the account ALREADY HOLDS A TABLE OF is not one of them: it is answered to
 //! the caller, as the resource already being written that `ResourceInUseException` states,
 //! and no import is registered for it ([`target_in_use`]). Which table holds the name makes
-//! no difference — a settled one, one a create is still settling, and one an import that has
-//! finished created are all a table of that name.
+//! no difference — a settled one, one a create is still settling, and one an import created,
+//! whether the import that created it has finished or is still filling it, are all a table
+//! of that name.
 //!
 //! A name no table is there under YET is different: the table an import creates is the task's
 //! own work, so two imports naming one such name are two tasks racing for it and BOTH are
@@ -225,6 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // The instant the TASK creates the table this import is to fill: creating it is the
+        // task's own work and not this request's, so the account holds no table of the name
+        // when the call is answered and holds one a span later
+        // ([`crate::state::PendingImportTable`]).
+        let table_created_at = now + crate::state::STATUS_TRANSITION;
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         // "Parameters for the table to import the data into"
         // (`$TableCreationParameters`): the table this import creates is declared here,
@@ -569,13 +576,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             point_in_time_recovery: crate::state::PointInTimeRecovery::default(),
             tags: crate::state::ResourceTags::default(),
             stream_tags: crate::state::ResourceTags::default(),
-            creation_date_time: now,
-            // The table becomes ACTIVE when the import that fills it finishes: its data
+            // The instant the TASK created it, which is one span after the request that
+            // asked for it: a table nothing holds yet was not created when the call was
+            // answered.
+            creation_date_time: table_created_at,
+            // And it becomes ACTIVE when the import that fills it finishes: its data
             // is the import's, so it is not ready before the task is.
-            active_at: now + crate::state::STATUS_TRANSITION,
+            active_at: table_created_at + crate::state::STATUS_TRANSITION,
             updated_at: None,
             capacity_moving_until: None,
-            pay_per_request_at: (billing_mode == "PAY_PER_REQUEST").then_some(now),
+            pay_per_request_at: (billing_mode == "PAY_PER_REQUEST").then_some(table_created_at),
             removed_at: None,
             resource_policy: crate::state::ResourcePolicySlot::default(),
             stream_resource_policy: crate::state::ResourcePolicySlot::default(),
@@ -585,8 +595,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A new table has consumed none of the capacity it is provisioned for, so what
             // stands behind its requests is everything that has gone unused since it came
             // into being ([`crate::state::CapacityBudget::accrued_since`]).
-            write_budget: crate::state::CapacityBudget::accrued_since(now),
-            read_budget: crate::state::CapacityBudget::accrued_since(now),
+            write_budget: crate::state::CapacityBudget::accrued_since(table_created_at),
+            read_budget: crate::state::CapacityBudget::accrued_since(table_created_at),
             key_write_budgets: crate::state::KeyWriteBudgets::default(),
             reported_counters: crate::state::MeteredCounters::new(now),
             contributor_insights: crate::state::ContributorInsights::default(),
@@ -701,8 +711,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let encryption = table.encryption.clone();
                 audited(Self::NAME, ctx, &import, items);
                 let published = import.clone();
-                store.insert_table(table);
+                // The record is the catalogue's from here; the table is the TASK's, so it
+                // is queued for the instant the task creates it rather than created by this
+                // call ([`crate::state::PendingImportTable`]).
+                let created_by = import.arn.clone();
                 store.insert_import(import);
+                store.queue_import_table(crate::state::PendingImportTable {
+                    import_arn: created_by,
+                    due: table_created_at,
+                    table,
+                });
                 Some(Settled {
                     description,
                     import: published,
@@ -873,11 +891,12 @@ fn requested_on_demand_ceilings(
 /// sentence this service states for a name that is already taken.
 ///
 /// Every table of the name earns it: a settled one, one a create is still settling, and one
-/// a FINISHED import created are each a table the account already holds under the name this
-/// declaration asks for. The refusal is synchronous and registers no import, so the
-/// catalogue keeps reporting only the imports that were accepted. A name a RUNNING import's
-/// task is still creating its table under is not a table the account holds — that is the
-/// race [`race_lost_import`] answers.
+/// an import created — whether that import has finished or is still filling it — are each a
+/// table the account already holds under the name this declaration asks for. The refusal is
+/// synchronous and registers no import, so the catalogue keeps reporting only the imports
+/// that were accepted. A name a running import's task has CLAIMED but not created a table
+/// under yet is not a table the account holds — that is the race [`race_lost_import`]
+/// answers.
 fn target_in_use(name: &str) -> ImportTableError {
     ImportTableErrorModeled::ResourceInUseException(ResourceInUseException {
         message: Some(crate::state::table_already_exists_message(name)),
@@ -890,41 +909,46 @@ fn target_in_use(name: &str) -> ImportTableError {
 ///
 /// The three states decide the three answers: a free name starts an import that creates the
 /// table, a name the account holds a table of is the synchronous refusal
-/// ([`target_in_use`]), and a name only another import's TASK has claimed so far is a race
-/// the losing job reports ([`race_lost_import`]).
+/// ([`target_in_use`]), and a name only another import's TASK has claimed so far — one no
+/// table stands under yet — is a race the losing job reports ([`race_lost_import`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TargetName {
     /// No table of this name in this Region, and no import creating one.
     Free,
-    /// A table of this name is there: created outright, still settling its create, or left
-    /// behind by an import that has finished.
+    /// A table of this name is there: created outright, still settling its create, or
+    /// created by an import — one that has finished, or one still filling the table it
+    /// created.
     HeldByATable,
-    /// No table the account holds yet — only the table ANOTHER import's running task is
-    /// creating under this name.
+    /// No table the account holds yet — only the name ANOTHER import's running task has
+    /// claimed, whose table that task has not created yet.
     BeingCreatedByAnImport,
 }
 
 /// Which of those three the target name of this request is, read off the catalogue at `now`.
 ///
-/// "The table is created ... while the import is in progress" — creating the target table is
-/// the import TASK's own work, so a table that exists only because a task that is still
-/// running created it is not yet a table the account holds: a second request naming it is
-/// one of two tasks racing for a name neither held when it was requested. A table whose
-/// import has settled is a table like any other from then on, and so is one no import
-/// created.
+/// WHETHER A TABLE OF THE NAME IS THERE decides it, and nothing else about that table: one
+/// the account holds is the recreate `ResourceInUseException` states, however it came to be
+/// and whatever it is doing — the import that created it may still be filling it, and a
+/// second import of it would still be a second task writing a table that is already there.
+///
+/// Only a name NO table stands under can be claimed, and creating the target table is the
+/// import TASK's own work ("the table id corresponding to the table created by the import
+/// task" — `ImportTableDescription$TableId`), so a name a running task has claimed and not
+/// created a table under yet is held by nobody: a request naming it is one of two tasks
+/// racing for a name neither held when it was requested.
 fn target_name(
     store: &crate::state::ComAmazonawsDynamodbDynamodb20120810State,
     region: &str,
     name: &str,
     now: ::std::time::SystemTime,
 ) -> TargetName {
-    if !store.contains_table(region, name) {
-        return TargetName::Free;
+    if store.contains_table(region, name) {
+        return TargetName::HeldByATable;
     }
     if store.import_creating_table(region, name, now) {
         return TargetName::BeingCreatedByAnImport;
     }
-    TargetName::HeldByATable
+    TargetName::Free
 }
 
 /// What ONE `ImportTable` call RESOLVED out of its request, beside the input itself: the
@@ -1075,8 +1099,18 @@ fn recorded_import(
         cloud_watch_log_group_arn: log_group,
         input_format: input.input_format.clone(),
         started_at,
-        // One span after it began, which is when the table it filled is ready too.
-        ended_at: Some(started_at + crate::state::STATUS_TRANSITION),
+        // A task that CREATED a table did two levels of work — the table it created is
+        // ready a span after the task created it — so it ends two spans after it began,
+        // which is the instant that table becomes ACTIVE. One that created none is done
+        // when its own span has elapsed.
+        ended_at: Some(
+            started_at
+                + if outcome.table_id.is_some() {
+                    crate::state::STATUS_TRANSITION * 2
+                } else {
+                    crate::state::STATUS_TRANSITION
+                },
+        ),
         details: crate::state::ImportDetails {
             table_id: outcome.table_id,
             client_token: input.client_token.clone(),

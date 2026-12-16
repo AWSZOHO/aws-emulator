@@ -543,4 +543,157 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
                 && import.status(now) == IMPORT_STATUS_IN_PROGRESS
         })
     }
+
+    /// Hold the table an accepted import's task is due to create until that instant.
+    pub fn queue_import_table(&mut self, pending: PendingImportTable) {
+        self.pending_import_tables.push(pending);
+    }
+
+    /// The item bytes the tables accepted imports' tasks have not created yet already hold —
+    /// what the store-wide host-protection ceiling counts beside the tables that are there
+    /// ([`ComAmazonawsDynamodbDynamodb20120810State::stored_bytes`]).
+    ///
+    /// A queued table's items were read out of the source before the call was answered, so this
+    /// process is holding them from that instant: counting them is what keeps a ceiling measured
+    /// at one import's admission dominating the growth the next one commits to, however many
+    /// land inside one span.
+    pub fn pending_import_bytes(&self) -> i64 {
+        self.pending_import_tables
+            .iter()
+            .map(|pending| pending.table.stored_bytes)
+            .fold(0, i64::saturating_add)
+    }
+
+    /// How many tables an accepted import's task is due to create in that region — counted
+    /// beside the tables it holds wherever a per-region table quota is measured
+    /// ([`ComAmazonawsDynamodbDynamodb20120810State::table_count_in`]).
+    pub fn pending_import_table_count_in(&self, region: &str) -> usize {
+        self.pending_import_tables
+            .iter()
+            .filter(|pending| pending.table.region == region)
+            .count()
+    }
+
+    /// Whether this store holds a table in that region or is due to be given one there by an
+    /// accepted import's task — what decides whether a new table would open a REGION bucket
+    /// ([`ComAmazonawsDynamodbDynamodb20120810State::region_bucket_exhausted`]).
+    pub fn holds_or_awaits_a_table_in(&self, region: &str) -> bool {
+        self.regions.contains_key(region) || self.pending_import_table_count_in(region) > 0
+    }
+
+    /// How many region buckets are taken: the regions this store holds tables in, plus the ones
+    /// an accepted import's task is due to create the first table of.
+    pub fn table_bucket_count(&self) -> usize {
+        let pending: BTreeSet<&str> = self
+            .pending_import_tables
+            .iter()
+            .map(|pending| pending.table.region.as_str())
+            .filter(|region| !self.regions.contains_key(*region))
+            .collect();
+        self.regions.len().saturating_add(pending.len())
+    }
+
+    /// How long the clock still owes the CREATION of a table of that name by a running
+    /// import's task, or `None` where no task is due to create one.
+    ///
+    /// What a caller polling for that table is waiting on: the table is the task's own work,
+    /// so until this has elapsed the account holds no table of the name at all, and from it
+    /// the table stands there like any other.
+    pub fn import_table_due_in(
+        &self,
+        region: &str,
+        name: &str,
+        now: SystemTime,
+    ) -> Option<Duration> {
+        self.pending_import_tables
+            .iter()
+            .filter(|pending| pending.table.region == region && pending.table.name == name)
+            .map(|pending| pending.due.duration_since(now).unwrap_or_default())
+            .min()
+    }
+
+    /// Create every table whose import task the clock has made due, and settle the task that
+    /// finds its name taken when its turn comes.
+    ///
+    /// The table an import creates comes into being when its TASK creates it, which is owed
+    /// at that instant whether or not anybody called — so this is a transition a reporting
+    /// operation may finish, like every other in
+    /// [`Self::apply_due_transitions`]. Due tasks are settled in the order the clock made
+    /// them due, so two tasks racing for one name are decided by the instant each was
+    /// accepted rather than by the order of the queue.
+    ///
+    /// A name that is taken by the time a task gets there is the race the losing job
+    /// reports: the job creates nothing and ends `FAILED` with the code for a name already
+    /// taken ([`IMPORT_FAILURE_TABLE_ALREADY_EXISTS`]), having applied none of the items it
+    /// read.
+    pub fn apply_due_import_tables(&mut self, now: SystemTime) {
+        if !self
+            .pending_import_tables
+            .iter()
+            .any(|pending| now >= pending.due)
+        {
+            return;
+        }
+        let mut due: Vec<PendingImportTable> = Vec::new();
+        let mut waiting: Vec<PendingImportTable> = Vec::new();
+        for pending in std::mem::take(&mut self.pending_import_tables) {
+            if now >= pending.due {
+                due.push(pending);
+            } else {
+                waiting.push(pending);
+            }
+        }
+        self.pending_import_tables = waiting;
+        due.sort_by_key(|pending| pending.due);
+        for pending in due {
+            if self.contains_table(&pending.table.region, &pending.table.name) {
+                self.settle_import_as_name_taken(&pending.import_arn, &pending.table.name, now);
+                continue;
+            }
+            self.insert_table(pending.table);
+        }
+    }
+
+    /// Settle one import whose task found the name of the table it was to create already
+    /// taken: the job created no table, so it reports none, counts nothing, and ends
+    /// `FAILED` with the reason at the instant its task ran into it.
+    fn settle_import_as_name_taken(&mut self, import_arn: &str, name: &str, now: SystemTime) {
+        let Some(import) = self.imports.get_mut(import_arn) else {
+            return;
+        };
+        import.status = IMPORT_STATUS_FAILED.to_string();
+        import.ended_at = Some(now);
+        import.details.table_id = None;
+        import.details.processed_item_count = 0;
+        import.details.imported_item_count = 0;
+        import.details.error_count = 0;
+        import.details.processed_size_bytes = 0;
+        import.details.failure = Some(ImportFailure {
+            code: IMPORT_FAILURE_TABLE_ALREADY_EXISTS.to_string(),
+            message: table_already_exists_message(name),
+        });
+    }
+}
+
+/// The table one accepted import's TASK is due to create, held until the clock makes that
+/// due.
+///
+/// "Parameters for the table to import the data into" (`ImportTable$TableCreationParameters`)
+/// and "the table id corresponding to the table created by the import task"
+/// (`ImportTableDescription$TableId`): creating the destination table is the TASK's work and
+/// not the request's, so the account holds no table of that name when the call is answered
+/// and holds one once the task has created it. Until then the name is claimed by the job
+/// alone ([`ComAmazonawsDynamodbDynamodb20120810State::import_creating_table`]), which is
+/// what makes a second import of the same free name a race between two tasks rather than a
+/// request naming a table that is already there.
+#[derive(Debug)]
+pub struct PendingImportTable {
+    /// The `ImportArn` of the import whose task creates this table — the record that
+    /// reports how the task ended up.
+    pub import_arn: String,
+    /// The instant the task creates the table.
+    pub due: SystemTime,
+    /// The table as the task created it: the declaration the request carried, holding the
+    /// items the task read out of the source.
+    pub table: Table,
 }

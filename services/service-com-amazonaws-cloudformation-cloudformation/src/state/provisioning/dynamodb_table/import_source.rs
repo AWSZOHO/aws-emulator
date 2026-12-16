@@ -224,20 +224,27 @@ pub(super) async fn create(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    // The TAGS first, on the table the import is creating: `TableCreationParameters` carries no
+    // The TAGS, on the table the import creates: `TableCreationParameters` carries no
     // `Tags` member while `CreateTable` does, and a tag write of this service "is eventually
     // consistent" — its reader sees the set one propagation span later, the same span the new
-    // table is reported `CREATING` for — so writing them now is what makes the declared set
-    // readable when the table itself is, exactly as the set a `CreateTable` seeds becomes
-    // readable the instant that table becomes active.
+    // table is reported `CREATING` for — so writing them as soon as the table is there is what
+    // makes the declared set readable when the table itself is, exactly as the set a
+    // `CreateTable` seeds becomes readable the instant that table becomes active.
+    //
+    // CREATING that table is the import TASK's own work, so it comes into being after the call
+    // that asked for it was answered: the write waits for that service to report the table,
+    // which its own read answers as soon as the task has created it. A table the task never
+    // created has no tag set to write, and what became of the job is reported below.
     let arn = description
         .and_then(|description| description.get(TABLE_ARN_MEMBER))
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    if let Err(refusal) = apply_the_tags(ctx, region, &arn, resource, propagated).await {
-        let _ = delete_table(ctx, region, table_name).await;
-        return Err(refusal);
+    if describe(ctx, region, table_name).await?.is_some() {
+        if let Err(refusal) = apply_the_tags(ctx, region, &arn, resource, propagated).await {
+            let _ = delete_table(ctx, region, table_name).await;
+            return Err(refusal);
+        }
     }
     // The task is reported running for the same window that service reports the table it
     // creates in — "the table an import creates is ready exactly when the import that fills it

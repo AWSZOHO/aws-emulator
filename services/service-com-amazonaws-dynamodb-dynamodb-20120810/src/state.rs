@@ -3076,6 +3076,14 @@ pub struct ComAmazonawsDynamodbDynamodb20120810State {
     /// `DescribeImport` and `ListImports`, so an account that has run no import holds
     /// none and the listing reports none.
     pub imports: BTreeMap<String, Import>,
+    /// The tables accepted imports' TASKS have not created yet
+    /// ([`PendingImportTable`]), in the order the imports were accepted.
+    ///
+    /// Creating the destination table is the import task's own work rather than the
+    /// request's, so the table comes into being after the call that asked for it and is
+    /// held here until then — [`Self::apply_due_import_tables`] creates it when the clock
+    /// makes it due.
+    pub pending_import_tables: Vec<PendingImportTable>,
     /// Every bulk operation this emulator holds, keyed by its own ARN.
     ///
     /// ONE map rather than one per region, for the reason [`Self::imports`] is one: the
@@ -3249,7 +3257,8 @@ pub fn unknown_index_named(index_name: &str) -> RequestError {
 }
 
 impl ComAmazonawsDynamodbDynamodb20120810State {
-    /// Materialise the changes the clock has already made due: a table whose
+    /// Materialise the changes the clock has already made due: a table an accepted
+    /// import's task is due to have created is created, a table whose
     /// `DeleteTable` span has elapsed is gone, an index whose removal an accepted delete
     /// owed is dropped from its table, an item whose TTL expiry has fallen due
     /// is deleted, a table whose metering interval has elapsed reports freshly counted
@@ -3260,6 +3269,10 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
     /// These are the only writes a reporting operation makes — each finishes something
     /// that was owed at this instant whether or not anybody called.
     pub fn apply_due_transitions(&mut self, now: SystemTime) {
+        // The table an accepted import's task is due to create by this instant, created —
+        // owed at it whether or not anybody called, and settled BEFORE the walk over the
+        // tables below so the new table is swept for everything that walk finishes.
+        self.apply_due_import_tables(now);
         self.transactions.retain(|_, transaction| {
             !matches!(
                 now.duration_since(transaction.completed_at),
@@ -3316,9 +3329,13 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
     }
 
     /// How many tables that region already holds — what the per-region table quota is
-    /// measured against.
+    /// measured against. The tables accepted imports' tasks are due to create there count as
+    /// well ([`PendingImportTable`]), so the quota bounds what this store has committed to
+    /// rather than only what it has materialised.
     pub fn table_count_in(&self, region: &str) -> usize {
-        self.tables_in(region).map_or(0, HashMap::len)
+        self.tables_in(region)
+            .map_or(0, HashMap::len)
+            .saturating_add(self.pending_import_table_count_in(region))
     }
 
     /// The names of that region's tables, sorted, as `ListTables` reports them.
@@ -3424,9 +3441,11 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
 
     /// Whether storing a table in `region` would open a new per-region bucket beyond
     /// [`MAX_REGIONS`]. The region comes from the request's own credential scope, so
-    /// the number of buckets is capped as well as the tables in each.
+    /// the number of buckets is capped as well as the tables in each. A region an accepted
+    /// import's task is due to create the first table of has its bucket already
+    /// ([`PendingImportTable`]).
     pub fn region_bucket_exhausted(&self, region: &str) -> bool {
-        !self.regions.contains_key(region) && self.regions.len() >= MAX_REGIONS
+        !self.holds_or_awaits_a_table_in(region) && self.table_bucket_count() >= MAX_REGIONS
     }
 
     /// Store a new table in its own region.
