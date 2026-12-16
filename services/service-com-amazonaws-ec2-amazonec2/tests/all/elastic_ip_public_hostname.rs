@@ -3,28 +3,28 @@
 //! The public hostname an instance and its network interface report for an ELASTIC IP, end to
 //! end over the ec2Query wire, through the crate's shared [`super::ec2_query`] harness.
 //!
-//! The rule under test: the public hostname of a public IPv4 address is the name of THAT
-//! address — `ec2-<dash-separated address>` under the Region's compute domain (Amazon EC2 User
-//! Guide, "Amazon EC2 instance hostname types"), in the DNS zone this emulator answers on, so a
-//! client that resolves the name reaches this process — and WHOSE address it is decides where it
-//! is reported:
+//! The rule under test: the public hostname reported for a public IPv4 address a resource HOLDS
+//! is the HOST THIS EMULATOR IS REACHED AT — a name a client resolves and then dials has to lead
+//! back to this process — while WHICH address the name belongs to is reported beside it, as the
+//! `publicIp` of the association and the instance's own `ipAddress`. WHOSE address it is decides
+//! WHERE the hostname is reported:
 //!
 //! * an address AWS itself ASSIGNED the interface is given its hostname by the VPC —
 //!   `enableDnsHostnames` "indicates whether the instances launched in the VPC get public DNS
 //!   hostnames" — so a VPC that hands none out leaves every one of those members empty, and one
-//!   that does names the address on all of them: the instance's own `dnsName` and
+//!   that does announces the host on all of them: the instance's own `dnsName` and
 //!   `publicIpDnsNameOptions`, the interface's own `publicDnsName` and `publicIpDnsNameOptions`,
 //!   and the associations on the interface and on the private address the public one is bound to;
-//! * an ELASTIC IP the account allocated is not a hostname the VPC hands out: the name belongs to
-//!   the address, which the account holds whichever resource it is associated with, so it is
-//!   reported wherever that association is — the instance's `dnsName` and the interface's
+//! * an ELASTIC IP the account allocated is not a hostname the VPC hands out: the account holds
+//!   that address whichever resource it is associated with, so a hostname is announced wherever
+//!   that association is — the instance's `dnsName` and the interface's
 //!   `association.publicDnsName` — whatever that attribute says, while the interface has no
 //!   Amazon-provided hostname at all (no `publicDnsName`, no `publicIpDnsNameOptions` on the
 //!   interface or on the instance, and no hostname beside the private address it is bound to).
 //!
-//! And the name follows the ADDRESS: an Elastic IP associated in place of another moves every
-//! name onto the new address, and an address disassociated leaves the instance with none — the
-//! name an instance reports is never one of an address it no longer holds.
+//! And the report follows the ADDRESS: an Elastic IP associated in place of another moves every
+//! address member onto the new address, and an address disassociated leaves the instance with
+//! none — an instance reports neither an address it no longer holds nor a hostname for one.
 //!
 //! The rows span what the rule generalises over: whose address it is (Amazon's own and two
 //! Elastic IPs of the account), the VPC the instance runs in (the account's default one, which
@@ -46,22 +46,14 @@ const REGION: &str = "us-west-2";
 /// The AMI every launch here names: which image a launch resolves is not the subject.
 const AMI: &str = "ami-0123456789abcdef0";
 
-/// The public hostname of the public IPv4 address `public_ip` in [`REGION`]: `ec2-<dash-separated
-/// address>` under the Region's compute domain, in the DNS zone this emulator answers on. Written
-/// out here rather than read from the crate, so the test pins the name a client resolves rather
-/// than echoing the emulator's own derivation.
-fn hostname_of(public_ip: &str) -> String {
-    format!(
-        "ec2-{}.{REGION}.compute.localhost",
-        public_ip.replace('.', "-")
-    )
+/// The public hostname every public IPv4 address of this emulator is announced under: the host
+/// this emulator is REACHED at, which every suite of this crate reads the same way
+/// ([`super::ec2_query::announced_zone`]) — the one address a client handed the name could
+/// resolve and dial, where a name in a zone Amazon Web Services serves resolves nowhere near this
+/// process and a name composed under this emulator's own address resolves nowhere at all.
+fn announced_hostname() -> &'static str {
+    super::ec2_query::announced_zone()
 }
-
-/// The DNS zone every name this emulator publishes sits under: the zone a resolver answers with
-/// the loopback interface its listeners are bound on (RFC 6761 reserves `localhost` and every
-/// name under it for that interface), so a name a client resolves leads back to this process and
-/// never into a zone Amazon Web Services serves.
-const ANSWERED_ZONE: &str = ".localhost";
 
 /// How long a poll of this suite keeps looking: far past the service's own transition span, so a
 /// loaded or slow host never decides an outcome. Nothing is waited out — the CONDITION is looked
@@ -206,12 +198,12 @@ async fn allocate(router: &MultiServiceRouter, case: &str) -> (String, String) {
     )
 }
 
-/// What a report must carry for the Elastic IP `public_ip`: the name of that address on the
-/// instance's own `dnsName` and on its interface's association, and no Amazon-provided hostname
-/// anywhere — no interface `publicDnsName`, no options on either, and no hostname beside the
-/// private address the public one is bound to.
+/// What a report must carry for the Elastic IP `public_ip`: that address on the instance and on
+/// its interface's association, the announced hostname on the instance's own `dnsName` and on
+/// that association, and no Amazon-provided hostname anywhere — no interface `publicDnsName`, no
+/// options on either, and no hostname beside the private address the public one is bound to.
 fn assert_names_the_elastic_ip(case: &str, public_ip: &str, held: &Reported) {
-    let hostname = hostname_of(public_ip);
+    let hostname = announced_hostname();
     assert_eq!(
         held.public_ip.as_deref(),
         Some(public_ip),
@@ -231,9 +223,9 @@ fn assert_names_the_elastic_ip(case: &str, public_ip: &str, held: &Reported) {
     ] {
         assert_eq!(
             reported.as_deref(),
-            Some(hostname.as_str()),
-            "case {case:?}: expected {member} to name {public_ip} as {hostname:?}, got \
-             {reported:?} in {held:?}"
+            Some(hostname),
+            "case {case:?}: expected {member} to announce the host this emulator is reached at \
+             ({hostname:?}) for {public_ip}, got {reported:?} in {held:?}"
         );
     }
     assert_eq!(
@@ -260,17 +252,12 @@ fn assert_names_the_elastic_ip(case: &str, public_ip: &str, held: &Reported) {
              in {held:?}"
         );
     }
-    assert!(
-        hostname.ends_with(ANSWERED_ZONE),
-        "case {case:?}: expected a name under the zone this emulator answers on, got \
-         {hostname:?}"
-    );
 }
 
 /// What a report must carry for an address AWS itself assigned the interface in a VPC that hands
-/// out public hostnames: the name of that address on every member naming one.
+/// out public hostnames: the announced hostname on every member naming one.
 fn assert_names_the_assigned_address(case: &str, public_ip: &str, held: &Reported) {
-    let hostname = hostname_of(public_ip);
+    let hostname = announced_hostname();
     for (member, reported) in [
         ("dnsName", &held.dns_name),
         ("publicIpDnsNameOptions.publicIpv4DnsName", &held.options),
@@ -293,20 +280,15 @@ fn assert_names_the_assigned_address(case: &str, public_ip: &str, held: &Reporte
     ] {
         assert_eq!(
             reported.as_deref(),
-            Some(hostname.as_str()),
-            "case {case:?}: expected {member} to name {public_ip} as {hostname:?}, got \
-             {reported:?} in {held:?}"
+            Some(hostname),
+            "case {case:?}: expected {member} to announce the host this emulator is reached at \
+             ({hostname:?}) for {public_ip}, got {reported:?} in {held:?}"
         );
     }
-    assert!(
-        hostname.ends_with(ANSWERED_ZONE),
-        "case {case:?}: expected a name under the zone this emulator answers on, got \
-         {hostname:?}"
-    );
 }
 
-/// In the account's DEFAULT network, which hands out public hostnames: the name an instance
-/// reports follows the address it holds through an Elastic IP taking the address AWS assigned it,
+/// In the account's DEFAULT network, which hands out public hostnames: the address an instance
+/// reports follows what it holds through an Elastic IP taking the address AWS assigned it,
 /// a second Elastic IP taking the first one's place, and the last one being taken off again.
 #[tokio::test]
 async fn the_public_hostname_follows_the_address_the_instance_holds() {
@@ -337,10 +319,9 @@ async fn the_public_hostname_follows_the_address_the_instance_holds() {
     let held = describe(&router, case, &instance_id).await;
     assert_names_the_elastic_ip(case, &first_address, &held);
     assert_ne!(
-        held.dns_name.as_deref(),
-        Some(hostname_of(&assigned).as_str()),
-        "case {case:?}: the name of the address the instance no longer holds is not reported, \
-         got {held:?}"
+        held.public_ip.as_deref(),
+        Some(assigned.as_str()),
+        "case {case:?}: the address the instance no longer holds is not reported, got {held:?}"
     );
 
     // A SECOND Elastic IP in the first one's place: "if you associate an Elastic IP address with
@@ -365,12 +346,11 @@ async fn the_public_hostname_follows_the_address_the_instance_holds() {
     let held = describe(&router, case, &instance_id).await;
     assert_names_the_elastic_ip(case, &second_address, &held);
     for stale in [&assigned, &first_address] {
-        let stale = hostname_of(stale);
         assert!(
-            ![&held.dns_name, &held.association_dns_name]
+            ![&held.public_ip, &held.association_public_ip]
                 .into_iter()
                 .any(|reported| reported.as_deref() == Some(stale.as_str())),
-            "case {case:?}: {stale:?} names an address the instance no longer holds, got {held:?}"
+            "case {case:?}: {stale:?} is an address the instance no longer holds, got {held:?}"
         );
     }
 
@@ -427,9 +407,10 @@ async fn the_public_hostname_follows_the_address_the_instance_holds() {
 }
 
 /// A VPC the caller created, which hands out no public hostnames: an Elastic IP associated by
-/// NETWORK INTERFACE id is still reported with the name of that address, before and after the
-/// VPC's `enableDnsHostnames` attribute is turned on — the name belongs to the address rather
-/// than to the resources of that VPC — while no Amazon-provided hostname is reported either way.
+/// NETWORK INTERFACE id is still announced on the host this emulator is reached at, before and
+/// after the VPC's `enableDnsHostnames` attribute is turned on — such an address is not one of
+/// the hostnames that attribute hands out — while no Amazon-provided hostname is reported either
+/// way.
 #[tokio::test]
 async fn an_elastic_ips_hostname_does_not_depend_on_the_vpcs_dns_hostnames_attribute() {
     let (router, _engine) = super::ec2_query::emulator();

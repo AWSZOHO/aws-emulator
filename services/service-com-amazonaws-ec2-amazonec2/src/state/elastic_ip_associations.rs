@@ -220,12 +220,6 @@ impl ComAmazonawsEc2Amazonec2State {
                 .network_interfaces
                 .get(network_interface_id)
                 .and_then(|interface| interface.vpc_id.clone());
-            let region = self
-                .network_interfaces
-                .get(network_interface_id)
-                .and_then(|interface| interface.availability_zone.clone())
-                .map(|zone| region_of_zone_name(&zone).to_string())
-                .unwrap_or_default();
             let association = NetworkInterfaceAssociation {
                 allocation_id: Some(allocation_id.to_string()),
                 association_id: Some(association_id.clone()),
@@ -233,17 +227,13 @@ impl ComAmazonawsEc2Amazonec2State {
                 // address AWS assigned itself reports `amazon`
                 // (`NetworkInterfaceAssociation$IpOwnerId`).
                 ip_owner_id: Some(ip_owner_id),
-                // The public hostname of an Elastic IP is the ADDRESS's own, read through the
-                // one reading of which kind of address names which hostname
+                // The public hostname of an Elastic IP is read through the one reading of
+                // which kind of address names which hostname
                 // ([`Self::public_dns_name_of_held_address`]): the account holds the address
-                // whichever resource it is associated with, so the name follows the address
-                // here rather than being the VPC's to hand out.
+                // whichever resource it is associated with, so such an address is named here
+                // rather than the name being the VPC's to hand out.
                 public_dns_name: public_ip.as_deref().map(|public_ip| {
-                    self.public_dns_name_of_held_address(
-                        interface_vpc_id.as_deref(),
-                        public_ip,
-                        &region,
-                    )
+                    self.public_dns_name_of_held_address(interface_vpc_id.as_deref(), public_ip)
                 }),
                 public_ip: public_ip.clone(),
                 // Both belong to address pools this emulator allocates no address out of:

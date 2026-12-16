@@ -12,7 +12,7 @@
 //! blocks, link-local, shared address space, a documentation block or reserved space would make
 //! a resource that was given one indistinguishable from one that was given none. Each address is
 //! still the account's own: no two resources are published at one address, and the hostname
-//! reported beside an address names that address.
+//! reported beside an address is a host this emulator answers on.
 //!
 //! The rows span what that generalises over — every path a public IPv4 address of this store
 //! reaches a caller by: the address a subnet maps to a launch, the address a launch's own
@@ -147,17 +147,18 @@ fn a_public_address(case: &str, published: &str) -> Ipv4Addr {
     address
 }
 
-/// Assert that `hostname` is the public hostname of `address` — `ec2-<the address, dashed>` in
-/// the Region's own public DNS domain — for an address whose VPC hands hostnames out at all.
+/// Assert that `hostname` is a host THIS EMULATOR IS REACHED AT, which is what a resource
+/// holding `address` announces for it where its VPC hands hostnames out at all — the only
+/// address a client handed such a name could resolve and dial.
 fn names_the_address(case: &str, hostname: &str, address: &str) {
     if hostname.is_empty() {
         return;
     }
-    let expected = format!("ec2-{}.", address.replace('.', "-"));
-    assert!(
-        hostname.starts_with(&expected),
-        "case {case:?}: the public hostname of {address} must name that address, got \
-         {hostname:?}"
+    assert_eq!(
+        hostname,
+        super::ec2_query::announced_zone(),
+        "case {case:?}: the public hostname announced beside {address} must be the host this \
+         emulator is reached at, got {hostname:?}"
     );
 }
 

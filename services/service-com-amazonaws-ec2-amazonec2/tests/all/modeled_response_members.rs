@@ -708,22 +708,21 @@ async fn a_launch_reports_its_reservation_groups_and_every_instance_member() {
                 "case {case:?}: the instance keeps the groups its launch gave it, got \
                  {instance:?}"
             );
-            // The launch has finished, so the public hostname it assigns now names exactly
-            // the address the instance holds — `ec2-<dash-separated address>` under the
-            // Region's compute domain, in the DNS zone this emulator answers on — and the
-            // EMPTY name is what an instance holding no public address reports.
+            // The launch has finished, so the public hostname it assigns is announced on the
+            // HOST THIS EMULATOR IS REACHED AT — the one address a client handed that name
+            // could dial — and the EMPTY name is what an instance holding no public address
+            // reports.
             let expected_dns_name = match instance.public_ip.as_deref() {
-                Some(public_ip) if !public_ip.is_empty() => format!(
-                    "ec2-{}.{REGION}.compute.localhost",
-                    public_ip.replace('.', "-")
-                ),
+                Some(public_ip) if !public_ip.is_empty() => {
+                    super::ec2_query::announced_zone().to_string()
+                }
                 _ => String::new(),
             };
             assert_eq!(
                 instance.public_dns_name.as_deref(),
                 Some(expected_dns_name.as_str()),
-                "case {case:?}: the public DNS name must name the address the instance \
-                 holds, got {instance:?}"
+                "case {case:?}: the public DNS name must announce the host this emulator is \
+                 reached at for the address the instance holds, got {instance:?}"
             );
         }
     }

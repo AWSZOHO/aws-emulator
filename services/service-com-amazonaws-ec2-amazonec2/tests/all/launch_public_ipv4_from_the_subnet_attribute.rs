@@ -380,13 +380,15 @@ async fn a_launch_is_given_a_public_address_when_it_or_its_subnet_asks_for_one()
                     "case {case:?}: expected an IPv4 address, got {public_ip:?}",
                     case = row.case
                 );
-                // The public hostname of that very address, built as EC2 builds one for the
-                // Region the instance runs in — read from the crate, so the suite and the
-                // service cannot build the name two ways.
+                // The public hostname such an address is announced under: the host this
+                // emulator is REACHED at, which is the only address a client handed the name
+                // could dial — read from the crate, so the suite and the service cannot answer
+                // that question two ways.
                 assert_eq!(
                     running.public_dns.as_deref(),
-                    Some(ec2::state::public_dns_name(&public_ip, REGION).as_str()),
-                    "case {case:?}: expected the public hostname of {public_ip}, got {running:?}",
+                    Some(super::ec2_query::announced_zone()),
+                    "case {case:?}: expected the host this emulator is reached at as the public \
+                     hostname of {public_ip}, got {running:?}",
                     case = row.case
                 );
                 assert_eq!(

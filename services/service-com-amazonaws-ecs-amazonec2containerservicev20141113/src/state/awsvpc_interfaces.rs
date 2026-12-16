@@ -243,7 +243,7 @@ fn allocate_interface(
     // address is assigned — so `DescribeNetworkInterfaces` reports the very address the task
     // is reachable at, and a launch that asked for none reports no association at all.
     if wanted.assigns_public_ip {
-        ec2_store.assign_amazon_public_ipv4(&network_interface_id, &wanted.region);
+        ec2_store.assign_amazon_public_ipv4(&network_interface_id);
     }
     let mac_address = ec2_store
         .network_interfaces

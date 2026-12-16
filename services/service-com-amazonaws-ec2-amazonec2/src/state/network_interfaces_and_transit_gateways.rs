@@ -952,9 +952,12 @@ pub fn choose_public_ip_dns_hostname_type(interface: &mut NetworkInterface, host
 /// options at all: there is nothing for them to report.
 pub fn interface_public_ip_dns_name_options(
     interface: &NetworkInterface,
+    announced_host: &str,
 ) -> Option<PublicIpDnsNameOptions> {
-    let held =
-        public_ip_dns_name_options(interface.public_dns_name.as_deref().unwrap_or_default());
+    let held = public_ip_dns_name_options(
+        &announced_public_hostname(interface.public_dns_name.as_deref(), announced_host)
+            .unwrap_or_default(),
+    );
     let Some(chosen) = chosen_public_ip_dns_hostname_type(interface) else {
         return held;
     };
@@ -980,12 +983,32 @@ pub fn interface_public_ip_dns_name_options(
 /// ([`ComAmazonawsEc2Amazonec2State::vpc_resolves_private_hostnames`]): a name it resolves
 /// none of is reported NOWHERE, through the one filter every private-hostname member of this
 /// report passes ([`resolved_private_dns_name`]).
+///
+/// `announced_host` is the host THIS EMULATOR IS REACHED AT
+/// ([`ComAmazonawsEc2Amazonec2State::announced_public_host`]): every PUBLIC hostname of the
+/// report names it, through the one filter those members pass
+/// ([`announced_public_hostname`]).
 pub fn reported_network_interface(
     interface: &NetworkInterface,
     resolves_private_hostnames: bool,
+    announced_host: &str,
 ) -> NetworkInterface {
+    let announced_association = |association: &NetworkInterfaceAssociation| {
+        NetworkInterfaceAssociation {
+            public_dns_name: announced_public_hostname(
+                association.public_dns_name.as_deref(),
+                announced_host,
+            ),
+            ..association.clone()
+        }
+    };
     NetworkInterface {
-        public_ip_dns_name_options: interface_public_ip_dns_name_options(interface),
+        public_dns_name: announced_public_hostname(
+            interface.public_dns_name.as_deref(),
+            announced_host,
+        ),
+        public_ip_dns_name_options: interface_public_ip_dns_name_options(interface, announced_host),
+        association: interface.association.as_ref().map(announced_association),
         private_dns_name: resolved_private_dns_name(
             interface.private_dns_name.as_deref(),
             resolves_private_hostnames,
@@ -998,12 +1021,36 @@ pub fn reported_network_interface(
                         address.private_dns_name.as_deref(),
                         resolves_private_hostnames,
                     ),
+                    association: address.association.as_ref().map(announced_association),
                     ..address.clone()
                 })
                 .collect()
         }),
         ..interface.clone()
     }
+}
+
+/// The public hostname a report carries for a resource whose stored record names `held`: the
+/// host THIS EMULATOR IS REACHED AT where that record names a hostname at all, and the EMPTY
+/// name where it names none — `None` for a record that carries no such member.
+///
+/// A public hostname is an address of THIS PROCESS rather than a property of the resource
+/// ([`held_public_hostname`] states why), and which address this process answers at is a fact of
+/// the endpoint it is served at. So the STORE says whether the resource has a hostname to
+/// announce at all — the half of it the VPC's `enableDnsHostnames` attribute and the kind of
+/// address decide — and this says what every report of it NAMES, which is why a report answers
+/// from the endpoint it was reached at rather than from the one the address was assigned under.
+///
+/// The ONE filter behind every public-hostname member of an interface's reports — its own
+/// `publicDnsName`, the `publicDnsName` of the association on it and on the private address the
+/// public one is bound to, and the options naming them — so the interface's own shape and the
+/// projection an instance carries of it cannot disagree, exactly as
+/// [`resolved_private_dns_name`] is that filter for the private ones.
+pub fn announced_public_hostname(held: Option<&str>, announced_host: &str) -> Option<String> {
+    held.map(|held| match held.is_empty() {
+        true => String::new(),
+        false => announced_host.to_string(),
+    })
 }
 
 /// The private DNS name a report carries for a resource whose stored name is `stored`, given
@@ -1037,10 +1084,11 @@ pub fn resolved_private_dns_name(stored: Option<&str>, resolves: bool) -> Option
 pub fn created_network_interface(
     interface: &NetworkInterface,
     resolves_private_hostnames: bool,
+    announced_host: &str,
 ) -> NetworkInterface {
     NetworkInterface {
         status: Some(NETWORK_INTERFACE_STATUS_PENDING.to_string()),
-        ..reported_network_interface(interface, resolves_private_hostnames)
+        ..reported_network_interface(interface, resolves_private_hostnames, announced_host)
     }
 }
 
@@ -1057,6 +1105,7 @@ pub(super) fn instance_network_interface_view(
     attachment: &NetworkInterfaceAttachment,
     holds_public_hostname: bool,
     resolves_private_hostnames: bool,
+    announced_host: &str,
 ) -> InstanceNetworkInterface {
     // The public hostname of the address this interface holds, and the public-hostname
     // options naming it, are members of the interface's OWN shape
@@ -1074,8 +1123,9 @@ pub(super) fn instance_network_interface_view(
         if holds_public_hostname {
             crate::service::recorded_response_members::hold_instance_interface_public_hostname(
                 network_interface_id,
-                interface.public_dns_name.as_deref().unwrap_or_default(),
-                interface_public_ip_dns_name_options(interface),
+                &announced_public_hostname(interface.public_dns_name.as_deref(), announced_host)
+                    .unwrap_or_default(),
+                interface_public_ip_dns_name_options(interface, announced_host),
             );
         }
     }
@@ -1094,7 +1144,12 @@ pub(super) fn instance_network_interface_view(
             customer_owned_ip: association.customer_owned_ip.clone(),
             ip_owner_id: association.ip_owner_id.clone(),
             public_dns_name: holds_public_hostname
-                .then(|| association.public_dns_name.clone())
+                .then(|| {
+                    announced_public_hostname(
+                        association.public_dns_name.as_deref(),
+                        announced_host,
+                    )
+                })
                 .flatten(),
             public_ip: association.public_ip.clone(),
         };

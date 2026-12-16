@@ -24,9 +24,7 @@
 //! clock owes an instance is applied — is what calls them, and a caller that never calls
 //! again still sees the address released and re-assigned.
 
-use super::{
-    ComAmazonawsEc2Amazonec2State, PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX, region_of_zone_name,
-};
+use super::{ComAmazonawsEc2Amazonec2State, PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX};
 
 impl ComAmazonawsEc2Amazonec2State {
     /// The network interfaces the instance `instance_id` holds, in device-index order.
@@ -94,9 +92,6 @@ impl ComAmazonawsEc2Amazonec2State {
         if !instance.mapped_public_ipv4 || instance.public_ip.is_some() {
             return;
         }
-        // The Region the address's public DNS name is built for is the one the instance's
-        // zone belongs to, read through the ONE reading of that ([`region_of_zone_name`]).
-        let region = region_of_zone_name(&instance.placement_az).to_string();
         let Some((_, primary)) = self
             .instance_interface_ids(instance_id)
             .into_iter()
@@ -114,7 +109,7 @@ impl ComAmazonawsEc2Amazonec2State {
         {
             return;
         }
-        let assigned = self.assign_amazon_public_ipv4(&primary, &region);
+        let assigned = self.assign_amazon_public_ipv4(&primary);
         if let Some(instance) = self.instances.get_mut(instance_id) {
             instance.public_ip = assigned;
         }

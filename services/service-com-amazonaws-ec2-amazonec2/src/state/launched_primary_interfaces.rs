@@ -221,7 +221,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // the one record.
         if maps_public_ip_on_launch {
             if let Some(network_interface_id) = network_interface_id {
-                self.assign_amazon_public_ipv4(&network_interface_id, &region);
+                self.assign_amazon_public_ipv4(&network_interface_id);
                 if let Some(instance) = self.instances.get_mut(instance_id) {
                     // The address is Amazon's and belongs to the RUNNING instance: a stop
                     // releases it and a later start is given a fresh one

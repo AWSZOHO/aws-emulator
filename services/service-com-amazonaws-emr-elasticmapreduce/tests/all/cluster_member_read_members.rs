@@ -42,9 +42,6 @@ use crate::cluster_instances::{
 /// The zone every subnet this suite creates lives in.
 const ZONE: &str = "us-west-2a";
 
-/// The Region the harness signs every request for, which is the one the subnets live in.
-const REGION: &str = "us-west-2";
-
 /// `com.amazonaws.emr#InstanceState` for an instance that is part of the cluster.
 const INSTANCE_RUNNING: &str = "RUNNING";
 
@@ -271,9 +268,9 @@ async fn every_listed_instance_reports_its_public_endpoint_and_its_status_reason
         );
         let reported = instance["PublicDnsName"].as_str().unwrap_or_default();
         assert!(
-            reported.contains('.') && reported.contains(REGION),
-            "case {public_case:?}: {id}'s public hostname is a DNS name of its Region, got \
-             {reported:?}"
+            !reported.is_empty() && !reported.ends_with(".amazonaws.com"),
+            "case {public_case:?}: {id}'s public hostname is a host this emulator answers on, \
+             never one in a zone Amazon Web Services serves, got {reported:?}"
         );
     }
 

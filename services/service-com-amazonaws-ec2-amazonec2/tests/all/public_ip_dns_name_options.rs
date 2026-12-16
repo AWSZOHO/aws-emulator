@@ -2,17 +2,17 @@
 
 //! The public-hostname members an EC2 instance and its network interfaces report.
 //!
-//! The rule under test: a reported resource that holds a public IPv4 address reports the
-//! PUBLIC HOSTNAME of that address and the public-hostname options naming it
-//! (`PublicIpDnsNameOptions`: `dnsHostnameType` `public-ipv4-dns-name` and `publicIpv4DnsName`,
-//! the hostname itself), and a resource that holds no public hostname reports the EMPTY
-//! hostname and no options at all. The hostname belongs to the address under the VPC's
-//! `enableDnsHostnames` attribute — "this name is only available if you've enabled DNS
-//! hostnames for your VPC" (`Instance$PublicDnsName`) — so the members follow both the address
-//! the resource holds and that attribute, and every report of one resource carries the same
-//! answer: the instance's own `dnsName`/`publicIpDnsNameOptions`, the same two members on each
-//! interface the instance reports, and the interface read on its own through
-//! `DescribeNetworkInterfaces`.
+//! The rule under test: a reported resource that holds a public IPv4 address announces a
+//! PUBLIC HOSTNAME for that address — the HOST THIS EMULATOR IS REACHED AT — and the
+//! public-hostname options naming it (`PublicIpDnsNameOptions`: `dnsHostnameType`
+//! `public-ipv4-dns-name` and `publicIpv4DnsName`, the hostname itself), and a resource that
+//! holds no public hostname reports the EMPTY hostname and no options at all. Whether there is
+//! a hostname at all follows the VPC's `enableDnsHostnames` attribute — "this name is only
+//! available if you've enabled DNS hostnames for your VPC" (`Instance$PublicDnsName`) — so the
+//! members follow both the address the resource holds and that attribute, and every report of
+//! one resource carries the same answer: the instance's own
+//! `dnsName`/`publicIpDnsNameOptions`, the same two members on each interface the instance
+//! reports, and the interface read on its own through `DescribeNetworkInterfaces`.
 //!
 //! The rows span what that rule generalises over: the REPORT PATH (the instance read back, the
 //! interface read on its own), the VPC attribute (on, off, on again) and whether the resource
@@ -21,11 +21,11 @@
 //! The hostname is assigned by the LAUNCH, and a launch that is still running has not assigned
 //! one: the launch reply therefore reports the address it gave the instance with the empty
 //! `dnsName` and no options naming a hostname, and every report from the instant the launch has
-//! carried the instance to `running` carries the name of that address — which is why every row
-//! below is read after the instance reports `running`.
+//! carried the instance to `running` announces the host above — which is why every row below is
+//! read after the instance reports `running`.
 //!
-//! The HOSTNAME half of that rule — that the name is the VPC's to give, and that it is the
-//! name of the address the resource holds — is already pinned by
+//! The HOSTNAME half of that rule — that there is a name only where the VPC hands one out, and
+//! that the name is the host this emulator is reached at — is already pinned by
 //! [`super::instance_public_hostnames_and_filters`], which drives the same two axes against
 //! the instance's `dnsName` and the associations under it. What this suite adds is the half
 //! that suite does not read, and the half this model revision declares no member for: the
@@ -70,16 +70,13 @@ fn p(name: &str, value: &str) -> (String, String) {
     (name.to_string(), value.to_string())
 }
 
-/// The public hostname AWS gives the public IPv4 address `public_ip` in `REGION`:
-/// `ec2-<dash-separated address>` under the Region's compute domain (Amazon EC2 User Guide,
-/// "Amazon EC2 instance hostname types"), in the DNS zone this emulator answers on — a name a
-/// client resolves has to lead back to this process. Written out here rather than read from
-/// the crate, so the test pins the FORM a client resolves rather than echoing the emulator.
-fn expected_hostname(public_ip: &str) -> String {
-    format!(
-        "ec2-{host}.{REGION}.compute.localhost",
-        host = public_ip.replace('.', "-")
-    )
+/// The hostname this emulator announces for a public IPv4 address a resource holds: the HOST IT
+/// IS REACHED AT, read the one way every suite of this crate reads it
+/// ([`super::ec2_query::announced_zone`]) — a name a client RESOLVES and then dials has to lead
+/// back to this process, where a name in a zone Amazon Web Services serves leads to genuine
+/// infrastructure and a name composed under this emulator's own address resolves nowhere.
+fn announced_hostname() -> String {
+    super::ec2_query::announced_zone().to_string()
 }
 
 /// The public-hostname members one reported resource carries: the hostname member, and the
@@ -353,7 +350,7 @@ async fn every_report_of_a_public_instance_carries_the_hostname_of_its_address()
                  {reported:?}"
             )
         });
-        let expected = carried(&expected_hostname(&public_ip));
+        let expected = carried(&announced_hostname());
         assert_eq!(
             reported.instance, expected,
             "case {case:?}: expected the instance to report {expected:?} for {public_ip}, got \
@@ -412,7 +409,7 @@ async fn the_members_follow_the_vpc_dns_hostnames_attribute() {
         (
             "the default network, which hands out public hostnames",
             None,
-            carried(&expected_hostname(&public_ip)),
+            carried(&announced_hostname()),
         ),
         (
             "public hostnames turned off",
@@ -422,7 +419,7 @@ async fn the_members_follow_the_vpc_dns_hostnames_attribute() {
         (
             "public hostnames turned on again",
             Some("true"),
-            carried(&expected_hostname(&public_ip)),
+            carried(&announced_hostname()),
         ),
     ];
     for (case, attribute, expected) in rows {
@@ -490,7 +487,7 @@ async fn the_members_follow_the_address_the_interface_holds() {
         (
             "the address the launch assigned",
             None,
-            carried(&expected_hostname(&public_ip)),
+            carried(&announced_hostname()),
             Some(public_ip.clone()),
         ),
         (
@@ -502,7 +499,7 @@ async fn the_members_follow_the_address_the_interface_holds() {
         (
             "a fresh mapped address put back on it",
             Some("true"),
-            carried(&expected_hostname(&public_ip)),
+            carried(&announced_hostname()),
             Some(public_ip.clone()),
         ),
     ];
@@ -527,10 +524,10 @@ async fn the_members_follow_the_address_the_interface_holds() {
         let body = describe(&router, case, &instance_id).await;
         let reported = reported_instance(case, &body);
         // A released address is one Amazon's pool takes back, so the address assigned again
-        // need not be the one released: what is asserted is that the hostname NAMES whatever
-        // address the interface holds.
+        // need not be the one released: what is asserted is that the hostname announces the
+        // host this emulator is reached at for whatever address the interface holds.
         let expected = match (&address, &reported.public_ip) {
-            (Some(_), Some(held)) => carried(&expected_hostname(held)),
+            (Some(_), Some(_)) => carried(&announced_hostname()),
             _ => expected,
         };
         assert_eq!(

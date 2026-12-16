@@ -776,25 +776,24 @@ async fn describe_instances_reports_the_fixed_detail_derived_from_state() {
             "case {case:?}: source/destination checking starts enabled, got {:?}",
             reported.source_dest_check
         );
-        // "The public DNS name assigned to the instance" (`Instance$PublicDnsName`)
-        // follows the public IPv4 address it holds: the public hostname of that address —
-        // `ec2-<dash-separated address>` under the Region's compute domain, in the DNS zone
-        // this emulator answers on — and the EMPTY name for an instance holding none. The
-        // address itself is the subnet's doing — "indicates whether instances launched in this
-        // subnet receive a public IPv4 address" (`Subnet$MapPublicIpOnLaunch`) — so this row
-        // asserts the two members agree rather than which of them the launch got.
+        // "The public DNS name assigned to the instance" (`Instance$PublicDnsName`) is
+        // announced for the public IPv4 address it holds: the HOST THIS EMULATOR IS REACHED
+        // AT, which is the only address a client handed that name could dial, and the EMPTY
+        // name for an instance holding no public address. The address itself is the subnet's
+        // doing — "indicates whether instances launched in this subnet receive a public IPv4
+        // address" (`Subnet$MapPublicIpOnLaunch`) — so this row asserts the two members agree
+        // rather than which of them the launch got.
         let expected_public_dns_name = match reported.public_ip.as_deref() {
-            Some(public_ip) if !public_ip.is_empty() => format!(
-                "ec2-{}.{REGION}.compute.localhost",
-                public_ip.replace('.', "-")
-            ),
+            Some(public_ip) if !public_ip.is_empty() => {
+                super::ec2_query::announced_zone().to_string()
+            }
             _ => String::new(),
         };
         assert_eq!(
             reported.public_dns_name.as_deref(),
             Some(expected_public_dns_name.as_str()),
-            "case {case:?}: the public DNS name must name the public address the instance \
-             holds ({:?}), got {:?}",
+            "case {case:?}: the public DNS name must announce the host this emulator is reached \
+             at for the public address the instance holds ({:?}), got {:?}",
             reported.public_ip,
             reported.public_dns_name
         );

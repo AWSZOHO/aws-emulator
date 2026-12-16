@@ -398,6 +398,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
 
+        // The host this emulator is reached at, which every public hostname this report carries
+        // names ([`crate::state::ComAmazonawsEc2Amazonec2State::announced_public_host`]) — read
+        // once for the whole page.
+        let announced_host = store.announced_public_host();
         Ok(DescribeNetworkInterfacesOutput {
             network_interfaces: Some(
                 page.iter()
@@ -409,6 +413,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         reported_network_interface(
                             interface,
                             store.vpc_resolves_private_hostnames(interface.vpc_id.as_deref()),
+                            &announced_host,
                         )
                     })
                     .collect(),

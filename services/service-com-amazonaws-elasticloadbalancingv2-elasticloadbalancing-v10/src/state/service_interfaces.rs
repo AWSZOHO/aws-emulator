@@ -379,14 +379,10 @@ fn place_in_subnets(
                 // a Gateway Load Balancer carries no scheme at all.
                 if public_nodes {
                     let _assigned = match &node_address {
-                        Some(address) => store.assign_public_ipv4_address(
-                            &network_interface_id,
-                            &record.region,
-                            address,
-                        ),
-                        None => {
-                            store.assign_amazon_public_ipv4(&network_interface_id, &record.region)
+                        Some(address) => {
+                            store.assign_public_ipv4_address(&network_interface_id, address)
                         }
+                        None => store.assign_amazon_public_ipv4(&network_interface_id),
                     };
                 }
                 placed.push(network_interface_id);

@@ -222,7 +222,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 && interface.network_interface_id.is_none()
                 && interface.device_index == PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX
             {
-                self.assign_amazon_public_ipv4(&network_interface_id, &interface.region);
+                self.assign_amazon_public_ipv4(&network_interface_id);
                 if let Some(instance) = self.instances.get_mut(instance_id) {
                     // Amazon's address, which belongs to the RUNNING instance: a stop
                     // releases it and a later start is given a fresh one
@@ -256,16 +256,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// resource of the account — the elastic network interface an Amazon ECS `awsvpc` task
     /// runs on, whose launch may ask for one — is assigned through this same one place, so
     /// there is exactly one way a public IPv4 address of this store is handed out.
-    pub fn assign_amazon_public_ipv4(
-        &mut self,
-        network_interface_id: &str,
-        region: &str,
-    ) -> Option<String> {
+    pub fn assign_amazon_public_ipv4(&mut self, network_interface_id: &str) -> Option<String> {
         // The interface is resolved BEFORE an address is taken, so a call about one this
         // store does not hold takes none out of the pool.
         let _held = self.network_interfaces.get(network_interface_id)?;
         let public_ip = self.mint_elastic_ip()?;
-        self.assign_public_ipv4_address(network_interface_id, region, &public_ip)
+        self.assign_public_ipv4_address(network_interface_id, &public_ip)
     }
 
     /// Assign the interface `network_interface_id` the public IPv4 address `public_ip` as an
@@ -281,7 +277,6 @@ impl ComAmazonawsEc2Amazonec2State {
     pub fn assign_public_ipv4_address(
         &mut self,
         network_interface_id: &str,
-        region: &str,
         public_ip: &str,
     ) -> Option<String> {
         let vpc_id = self
@@ -294,7 +289,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // available if you've enabled DNS hostnames for your VPC" — so it is read through the
         // one reading of which kind of address names which hostname
         // ([`Self::public_dns_name_of_held_address`]) rather than built from the address alone.
-        let public_dns = self.public_dns_name_of_held_address(vpc_id.as_deref(), &public_ip, region);
+        let public_dns = self.public_dns_name_of_held_address(vpc_id.as_deref(), &public_ip);
         let interface = self.network_interfaces.get_mut(network_interface_id)?;
         let association = NetworkInterfaceAssociation {
             allocation_id: None,

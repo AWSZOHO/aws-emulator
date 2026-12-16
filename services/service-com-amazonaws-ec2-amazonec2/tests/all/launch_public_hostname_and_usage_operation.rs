@@ -13,9 +13,9 @@
 //!    the association on that interface and on the private address the public one is bound to,
 //!    and the `publicIpDnsNameOptions` naming it on either — while the public ADDRESS the launch
 //!    gave the instance is reported beside them. From the instant the launch has carried the
-//!    instance to `running`, every one of those members names THAT address:
-//!    `ec2-<dash-separated address>` under the Region's public DNS domain (Amazon EC2 User
-//!    Guide, "Amazon EC2 instance hostname types").
+//!    instance to `running`, every one of those members announces the HOST THIS EMULATOR IS
+//!    REACHED AT — the one address a client handed such a name could resolve and dial, the
+//!    address it names being reported beside it.
 //! 2. `usageOperationUpdateTime` — "the time that the usage operation was last updated"
 //!    (`Instance$UsageOperationUpdateTime`) — is reported for EVERY instance, as the instant
 //!    that billing attribution was settled, which is when the instance was launched: it is the
@@ -42,13 +42,13 @@ use super::wire::{Param, child, child_text, document, param};
 /// them.
 const REGION: &str = "us-east-1";
 
-/// The public DNS domain of [`REGION`]: AWS uses `compute-1` beside the zone in `us-east-1`
-/// and `<region>.compute` beneath it in every other Region (Amazon EC2 User Guide, "Amazon EC2
-/// instance hostname types"), and this emulator publishes those names in the DNS zone it
-/// answers on, so a name a client resolves leads back to this process. Written out here rather
-/// than read from the crate, so the test pins the name a client resolves rather than echoing
-/// the emulator's own derivation.
-const PUBLIC_DNS_DOMAIN: &str = "compute-1.localhost";
+/// The hostname this emulator announces for a public IPv4 address a resource holds: the HOST IT
+/// IS REACHED AT, read the one way every suite of this crate reads it
+/// ([`super::ec2_query::announced_zone`]) — a name a client resolves and then dials leads
+/// nowhere unless it is an address this process answers on.
+fn announced_hostname() -> String {
+    super::ec2_query::announced_zone().to_string()
+}
 
 /// A well-formed AMI id this emulator's catalog holds no image for: the launch is served all
 /// the same, and rule 2 holds for the instance it mints.
@@ -72,14 +72,6 @@ async fn ok(router: &MultiServiceRouter, case: &str, action: &str, params: &[Par
         "case {case:?}: expected HTTP 200 from {action}, got {status} with body {body}"
     );
     body
-}
-
-/// The public hostname AWS gives the public IPv4 address `public_ip` in [`REGION`].
-fn expected_hostname(public_ip: &str) -> String {
-    format!(
-        "ec2-{host}.{PUBLIC_DNS_DOMAIN}",
-        host = public_ip.replace('.', "-")
-    )
 }
 
 /// Every member of one reported instance the two rules read.
@@ -371,7 +363,10 @@ async fn a_launch_assigns_the_public_hostname_as_it_completes_and_dates_the_usag
             "case {case:?}: finishing the launch does not change which address the instance \
              holds, got {settled:?}"
         );
-        let hostname = settled.public_ip.as_deref().map(expected_hostname);
+        let hostname = settled
+            .public_ip
+            .as_deref()
+            .map(|_| announced_hostname());
         assert_eq!(
             settled.dns_name,
             Some(hostname.clone().unwrap_or_default()),
@@ -399,8 +394,8 @@ async fn a_launch_assigns_the_public_hostname_as_it_completes_and_dates_the_usag
         ] {
             assert_eq!(
                 value, &hostname,
-                "case {case:?}: expected {member} to name the instance's own address as \
-                 {hostname:?}, got {value:?} in {settled:?}"
+                "case {case:?}: expected {member} to announce the host this emulator is reached \
+                 at ({hostname:?}) for the instance's own address, got {value:?} in {settled:?}"
             );
         }
         // The interface's own hostname member is reported for every interface the instance

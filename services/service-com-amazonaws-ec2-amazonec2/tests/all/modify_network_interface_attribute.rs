@@ -788,11 +788,11 @@ async fn a_public_ipv4_address_is_assigned_and_taken_away_as_the_attribute_names
         Some("true"),
         "case {case:?}: the attribute describe must report the address the interface now has"
     );
-    assert!(
-        interface
-            .get("association/publicDnsName")
-            .is_some_and(|name| name.contains(&assigned.replace('.', "-"))),
-        "case {case:?}: the public DNS name must name the address assigned, got {interface:?}"
+    assert_eq!(
+        interface.get("association/publicDnsName").map(String::as_str),
+        Some(super::ec2_query::announced_zone()),
+        "case {case:?}: the public DNS name must announce the host this emulator is reached at \
+         for the address assigned ({assigned}), got {interface:?}"
     );
 
     let case = "enabled twice";

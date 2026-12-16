@@ -428,12 +428,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 network_interface_id,
             ));
         };
-        // What the resolution below reads off the STORED interface: its network, its zone,
-        // the description it is charged for, the addresses it holds and who owns the public
+        // What the resolution below reads off the STORED interface: its network, the
+        // description it is charged for, the addresses it holds and who owns the public
         // IPv4 address it is associated with. Read once, so no refusal and no choice below
         // re-reads the record.
         let vpc_id = interface.vpc_id.clone().unwrap_or_default();
-        let availability_zone = interface.availability_zone.clone().unwrap_or_default();
         let subnet_id = interface.subnet_id.clone().unwrap_or_default();
         let interface_type = interface.interface_type.clone().unwrap_or_default();
         let stored_description_bytes = interface.description.as_deref().map_or(0, str::len);
@@ -801,9 +800,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DisassociateAddress` instead.
         match change {
             Change::AssociatePublicIpAddress(true) if association_owner.is_none() => {
-                let region = state::region_of_zone_name(&availability_zone).to_string();
                 if store
-                    .assign_amazon_public_ipv4(network_interface_id, &region)
+                    .assign_amazon_public_ipv4(network_interface_id)
                     .is_none()
                 {
                     return Err(state::internal_error(

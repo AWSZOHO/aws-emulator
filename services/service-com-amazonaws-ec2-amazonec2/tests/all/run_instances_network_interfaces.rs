@@ -1056,19 +1056,18 @@ async fn a_launch_asks_its_primary_interface_for_a_public_address() {
         .public_ip
         .clone()
         .unwrap_or_else(|| panic!("case {case:?}: expected a public address, got {instance:?}"));
-    // AWS builds a public hostname as `ec2-<dash-separated address>` under the Region's
-    // compute domain, which is `compute-1` beside the zone in `us-east-1` — the Region this
-    // suite signs for (Amazon EC2 User Guide, "Amazon EC2 instance hostname types") — and this
-    // emulator publishes those names in the DNS zone it answers on.
-    let expected_name = format!("ec2-{}.compute-1.localhost", public_ip.replace('.', "-"));
+    // A public hostname is announced on the HOST THIS EMULATOR IS REACHED AT: the name is one a
+    // client RESOLVES and then dials, so the only value that reaches the instance is an address
+    // this process answers on, with the address it was given reported beside it.
+    let expected_name = super::ec2_query::announced_zone().to_string();
     // The name is assigned as the launch completes, so it is read from the instant the
     // instance reports one.
     let named = poll_until_named(case, &network.router, &instance.instance_id).await;
     assert_eq!(
         named.public_dns_name.as_deref(),
         Some(expected_name.as_str()),
-        "case {case:?}: the public DNS name names the address the instance holds, got \
-         {named:?}"
+        "case {case:?}: the public DNS name announces the host this emulator is reached at for \
+         the address {public_ip} the instance holds, got {named:?}"
     );
     let read_back = described_interface(
         case,

@@ -258,13 +258,59 @@ pub fn announced_endpoint_host(ctx: &::smithy_server_runtime::OperationContext<'
 
     let authority = addressing::reached_emulator_endpoint_of_parts(ctx.parts())
         .unwrap_or_else(|| addressing::emulator_endpoint_authority(ctx));
-    let host = addressing::host_only(&authority)
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let host = announced_host_of_authority(&authority);
     if !host.bytes().any(|byte| byte.is_ascii_alphanumeric()) {
         return addressing::LOOPBACK_ZONE.to_string();
     }
     host
+}
+
+/// The HOST of `authority` as a DNS name is written: no userinfo and no `:port`
+/// (`service_common::data_plane_addressing::host_only`), without the root dot a resolver
+/// accepts but a `Host` header does not carry, and lower-cased — so one address this emulator is
+/// reached at reads as one host however the caller that addressed it spelled it.
+///
+/// The step [`announced_endpoint_host`] and
+/// [`ComAmazonawsEc2Amazonec2State::announced_public_host`] share, each adding its own answer
+/// for an authority that names no host this emulator could hand anybody.
+fn announced_host_of_authority(authority: &str) -> String {
+    ::service_common::data_plane_addressing::host_only(authority)
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+impl ComAmazonawsEc2Amazonec2State {
+    /// The HOST this emulator IS REACHED AT, as this store last recorded it off the requests it
+    /// serves ([`crate::state::guest_api_endpoint::record_emulator_endpoint_of`], which every
+    /// request goes through before any handler runs) — the host every PUBLIC HOSTNAME of this
+    /// store names ([`public_hostname`], [`held_public_hostname`]).
+    ///
+    /// The store's own reading of the question [`announced_endpoint_host`] answers for a
+    /// handler holding a request: a public hostname is written and read by paths that hold no
+    /// request at all — an interface another service created for a resource of the account, the
+    /// clock that brings a launched instance up, and every read projection of an instance — so
+    /// the address is taken off the store, where the address this process answers at is already
+    /// recorded, rather than being threaded through each of them. The address is a fact of the
+    /// ENDPOINT this emulator is served at and not of any one resource, so one reading serves
+    /// every resource of the account.
+    ///
+    /// A host this emulator could hand nobody is not announced: an address naming every
+    /// interface at once, one of Amazon Web Services' own endpoint hosts and an authority naming
+    /// no host at all are all answered as [`PUBLIC_DNS_ZONE`] — the zone a resolver answers with
+    /// the loopback interface the core binds its listeners on — which is also what a store no
+    /// request has reached yet answers. Which hosts those are is the tree's one reading of the
+    /// question (`service_common::data_plane_addressing::is_announceable_host`, the same
+    /// predicate `announced_dns_host` holds a published name to), applied to the authority this
+    /// store recorded rather than to a served base URL.
+    pub fn announced_public_host(&self) -> String {
+        use ::service_common::data_plane_addressing as addressing;
+
+        let host = announced_host_of_authority(self.emulator_api_endpoint().unwrap_or_default());
+        match addressing::is_announceable_host(&host) {
+            true => host,
+            false => PUBLIC_DNS_ZONE.to_string(),
+        }
+    }
 }
 
 /// Every Region of the partition `region` belongs to, in Region-code order.

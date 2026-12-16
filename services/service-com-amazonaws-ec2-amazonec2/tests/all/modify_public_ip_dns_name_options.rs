@@ -372,13 +372,12 @@ async fn the_chosen_hostname_type_is_read_back_off_every_report_of_the_interface
              {before:?}"
         );
     }
-    assert!(
+    assert_eq!(
         described_interface(&router, "the primary interface's address", &primary)
             .await
             .public_dns_name
-            .as_deref()
-            .unwrap_or_default()
-            .starts_with("ec2-"),
+            .as_deref(),
+        Some(super::ec2_query::announced_zone()),
         "the launch fixture must hold a public hostname for the rows below to carry one"
     );
 

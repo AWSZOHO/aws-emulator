@@ -506,6 +506,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 network_interface: Some(state::created_network_interface(
                     &stored,
                     resolves_private_hostnames,
+                    &store.announced_public_host(),
                 )),
                 client_token: input.client_token.clone(),
             });
@@ -708,6 +709,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             network_interface: Some(state::created_network_interface(
                 &interface,
                 resolves_private_hostnames,
+                &store.announced_public_host(),
             )),
             client_token: input.client_token.clone(),
         })

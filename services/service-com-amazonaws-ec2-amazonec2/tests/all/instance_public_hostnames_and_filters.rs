@@ -9,11 +9,11 @@
 //! 1. A PUBLIC HOSTNAME IS THE VPC'S TO GIVE: "this name is only available if you've enabled
 //!    DNS hostnames for your VPC" (`Instance$PublicDnsName`), so an instance holding a public
 //!    IPv4 address in a VPC whose `enableDnsHostnames` attribute is off reports the EMPTY
-//!    name — reported rather than left out — and reports the Amazon hostname of that address
-//!    once the attribute is on, wherever that name appears: the instance's `dnsName`, its
-//!    interface's association and the association of the private address the public one is
-//!    bound to. The rows move the attribute both ways and cover an instance holding no public
-//!    address at all.
+//!    name — reported rather than left out — and announces the host THIS EMULATOR IS REACHED
+//!    AT, the one address a client handed such a name could dial, once the attribute is on,
+//!    wherever that name appears: the instance's `dnsName`, its interface's association and the
+//!    association of the private address the public one is bound to. The rows move the
+//!    attribute both ways and cover an instance holding no public address at all.
 //! 2. A PUBLIC ADDRESS IS REPORTED AGAINST THE PRIVATE ADDRESS IT IS BOUND TO: an address AWS
 //!    assigns an interface maps onto that interface's primary private address, so the
 //!    `privateIpAddressesSet` entry for it carries the same association the interface itself
@@ -262,14 +262,10 @@ async fn the_public_hostname_of_an_address_follows_its_vpcs_dns_hostnames_attrib
         .public_ip
         .clone()
         .unwrap_or_else(|| panic!("case {case:?}: the launch assigned no public address: {held:?}"));
-    // The name that address has in a VPC that hands out public hostnames: AWS builds it as
-    // `ec2-<dash-separated address>` under the Region's compute domain (Amazon EC2 User Guide,
-    // "Amazon EC2 instance hostname types"), which this emulator publishes in the DNS zone it
-    // answers on.
-    let hostname = format!(
-        "ec2-{}.{REGION}.compute.localhost",
-        public_ip.replace('.', "-")
-    );
+    // The hostname that address is announced under in a VPC that hands out public hostnames:
+    // the HOST THIS EMULATOR IS REACHED AT, the one address a client handed the name could
+    // resolve and dial ([`super::ec2_query::announced_zone`]).
+    let hostname = super::ec2_query::announced_zone().to_string();
 
     // (case, the attribute to move first, the name every report has to carry)
     let rows: [(&str, Option<bool>, &str); 4] = [
@@ -647,22 +643,19 @@ async fn primary_interface(router: &MultiServiceRouter, case: &str, instance_id:
     .unwrap_or_else(|| panic!("case {case:?}: {instance_id} reports no interface: {body}"))
 }
 
-/// The public hostname of `public_ip` in the Region this suite signs for: AWS builds it as
-/// `ec2-<dash-separated address>` under the Region's compute domain (Amazon EC2 User Guide,
-/// "Amazon EC2 instance hostname types"), which this emulator publishes in the DNS zone it
-/// answers on.
-fn hostname_of(public_ip: &str) -> String {
-    format!(
-        "ec2-{}.{REGION}.compute.localhost",
-        public_ip.replace('.', "-")
-    )
+/// The hostname a public address held in this emulator is announced under: the host this
+/// emulator is REACHED at, read the one way every suite of this crate reads it
+/// ([`super::ec2_query::announced_zone`]) — the only address a client handed such a name could
+/// resolve and dial.
+fn announced_hostname() -> String {
+    super::ec2_query::announced_zone().to_string()
 }
 
-/// RULE 1, where one interface holds TWO public addresses: each association names the address
-/// IT holds, so turning the VPC's attribute on gives each one its own hostname rather than one
-/// name to all of them — and the Elastic IP's association against the private address it is
-/// bound to carries the address and its owner with NO hostname, a public hostname being
-/// reported beside a private address only for the address AWS itself assigned the interface.
+/// RULE 1, where one interface holds TWO public addresses: each association reports the address
+/// IT holds, so turning the VPC's attribute on announces a hostname beside each of them — and
+/// the Elastic IP's association against the private address it is bound to carries the address
+/// and its owner with NO hostname, a public hostname being reported beside a private address
+/// only for the address AWS itself assigned the interface.
 ///
 /// An interface reaches that state through the two writers of an association: the launch
 /// assigns the address AWS owns to the interface's primary private address, and
@@ -779,21 +772,21 @@ async fn each_association_of_an_interface_names_the_public_address_it_holds() {
         "case {case:?}: the interface reports its own association and one per bound address, \
          got {reported:?}"
     );
-    // The interface's own association names the address it holds, whichever of the two that
-    // is: the hostname of an address is the name of THAT address and of no other.
+    // The interface's own association reports the address it holds, whichever of the two that
+    // is, and announces the host this emulator is reached at beside it.
     let (public_ip, _, name) = &reported[0];
     assert_eq!(
         name.as_deref(),
-        Some(hostname_of(public_ip).as_str()),
-        "case {case:?}: the hostname on the interface's own association must name {public_ip}, \
-         got {reported:?}"
+        Some(announced_hostname().as_str()),
+        "case {case:?}: the hostname on the interface's own association must announce the host \
+         this emulator is reached at beside {public_ip}, got {reported:?}"
     );
     // And beside a private address, the hostname is the one the VPC gives the address AWS
     // ASSIGNED the interface — the owner `amazon` on that association; an Elastic IP of the
     // account's own is reported there without one.
     for (public_ip, owner, name) in &on_addresses {
         let expected = match owner.as_deref() {
-            Some("amazon") => Some(hostname_of(public_ip)),
+            Some("amazon") => Some(announced_hostname()),
             _ => None,
         };
         assert_eq!(
@@ -815,9 +808,9 @@ async fn each_association_of_an_interface_names_the_public_address_it_holds() {
     // interface, which it holds on its primary one.
     assert_eq!(
         interface_hostname.as_deref(),
-        Some(hostname_of(&assigned).as_str()),
-        "case {case:?}: expected the interface's own publicDnsName to name {assigned}, got \
-         {interface_hostname:?}"
+        Some(announced_hostname().as_str()),
+        "case {case:?}: expected the interface's own publicDnsName to announce the host this \
+         emulator is reached at for {assigned}, got {interface_hostname:?}"
     );
 }
 
@@ -874,10 +867,11 @@ async fn the_public_address_attribute_moves_the_address_everywhere_it_is_reporte
             );
             continue;
         }
-        let public_ip = held.public_ip.clone().unwrap_or_else(|| {
-            panic!("case {row:?}: the instance must report the address its interface was given: {held:?}")
-        });
-        let expected = hostname_of(&public_ip);
+        assert!(
+            held.public_ip.is_some(),
+            "case {row:?}: the instance must report the address its interface was given: {held:?}"
+        );
+        let expected = announced_hostname();
         for (member, reported) in [
             ("dnsName", held.instance.as_deref()),
             (

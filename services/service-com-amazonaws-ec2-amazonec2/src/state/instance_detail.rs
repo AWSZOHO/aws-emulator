@@ -52,7 +52,7 @@ use super::{
     MIN_METADATA_HOP_LIMIT,
     TRANSITION_DELAY, catalog_member, due_instant, echoed_resource_id,
     instance_type_record, invalid_parameter_value,
-    region_of_zone_name, supported_boot_modes, system_time_to_date_time,
+    supported_boot_modes, system_time_to_date_time,
     unmanaged_operator,
     zone_id_for_zone_name,
 };
@@ -1463,7 +1463,6 @@ impl ComAmazonawsEc2Amazonec2State {
                     self.public_dns_name_of_held_address(
                         self.instance_vpc_id(instance).as_deref(),
                         public_ip,
-                        region_of_zone_name(&instance.placement_az),
                     )
                 })
                 .unwrap_or_default(),
@@ -1481,7 +1480,12 @@ impl ComAmazonawsEc2Amazonec2State {
             holds_hostname
                 .then(|| {
                     self.primary_network_interface_of_instance(&instance.instance_id)
-                        .and_then(crate::state::interface_public_ip_dns_name_options)
+                        .and_then(|interface| {
+                            crate::state::interface_public_ip_dns_name_options(
+                                interface,
+                                &self.announced_public_host(),
+                            )
+                        })
                 })
                 .flatten(),
         );

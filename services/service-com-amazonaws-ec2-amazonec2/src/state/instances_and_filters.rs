@@ -2834,6 +2834,9 @@ impl ComAmazonawsEc2Amazonec2State {
         // whole report so every interface of one instance answers the same
         // ([`Self::instance_holds_public_hostname`] carries the rule).
         let holds_public_hostname = self.instance_holds_public_hostname(instance_id);
+        // And the host this emulator is reached at, which every public hostname of the report
+        // names ([`Self::announced_public_host`]) — read once for the whole report too.
+        let announced_host = self.announced_public_host();
         let mut attached: Vec<(i32, InstanceNetworkInterface)> = self
             .attached_network_interface_records(instance_id)
             .into_iter()
@@ -2848,6 +2851,7 @@ impl ComAmazonawsEc2Amazonec2State {
                         // Whether the interface's VPC resolves Amazon-provided private DNS
                         // hostnames at all, asked of the one reading of those attributes.
                         self.vpc_resolves_private_hostnames(interface.vpc_id.as_deref()),
+                        &announced_host,
                     ),
                 ))
             })
