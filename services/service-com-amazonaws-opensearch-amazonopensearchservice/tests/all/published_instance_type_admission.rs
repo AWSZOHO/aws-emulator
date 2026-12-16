@@ -24,8 +24,9 @@
 //! holds the admission itself: that the catalog and the request boundary are one set.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_opensearch_amazonopensearchservice::state::published_instance_types;
-use service_common::validation_message::hashed_enum_order;
+use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
+    published_instance_types, stated_instance_types,
+};
 
 use super::constraint_refusal_messages::{clause, message, report, value_set};
 use super::domain_lifecycle::{
@@ -68,9 +69,10 @@ const OUTSIDE_THE_CATALOG: [&str; 3] = [
 ];
 
 /// The bracketed value set every refusal below states: the catalog the service publishes,
-/// in the order this front door states an enumerated type's values.
+/// in the order this front door states that set ([`stated_instance_types`], the rule's one
+/// home).
 fn published_value_set() -> String {
-    value_set(&hashed_enum_order(&published_instance_types()))
+    value_set(&stated_instance_types())
 }
 
 /// The member of a reported `ClusterConfig` a row reads its type back from, as the JSON

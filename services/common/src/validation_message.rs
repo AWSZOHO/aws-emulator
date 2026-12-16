@@ -1039,11 +1039,27 @@ pub fn in_tabled_enum_order(violation: &Violation) -> Violation {
 /// values rather than a [`Violation`].
 #[must_use]
 pub fn tabled_enum_order<S: AsRef<str>>(declared: &[S]) -> Vec<&str> {
+    let values: Vec<&str> = declared.iter().map(AsRef::as_ref).collect();
+    tabled_order_by_key(&values, |value| value.to_owned())
+}
+
+/// `declared` in the order [`in_tabled_enum_order`] states them, keyed by the name the layer
+/// holding them names a value BY rather than by the value's own text.
+///
+/// The same table and the same walk as [`tabled_enum_order`] — which is this function under
+/// the identity key — for a holder whose table is keyed on something derived from each value:
+/// the name a service's own earlier API spells it with, or the name the hardware a catalog
+/// entry is OF carries. The width, the fold and the chain direction live here alone, so a
+/// keyed walk cannot drift from an unkeyed one.
+#[must_use]
+pub fn tabled_order_by_key<'s>(declared: &[&'s str], key: impl Fn(&str) -> String) -> Vec<&'s str> {
     let buckets = crate::submitted_collections::map_entry_table_buckets(declared.len());
-    let mut stated: Vec<&str> = declared.iter().map(AsRef::as_ref).collect();
-    // STABLE, so two values sharing a bucket keep the order they were declared in, which is
-    // the order that bucket's chain was filled in.
-    stated.sort_by_key(|value| crate::submitted_collections::map_entry_bucket(value, buckets));
+    let mut stated: Vec<&'s str> = declared.to_vec();
+    // Keyed once per value, and STABLE, so two values sharing a bucket keep the order they
+    // were declared in, which is the order that bucket's chain was filled in.
+    stated.sort_by_cached_key(|value| {
+        crate::submitted_collections::map_entry_bucket(&key(value), buckets)
+    });
     stated
 }
 

@@ -16,11 +16,26 @@
 //! lexicographic.
 
 use serde_json::json;
-use service_com_amazonaws_opensearch_amazonopensearchservice::state::published_instance_types;
-use service_common::validation_message::enum_value_bucket;
+use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
+    instance_hardware_name, published_instance_types, stated_instance_types,
+};
+use service_common::submitted_collections::{map_entry_bucket, map_entry_table_buckets};
 
 use super::constraint_refusal_messages::message;
 use super::domain_lifecycle::{Answer, Emulator, PREFIX};
+
+/// Which bucket of the table this front door holds the admissible instance types in
+/// `value` sits in: the table is as wide as the set it holds needs
+/// ([`map_entry_table_buckets`]) and a value sits in the bucket its own key hashes to
+/// ([`map_entry_bucket`]) — the key being the name the instance itself carries
+/// ([`instance_hardware_name`]).
+///
+/// The fleet's own table, called rather than restated, so a suite cannot assert a width or a
+/// fold of its own.
+pub(crate) fn stated_bucket(value: &str) -> usize {
+    let buckets = map_entry_table_buckets(stated_instance_types().len());
+    map_entry_bucket(&instance_hardware_name(value), buckets)
+}
 
 /// An engine version the service offers, so a call's refusal is about the instance type it
 /// carries rather than about the release it names.
@@ -89,9 +104,9 @@ async fn the_value_set_is_listed_in_the_order_computed_from_the_values() {
         let stated = listed(&answer, case);
 
         // The ORDER rule itself, asserted over the listing rather than by re-running the
-        // renderer: the bucket of each value's own string hash never decreases along the
-        // listing, which is what "the order the table holding them is walked" states.
-        let buckets: Vec<u32> = stated.iter().map(|value| enum_value_bucket(value)).collect();
+        // renderer: the bucket of each value's own key never decreases along the listing,
+        // which is what "the order the table holding them is walked" states.
+        let buckets: Vec<usize> = stated.iter().map(|value| stated_bucket(value)).collect();
         for pair in buckets.windows(2) {
             assert!(
                 pair[0] <= pair[1],

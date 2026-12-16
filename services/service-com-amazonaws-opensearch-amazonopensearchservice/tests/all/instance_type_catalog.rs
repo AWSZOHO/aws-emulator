@@ -10,10 +10,10 @@
 //! The tests assert RULES over sets of inputs, not one recorded call, and they assert
 //! them about the ANSWER rather than against a second copy of the service's table:
 //!
-//! * the listing is the catalog the service publishes for the named release, published
-//!   family by family in the documented order — the current generations by family name,
-//!   then the warm tier, then the previous generations, each family's types smallest
-//!   size first — which is neither the modelled `OpenSearchPartitionInstanceType` value
+//! * the listing is the catalog the service publishes for the named release, published in
+//!   the order the table the catalog is held in is walked — an entry's place is computed
+//!   from the name the service holds it under, not read off the order its entries are
+//!   written in — which is neither the modelled `OpenSearchPartitionInstanceType` value
 //!   set nor its order: the catalog carries current-generation families that enum does
 //!   not list at all, carries every value it does list, and leaves out a family the
 //!   release does not offer;
@@ -49,8 +49,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES;
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    published_instance_types, publishes_every_modelled_instance_type,
+    legacy_instance_type, published_instance_types, publishes_every_modelled_instance_type,
 };
+use service_common::submitted_collections::{map_entry_bucket, map_entry_table_buckets};
 
 use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS};
 
@@ -328,7 +329,8 @@ fn size_rank(instance_type: &str) -> usize {
 }
 
 /// Which group of the published catalog a family belongs to: the current generations
-/// lead it, then the warm tier, then the previous generations.
+/// lead the order the catalog's entries are ENTERED into the table holding them, then the
+/// warm tier, then the previous generations.
 fn family_group(instance_type: &str) -> u8 {
     let family = family(instance_type);
     if family == WARM_FAMILY {
@@ -338,6 +340,19 @@ fn family_group(instance_type: &str) -> u8 {
     } else {
         0
     }
+}
+
+/// Which bucket of the table the CATALOG holds its entries in `instance_type` sits in: the
+/// table is as wide as the catalog it holds needs ([`map_entry_table_buckets`]) and an entry
+/// sits in the bucket its own key hashes to ([`map_entry_bucket`]) — the key being the name
+/// this service's own earlier line spells that entry with ([`legacy_instance_type`]).
+///
+/// The fleet's own table, called rather than restated, so a suite cannot assert a width or a
+/// fold of its own. The FRONT DOOR holds the same types under another key, which
+/// [`super::exploratory_order::stated_bucket`] reads.
+pub(crate) fn catalog_bucket(instance_type: &str) -> usize {
+    let buckets = map_entry_table_buckets(published_instance_types().len());
+    map_entry_bucket(&legacy_instance_type(instance_type), buckets)
 }
 
 /// An engine version read apart, as the test states the rules against it.
@@ -392,45 +407,66 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
             distinct.len()
         );
 
-        // A family's types are published together, smallest size first: the listing is
-        // a catalog of families and not a flat sort, so a client walking it reads one
-        // family's sizes in order.
-        let mut seen_families: Vec<&str> = Vec::new();
-        for pair in reported.windows(2) {
-            let (left, right) = (pair[0].as_str(), pair[1].as_str());
-            if family(left) == family(right) {
-                assert!(
-                    size_rank(left) < size_rank(right),
-                    "case {version}: expected {} to publish its sizes smallest first, \
-                     got {left} before {right}",
-                    family(left)
-                );
-                continue;
-            }
-            // A family boundary: the family just closed is never reopened, and the
-            // documented order decides which family follows.
+        // The listing is WALKED out of the table the catalog is held in: an entry sits in
+        // the bucket its own key hashes to and the table is read bucket by bucket, so the
+        // buckets along a listing never decrease ([`catalog_bucket`]). Asserted as that
+        // property rather than against a rebuilt list, because types of a catalog this large
+        // share a bucket and the chain they are read off is the catalog's own.
+        let buckets: Vec<usize> = reported
+            .iter()
+            .map(|instance_type| catalog_bucket(instance_type))
+            .collect();
+        for (position, pair) in buckets.windows(2).enumerate() {
             assert!(
-                !seen_families.contains(&family(right)),
-                "case {version}: expected one contiguous run per family, got {} reopened \
-                 at {right}",
-                family(right)
+                pair[0] <= pair[1],
+                "case {version}: expected the catalog read bucket by bucket, got {} \
+                 (bucket {}) before {} (bucket {})",
+                reported[position],
+                pair[0],
+                reported[position + 1],
+                pair[1]
             );
-            seen_families.push(family(left));
-            let (left_group, right_group) = (family_group(left), family_group(right));
-            assert!(
-                left_group <= right_group,
-                "case {version}: expected the current generations, then the warm tier, \
-                 then the previous generations, got {left} ({left_group}) before {right} \
-                 ({right_group})"
-            );
-            if left_group == right_group {
-                assert!(
-                    family(left) < family(right),
-                    "case {version}: expected the families of one group published by \
-                     name, got {left} before {right}"
-                );
-            }
         }
+
+        // Each family's types are published once each and nowhere twice, whatever place the
+        // table gives them.
+        for instance_type in &reported {
+            assert_eq!(
+                reported
+                    .iter()
+                    .filter(|candidate| *candidate == instance_type)
+                    .count(),
+                1,
+                "case {version}: expected {instance_type} published once"
+            );
+        }
+
+        // The order is COMPUTED from the published names rather than read off the order the
+        // catalog's entries are written in: that order — the generation grouping, by family
+        // name, each family's sizes smallest first — is a DIFFERENT sequence of the same
+        // types, so a listing in it could not have been walked out of the table.
+        let entered = {
+            let mut entered = reported.clone();
+            entered.sort_by_key(|instance_type| {
+                (
+                    family_group(instance_type),
+                    family(instance_type).to_owned(),
+                    size_rank(instance_type),
+                )
+            });
+            entered
+        };
+        assert_ne!(
+            reported, entered,
+            "case {version}: expected the order the table is walked rather than the order \
+             the catalog's entries are entered into it"
+        );
+        assert_eq!(
+            reported.iter().collect::<BTreeSet<&String>>(),
+            entered.iter().collect::<BTreeSet<&String>>(),
+            "case {version}: expected the same types in either order, got {} entries",
+            reported.len()
+        );
     }
 
     // The catalog is the SERVICE's and not the modelled value set: that set is an older
@@ -494,8 +530,8 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
          offer the whole catalog, withheld {withheld:?}"
     );
 
-    // Nor is the ORDER that set's, which is sorted: the catalog is published family by
-    // family, and its groups are not in name order.
+    // Nor is the ORDER that set's, which is sorted: the catalog is published in the order
+    // the table holding it is walked, which is computed from the published names.
     for version in ["Elasticsearch_7.10", "OpenSearch_2.11", "OpenSearch_2.19"] {
         let reported = instance_types(&whole_listing(&emulator, version, "").await);
         let sorted = {

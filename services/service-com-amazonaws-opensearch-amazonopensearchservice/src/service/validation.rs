@@ -75,11 +75,21 @@
 //!   and there is no model order to normalise;
 //! * the MEMBERSHIP of one such set is the service's too, for the instance-type set: it is
 //!   the catalog the service publishes rather than the older snapshot of it this model
-//!   carries ([`in_published_instance_types`]). A set whose MEMBERSHIP the service publishes
+//!   carries, and so is the ORDER it is stated in — the order the table the SERVICE holds
+//!   that catalog in is walked ([`crate::state::stated_instance_types`]), stated as handed
+//!   over ([`stated_value_set_report`]). WHY that is a second table rather than a second
+//!   choice: the order a set is listed in belongs to whoever HOLDS it. A set the model
+//!   declares reaches a clause from the boundary's own table over the admissible values, so
+//!   it is listed in that table's order, while a set the SERVICE publishes reaches the clause
+//!   from the table the service keeps its published data in — a wider table, because the set
+//!   is the whole catalog — so it is listed in that one's. Both tables are the fleet's, both
+//!   orders are computed from the values alone, and neither is keyed to a member, an
+//!   operation or a request. A set whose MEMBERSHIP the service publishes
 //!   beyond what the model declares at all is applied by the operations that take it rather
 //!   than by the boundary, and stated through [`enum_value_set_report`] — the maintenance
 //!   actions (`crate::state::maintenance_actions`) are that case, because a clause may offer
-//!   a caller only values the service accepts;
+//!   a caller only values the service accepts, and that set, which the service does not keep
+//!   a table of, keeps the boundary's order;
 //! * a member whose live validation surface the model has not caught up with states THAT
 //!   surface ([`STATED`]): the expression the service quotes — the first of several it
 //!   publishes that the value is outside of, where it publishes several — and a bound it
@@ -699,6 +709,22 @@ pub(crate) fn published_value_set_report(path: &str, value: &str, admitted: &[&s
         .into_iter()
         .map(str::to_string)
         .collect();
+    report_at(path.to_owned(), value, ViolationKind::EnumValue(listed))
+}
+
+/// The same report for a published value set the stating code ALREADY holds in the order
+/// this front door states it, which is therefore listed as handed over.
+///
+/// [`published_value_set_report`] above states a set that reaches it in no order of its own,
+/// so it applies the order this front door walks its own table of admissible values in. A set
+/// the SERVICE keeps a table of states that table's order instead — the instance-type catalog
+/// is that case ([`crate::state::stated_instance_types`], which walks the table the catalog
+/// itself is held in) — and re-ordering it here would state the set in a table it is not held
+/// in. The envelope, the clause and the member path are the same ones, so only where the
+/// ORDER came from differs. `stated` is the set in the order it is stated, and `path` the
+/// member path as a clause spells one.
+pub(crate) fn stated_value_set_report(path: &str, value: &str, stated: &[&str]) -> String {
+    let listed = stated.iter().map(|value| (*value).to_string()).collect();
     report_at(path.to_owned(), value, ViolationKind::EnumValue(listed))
 }
 

@@ -13,9 +13,8 @@
 //! values, in the envelope and clause every other constraint refusal of this service
 //! states.
 
-use service_common::validation_message::enum_value_bucket;
-
 use super::domain_lifecycle::{error_code, Emulator, PREFIX};
+use super::exploratory_order::stated_bucket;
 
 /// A value no instance type of the model's enumerated type spells.
 const NOT_AN_INSTANCE_TYPE: &str = "not.an.instance";
@@ -101,15 +100,12 @@ async fn a_large_enum_states_its_whole_set_in_the_order_the_front_door_walks_it(
             "case {case:?}: expected the clause to open {opening:?}, got {message:?}"
         );
         let stated = stated_set(&message, case);
-        // The ORDER is the hash table's: each value sits in the bucket its own text hashes
-        // to ([`enum_value_bucket`], the rule's one home), and the set is listed bucket by
+        // The ORDER is the hash table's: each value sits in the bucket its own key hashes
+        // to ([`stated_bucket`], over the rule's one home), and the set is listed bucket by
         // bucket — so the buckets of the stated set never decrease. Asserted as that
         // property rather than against a rebuilt list, because two values of a set this
         // large share a bucket and the chain they are read off is the front door's.
-        let buckets: Vec<u32> = stated
-            .iter()
-            .map(|value| enum_value_bucket(value))
-            .collect();
+        let buckets: Vec<usize> = stated.iter().map(|value| stated_bucket(value)).collect();
         assert!(
             buckets.windows(2).all(|pair| pair[0] <= pair[1]),
             "case {case:?}: expected the set listed bucket by bucket, got {:?}",

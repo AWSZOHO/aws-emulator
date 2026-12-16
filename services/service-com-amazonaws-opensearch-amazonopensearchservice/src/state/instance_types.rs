@@ -385,19 +385,18 @@ impl CatalogFamily {
 /// sub-type is published for.
 pub(super) const PREVIOUS_GENERATION_FAMILIES: [&str; 8] = ["c4", "d2", "i2", "m3", "m4", "r3", "r4", "t2"];
 
-/// Where one family sits in the published catalog: the current generations first, then
-/// the UltraWarm tier — which holds no hot-tier node and is published apart from them —
-/// then the previous generations, and inside a group by family name.
+/// Where one family sits in the order the catalog is ENTERED into the table a layer holds
+/// it in ([`entered_instance_types`]): the current generations first, then the UltraWarm
+/// tier — which holds no hot-tier node and is published apart from them — then the previous
+/// generations, and inside a group by family name.
 ///
 /// The GROUPING is the one AWS's supported-instance-types documentation for this
 /// service publishes: the current generations, the warm tier and the previous
 /// generations, in that order. The order of the families WITHIN a group is by name,
 /// which is the emulator's own statement — that page groups a generation's families by
-/// instance class rather than naming an order among them, and the service's own
-/// ordering is not recoverable from anything it publishes. Computing the rank here
-/// rather than writing a sequence out is what makes the published order a property of
-/// the CATALOG: adding a family puts it where the grouping puts it, not where it was
-/// appended.
+/// instance class rather than naming an order among them. What a listing is PUBLISHED in is
+/// not this order but the one the table holding the catalog is walked in
+/// ([`in_held_order`]), which this order decides only for two types sharing a bucket.
 pub(super) fn catalog_rank(entry: &CatalogFamily) -> (u8, &'static str) {
     let group = if entry.family == ULTRAWARM_FAMILY {
         1
@@ -411,10 +410,11 @@ pub(super) fn catalog_rank(entry: &CatalogFamily) -> (u8, &'static str) {
 
 /// The instance-type catalog the service publishes, one entry per instance FAMILY.
 ///
-/// It is published in [`catalog_rank`]'s order — the generation grouping AWS's
-/// supported-instance-types documentation for this service publishes, by family name
-/// within a group — and each family's instance types smallest size first, so the order
-/// of the rows below is not itself the order of a listing.
+/// It is entered into the table a layer holds it in in [`catalog_rank`]'s order — the
+/// generation grouping AWS's supported-instance-types documentation for this service
+/// publishes, by family name within a group — and each family's instance types smallest size
+/// first, so the order of the rows below is neither the order of a listing nor the order a
+/// refusal enumerates ([`in_held_order`] is both).
 ///
 /// This is the service's own published content, so it is written out here rather than
 /// derived from `OpenSearchPartitionInstanceType`: a modelled value set carries neither
@@ -447,10 +447,9 @@ pub(super) fn catalog_rank(entry: &CatalogFamily) -> (u8, &'static str) {
 /// statement of published content exactly as [`CLASS_HOURLY_RATE_PER_UNIT`] and
 /// [`MAXIMUM_DATA_NODE_COUNT`] are: the sizes each family is offered in, and the engine
 /// release a family carries no documented prerequisite for (such a family is offered on
-/// every release the service publishes). The service's own internal ordering of its
-/// catalog is not recoverable from anything it publishes either, so the documented
-/// order above is what the catalog is published in, and it is stable: element N of a
-/// release's listing is the same instance type on every call.
+/// every release the service publishes). The ORDER a listing publishes them in is not among
+/// them: it is computed from the published names themselves ([`in_held_order`]), and it is
+/// stable — element N of a release's listing is the same instance type on every call.
 ///
 /// Every other reader of an instance type — its roles, its limits, the validation of a
 /// cluster configuration — reads this one table, so no two of them can disagree about
@@ -1020,6 +1019,47 @@ pub fn legacy_instance_type(instance_type: &str) -> String {
     }
 }
 
+/// `instance_type` under the name the hardware itself carries: `<family>.<size>`, this
+/// service's trailing token taken off.
+///
+/// The instance an entry of the catalog is OF — the same hardware the compute service
+/// publishes under that name — so a layer that holds the catalog by the instance rather
+/// than by the catalog entry holds it under this name. A value that does not end in this
+/// service's token carries no such token to take off and is read as written, for the reason
+/// [`legacy_instance_type`] reads one as written.
+pub fn instance_hardware_name(instance_type: &str) -> String {
+    instance_type
+        .strip_suffix(INSTANCE_TYPE_TOKEN)
+        .unwrap_or(instance_type)
+        .to_string()
+}
+
+/// `entered` — the published instance types in the order the table holding them was FILLED
+/// — in the order that table is WALKED.
+///
+/// A layer of this service that publishes the catalog holds it in a hash table of its own:
+/// the table starts at sixteen buckets and doubles past three quarters full, a value's
+/// bucket is the low bits of its key's string hash folded by its own high half, and a
+/// bucket's chain is read in the order it was filled. That table and that walk are the
+/// fleet's own ([`::service_common::validation_message::tabled_order_by_key`], over
+/// `::service_common::submitted_collections`'s width and fold), CALLED rather than restated
+/// here so the width, the fold and the chain direction live in one place.
+///
+/// What differs between two layers is only the KEY a type is held under, which each passes
+/// in: the catalog holds an ENTRY under the name the service's own earlier line spells that
+/// entry with ([`legacy_instance_type`], [`published_instance_types`]), while the front door
+/// holds an ADMISSIBLE VALUE under the instance's own hardware name
+/// ([`instance_hardware_name`], [`stated_instance_types`]).
+///
+/// The order is COMPUTED from the values, so it belongs to the CATALOG rather than to a
+/// release, a request or a run: a type takes the place its own name gives it rather than the
+/// place it was written in, a type the catalog gains takes its own place with no table
+/// naming it, and element N of a listing is the same instance type on every call and in
+/// every emulator. `entered` decides only the order of two types sharing a bucket.
+fn in_held_order(entered: Vec<&'static str>, key: fn(&str) -> String) -> Vec<&'static str> {
+    ::service_common::validation_message::tabled_order_by_key(&entered, key)
+}
+
 /// The catalog entry `instance_type` belongs to, and `None` for a value the service
 /// publishes no instance type for — a family the catalog does not carry, a size that
 /// family is not offered in or does not publish ([`CatalogFamily::publishes`]), or a value
@@ -1065,12 +1105,14 @@ pub fn offers_instance_type(version: EngineVersion, instance_type: &str) -> bool
     instance_type_releases(instance_type).is_some_and(|releases| releases.offer(version))
 }
 
-/// Every instance type `version` offers, in the order the catalog is published:
-/// family by family in [`catalog_rank`]'s order, each family's instance types smallest
-/// size first, less the instance types this release does not offer.
+/// Every instance type `version` offers, in the order the catalog is published
+/// ([`published_instance_types`]), less the instance types this release does not offer.
 ///
-/// The order is the catalog's and is stable, so a paged read resumes where the previous
-/// page stopped and element N of the listing is the same instance type on every call.
+/// One published order narrowed to a release, rather than an order of its own: a release
+/// that offers a type publishes it after the types it follows in the catalog, so a later
+/// release's listing carries an earlier release's as a subsequence. The order is the
+/// catalog's and is stable, so a paged read resumes where the previous page stopped and
+/// element N of the listing is the same instance type on every call.
 pub fn offered_instance_types(version: EngineVersion) -> Vec<&'static str> {
     published_instance_types()
         .into_iter()
@@ -1079,8 +1121,9 @@ pub fn offered_instance_types(version: EngineVersion) -> Vec<&'static str> {
 }
 
 /// Every instance type the service PUBLISHES, whatever the release, in the order the
-/// catalog is published: family by family in [`catalog_rank`]'s order, each family's
-/// instance types smallest size first.
+/// catalog is published: the order the table the CATALOG holds its entries in is walked
+/// ([`in_held_order`] over [`legacy_instance_type`], the name that line spells an entry
+/// with), which is neither the order the entries were written in nor lexicographic.
 ///
 /// The service's own accepted-value list, in both directions: a value outside it names no
 /// instance type at all ([`publishes_instance_type`]), so it is the set a REQUEST may name
@@ -1091,6 +1134,28 @@ pub fn offered_instance_types(version: EngineVersion) -> Vec<&'static str> {
 /// neither surface. [`offered_instance_types`] is the same catalog narrowed to one release;
 /// this is the set membership itself, which no release decides.
 pub fn published_instance_types() -> Vec<&'static str> {
+    in_held_order(entered_instance_types(), legacy_instance_type)
+}
+
+/// The same set as the value set a refusal of a value outside it ENUMERATES: the order the
+/// table the FRONT DOOR holds the admissible values in is walked ([`in_held_order`] over
+/// [`instance_hardware_name`], the name an admissible value is held under there).
+///
+/// The MEMBERSHIP is [`published_instance_types`]' — a clause may offer a caller only values
+/// the service accepts, and what it accepts is the catalog — and only the KEY the set is held
+/// under differs, because the two layers hold the same types under the names each of them
+/// names a type by.
+pub fn stated_instance_types() -> Vec<&'static str> {
+    in_held_order(entered_instance_types(), instance_hardware_name)
+}
+
+/// Every instance type the service publishes in the order the tables above are FILLED with
+/// them: family by family in [`catalog_rank`]'s order, each family's instance types smallest
+/// size first.
+///
+/// Not an order anything is published in — it decides the order of two types that share a
+/// bucket and nothing else ([`in_held_order`]).
+fn entered_instance_types() -> Vec<&'static str> {
     let mut families: Vec<&'static CatalogFamily> = INSTANCE_TYPE_CATALOG.iter().collect();
     families.sort_by_key(|entry| catalog_rank(entry));
     families
@@ -2283,12 +2348,17 @@ pub fn resolve_engine_version(
 /// (`skip_validation` in `src/ops/types/`, which can only hold a member to the modelled
 /// set) and every operation taking one applies this rule instead.
 ///
-/// The clause, the member path, the listed set's ORDER and the envelope are the ones this
-/// service states for every member outside an enumerated type
-/// ([`crate::service::validation::published_value_set_report`]), so a caller cannot tell
-/// this refusal from the one the request boundary would have worded for a modelled value
-/// set — only which values earn it differs, which is the point. `path` is the member path
-/// as a clause spells one, which for a member inside a structure is the whole dotted path.
+/// The clause, the member path and the envelope are the ones this service states for every
+/// member outside an enumerated type, and the listed set's ORDER the one the layer HOLDING
+/// that set walks it in ([`crate::service::validation::stated_value_set_report`] over
+/// [`stated_instance_types`]), so a caller cannot tell this refusal from the one the request
+/// boundary would have worded for a modelled value set by its clause, its path or its
+/// envelope. Two things differ, and both follow from the set being the SERVICE's: which
+/// values earn the refusal, which is the point, and the table the set is walked out of —
+/// the boundary walks its OWN table over a set the model declares
+/// (`crate::service::validation`), while a set the service publishes is walked out of the
+/// table the service holds it in. `path` is the member path as a clause spells one, which
+/// for a member inside a structure is the whole dotted path.
 ///
 /// A member that merely NARROWS a listing names no instance type to resolve: there the
 /// value selects entries, and a read asking for zone information about it is refused as
@@ -2301,10 +2371,10 @@ pub fn unpublished_instance_type_refusal(
         return None;
     }
     Some(ValidationException {
-        message: Some(crate::service::validation::published_value_set_report(
+        message: Some(crate::service::validation::stated_value_set_report(
             path,
             instance_type,
-            &published_instance_types(),
+            &stated_instance_types(),
         )),
     })
 }

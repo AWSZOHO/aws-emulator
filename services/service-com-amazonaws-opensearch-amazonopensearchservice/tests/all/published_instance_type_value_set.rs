@@ -26,8 +26,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::OPEN_SEARCH_PARTITION_INSTANCE_TYPE_VALUES;
-use service_com_amazonaws_opensearch_amazonopensearchservice::state::published_instance_types;
-use service_common::validation_message::hashed_enum_order;
+use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
+    published_instance_types, stated_instance_types,
+};
 
 use super::constraint_refusal_messages::{clause, message, report, value_set};
 use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX};
@@ -80,10 +81,9 @@ async fn create_domain(emulator: &Emulator, name: &str, cluster: Value) -> Answe
 
 /// The bracketed value set a clause states for the instance-type type: the instance types
 /// a request may NAME — the catalog the service publishes — in the order this front door
-/// states a value set.
+/// states that set ([`stated_instance_types`], the rule's one home).
 fn published_value_set() -> String {
-    let published = published_instance_types();
-    value_set(&hashed_enum_order(&published))
+    value_set(&stated_instance_types())
 }
 
 /// RULE: every member targeting the instance-type type is refused with the value set the
