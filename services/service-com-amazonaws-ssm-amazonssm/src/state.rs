@@ -239,6 +239,14 @@ pub mod change_calendar;
 /// Which operating-system platforms a document's own content leaves it compatible with.
 pub mod document_platforms;
 
+/// What a document body with no document tree states about the document itself.
+pub mod document_body;
+
+/// The agreement between the two readers of the steps a document declares. Tests only: the
+/// rules stay with the readers that apply them.
+#[cfg(test)]
+mod document_steps;
+
 /// Which documents a listing of this account's SSM documents walks, the filters that
 /// narrow it, and the identity each one is reported by.
 pub mod document_listing;
@@ -2229,16 +2237,35 @@ pub const MAX_DOCUMENTS: usize = 500;
 
 /// How many documents this store holds in TOTAL, across every Region.
 ///
-/// Emulator resource guard, NOT a published AWS quota, and the bound that actually
-/// keeps this process finite: the Region a document is stored under comes from the
-/// request's own credential scope ([`request_region`]), so the per-Region quota alone
-/// would be one quota per caller-chosen partition of the key space and the store could
-/// grow without bound. Set ABOVE the per-Region quota so that quota stays exact, and
-/// low enough that the worst case a create can reach — this many documents each holding
-/// [`MAX_DOCUMENT_CONTENT`] of content — is a size a test process can hold (about 64
-/// MB). A create past it is refused with the same modelled `DocumentLimitExceeded` as
-/// one past the per-Region quota.
+/// Emulator resource guard, NOT a published AWS quota: the Region a document is stored
+/// under comes from the request's own credential scope ([`request_region`]), so the
+/// per-Region quota alone would be one quota per caller-chosen partition of the key
+/// space and the store could grow without bound. Set ABOVE the per-Region quota so that
+/// quota stays exact. A create past it is refused with the same modelled
+/// `DocumentLimitExceeded` as one past the per-Region quota.
+///
+/// This bounds how many documents the store HOLDS, not how much content they retain: a
+/// document's history keeps up to [`MAX_DOCUMENT_VERSIONS`] versions and each version
+/// holds up to [`MAX_DOCUMENT_CONTENT`] of its own content, so the three counts
+/// MULTIPLY. What keeps the resident content finite is therefore the aggregate budget
+/// ([`MAX_DOCUMENT_CONTENT_TOTAL`]), measured across every document and every version,
+/// rather than this count on its own.
 pub const MAX_DOCUMENTS_TOTAL: usize = 2 * MAX_DOCUMENTS;
+
+/// How much document CONTENT this store retains in total, across every Region, every
+/// document and every version of each ([`ServiceState::retained_document_content`]).
+///
+/// Emulator resource guard, NOT a published AWS quota, and the bound that actually keeps
+/// this process finite: every factor that grows the resident content is driven from the
+/// request plane — a create adds a document, each update appends a version, and each
+/// version carries up to [`MAX_DOCUMENT_CONTENT`] of caller-supplied bytes — so the
+/// counts alone bound a product ([`MAX_DOCUMENTS_TOTAL`] documents ×
+/// [`MAX_DOCUMENT_VERSIONS`] versions × [`MAX_DOCUMENT_CONTENT`] bytes) far larger than a
+/// test process can hold. The budget is measured on the BYTES instead, so no combination
+/// of those counts can pass it: a write whose content would carry the store past it is
+/// refused and persists nothing. 64 MB is the size the per-document guards were stated
+/// against, and is a size a test process holds.
+pub const MAX_DOCUMENT_CONTENT_TOTAL: usize = 64 * 1024 * 1024;
 
 /// "JSON is the default format" (`CreateDocument`'s `DocumentFormat` doc).
 pub const DEFAULT_DOCUMENT_FORMAT: &str = "JSON";
@@ -2465,8 +2492,8 @@ pub fn parse_document_query(value: &str) -> Option<DocumentQuery<'_>> {
 pub enum ContentRejection {
     /// The content isn't a document in the declared format: `InvalidDocumentContent`.
     Content(String),
-    /// The content declares a schema version the document type doesn't support:
-    /// `InvalidDocumentSchemaVersion`.
+    /// The content declares a schema version the document type doesn't support, or is written
+    /// in a generation the operation does not update: `InvalidDocumentSchemaVersion`.
     SchemaVersion(String),
 }
 
@@ -3685,6 +3712,28 @@ impl ComAmazonawsSsmAmazonssmState {
     /// persisting it.
     pub fn can_hold_another_document(&self) -> bool {
         self.documents.len() < MAX_DOCUMENTS_TOTAL
+    }
+
+    /// How much document CONTENT this store retains: the bytes of every version of every
+    /// document it holds, across every Region.
+    ///
+    /// Summed from the records themselves rather than carried as a counter, so it cannot
+    /// drift from what the store actually holds as versions are appended and documents are
+    /// deleted. This is what the aggregate budget is measured against
+    /// ([`admits_document_content`]).
+    pub fn retained_document_content(&self) -> usize {
+        self.documents
+            .values()
+            .flat_map(|record| record.versions.iter())
+            .map(|version| version.content.len())
+            .sum()
+    }
+
+    /// Whether this store can retain `incoming` more bytes of document content
+    /// ([`MAX_DOCUMENT_CONTENT_TOTAL`]): the guard a create and an update apply before
+    /// either persists the content it was handed.
+    pub fn admits_document_content(&self, incoming: usize) -> bool {
+        admits_document_content(self.retained_document_content(), incoming)
     }
 
     /// The parameter `name` names in `region`, or `None` when that Region holds none.

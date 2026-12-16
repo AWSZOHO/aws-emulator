@@ -245,6 +245,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An update reports the version it minted beside the versions the document
         // already held, so a transition due before this call is materialised first.
         store.materialize_due(now);
+        // How much document content this store already retains, read before the record this
+        // update appends to is borrowed: a version's content is held in memory for as long as
+        // the version is, so what a write may add is bounded on the BYTES as well as on the
+        // counts ([`crate::state::MAX_DOCUMENT_CONTENT_TOTAL`]).
+        let retained_document_content = store.retained_document_content();
 
         // The document this update appends to: one a caller CREATED through this
         // endpoint. A name the published catalogue carries resolves for a read, but a
@@ -401,15 +406,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The document has too many versions. Delete one or more document versions and
         // try again." — the sentence the service states for this error class, reported
         // when the history reaches the emulator's own guard on how many versions of one
-        // document this store keeps (`crate::state::MAX_DOCUMENT_VERSIONS`).
-        if record.versions.len() >= crate::state::MAX_DOCUMENT_VERSIONS {
+        // document this store keeps (`crate::state::MAX_DOCUMENT_VERSIONS`), or when the
+        // content every version of every document retains would pass the emulator's own
+        // aggregate budget for it ([`crate::state::MAX_DOCUMENT_CONTENT_TOTAL`]) — which the
+        // counts alone do not bound, since they bound a product. Deleting versions is what
+        // frees either, which is what this error class asks for.
+        let version_limit_reached = if record.versions.len() >= crate::state::MAX_DOCUMENT_VERSIONS
+        {
+            Some(
+                "The document has too many versions. Delete one or more document versions and \
+                 try again."
+                    .to_string(),
+            )
+        } else if !crate::state::admits_document_content(
+            retained_document_content,
+            input.content.len(),
+        ) {
+            Some(crate::state::document_content_budget_message())
+        } else {
+            None
+        };
+        if let Some(message) = version_limit_reached {
             return Err(UpdateDocumentErrorModeled::DocumentVersionLimitExceeded(
                 DocumentVersionLimitExceeded {
-                    message: Some(
-                        "The document has too many versions. Delete one or more document \
-                         versions and try again."
-                            .to_string(),
-                    ),
+                    message: Some(message),
                 },
             )
             .into());

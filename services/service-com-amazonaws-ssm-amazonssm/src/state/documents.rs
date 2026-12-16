@@ -468,6 +468,30 @@ pub fn invalid_schema_version_message(declared: &str, position: Option<(usize, u
     }
 }
 
+/// Whether a store already retaining `held` bytes of document content can retain
+/// `incoming` more ([`MAX_DOCUMENT_CONTENT_TOTAL`]).
+///
+/// The one rule both document writes apply, so a create and an update cannot admit
+/// different totals. The sum saturates, so no content length can wrap it.
+#[must_use]
+pub fn admits_document_content(held: usize, incoming: usize) -> bool {
+    held.saturating_add(incoming) <= MAX_DOCUMENT_CONTENT_TOTAL
+}
+
+/// How this service states that a document write would carry the store past the content it
+/// retains in total ([`MAX_DOCUMENT_CONTENT_TOTAL`]).
+///
+/// The emulator's OWN guard rather than a published quota, so the sentence names it as the
+/// emulator's — the way the total document guard does — and states the budget rather than
+/// anything of the request.
+#[must_use]
+pub fn document_content_budget_message() -> String {
+    format!(
+        "This emulator retains at most {MAX_DOCUMENT_CONTENT_TOTAL} bytes of document content \
+         across every Region, document and version"
+    )
+}
+
 /// The names of the steps `content` declares, in its own order.
 ///
 /// A schema 2.x document declares its steps as `mainSteps`, each with its own `name`
@@ -570,7 +594,16 @@ pub fn parse_document_content(
     // one with no document tree to parse.
     content_within_size(content)?;
     if format == DOCUMENT_FORMAT_TEXT {
-        return Ok(ParsedDocumentContent::default());
+        // `TEXT` content carries no document tree, so nothing is derived from it by the
+        // document reader — except what such a body states about the document itself: a
+        // Change Calendar entry states the calendar's own DESCRIPTION, and a document's
+        // `Description` is always the one its content states, because no document write
+        // carries a description member of its own
+        // ([`super::document_body::text_body_description`]).
+        return Ok(ParsedDocumentContent {
+            description: super::document_body::text_body_description(content, document_type),
+            ..ParsedDocumentContent::default()
+        });
     }
     // The nesting guard runs before the JSON reading below, which builds a tree of its
     // own from the same bytes; [`load_single_document`] applies it (and the alias
@@ -2062,5 +2095,55 @@ impl DocumentRecord {
         let held = self.version(version).is_some();
         self.versions.retain(|candidate| candidate.version != version);
         held
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the content this store retains is bounded on the BYTES, so no combination of
+    /// the document count, the version count and the per-document content size passes it.
+    ///
+    /// The rows differ along where the write falls against the budget: well inside it, the
+    /// last byte that fits, the first that does not, a store already full, and a length no
+    /// addition could wrap.
+    #[test]
+    fn the_retained_content_budget_bounds_the_bytes_rather_than_the_counts() {
+        let budget = MAX_DOCUMENT_CONTENT_TOTAL;
+        // (case, the bytes already retained, the bytes the write carries, whether it fits)
+        let rows: Vec<(&str, usize, usize, bool)> = vec![
+            ("an empty store", 0, MAX_DOCUMENT_CONTENT, true),
+            ("room to spare", budget / 2, MAX_DOCUMENT_CONTENT, true),
+            ("the last byte that fits", budget - MAX_DOCUMENT_CONTENT, MAX_DOCUMENT_CONTENT, true),
+            (
+                "one byte past the budget",
+                budget - MAX_DOCUMENT_CONTENT + 1,
+                MAX_DOCUMENT_CONTENT,
+                false,
+            ),
+            ("a store already at the budget", budget, 1, false),
+            ("a length no addition could wrap", budget, usize::MAX, false),
+        ];
+
+        for (case, held, incoming, fits) in rows {
+            assert_eq!(
+                admits_document_content(held, incoming),
+                fits,
+                "case {case:?}: {held} bytes held plus {incoming} must {} the budget of \
+                 {budget}",
+                if fits { "be inside" } else { "be outside" }
+            );
+        }
+
+        // The counts the per-document guards state would multiply to a product far past the
+        // budget, which is why the budget is measured on the bytes at all.
+        assert!(
+            MAX_DOCUMENTS_TOTAL
+                .saturating_mul(MAX_DOCUMENT_VERSIONS)
+                .saturating_mul(MAX_DOCUMENT_CONTENT)
+                > budget,
+            "the count guards alone bound a product larger than the content budget"
+        );
     }
 }

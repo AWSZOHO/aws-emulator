@@ -326,6 +326,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "This emulator holds at most {} documents across every Region",
                 crate::state::MAX_DOCUMENTS_TOTAL
             ))
+        } else if !store.admits_document_content(input.content.len()) {
+            // The counts alone bound a PRODUCT (documents × versions × content) far larger
+            // than this process can hold, so the content the store retains is bounded on the
+            // bytes as well ([`crate::state::MAX_DOCUMENT_CONTENT_TOTAL`]).
+            Some(crate::state::document_content_budget_message())
         } else {
             None
         };

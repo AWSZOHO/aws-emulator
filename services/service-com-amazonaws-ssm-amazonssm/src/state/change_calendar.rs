@@ -561,6 +561,47 @@ pub fn parse_calendar(content: &str) -> Result<ChangeCalendar, String> {
     })
 }
 
+/// The iCalendar property a Change Calendar entry states the CALENDAR's own description in:
+/// the de-facto `X-WR-CALDESC` extension every calendar application writes a calendar
+/// description as, which is what Change Calendar writes the description of a calendar into
+/// its document's content as.
+const CALENDAR_DESCRIPTION_PROPERTY: &str = "X-WR-CALDESC";
+
+/// The RFC 5545 property a component states its own description in, read for an entry that
+/// states the calendar's description as that property of its `VCALENDAR` rather than as the
+/// extension above.
+const DESCRIPTION_PROPERTY: &str = "DESCRIPTION";
+
+/// The description `content` states for the CALENDAR itself, or `None` when it states none
+/// or is not an entry this service reads.
+///
+/// A Change Calendar document carries no `Description` member of its own — `CreateDocument`
+/// and `UpdateDocument` have none — so the description a read of such a document reports
+/// (`DocumentDescription$Description`) is the one its CONTENT states, the same way the
+/// description of a JSON or YAML document is the `description` its body declares. For an
+/// iCalendar entry that is the calendar-level description property
+/// ([`CALENDAR_DESCRIPTION_PROPERTY`], or the RFC 5545 [`DESCRIPTION_PROPERTY`] of the
+/// `VCALENDAR` for an entry that states it that way); a description stated by one of the
+/// entry's EVENTS describes that event rather than the calendar, so it is not read here.
+///
+/// Content that is not an entry this service reads states no description rather than being
+/// refused: what a read of the calendar's STATE does with such content is that read's own
+/// decision ([`parse_calendar`]).
+#[must_use]
+pub fn calendar_description(content: &str) -> Option<String> {
+    let unfolded = ::icalendar::parser::unfold(content);
+    // The same pre-flight bounds the state read applies, for the same reason: the reader
+    // descends per nesting level and the content is the caller's.
+    guard_calendar_components(&unfolded).ok()?;
+    let read = ::icalendar::parser::read_calendar(&unfolded).ok()?;
+    let (properties, _) = collected(&read).ok()?;
+    [CALENDAR_DESCRIPTION_PROPERTY, DESCRIPTION_PROPERTY]
+        .into_iter()
+        .find_map(|name| named_property(&properties, name))
+        .map(|property| property.val.as_str().trim().to_string())
+        .filter(|description| !description.is_empty())
+}
+
 /// Pre-flight bounds on the components of untrusted content, applied BEFORE the iCalendar
 /// reader builds a tree from it.
 ///
