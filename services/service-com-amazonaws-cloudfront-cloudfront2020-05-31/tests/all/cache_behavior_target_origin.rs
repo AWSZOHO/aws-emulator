@@ -458,7 +458,10 @@ async fn every_projection_of_the_stored_configuration_agrees() {
 
 /// One configuration element as a comparable rendering: every element of it, in document
 /// order, with the text it carries.
-fn rendered(config: Option<&Node>) -> String {
+///
+/// `pub(crate)` so every suite that compares two projections of one stored configuration
+/// compares them the same way rather than carrying its own renderer.
+pub(crate) fn rendered(config: Option<&Node>) -> String {
     fn walk(node: &Node, path: &str, out: &mut String) {
         let here = format!("{path}/{}", node.name());
         out.push_str(&format!("{here}={};", node.text()));

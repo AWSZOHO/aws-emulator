@@ -3,7 +3,11 @@
 //! @op CreateDistribution
 //!
 //! Creates a distribution: allocates its id, ARN, domain name and first version token,
-//! stores the submitted `DistributionConfig` whole, and reports the record it stored.
+//! stores the submitted `DistributionConfig` as the service RESOLVES it — the caller's
+//! members as submitted, in the order submitted, plus the member the service supplies for
+//! every optional the request left out, materialised once on the way in
+//! (`crate::state::resolve_distribution_config`) — and reports the record it stored, which
+//! is the one every later projection of that distribution reports.
 //! The distribution starts `InProgress`, and the clock owes it `Deployed`.
 //!
 //! The `CallerReference` is what decides whether there is anything to create: a reference

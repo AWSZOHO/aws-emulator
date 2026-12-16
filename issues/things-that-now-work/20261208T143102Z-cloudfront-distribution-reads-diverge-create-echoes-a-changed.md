@@ -9,8 +9,66 @@ Issue-Shape-Id: com.amazonaws.cloudfront#Cloudfront2020_05_31
 Issue-Key: cloudfront|CreateDistribution|2xx->2xx|$.Distribution.DistributionConfig
 Issue-Key: cloudfront|GetDistribution|2xx->2xx|$.Distribution.InProgressInvalidationBatches
 Issue-Commit: 254129b526d08acaa9d51ba30352be317a213fb8
+Issue-Resolution: DECLINED (both causes) — the echoed configuration already IS the stored one member for member (the only element that differs is the ORDER of the two Origin items, which follows from no modelled member), and the batch count already reports the batches in progress (the recording's own create reports that batch InProgress one step earlier). Both replay keys stay still_failing by decision; see "Resolution" below.
 
 # CloudFront distribution reads diverge: create echoes a changed DistributionConfig and the in-progress invalidation count never settles
+
+## Resolution — both causes DECLINED, no handler changed
+
+Both causes were re-measured against THIS checkout by experiment, not by inference, and each one
+is already the behaviour the model and the documentation give.
+
+### Cause 1 — DECLINED: the echo is the stored configuration; only the ORDER of the two origins differs
+
+With the two `Origin` items of the stored and echoed configuration SWAPPED, the fixture's create
+replays clean and the key is reported `fixed`; with them in the order the request stated, that
+create's echo is the only divergence the fixture reports. So every member this report enumerates —
+`Aliases{Quantity 0}`, `DefaultRootObject ''`, each origin's `OriginPath ''`,
+`CustomHeaders{Quantity n}`, `ConnectionAttempts`, `ConnectionTimeout`, `OriginShield{Enabled
+false}`, `OriginAccessControlId ''`, `CustomOriginConfig` with its ports, protocol policy, timeouts
+and `OriginSslProtocols`, the origin group's `FailoverCriteria`, `Members` and supplied
+`SelectionCriteria 'default'` — already agrees with the recording, materialised once when the
+configuration is stored (`state::configuration::resolve_distribution_config`).
+
+The recorded REQUEST states its origins `primary` first and `secondary` second; the recorded
+RESPONSE reports `secondary` first. That permutation is neither the submitted order nor the
+ascending order of the ids or the domain names, and it follows from no member the model defines:
+`Origins$Items` is a plain list with no reordering trait, and nothing in `CreateDistribution`'s,
+`Origins`' or `Origin`'s documentation says the service permutes it. Only a choice with no rule
+behind it — reversing the caller's list, or sorting it descending — reproduces it, on one
+two-element recording; the position of an origin carries no meaning either, a behaviour naming its
+target by `TargetOriginId`.
+
+### Cause 2 — DECLINED: the count already reports the batches in progress
+
+`Distribution$InProgressInvalidationBatches` is counted from the invalidation records the
+distribution holds that have not finished, so it falls as they finish and reaches 0 when none is in
+flight — which is what the member documents and what this report's own negative control (step 7)
+requires. The recorded answer cannot be reconciled with that quantity: in the same fixture the
+recorded `CreateInvalidation` one step earlier reports its batch NOT finished (reporting that batch
+`Completed` at creation makes that step diverge at `$.Invalidation.Status`, which is how this was
+established), while the read taken under a second later reports 0 batches in progress. At one
+instant the recorded service says both that the batch is running and that none is, so the residual
+difference is that service's own propagation timing for the statistic rather than the quantity the
+member reports. The alternatives are worse: a constant 0 contradicts both the documentation and the
+`TooManyInvalidationsInProgress` refusal this emulator drives from the same in-flight batches, and a
+lag long enough to answer 0 at that instant never contains a batch at all.
+
+### What the fix does carry
+
+- `tests/all/distribution_config_round_trips_as_stored.rs` pins the rule cause 1 states over a
+  TABLE of configurations that differ in which optional members the request leaves out: each row's
+  create echo, `GetDistribution` and `GetDistributionConfig` are compared element for element (ONE
+  projection of one stored record), and the document a read hands back is submitted BACK exactly as
+  the service wrote it and stores the same configuration again, so a read-modify-write converges.
+  Both halves existed for a single configuration (`cache_behavior_target_origin.rs`'s
+  `every_projection_of_the_stored_configuration_agrees` and `stored_config_round_trip.rs`); this
+  suite reuses their helpers and holds both over the dimension cause 1 generalises over.
+- `CreateDistribution`'s and `CreateDistributionWithTags`' module docs no longer say the handler
+  stores the submitted configuration "whole": they say it stores the configuration as the service
+  RESOLVES it, which is what the shared create path does and what this report's hypothesis was
+  drawn from.
+- Cause 2's rule stays pinned by `tests/all/distribution_in_progress_invalidation_batches.rs`.
 
 > _Note: this issue was identified against the code base at commit `254129b526d08acaa9d51ba30352be317a213fb8`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

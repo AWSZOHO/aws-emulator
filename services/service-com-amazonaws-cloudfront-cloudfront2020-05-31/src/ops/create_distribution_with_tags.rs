@@ -4,7 +4,8 @@
 //!
 //! Creates a distribution and associates a tag set with it in one call: it runs the same
 //! create as `CreateDistribution` — allocating the id, ARN, domain name and first
-//! version token, and storing the submitted `DistributionConfig` whole — and stores the
+//! version token, and storing the submitted `DistributionConfig` as the service resolves it
+//! (`crate::state::resolve_distribution_config`) — and stores the
 //! submitted tags on the same record, so `ListTagsForResource` answers from it.
 //!
 //! ## Shape of an operation

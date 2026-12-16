@@ -47,7 +47,10 @@ async fn get_distribution_config(
 }
 
 /// `PUT /<version>/distribution/<id>/config` with `body` under `etag`.
-async fn put_distribution_config(
+///
+/// `pub(crate)` so a suite that round-trips a reported configuration submits the document
+/// EXACTLY as the service handed it back, with nothing completing or rewriting it on the way.
+pub(crate) async fn put_distribution_config(
     router: &smithy_server_runtime::MultiServiceRouter,
     id: &str,
     body: &str,
