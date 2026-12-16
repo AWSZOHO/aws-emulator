@@ -8,6 +8,10 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
+# The ONE definition of the principal this emulator's credential speaks for (the identity the
+# access group's resource policy is read against), of an ARN's fields, and of the UUID form a
+# minted identifier is written in.
+service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

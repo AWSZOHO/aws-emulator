@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op IssueGrantContext
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `IssueGrantContext`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`IssueGrantContext::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -90,6 +81,21 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::GrantContextRefusal;
+
+/// What `AccessDeniedException` says, as this service's model words that error:
+/// "You don't have permission to perform this action."
+const ACCESS_DENIED_MESSAGE: &str = "You don't have permission to perform this action.";
+
+/// What `ValidationException` says, as this service's model words that error: "The request
+/// was rejected because the input is not valid."
+const VALIDATION_MESSAGE: &str = "The request was rejected because the input is not valid.";
+
+/// What `InternalServerException` says, as this service's model words that error: "The
+/// request failed because of an unexpected server-side error."
+const INTERNAL_SERVER_MESSAGE: &str =
+    "The request failed because of an unexpected server-side error.";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -161,18 +167,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `IssueGrantContext` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(IssueGrantContextErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("IssueGrantContext"))
+        // `ctx` carries request metadata only; everything this operation decides comes from
+        // the records the store holds and from the clock.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(IssueGrantContextErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: INTERNAL_SERVER_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+        // The one principal this emulator's credential speaks for — the identity the access
+        // group's resource policy and the account's session context mapping are read
+        // against, and the one the issued context is valid for.
+        let principal = ::service_common::caller_principal::ambient_user_arn();
+        let now = ::std::time::SystemTime::now();
+        let issued = state.lock().issue_grant_context(
+            &input.access_group_arn,
+            &input.capability_grant_arn,
+            &principal,
+            now,
+            crate::state::minted_request_id(),
+        );
+        // The attribution record for a call that mints access: who asked, for what, and what
+        // they got. Identifiers only — the issued context's `@sensitive` assertion is never
+        // named here.
+        ::tracing::info!(
+            operation = Self::NAME,
+            principal = %principal,
+            access_group_arn = %input.access_group_arn,
+            capability_grant_arn = %input.capability_grant_arn,
+            request_id = issued
+                .as_ref()
+                .map_or("", |context| context.request_id.as_str()),
+            outcome = match &issued {
+                Ok(_) => "issued",
+                Err(GrantContextRefusal::AccessDenied) => "AccessDeniedException",
+                Err(GrantContextRefusal::SessionContextUnresolved) => "ValidationException",
+            },
+            "IssueGrantContext served"
+        );
+        let issued = match issued {
+            Ok(issued) => issued,
+            Err(GrantContextRefusal::AccessDenied) => {
+                return Err(IssueGrantContextErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: ACCESS_DENIED_MESSAGE.to_string(),
+                    },
+                )
+                .into())
+            }
+            Err(GrantContextRefusal::SessionContextUnresolved) => {
+                return Err(IssueGrantContextErrorModeled::ValidationException(
+                    ValidationException {
+                        message: VALIDATION_MESSAGE.to_string(),
+                    },
+                )
+                .into())
+            }
+        };
+        Ok(IssueGrantContextOutput {
+            grant_context: GrantContext {
+                role_arn: issued.role_arn,
+                provided_context: ProvidedContext {
+                    provider_arn: issued.provider_arn,
+                    context_assertion: issued.context_assertion,
+                },
+                expires_at: ::aws_smithy_types::DateTime::from(issued.expires_at),
+                request_id: issued.request_id,
+            },
+        })
     }
 }
