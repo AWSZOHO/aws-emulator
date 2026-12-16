@@ -1096,10 +1096,17 @@ async fn create_roles(router: &MultiServiceRouter, name: &str, table_arn: &str) 
          \"Action\":\"sts:AssumeRole\"}}]}}"
     );
     let mut created = Vec::new();
-    for (suffix, actions, resource) in [
-        ("writer", "\"dynamodb:*\"", table_arn),
-        ("reader", "\"dynamodb:GetItem\"", table_arn),
-        ("any", "\"dynamodb:*\"", "*"),
+    // The writer backs a `Query` THROUGH a secondary index of the table as well, and an index is a
+    // resource of its own in that service's IAM namespace — its ARN is the table's followed by
+    // `/index/<index name>` — so the grant that admits those calls names the table and the indexes
+    // of it, which is the policy AWS documents for reading a global secondary index. Each row's
+    // `resources` is the JSON of that member, so a row naming two resources reads as two.
+    let writer_resources = format!("\"{table_arn}\",\"{table_arn}/index/*\"");
+    let table_only = format!("\"{table_arn}\"");
+    for (suffix, actions, resources) in [
+        ("writer", "\"dynamodb:*\"", writer_resources.as_str()),
+        ("reader", "\"dynamodb:GetItem\"", table_only.as_str()),
+        ("any", "\"dynamodb:*\"", "\"*\""),
     ] {
         let role_name = format!("appsync-{name}-{suffix}");
         let answered = iam(
@@ -1115,7 +1122,7 @@ async fn create_roles(router: &MultiServiceRouter, name: &str, table_arn: &str) 
         });
         let document = format!(
             "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
-             \"Action\":[{actions}],\"Resource\":\"{resource}\"}}]}}"
+             \"Action\":[{actions}],\"Resource\":[{resources}]}}]}}"
         );
         iam(
             router,

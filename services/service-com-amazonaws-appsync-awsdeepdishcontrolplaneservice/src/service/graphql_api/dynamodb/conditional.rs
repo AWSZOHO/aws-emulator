@@ -435,7 +435,17 @@ async fn stored(
     key: &Json,
     consistent: bool,
 ) -> Result<Option<Json>, Refused> {
-    if let Some(refusal) = denied(context, calling, calling.table, &Call::GetItem.action()).await {
+    if let Some(refusal) = denied(
+        context,
+        calling,
+        calling.table,
+        &Call::GetItem.action(),
+        // The comparison reads the item the write addressed, by its key, from the TABLE: it
+        // reads through no index of it.
+        None,
+    )
+    .await
+    {
         return Err(refusal);
     }
     let input = json!({

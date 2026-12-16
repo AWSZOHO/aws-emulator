@@ -35,13 +35,15 @@ pub(super) fn get_request(requested: &Json) -> Result<Json, Refused> {
     let stated = entries(requested, Call::TransactGetItems)?;
     let mut built = Vec::with_capacity(stated.len());
     for (at, entry) in stated.iter().enumerate() {
+        let within = at.to_string();
         let mut get = JsonMap::new();
         get.insert(
             TABLE_NAME_INPUT.to_string(),
             addressed_table(entry, at, GET_ENTRY)?,
         );
         get.insert(KEY_INPUT.to_string(), addressed_key(entry, GET_ENTRY)?);
-        expression(entry, PROJECTION_MEMBER)?.carry(&mut get, PROJECTION_EXPRESSION_INPUT);
+        expression_within(entry, &entry_path(&within), PROJECTION_MEMBER)?
+            .carry(&mut get, PROJECTION_EXPRESSION_INPUT);
         built.push(json!({GET_ACTION_INPUT: Json::Object(get)}));
     }
     Ok(json!({TRANSACT_ITEMS_INPUT: Json::Array(built)}))
@@ -53,6 +55,7 @@ pub(super) fn write_request(requested: &Json) -> Result<Json, Refused> {
     let stated = entries(requested, Call::TransactWriteItems)?;
     let mut built = Vec::with_capacity(stated.len());
     for (at, entry) in stated.iter().enumerate() {
+        let within = at.to_string();
         let mut action = JsonMap::new();
         let performed = performed(entry, at)?;
         action.insert(
@@ -67,7 +70,7 @@ pub(super) fn write_request(requested: &Json) -> Result<Json, Refused> {
             }
             Action::Update => {
                 action.insert(KEY_INPUT.to_string(), addressed_key(entry, performed.label())?);
-                let update = expression(entry, UPDATE_MEMBER)?;
+                let update = expression_within(entry, &entry_path(&within), UPDATE_MEMBER)?;
                 if update.expression.is_none() {
                     return Err(Refused::request(requires_an_update(performed.label())));
                 }
@@ -77,7 +80,7 @@ pub(super) fn write_request(requested: &Json) -> Result<Json, Refused> {
                 action.insert(KEY_INPUT.to_string(), addressed_key(entry, performed.label())?);
             }
         }
-        let condition = expression(entry, CONDITION_MEMBER)?;
+        let condition = expression_within(entry, &entry_path(&within), CONDITION_MEMBER)?;
         // A check performs nothing BUT its condition, so an entry that states none states no
         // check at all.
         if performed == Action::Check && condition.expression.is_none() {
@@ -255,6 +258,18 @@ pub(super) fn weighed(call: Call, requested: &Json) -> Vec<(String, String)> {
         }
     }
     weighed
+}
+
+/// WHERE in the request object the entry at `at` sits: `transactItems` and that entry's own
+/// zero-based index, `at` being that index written out.
+///
+/// It is the path a refusal about a value INSIDE one entry names that value by
+/// ([`expression_within`]), so a transaction whose entries state the same member tells an author
+/// WHICH of them is at fault rather than naming a path every entry would answer with. The same
+/// prefix the refusals this file states itself already carry ([`addressed_table`],
+/// [`performed`]).
+fn entry_path(at: &str) -> [&str; 2] {
+    [TRANSACT_ITEMS_MEMBER, at]
 }
 
 /// The entries of `transactItems`, or the refusal for a request stating none at all — or more

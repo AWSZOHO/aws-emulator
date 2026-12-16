@@ -212,9 +212,12 @@ pub async fn answered(
     }
     // The permissions are weighed BEFORE the hop: a call they do not admit reads and writes
     // nothing, which is what lets a denied read leave the item it addressed untouched. A
-    // BATCH call addresses the tables its own request names, so each of them is weighed.
+    // BATCH call addresses the tables its own request names, so each of them is weighed. A read
+    // THROUGH a secondary index acts on that index's own resource rather than on the table's
+    // ([`addressed_resource`]).
+    let read_through = call.read_index(requested);
     for (action, named) in call.weighed(table, requested) {
-        if let Some(refusal) = denied(context, &calling, &named, &action).await {
+        if let Some(refusal) = denied(context, &calling, &named, &action, read_through).await {
             return Err(Refused {
                 // A BATCH that was refused as a whole carried none of the items it addressed
                 // out, which is what it REPORTS per table ([`batch_refusal_result`]).
@@ -426,14 +429,17 @@ async fn unauthorized(
 /// written for such a refusal.
 ///
 /// `table` is named rather than taken from `calling` because a BATCH or a transaction addresses
-/// the tables its own request names, each of which is weighed on its own.
+/// the tables its own request names, each of which is weighed on its own; `index` is the
+/// secondary index the call READS THROUGH, where it reads through one, because such a call acts
+/// on that index's own resource ([`addressed_resource`]).
 async fn denied(
     context: &PlaneContext,
     calling: &Calling<'_>,
     table: &str,
     action: &str,
+    index: Option<&str>,
 ) -> Option<Refused> {
-    let resource = table_resource(calling.region, table);
+    let resource = addressed_resource(calling.region, table, index);
     let message = unauthorized(context, &calling.source, calling.caller, action, &resource).await?;
     Some(Refused {
         message,
@@ -443,8 +449,29 @@ async fn denied(
     })
 }
 
+/// The resource an IAM decision about one call of this data source is taken over: the ARN of the
+/// secondary `index` the call reads through, and the ARN of `table` itself for a call that reads
+/// or writes the table.
+///
+/// A secondary index is a resource of its OWN in the called service's IAM namespace — its ARN is
+/// the table's followed by `/index/<index name>`, the value that service reports as an index's
+/// own ARN and weighs a read through one over — so a grant written about the table does not
+/// cover a read through an index of it, and one written about an index covers no other. Weighing
+/// such a read over the table instead would both admit a read no policy allows and withhold the
+/// read a policy written about the index does allow.
+fn addressed_resource(region: &str, table: &str, index: Option<&str>) -> String {
+    match index {
+        Some(index) => ::engine::emulator_arn(
+            ARN_SERVICE,
+            region,
+            &format!("{TABLE_RESOURCE_PREFIX}{table}{INDEX_RESOURCE_SEGMENT}{index}"),
+        ),
+        None => table_resource(region, table),
+    }
+}
+
 /// The ARN of `table` in `region`, which is the resource an IAM decision about a call of this
-/// data source is taken over.
+/// data source ON THE TABLE is taken over.
 fn table_resource(region: &str, table: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
@@ -562,6 +589,19 @@ impl Call {
     /// it performs.
     fn action(self) -> String {
         format!("{ACTION_NAMESPACE}:{}", self.target())
+    }
+
+    /// The secondary INDEX of the table this call reads through, where its request object names
+    /// one, and `None` for a call that reads or writes the table itself.
+    ///
+    /// "The name of a secondary index to [read]" (`index`) is a member of the calls that walk a
+    /// SCHEMA of the table, so a call of any other kind reads through no index whatever its
+    /// request object carries beside it. Which index that is decides the resource the call is
+    /// weighed over ([`addressed_resource`]), because an index is a resource of its own in the
+    /// called service's IAM namespace — and it is read through the ONE reading of that member
+    /// ([`stated_index`]), so the index weighed is exactly the index the call carries.
+    fn read_index(self, requested: &Json) -> Option<&str> {
+        self.selects().then(|| stated_index(requested)).flatten()
     }
 
     /// The tables this call addresses: the one the data source was configured with, and — for
@@ -1274,7 +1314,7 @@ fn wire_values(value: &Json) -> Json {
 /// it reads, how many values it reads, whether the read is consistent, which attributes it
 /// projects, what it selects and where the previous page left off.
 fn carry_selection(input: &mut JsonMap<String, Json>, requested: &Json) -> Result<(), Refused> {
-    if let Some(index) = requested.get(INDEX_MEMBER).and_then(Json::as_str) {
+    if let Some(index) = stated_index(requested) {
         input.insert(INDEX_NAME_INPUT.to_string(), Json::String(index.to_string()));
     }
     carry_number(input, requested, LIMIT_MEMBER, LIMIT_INPUT)?;
@@ -1292,6 +1332,17 @@ fn carry_selection(input: &mut JsonMap<String, Json>, requested: &Json) -> Resul
         Some(_) => return Err(Refused::not_a_pagination_token()),
     }
     Ok(())
+}
+
+/// The `index` member of a request object as it STANDS: "the name of a secondary index to
+/// [read]", which is both the `IndexName` the built call carries ([`carry_selection`]) and the
+/// index an IAM decision about that call is taken over ([`Call::read_index`]).
+///
+/// The ONE reading of that member, so the index a read is WEIGHED over cannot differ from the
+/// index it READS — which is what keeps a permission about an index a permission about the call
+/// that was made.
+fn stated_index(requested: &Json) -> Option<&str> {
+    requested.get(INDEX_MEMBER).and_then(Json::as_str)
 }
 
 /// One `{expression, expressionNames, expressionValues}` object of a request, read as the
@@ -1339,6 +1390,23 @@ fn merged(input: &mut JsonMap<String, Json>, member: &str, contributed: JsonMap<
 /// is refused by the placeholder it was stated at rather than sent as a value the call cannot
 /// carry.
 fn expression(requested: &Json, member: &str) -> Result<Expression, String> {
+    expression_within(requested, &[], member)
+}
+
+/// The same expression object, read as one the request object carries INSIDE `enclosing` — the
+/// path of the value that ENCLOSES it, which is empty for a request object that states its
+/// expression at the top.
+///
+/// What `enclosing` is for: a refusal about one of the values an expression is parameterised by
+/// names that value by the path the WHOLE REQUEST OBJECT carries it at, so a request object that
+/// states several such blocks — one per action of a transaction ([`transact`]) — tells an author
+/// WHICH of them is at fault. Carrying the enclosing path into the check is what keeps that path
+/// the request's own rather than each block's private view of itself.
+fn expression_within(
+    requested: &Json,
+    enclosing: &[&str],
+    member: &str,
+) -> Result<Expression, String> {
     let held = match requested.get(member) {
         None | Some(Json::Null) => return Ok(Expression::default()),
         Some(Json::Object(members)) => members,
@@ -1359,10 +1427,9 @@ fn expression(requested: &Json, member: &str) -> Result<Expression, String> {
     let values = map(EXPRESSION_VALUES_MEMBER)?;
     for (placeholder, value) in &values {
         if !value.is_object() {
-            return Err(expected_an_object(
-                &[member, EXPRESSION_VALUES_MEMBER, placeholder],
-                value,
-            ));
+            let mut segments: Vec<&str> = enclosing.to_vec();
+            segments.extend([member, EXPRESSION_VALUES_MEMBER, placeholder.as_str()]);
+            return Err(expected_an_object(&segments, value));
         }
     }
     Ok(Expression {
@@ -1791,9 +1858,11 @@ const MODELLED_ERRORS: &[&str] = &[
 const BASE_EXCEPTION: &str = "DynamoDbException";
 
 /// The ARN namespace, the endpoint prefix and the signing name of the called service, which
-/// are one value for Amazon DynamoDB, and the resource type a table's ARN carries.
+/// are one value for Amazon DynamoDB, and the resource type a table's ARN carries beside the
+/// segment an index of that table is addressed by.
 const ARN_SERVICE: &str = "dynamodb";
 const TABLE_RESOURCE_PREFIX: &str = "table/";
+const INDEX_RESOURCE_SEGMENT: &str = "/index/";
 
 /// The namespace Amazon DynamoDB publishes its IAM actions under.
 const ACTION_NAMESPACE: &str = "dynamodb";

@@ -1137,12 +1137,26 @@ fn request_deadline() -> Duration {
     Duration::from_secs(listener_caps::HTTP_REQUEST_DEADLINE_SECS)
 }
 
-/// How many bytes of one request this endpoint reads: the bound this service states for a
-/// message on a data-plane endpoint (`crate::service::event_api::MAX_MESSAGE_BYTES`), which
-/// is well under the core's own per-connection ceiling.
+/// How many bytes of one request this endpoint reads: the MAXIMUM REQUEST PAYLOAD an AppSync
+/// GraphQL API accepts, which is 1 MB (the service's own quota for a GraphQL request, a hard
+/// limit no account raises). It is well under the core's own per-connection ceiling.
+///
+/// It is this endpoint's own bound rather than the one a message on the EVENT plane is held to
+/// (`crate::service::event_api::MAX_MESSAGE_BYTES`, the far smaller size one published event may
+/// have): what a client sends here is a GraphQL document and its variables, and a variable
+/// routinely carries a document as large as the item a resolver stores with it — DynamoDB's own
+/// per-item limit alone is 400 KB — so a body that size is EXECUTED and whatever size rule
+/// applies to what the resolver then writes is the called service's, answered as a GraphQL error
+/// of the field rather than as a transport refusal of the request.
 fn body_ceiling() -> usize {
-    event_api::MAX_MESSAGE_BYTES
+    MAX_REQUEST_BYTES
 }
+
+/// That quota, in bytes, taken as the BINARY megabyte (1024 × 1024): the quota is published as
+/// "1 MB", and the larger of the two readings is the one that refuses nothing the service admits.
+/// `pub` so a suite about the boundary asserts over this very value rather than over a copy of it
+/// that could drift.
+pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 /// The transport-safety refusals the core applies to its own HTTP listeners, applied here
 /// from the core's own predicates so this endpoint and a core listener decide them alike: the
