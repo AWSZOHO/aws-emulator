@@ -21,6 +21,7 @@
 //! *observably* later than the write before it even when both land inside one clock
 //! tick.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -2354,27 +2355,25 @@ fn benefit_request_schema(fields: &[(&str, &str)]) -> Option<Document> {
 pub fn document_text(value: &Document) -> String {
     match value {
         Document::String(text) => text.clone(),
-        other => document_json(other, MAX_DETAILS_DEPTH),
+        other => document_json(other),
     }
 }
 
-/// `value` as compact JSON text, with the levels this walk may still descend — the text
-/// a CLIENT reads ([`document_text`]).
-fn document_json(value: &Document, budget: usize) -> String {
-    render_document(value, budget, json_number)
+/// `value` as compact JSON text — the text a CLIENT reads ([`document_text`]).
+fn document_json(value: &Document) -> String {
+    render_document(value, json_number)
 }
 
-/// `value` as the CANONICAL text one value renders as and no other does, with the levels
-/// this walk may still descend — the text a request's identity is taken over
-/// ([`request_fingerprint`]).
+/// `value` as the CANONICAL text one value renders as and no other does — the text a
+/// request's identity is taken over ([`request_fingerprint`]).
 ///
 /// It is compact JSON text with one difference: a number carries the JSON TYPE it was
 /// read as beside its digits ([`canonical_number`]), because the digits alone do not tell
 /// an integer from the float that equals it, while this crate's own notion of one value —
 /// `Document` equality, which is what a write compares a supplied value with the stored
 /// one by ([`same_value`]) — does.
-fn document_canonical(value: &Document, budget: usize) -> String {
-    render_document(value, budget, canonical_number)
+fn document_canonical(value: &Document) -> String {
+    render_document(value, canonical_number)
 }
 
 /// A number as the JSON text that renders its value.
@@ -2408,48 +2407,86 @@ fn canonical_number(number: &Number) -> String {
     }
 }
 
-/// `value` as compact JSON text with `number` rendering each number, with the levels this
-/// walk may still descend.
+/// `value` as compact JSON text with `number` rendering each number.
 ///
-/// Bounded by `budget` so the recursion cannot exhaust the stack on a caller-supplied
-/// document; a create or update already refused anything deeper than
-/// [`MAX_DETAILS_DEPTH`], so the exhausted arm is unreachable for a stored document.
-fn render_document(value: &Document, budget: usize, number: fn(&Number) -> String) -> String {
-    let Some(next) = budget.checked_sub(1) else {
-        return "null".to_string();
-    };
-    match value {
-        Document::Null => "null".to_string(),
-        Document::Bool(flag) => flag.to_string(),
-        Document::Number(value) => number(value),
-        Document::String(text) => {
-            // `serde_json` is this crate's JSON writer; a string is the one scalar that
-            // needs escaping.
-            ::serde_json::Value::String(text.clone()).to_string()
-        }
-        Document::Array(items) => {
-            let rendered: Vec<String> = items
-                .iter()
-                .map(|item| render_document(item, next, number))
-                .collect();
-            format!("[{}]", rendered.join(","))
-        }
-        Document::Object(members) => {
-            // Sorted, so the rendering of one document is stable between reads.
-            let mut rendered: Vec<String> = members
-                .iter()
-                .map(|(name, member)| {
-                    format!(
-                        "{}:{}",
-                        ::serde_json::Value::String(name.clone()),
-                        render_document(member, next, number)
-                    )
-                })
-                .collect();
-            rendered.sort();
-            format!("{{{}}}", rendered.join(","))
+/// EVERY level of the document is rendered, however deeply it nests. A rendering that
+/// stopped at some depth would write one text for every subtree below it, so two values
+/// this crate holds as different values ([`same_value`]) would render alike and a request
+/// carrying one would pass for a request carrying the other — and the rendering is what a
+/// request's identity is taken over ([`request_fingerprint`]), taken before the separate
+/// rule bounding how deep a stored document may nest has judged the document
+/// ([`details_requirement`]), so that rule cannot stand in for a level this walk skips.
+///
+/// The work still to do is therefore held on the HEAP — the pieces of the rendering not
+/// written yet, topmost first — rather than in a recursion whose depth a caller-supplied
+/// document would choose.
+fn render_document(value: &Document, number: fn(&Number) -> String) -> String {
+    /// One piece of the rendering still to write.
+    enum Piece<'a> {
+        /// A value whose own pieces are not worked out yet.
+        Value(&'a Document),
+        /// Text to write as it stands: a member name with its colon, a separator between
+        /// two members, or a closing bracket.
+        Text(Cow<'static, str>),
+    }
+
+    let mut rendered = String::new();
+    let mut pending = vec![Piece::Value(value)];
+    while let Some(piece) = pending.pop() {
+        let value = match piece {
+            Piece::Text(text) => {
+                rendered.push_str(&text);
+                continue;
+            }
+            Piece::Value(value) => value,
+        };
+        match value {
+            Document::Null => rendered.push_str("null"),
+            Document::Bool(flag) => rendered.push_str(if *flag { "true" } else { "false" }),
+            Document::Number(value) => rendered.push_str(&number(value)),
+            Document::String(text) => {
+                // `serde_json` is this crate's JSON writer; a string is the one scalar that
+                // needs escaping.
+                rendered.push_str(&::serde_json::Value::String(text.clone()).to_string());
+            }
+            Document::Array(items) => {
+                rendered.push('[');
+                pending.push(Piece::Text(Cow::Borrowed("]")));
+                for (index, item) in items.iter().enumerate().rev() {
+                    pending.push(Piece::Value(item));
+                    if index > 0 {
+                        pending.push(Piece::Text(Cow::Borrowed(",")));
+                    }
+                }
+            }
+            Document::Object(members) => {
+                // Sorted by member name — which orders the members exactly as sorting the
+                // rendered `"name":value` texts does, since no escaped member name is a
+                // prefix of another — so the rendering of one object is stable between
+                // reads however the map holds it.
+                let mut entries: Vec<(String, &Document)> = members
+                    .iter()
+                    .map(|(name, member)| {
+                        (
+                            format!("{}:", ::serde_json::Value::String(name.clone())),
+                            member,
+                        )
+                    })
+                    .collect();
+                entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+                rendered.push('{');
+                pending.push(Piece::Text(Cow::Borrowed("}")));
+                for (index, (name, member)) in entries.into_iter().enumerate().rev() {
+                    pending.push(Piece::Value(member));
+                    pending.push(Piece::Text(Cow::Owned(name)));
+                    if index > 0 {
+                        pending.push(Piece::Text(Cow::Borrowed(",")));
+                    }
+                }
+            }
         }
     }
+    rendered
 }
 
 /// A request member's value as the [`Document`] a request fingerprint covers.
@@ -2608,6 +2645,10 @@ pub fn same_value<T: FingerprintValue>(stored: &T, supplied: &T) -> bool {
 /// two values this crate holds as different values ([`same_value`]) render as different
 /// texts — which is why it is [`document_canonical`] and not the JSON text a client reads,
 /// where a number's digits alone would let an integer stand for the float that equals it.
+/// The identity is taken before the guards on a supplied document have judged it
+/// ([`details_requirement`]), so the rendering covers every level the caller sent: a
+/// document nesting past the depth a stored one may reach is still a request of its own
+/// and never passes for another.
 ///
 /// A member the operation CANONICALISES on the way into the store is passed as the value
 /// it stores rather than as the text it was written with — an identifier as the record it
@@ -2623,9 +2664,7 @@ pub fn request_fingerprint(members: Vec<(&str, Option<Document>)>) -> String {
         .into_iter()
         .filter_map(|(name, value)| value.map(|value| (name.to_string(), value)))
         .collect();
-    // One level deeper than a stored document may nest, so the wrapper object below
-    // cannot cost the deepest member of a document the handlers already accepted.
-    let canonical = document_canonical(&Document::Object(supplied), MAX_DETAILS_DEPTH + 1);
+    let canonical = document_canonical(&Document::Object(supplied));
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 

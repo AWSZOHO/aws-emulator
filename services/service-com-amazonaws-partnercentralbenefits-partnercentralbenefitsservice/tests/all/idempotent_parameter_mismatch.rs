@@ -23,12 +23,22 @@
 //! document, a document value of a different JSON TYPE (an integer and the float that
 //! equals it included), a member added, a member dropped, a list grown, a list reordered,
 //! and an identifier naming a resource that does not exist.
+//!
+//! The last section states the same rule where the difference sits BELOW the depth a
+//! stored document is held to: the identity is taken before the document guards have
+//! judged a supplied document, so it has to cover every level the caller sent.
 
+use aws_smithy_types::{Document, Number};
 use serde_json::{json, Value};
-use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::IDEMPOTENT_PARAMETER_MISMATCH;
+use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
+    fingerprint_value, request_fingerprint, DETAILS_MEMBER, IDEMPOTENT_PARAMETER_MISMATCH,
+    MAX_DETAILS_DEPTH,
+};
 
 use crate::benefit_application_lifecycle::{error_code, text, Harness, ACCOUNT, CATALOG, REGION};
+use crate::details_document_guard::{depth_requirement, MEMBER_PATH};
 use crate::resource_tagging::error_message;
+use crate::service_error_rules::{assert_validation_invariants, clause, message_of, one};
 
 /// A benefit id no catalog holds, in the form the modelled `BenefitId` pattern admits
 /// (`^(arn:.+|ben-[0-9a-z]{14})$`).
@@ -802,5 +812,372 @@ async fn an_update_tells_a_number_from_another_number_of_the_same_digits() {
             json!(applied_revision),
             "case {case:?}: the float document must be applied and move the revision, got {applied:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A document's depth is not the end of its identity
+// ---------------------------------------------------------------------------
+
+/// One way of reaching a depth, so the rule below is not pinned on one shape of nesting.
+type Form = (&'static str, fn(usize, &Value) -> Value);
+
+/// A document nesting exactly `levels` levels through objects, `leaf` at the bottom (the
+/// leaf is itself a level).
+fn objects(levels: usize, leaf: &Value) -> Value {
+    (1..levels).fold(leaf.clone(), |inner, _| json!({ "n": inner }))
+}
+
+/// The same depth reached through arrays, under one object step — the top of a document
+/// the seeded benefit's `BenefitRequestSchema` declares as an object.
+fn arrays(levels: usize, leaf: &Value) -> Value {
+    let inner = (2..levels).fold(leaf.clone(), |inner, _| json!([inner]));
+    json!({ "d": inner })
+}
+
+/// The same depth reached through objects and arrays alternating, under one object step.
+fn alternating(levels: usize, leaf: &Value) -> Value {
+    let inner = (2..levels).fold(leaf.clone(), |inner, step| {
+        if step % 2 == 0 {
+            json!([inner])
+        } else {
+            json!({ "n": inner })
+        }
+    });
+    json!({ "d": inner })
+}
+
+/// Every form the nesting below is driven through.
+const FORMS: [Form; 3] = [
+    ("objects", objects),
+    ("arrays", arrays),
+    ("objects and arrays alternating", alternating),
+];
+
+/// The value a chain bottoms out in unless a row says otherwise.
+fn leaf() -> Value {
+    json!("leaf")
+}
+
+/// One pair of documents: the one a request stores, and the DEEPER one a second request
+/// carries in its place.
+struct DepthPair {
+    case: String,
+    /// A document nesting no deeper than the bound, so the first request is served.
+    stored: Value,
+    /// A document nesting PAST the bound, so it is a different request and, judged on its
+    /// own, a document this service refuses.
+    deeper: Value,
+}
+
+/// The document pairs the two tables below run: for each form, the three places the two
+/// documents can part company — at the deepest level a stored document may reach (the
+/// deeper one putting a subtree where the stored one has an explicit `null`), one level
+/// below it, and far below it.
+fn depth_pairs() -> Vec<DepthPair> {
+    let mut rows = Vec::new();
+    for (form, nest) in FORMS {
+        rows.push(DepthPair {
+            case: format!("{form}: a subtree where the stored document has null"),
+            stored: nest(MAX_DETAILS_DEPTH, &json!(null)),
+            deeper: nest(MAX_DETAILS_DEPTH, &json!({ "x": "y" })),
+        });
+        rows.push(DepthPair {
+            case: format!("{form}: one level deeper than the stored document"),
+            stored: nest(MAX_DETAILS_DEPTH, &leaf()),
+            deeper: nest(MAX_DETAILS_DEPTH + 1, &leaf()),
+        });
+        rows.push(DepthPair {
+            case: format!("{form}: far deeper than the stored document"),
+            stored: nest(MAX_DETAILS_DEPTH, &leaf()),
+            deeper: nest(MAX_DETAILS_DEPTH * 2, &leaf()),
+        });
+    }
+    rows
+}
+
+/// Assert `out` is the refusal the document's own depth earns: the modelled
+/// `ValidationException`, 400, naming `BenefitApplicationDetails` and the depth
+/// requirement through the AWS validation envelope.
+fn assert_depth_refusal(case: &str, status: u16, out: &Value) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: a document past the depth bound must answer 400, got {status} {out:?}"
+    );
+    assert_eq!(
+        error_code(out),
+        "ValidationException",
+        "case {case:?}: expected ValidationException, got {out:?}"
+    );
+    let message = message_of(out).unwrap_or_else(|| {
+        panic!("case {case:?}: the refusal carries no modelled Message member: {out:?}")
+    });
+    assert_eq!(
+        message,
+        one(&clause(MEMBER_PATH, &depth_requirement())),
+        "case {case:?}: expected the envelope over the depth clause, got {message:?}"
+    );
+    assert_validation_invariants(case, &message);
+}
+
+/// A create whose `ClientToken` was spent on a create carrying ANOTHER document is a
+/// different request even where the two documents part company below the depth a stored
+/// document is held to: it is refused as the token reuse, creates nothing and leaves the
+/// first application's document exactly as it was — while the identical request still
+/// replays, and the deeper document under a FRESH token is answered about its own depth,
+/// so it is neither stored nor dropped into somebody else's success.
+#[tokio::test]
+async fn a_create_tells_a_document_from_one_nesting_past_the_depth_bound() {
+    let harness = Harness::new();
+    let benefit_id = text("seed", &harness.active_benefit().await, "Id");
+    let body = |details: &Value, token: &str| {
+        json!({
+            "Catalog": CATALOG,
+            "ClientToken": token,
+            "BenefitIdentifier": benefit_id,
+            "Name": "depth-identity",
+            "BenefitApplicationDetails": details,
+        })
+    };
+
+    for (index, pair) in depth_pairs().iter().enumerate() {
+        let case = pair.case.as_str();
+        let token = format!("depth-create-{index}");
+        let first_body = body(&pair.stored, &token);
+        let first = harness.create(case, &first_body).await;
+        let id = text(case, &first, "Id");
+        let stored = harness.get(case, &id).await;
+        assert_eq!(
+            stored["BenefitApplicationDetails"], pair.stored,
+            "case {case:?}: the first create must store the document it carried, got {:?}",
+            stored["BenefitApplicationDetails"]
+        );
+        let before_ids = stored_ids(&harness, case).await;
+
+        let (status, out) = harness
+            .call("CreateBenefitApplication", &body(&pair.deeper, &token))
+            .await;
+        assert_mismatch(case, status, &out);
+        assert_eq!(
+            stored_ids(&harness, case).await,
+            before_ids,
+            "case {case:?}: a refused create must create nothing"
+        );
+        let after = harness.get(case, &id).await;
+        assert_eq!(
+            after, stored,
+            "case {case:?}: a refused create must leave the first application alone, expected {stored:?}, got {after:?}"
+        );
+
+        // The request the token WAS spent on still replays what the first call reported:
+        // telling the two documents apart does not cost the retry the token exists for.
+        let replay = harness.create(case, &first_body).await;
+        assert_eq!(
+            replay, first,
+            "case {case:?}: the identical request must replay {first:?}, got {replay:?}"
+        );
+
+        let (status, out) = harness
+            .call(
+                "CreateBenefitApplication",
+                &body(&pair.deeper, &format!("depth-create-fresh-{index}")),
+            )
+            .await;
+        assert_depth_refusal(case, status, &out);
+    }
+}
+
+/// The update path tells the same two documents apart: a spent token carrying the deeper
+/// document is refused with nothing written, the identical request still replays, and the
+/// deeper document under a fresh token is answered about its own depth.
+#[tokio::test]
+async fn an_update_tells_a_document_from_one_nesting_past_the_depth_bound() {
+    let harness = Harness::new();
+    let benefit_id = text("seed", &harness.active_benefit().await, "Id");
+
+    for (index, pair) in depth_pairs().iter().enumerate() {
+        let case = pair.case.as_str();
+        let created = harness
+            .create(
+                case,
+                &json!({
+                    "Catalog": CATALOG,
+                    "ClientToken": format!("depth-update-seed-{index}"),
+                    "BenefitIdentifier": benefit_id,
+                    "Name": "depth-identity",
+                }),
+            )
+            .await;
+        let id = text(case, &created, "Id");
+        let revision = text(case, &harness.get(case, &id).await, "Revision");
+        let body = |details: &Value, revision: &str, token: &str| {
+            json!({
+                "Catalog": CATALOG,
+                "ClientToken": token,
+                "Identifier": id,
+                "Revision": revision,
+                "BenefitApplicationDetails": details,
+            })
+        };
+
+        let token = format!("depth-update-{index}");
+        let first_body = body(&pair.stored, &revision, &token);
+        let first = harness
+            .ok(case, "UpdateBenefitApplication", &first_body)
+            .await;
+        let after_first = harness.get(case, &id).await;
+        assert_eq!(
+            after_first["BenefitApplicationDetails"], pair.stored,
+            "case {case:?}: the first update must store the document it carried, got {:?}",
+            after_first["BenefitApplicationDetails"]
+        );
+
+        let (status, out) = harness
+            .call(
+                "UpdateBenefitApplication",
+                &body(&pair.deeper, &revision, &token),
+            )
+            .await;
+        assert_mismatch(case, status, &out);
+        let after_refusal = harness.get(case, &id).await;
+        assert_eq!(
+            after_refusal, after_first,
+            "case {case:?}: a refused update must write nothing, expected {after_first:?}, got {after_refusal:?}"
+        );
+
+        let replay = harness
+            .ok(case, "UpdateBenefitApplication", &first_body)
+            .await;
+        assert_eq!(
+            replay, first,
+            "case {case:?}: the identical request must replay {first:?}, got {replay:?}"
+        );
+
+        // Under a fresh token, naming the revision the record is now at, the deeper
+        // document is answered about its own depth.
+        let applied_revision = text(case, &after_first, "Revision");
+        let (status, out) = harness
+            .call(
+                "UpdateBenefitApplication",
+                &body(
+                    &pair.deeper,
+                    &applied_revision,
+                    &format!("depth-update-fresh-{index}"),
+                ),
+            )
+            .await;
+        assert_depth_refusal(case, status, &out);
+    }
+}
+
+/// `value` as the `Document` an input member carries for it.
+///
+/// The documents fingerprinted below are structure only — what a number's own identity is
+/// worth is stated by the tables above — so a number here would be a row nothing in this
+/// section writes.
+fn document(value: &Value) -> Document {
+    match value {
+        Value::Null => Document::Null,
+        Value::Bool(flag) => Document::Bool(*flag),
+        Value::String(text) => Document::String(text.clone()),
+        Value::Number(number) => Document::Number(Number::Float(
+            number
+                .as_f64()
+                .unwrap_or_else(|| panic!("{number} must be readable as a number")),
+        )),
+        Value::Array(items) => Document::Array(items.iter().map(document).collect()),
+        Value::Object(members) => Document::Object(
+            members
+                .iter()
+                .map(|(name, member)| (name.clone(), document(member)))
+                .collect(),
+        ),
+    }
+}
+
+/// The identity a `ClientToken`-carrying request whose only member is `details` is judged
+/// by.
+fn fingerprint(details: &Value) -> String {
+    request_fingerprint(vec![(
+        DETAILS_MEMBER,
+        Some(fingerprint_value(&document(details))),
+    )])
+}
+
+/// Two documents this service holds as different values are two requests, and one document
+/// is one request — at every depth, including below the bound a stored document is held to,
+/// which a request's identity is taken before the document guards have judged.
+///
+/// The rows span where the two documents part company (at the deepest level a stored
+/// document may reach and below it), what the difference IS there (a null against a
+/// subtree, one leaf against another, a chain against a longer one), the form the nesting
+/// takes, and whether the pair is one value or two.
+#[test]
+fn a_document_is_its_own_request_at_every_depth() {
+    // (case, one document, the other, whether the two are the SAME value)
+    let mut rows: Vec<(String, Value, Value, bool)> = Vec::new();
+    for (form, nest) in FORMS {
+        // Past the depth bound: the levels a stored document never reaches, and the ones
+        // the identity must still cover, because a document is fingerprinted before its
+        // own depth is judged.
+        let past = MAX_DETAILS_DEPTH + 1;
+        rows.push((
+            format!("{form}: two documents past the bound, differing in their deepest value"),
+            nest(past, &json!("a")),
+            nest(past, &json!("b")),
+            false,
+        ));
+        rows.push((
+            format!("{form}: past the bound, a null where the other carries a string"),
+            nest(past, &json!(null)),
+            nest(past, &json!("a")),
+            false,
+        ));
+        rows.push((
+            format!("{form}: past the bound against a chain that nests further still"),
+            nest(past, &leaf()),
+            nest(MAX_DETAILS_DEPTH * 2, &leaf()),
+            false,
+        ));
+        rows.push((
+            format!("{form}: past the bound, the same document twice"),
+            nest(past, &leaf()),
+            nest(past, &leaf()),
+            true,
+        ));
+        // At the bound: the deepest pairs a stored document can be one of.
+        rows.push((
+            format!("{form}: at the bound, differing in their deepest value"),
+            nest(MAX_DETAILS_DEPTH, &json!("a")),
+            nest(MAX_DETAILS_DEPTH, &json!("b")),
+            false,
+        ));
+        rows.push((
+            format!("{form}: at the bound, a null where the other carries a subtree"),
+            nest(MAX_DETAILS_DEPTH, &json!(null)),
+            nest(MAX_DETAILS_DEPTH, &json!({ "x": "y" })),
+            false,
+        ));
+        rows.push((
+            format!("{form}: at the bound, the same document twice"),
+            nest(MAX_DETAILS_DEPTH, &leaf()),
+            nest(MAX_DETAILS_DEPTH, &leaf()),
+            true,
+        ));
+    }
+
+    for (case, left, right, same_value) in rows {
+        let (left_print, right_print) = (fingerprint(&left), fingerprint(&right));
+        if same_value {
+            assert_eq!(
+                left_print, right_print,
+                "case {case:?}: one document must be one request, got {left_print} and {right_print}"
+            );
+        } else {
+            assert_ne!(
+                left_print, right_print,
+                "case {case:?}: two documents must be two requests, got {left_print} for both"
+            );
+        }
     }
 }
