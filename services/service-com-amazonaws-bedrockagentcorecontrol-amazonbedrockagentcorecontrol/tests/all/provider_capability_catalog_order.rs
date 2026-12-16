@@ -33,7 +33,12 @@
 //!   registered: an engine with no third-party provider, one keyed before the built-in key,
 //!   one keyed after it, and three at once;
 //! * how many times the engine is READ, since a sequence derived from an unordered container
-//!   can differ between two reads of one engine even when a single read looks right.
+//!   can differ between two reads of one engine even when a single read looks right;
+//! * WHERE in a capability the record carrying the sequence sits, since a capability's result
+//!   record reaches the wire as the capability's own `outputType` and again as the `inputType` of
+//!   each method offered on that result;
+//! * the PAGE SIZE a listing is walked with — both bounds of the modelled `maxResults` range and
+//!   one inside it — against the single-engine read of the same engine.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -415,6 +420,201 @@ async fn every_page_of_a_walked_listing_reports_the_published_field_order() {
         seen, engines,
         "case walked listing: expected {engines} engines across the pages, got {seen}"
     );
+}
+
+/// Every node under `value` that is a parameter type of kind `record` (keyed `paramType` on the
+/// wire) whose fields are exactly `names`, each with the JSON pointer (relative to `value`) it was
+/// found at.
+///
+/// A capability's result record reaches the wire more than once: as the capability's own
+/// `outputType`, and again as the `inputType` of every method offered on that result
+/// (`smithy_query(query="shape",shape="PolicyInformationProviderMethod")` — a method is called ON
+/// the result). Every one of those copies carries the same `required` LIST, so the published
+/// sequence has to hold at each of them and not only at the one a replay happened to read.
+fn result_records<'a>(
+    value: &'a Value,
+    pointer: &str,
+    names: &BTreeSet<String>,
+    found: &mut Vec<(String, &'a Value)>,
+) {
+    match value {
+        Value::Object(map) => {
+            let fields: Option<BTreeSet<String>> = map
+                .get("fields")
+                .and_then(Value::as_object)
+                .map(|fields| fields.keys().cloned().collect());
+            // The kind is keyed `paramType` on the wire: `parameterType` carries
+            // `@jsonName("paramType")`
+            // (`smithy_query(query="shape",shape="PolicyInformationProviderParameterType")`).
+            if map.get("paramType").and_then(Value::as_str) == Some("record")
+                && fields.as_ref() == Some(names)
+            {
+                found.push((pointer.to_string(), value));
+            }
+            for (key, child) in map {
+                result_records(child, &format!("{pointer}/{key}"), names, found);
+            }
+        }
+        Value::Array(items) => {
+            for (position, child) in items.iter().enumerate() {
+                result_records(child, &format!("{pointer}/{position}"), names, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The published order holds at EVERY copy of a capability's result record a read reports — the
+/// capability's own `outputType` and the `inputType` of each method offered on that result — so a
+/// client that reads the catalogue through a method's signature sees the same sequence as one that
+/// reads it off `outputType`.
+#[tokio::test]
+async fn every_copy_of_a_capability_result_record_carries_the_published_field_order() {
+    let region = "us-east-1";
+    let router = router();
+    let (id, created) = create_engine(&router, region, "MethodRecordOrderEngine").await;
+    let read = ok(
+        &router,
+        "GET",
+        &format!("/policy-engines/{id}"),
+        region,
+        None,
+    )
+    .await;
+
+    for (face, body) in [("CreatePolicyEngine", &created), ("GetPolicyEngine", &read)] {
+        for (capability, published) in PUBLISHED_CATALOGUE {
+            let case = format!("{face} / {capability}");
+            let pointer = format!(
+                "/policyInformationProviderConfiguration/{BUILT_IN_PROVIDER}/providerCapabilities/\
+                 {capability}"
+            );
+            let node = body
+                .pointer(&pointer)
+                .unwrap_or_else(|| panic!("case {case:?}: no {pointer} in {body}"));
+
+            let names: BTreeSet<String> =
+                published.iter().map(|name| (*name).to_string()).collect();
+            let mut found = Vec::new();
+            result_records(node, "", &names, &mut found);
+
+            // The copies a read has to carry: the capability's own result, and one per method.
+            let mut expected: BTreeSet<String> = BTreeSet::from(["/outputType".to_string()]);
+            for method in node
+                .get("availableMethods")
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("case {case:?}: no availableMethods in {node}"))
+                .keys()
+            {
+                expected.insert(format!("/availableMethods/{method}/inputType"));
+            }
+            let at: BTreeSet<String> = found.iter().map(|(at, _)| at.clone()).collect();
+            assert!(
+                expected.is_subset(&at),
+                "case {case:?}: expected the result record at {expected:?}, found it at {at:?}"
+            );
+
+            for (at, record) in &found {
+                let reported: Vec<&str> = record
+                    .get("required")
+                    .and_then(Value::as_array)
+                    .unwrap_or_else(|| panic!("case {case:?}: no required at {at} in {record}"))
+                    .iter()
+                    .map(|name| {
+                        name.as_str().unwrap_or_else(|| {
+                            panic!("case {case:?}: required at {at} holds {name}, not a name")
+                        })
+                    })
+                    .collect();
+                assert_eq!(
+                    reported, published,
+                    "case {case:?}: at {at} expected the published field order {published:?}, got \
+                     {reported:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The page size a listing is walked with does not move the sequence, and a listing entry agrees
+/// element-by-element with the single-engine read of the same engine.
+///
+/// `maxResults` is modelled `@range(1, 100)`
+/// (`smithy_query(query="shape",shape="MaxResults")`), so the rows are both published bounds and
+/// one inside them, each walked to the end of the listing.
+#[tokio::test]
+async fn the_page_size_a_listing_is_walked_with_does_not_move_the_sequence() {
+    let region = "eu-central-1";
+    let router = router();
+    let mut ids = Vec::new();
+    for index in 0..2 {
+        let (id, _) = create_engine(&router, region, &format!("PageSizeOrderEngine{index}")).await;
+        ids.push(id);
+    }
+
+    for max_results in [1_i32, 2, 100] {
+        let mut uri = format!("/policy-engines?maxResults={max_results}");
+        let mut entries: Vec<Value> = Vec::new();
+        loop {
+            let page = ok(&router, "GET", &uri, region, None).await;
+            let listed = page
+                .pointer("/policyEngines")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!("case maxResults={max_results}: the listing reports no page, got {page}")
+                });
+            assert!(
+                listed.len() as i32 <= max_results,
+                "case maxResults={max_results}: expected at most {max_results} per page, got {}",
+                listed.len()
+            );
+            entries.extend(listed);
+            match page.get("nextToken").and_then(Value::as_str) {
+                Some(token) => {
+                    uri = format!("/policy-engines?maxResults={max_results}&nextToken={token}");
+                }
+                None => break,
+            }
+        }
+        assert_eq!(
+            entries.len(),
+            ids.len(),
+            "case maxResults={max_results}: expected every engine across the pages, got {}",
+            entries.len()
+        );
+
+        for id in &ids {
+            let case = format!("maxResults={max_results}, engine {id}");
+            let entry = entries
+                .iter()
+                .find(|entry| entry.get("policyEngineId").and_then(Value::as_str) == Some(id))
+                .unwrap_or_else(|| panic!("case {case:?}: the pages hold no such engine"));
+            let read = ok(
+                &router,
+                "GET",
+                &format!("/policy-engines/{id}"),
+                region,
+                None,
+            )
+            .await;
+            for (capability, published) in PUBLISHED_CATALOGUE {
+                let case = format!("{case} / {capability}");
+                let listed = reported_required(&case, entry, capability);
+                let single = reported_required(&case, &read, capability);
+                assert_eq!(
+                    listed, single,
+                    "case {case:?}: expected the listing entry and the read of the same engine to \
+                     agree, got {listed:?} and {single:?}"
+                );
+                assert_eq!(
+                    listed, published,
+                    "case {case:?}: expected the published field order {published:?}, got \
+                     {listed:?}"
+                );
+            }
+        }
+    }
 }
 
 /// The third-party providers one row registers on its engine, each with the URL the engine will
