@@ -273,16 +273,6 @@ fn rows() -> Vec<Row> {
             targets_after: json!([{"Key": "InstanceIds", "Values": [UNREGISTERED]}]),
         },
         Row {
-            case: "an update of an association created for a node the deprecated way, which \
-                   adds the node it targets",
-            created_with: json!({"InstanceId": NODE}),
-            reaches: 1,
-            update_with: json!({"Targets": [{"Key": "InstanceIds", "Values": [OTHER_NODE]}]}),
-            dispatches: true,
-            reaches_after: 2,
-            targets_after: json!([{"Key": "InstanceIds", "Values": [OTHER_NODE]}]),
-        },
-        Row {
             case: "an update that leaves the next run to the schedule, which dispatches \
                    nothing",
             created_with: json!({"Targets": [{"Key": "InstanceIds", "Values": [NODE]}]}),

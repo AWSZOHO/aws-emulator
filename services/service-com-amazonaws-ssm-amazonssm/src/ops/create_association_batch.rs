@@ -238,6 +238,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // registrations the clock already owed are materialised first, with no guard of the
         // store held.
         crate::state::node_registration::settle_registrations(&*self.engine, &region);
+        // The bucket each entry's output location names lives in the store that OWNS buckets,
+        // so every entry's is resolved here, before this service's store is locked: the two
+        // guards are never held together
+        // ([`crate::state::association_create::output_bucket_is_absent`]).
+        let output_buckets_are_absent: Vec<bool> = input
+            .entries
+            .iter()
+            .map(|entry| {
+                crate::state::association_create::output_bucket_is_absent(
+                    &*self.engine,
+                    entry.output_location.as_ref(),
+                )
+            })
+            .collect();
         let mut store = state.lock();
 
         // "You can't specify a managed node ID in more than one association"
@@ -313,9 +327,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The same for the platform of a node an entry NAMED: "the document doesn't support
+        // the platform type of the given managed node IDs" is a refusal of the REQUEST — a
+        // document and a node that can never be associated — so it is answered as the
+        // operation's error rather than reported for the entry, and before any association is
+        // created
+        // ([`crate::state::ComAmazonawsSsmAmazonssmState::unsupported_association_platform`]).
+        for entry in &input.entries {
+            let unsupported = store.unsupported_association_platform(
+                &region,
+                &entry.name,
+                entry.document_version.as_deref(),
+                entry.instance_id.as_deref(),
+                entry.targets.as_deref().unwrap_or_default(),
+                now,
+            );
+            if let Some(rejection) = unsupported {
+                return Err(CreateAssociationBatchErrorModeled::UnsupportedPlatformType(
+                    UnsupportedPlatformType {
+                        message: Some(rejection.message()),
+                    },
+                )
+                .into());
+            }
+        }
+
         let mut successful: Vec<AssociationDescription> = Vec::new();
         let mut failed: Vec<FailedCreateAssociation> = Vec::new();
-        for entry in &input.entries {
+        for (entry, output_bucket_is_absent) in
+            input.entries.iter().zip(output_buckets_are_absent)
+        {
             // The association's FIRST version holds everything this entry set. The role
             // "association will … assume … when dispatching configurations to nodes" is
             // the REQUEST's (`CreateAssociationBatchRequest$AssociationDispatchAssumeRole`),
@@ -357,6 +398,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::association_create::AssociationCreate {
                     instance_id: entry.instance_id.as_deref(),
                     tags: ::std::collections::BTreeMap::new(),
+                    output_bucket_is_absent,
                     version: first,
                 },
                 &mut capacity,

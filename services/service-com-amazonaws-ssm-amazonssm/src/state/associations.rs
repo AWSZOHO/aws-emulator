@@ -395,15 +395,29 @@ pub fn schedule_offset_rejection(
         .then_some(SCHEDULE_OFFSET_WITHOUT_CRON_INTERVAL)
 }
 
-/// How this service states an `AssociationVersion` the association does not hold.
-/// `InvalidAssociationVersion`'s own documentation is "The version you specified isn't
-/// valid. Use ListAssociationVersions to view all versions of an association according to
-/// the association ID. Or, use the $LATEST parameter to view the latest version of the
-/// association."
-pub const INVALID_ASSOCIATION_VERSION: &str =
-    "The version you specified isn't valid. Use ListAssociationVersions to view all \
-     versions of an association according to the association ID. Or, use the $LATEST \
-     parameter to view the latest version of the association.";
+/// How an association WRITE states an `AssociationVersion` that is not the one in force.
+///
+/// "You must specify the latest association version in the service. If you want to ensure that
+/// this request succeeds, either specify $LATEST, or omit this parameter"
+/// (`UpdateAssociationRequest$AssociationVersion`) is concurrency control, so the refusal
+/// states which version the call was written against and which association it was written for,
+/// then says what to send instead: fixed text around the version the request submitted and the
+/// association id it addressed, which the sentence names twice.
+pub fn association_version_not_latest(version: &str, association_id: &str) -> String {
+    format!(
+        "Version {version} provided for association {association_id} is not latest. Please \
+         provide the latest version to update association {association_id}"
+    )
+}
+
+/// How an update states an association created through the deprecated `InstanceId` member.
+///
+/// Such an association is not updatable: `UpdateAssociation` is refused `InvalidUpdate` ("the
+/// update isn't valid") with this sentence, which is fixed text naming neither the association
+/// nor the node — the fault is the FORM the association was created in rather than anything
+/// the call carried.
+pub const UPDATE_NOT_SUPPORTED_FOR_INSTANCE_ID_ASSOCIATION: &str =
+    "Update not supported for the association that was created with instance id.";
 
 /// How the READ of one association states an `AssociationVersion` the association does not
 /// hold: "Association version <version> does not exist for association <AssociationId>.
@@ -419,8 +433,8 @@ pub const INVALID_ASSOCIATION_VERSION: &str =
 /// `ssm-describe-association-version-pattern` step `task#7`): a `DescribeAssociation` naming
 /// a version past the one the association holds last is refused 400 with this sentence.
 ///
-/// The WRITE of an association states [`INVALID_ASSOCIATION_VERSION`] for a version that is
-/// not the latest, which is a different claim about the request — "you must specify the
+/// The WRITE of an association states [`association_version_not_latest`] for a version that
+/// is not the latest, which is a different claim about the request — "you must specify the
 /// latest association version in the service" is concurrency control rather than a version
 /// lookup — so neither sentence is derived from the other.
 pub fn association_version_does_not_exist(

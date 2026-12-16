@@ -57,6 +57,23 @@ pub(crate) const NODE: &str = "i-0123456789abcdef0";
 /// A second node id, of the shorter form the same pattern admits.
 pub(crate) const OTHER_NODE: &str = "i-0abc1234";
 
+/// The bucket an association's output location names in the rows below, held in Amazon S3's
+/// OWN store in this engine: "an Amazon Simple Storage Service (Amazon S3) bucket where you
+/// want to store the output details of the request" is a destination, so a create naming one
+/// is held to a bucket that is really there
+/// (`all/association_write_preconditions.rs` pins the refusal of one that
+/// is not).
+pub(crate) const OUTPUT_BUCKET: &str = "association-output";
+
+/// Record `bucket` in Amazon S3's own store in this engine, through the object store's own
+/// `create_bucket`, so what a suite provisions is what a real `CreateBucket` would have left
+/// there.
+pub(crate) fn hold_bucket(engine: &engine::InMemoryEngine, bucket: &str) {
+    let objects = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)
+        .expect("the shared engine holds Amazon S3's store");
+    objects.lock().create_bucket(bucket, REGION);
+}
+
 /// A router with just this service mounted, and the engine it was mounted on — the handle
 /// a case reads the store through.
 pub(crate) fn service() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
@@ -616,7 +633,7 @@ fn creation_rows() -> Vec<Row> {
                     engine::emulator_account_id()
                 ),
                 "OutputLocation": {"S3Location": {
-                    "OutputS3BucketName": "association-output",
+                    "OutputS3BucketName": OUTPUT_BUCKET,
                     "OutputS3KeyPrefix": "state-manager",
                     "OutputS3Region": REGION,
                 }},
@@ -629,7 +646,7 @@ fn creation_rows() -> Vec<Row> {
                 (
                     "OutputLocation",
                     json!({"S3Location": {
-                        "OutputS3BucketName": "association-output",
+                        "OutputS3BucketName": OUTPUT_BUCKET,
                         "OutputS3KeyPrefix": "state-manager",
                         "OutputS3Region": REGION,
                     }}),
@@ -646,6 +663,9 @@ fn creation_rows() -> Vec<Row> {
 async fn a_created_association_is_what_the_reader_reports_back() {
     for row in creation_rows() {
         let (router, engine) = service();
+        // One row names an output location, and an output bucket has to be a bucket the
+        // object store holds for the create to be served.
+        hold_bucket(&engine, OUTPUT_BUCKET);
         let created = created(&router, row.case, &row.request).await;
 
         let association_id = text(&created, "AssociationId");

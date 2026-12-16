@@ -199,13 +199,6 @@ fn rows() -> Vec<Row> {
             reaches: vec![],
         },
         Row {
-            case: "an update of an association created for a node the deprecated way, which \
-                   keeps that node and adds the one the update targets",
-            created_with: json!({"InstanceId": NODE}),
-            update_with: json!({"Targets": [{"Key": "InstanceIds", "Values": [OTHER_NODE]}]}),
-            reaches: vec![NODE, OTHER_NODE],
-        },
-        Row {
             case: "an update that asks for the schedule to be the only trigger, which \
                    dispatches nothing and keeps what the association last ran",
             created_with: json!({"Targets": [{"Key": "InstanceIds", "Values": [NODE]}]}),

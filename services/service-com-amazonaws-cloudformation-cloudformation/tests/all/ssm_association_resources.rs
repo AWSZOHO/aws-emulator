@@ -298,7 +298,11 @@ async fn a_changed_declaration_updates_the_association_in_place() {
                     "Properties": {
                         "Name": RUN_SHELL_SCRIPT,
                         "AssociationName": "the-association",
-                        "InstanceId": NODE,
+                        // The node is named by a TARGET rather than by the deprecated
+                        // `InstanceId`: Systems Manager updates no association that was
+                        // created with an instance id, so an in-place change reaches the
+                        // association only in this form.
+                        "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
                         "ScheduleExpression": schedule,
                         "Parameters": {"commands": [command]}
                     }

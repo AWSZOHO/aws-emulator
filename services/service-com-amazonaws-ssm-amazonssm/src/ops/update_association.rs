@@ -33,11 +33,16 @@
 //! What the call is held to is what the create is held to, through the same readings: the
 //! document and its version are RESOLVED against the store, the parameter values are held to
 //! the parameters that document version declares, the schedule has to be one of the two forms
-//! an expression is written in, and an output location has to name a bucket. Beside those,
-//! `AssociationVersion` is concurrency control -- "you must specify the latest association
-//! version in the service. If you want to ensure that this request succeeds, either specify
-//! $LATEST, or omit this parameter" -- so a call naming any other version is refused rather
-//! than applied over a version it was not written against.
+//! an expression is written in, and an output location has to name a bucket the object store
+//! holds. Beside those, `AssociationVersion` is concurrency control -- "you must specify the
+//! latest association version in the service. If you want to ensure that this request
+//! succeeds, either specify $LATEST, or omit this parameter" -- so a call naming any other
+//! version is refused rather than applied over a version it was not written against.
+//!
+//! One association cannot be updated at all: the one a create named a node for through the
+//! deprecated `InstanceId` member. Such an association is refused `InvalidUpdate`
+//! ([`crate::state::associations::UPDATE_NOT_SUPPORTED_FOR_INSTANCE_ID_ASSOCIATION`]) and is
+//! left exactly as its create wrote it.
 //!
 //! ## Shape of an operation
 //!
@@ -350,6 +355,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // means the registrations the clock already owed are materialised first, with no
         // guard of the store held, the way a create materialises them.
         crate::state::node_registration::settle_registrations(&*self.engine, &region);
+        // The bucket an output location names lives in the store that OWNS buckets, so it is
+        // resolved here, before this service's store is locked: the two guards are never held
+        // together ([`crate::state::association_create::output_bucket_is_absent`]).
+        let output_bucket_is_absent = crate::state::association_create::output_bucket_is_absent(
+            &*self.engine,
+            input.output_location.as_ref(),
+        );
         let mut store = state.lock();
 
         // The refusal NAMES the association the request asked about, which this call always
@@ -367,13 +379,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // where the call names none) and the number of the version holding it (what its
         // concurrency control is measured against). Read as VALUES, so the store is free for
         // the document resolve below.
-        let (in_force, held_document, latest_version, next_version) = {
+        let (in_force, held_document, held_instance_id, latest_version, next_version) = {
             let held = store
                 .association(&region, &input.association_id)
                 .ok_or_else(does_not_exist)?;
             (
                 held.latest().cloned(),
                 held.name.clone(),
+                held.instance_id.clone(),
                 held.latest_version(),
                 held.next_version(),
             )
@@ -381,6 +394,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every association holds at least the version its create minted, so a record with
         // none is one no create could have written.
         let in_force = in_force.ok_or_else(does_not_exist)?;
+        // An association created through the deprecated `InstanceId` member is not updatable
+        // at all: the call is refused `InvalidUpdate` ([
+        // `crate::state::associations::UPDATE_NOT_SUPPORTED_FOR_INSTANCE_ID_ASSOCIATION`])
+        // before anything the request carries is read, and the association is left exactly as
+        // it was. The form the association was CREATED in is what decides it, which is why it
+        // is read off the record rather than off this request.
+        if held_instance_id.is_some() {
+            return Err(UpdateAssociationErrorModeled::InvalidUpdate(InvalidUpdate {
+                message: Some(
+                    crate::state::associations::UPDATE_NOT_SUPPORTED_FOR_INSTANCE_ID_ASSOCIATION
+                        .to_string(),
+                ),
+            })
+            .into());
+        }
         // "You must specify the latest association version in the service. If you want to
         // ensure that this request succeeds, either specify $LATEST, or omit this parameter":
         // a call naming any other version was written against a configuration that is no
@@ -393,7 +421,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(UpdateAssociationErrorModeled::InvalidAssociationVersion(
                     InvalidAssociationVersion {
                         message: Some(
-                            crate::state::associations::INVALID_ASSOCIATION_VERSION.to_string(),
+                            crate::state::associations::association_version_not_latest(
+                                requested,
+                                &input.association_id,
+                            ),
                         ),
                     },
                 )
@@ -465,9 +496,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(version) = document.select(requested_version) else {
             return Err(UpdateAssociationErrorModeled::InvalidDocumentVersion(
                 InvalidDocumentVersion {
-                    message: Some(format!(
-                        "Document {} has no version '{requested_version}'",
-                        document.name
+                    message: Some(crate::state::association_create::invalid_document_version(
+                        requested_version,
+                        document.latest_version(),
                     )),
                 },
             )
@@ -546,7 +577,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-        if crate::state::associations::names_no_output_bucket(input.output_location.as_ref()) {
+        // "An Amazon Simple Storage Service (Amazon S3) bucket where you want to store the
+        // output details of the request" (`OutputLocation`): a location that names no bucket is
+        // no output location, and so is one naming a bucket nothing answers to — the reading
+        // the create is held to
+        // ([`crate::state::association_create::output_bucket_is_absent`], resolved before this
+        // store was locked). `InvalidOutputLocation` declares no message member, so the refusal
+        // is the error code alone, and the association keeps the version and the location it
+        // already had.
+        if crate::state::associations::names_no_output_bucket(input.output_location.as_ref())
+            || output_bucket_is_absent
+        {
             return Err(UpdateAssociationErrorModeled::InvalidOutputLocation(
                 InvalidOutputLocation {},
             )

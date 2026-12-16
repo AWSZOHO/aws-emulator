@@ -296,7 +296,7 @@ fn failure_rows() -> Vec<FailureRow> {
             case: "a version the document doesn't carry",
             prepared: None,
             entry: json!({"Name": AGENT, "DocumentVersion": "2"}),
-            message: format!("Document {AGENT} has no version '2'"),
+            message: association_create::invalid_document_version("2", 1),
             code: "InvalidDocumentVersion",
         },
         FailureRow {

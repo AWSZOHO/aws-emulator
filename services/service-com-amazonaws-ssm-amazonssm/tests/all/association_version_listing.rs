@@ -128,7 +128,10 @@ fn history_rows() -> Vec<HistoryRow> {
         HistoryRow {
             case: "a create and one update, which renames and reschedules the association",
             created_with: json!({
-                "InstanceId": NODE,
+                // Named by a target: an association created through the deprecated
+                // `InstanceId` member takes no update at all
+                // (`all/association_write_preconditions.rs`).
+                "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
                 "ScheduleExpression": "rate(30 minutes)",
                 "AssociationName": "the-first-name"
             }),

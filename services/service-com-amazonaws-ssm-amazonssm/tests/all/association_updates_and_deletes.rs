@@ -162,7 +162,13 @@ async fn an_update_applies_a_new_version_of_the_association_its_id_names() {
     for row in update_rows() {
         let case = row.case;
         let (router, engine) = service();
-        let mut create_body = json!({"Name": SHELL, "InstanceId": NODE});
+        let mut create_body = json!({
+            "Name": SHELL,
+            // The node is named by a TARGET rather than through the deprecated `InstanceId`
+            // member, because an association created that way is not updatable at all
+            // (`all/association_write_preconditions.rs`).
+            "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
+        });
         merge(&mut create_body, &row.created_with);
         let created = created(&router, case, &create_body).await;
         let association_id = created["AssociationId"]
@@ -189,8 +195,8 @@ async fn an_update_applies_a_new_version_of_the_association_its_id_names() {
             "case {case:?}: expected the update to answer the same association, got {applied:?}"
         );
         assert_eq!(
-            applied["InstanceId"].as_str(),
-            Some(NODE),
+            applied["Targets"],
+            json!([{"Key": "InstanceIds", "Values": [NODE]}]),
             "case {case:?}: expected the node the association was created for to be kept, got \
              {applied:?}"
         );
@@ -289,7 +295,10 @@ async fn an_update_it_cannot_carry_out_is_refused_and_changes_nothing() {
             case,
             &json!({
                 "Name": SHELL,
-                "InstanceId": NODE,
+                // Named by a target rather than the deprecated `InstanceId` member, which
+                // leaves an association no update can change at all
+                // (`all/association_write_preconditions.rs`).
+                "Targets": [{"Key": "InstanceIds", "Values": [NODE]}],
                 "Parameters": {"commands": ["echo first"]}
             }),
         )

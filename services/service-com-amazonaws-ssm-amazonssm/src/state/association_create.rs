@@ -6,21 +6,26 @@
 //! batch (`CreateAssociationBatch`, whose `Entries` are "one or more associations") — and
 //! they create the same thing: the document is resolved against the store, the version it
 //! names is selected from that document, the parameter values are held to the ones that
-//! version declares, the schedule and the output location have to name a schedule and a
-//! bucket, `Targets` and `TargetMaps` cannot both be named, a node already carrying the
-//! document's association carries it once, and the Region's association limit still holds.
-//! That reading lives HERE once, so the batch creates exactly what the single create does.
+//! version declares, the schedule has to name a schedule, the output location has to name a
+//! bucket the object store holds, `Targets` and `TargetMaps` cannot both be named, the
+//! document has to run on the platform every managed node the call NAMED registered, a node
+//! already carrying the document's association carries it once, and the Region's association
+//! limit still holds. That reading lives HERE once, so the batch creates exactly what the
+//! single create does.
 //!
 //! What differs between the two operations is only how a refusal is REPORTED: a single
 //! create answers the modelled error, while a batch reports the entry it could not create
 //! in `Failed` ("Information about the associations that failed") beside the ones it did
 //! create. [`AssociationCreateRejection`] is that shared refusal, with the description each
-//! operation renders.
+//! operation renders. The one refusal a batch does NOT report per entry is an unsupported
+//! platform: a document and a node that can never be associated is a fault of the REQUEST, so
+//! the batch answers it as the operation's own error before it creates anything
+//! ([`ComAmazonawsSsmAmazonssmState::unsupported_association_platform`]).
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use crate::ops::types::AssociationDescription;
+use crate::ops::types::{AssociationDescription, Target};
 
 use super::associations::{
     AssociationRecord, AssociationVersionRecord, MAX_ASSOCIATIONS_PER_REGION,
@@ -50,11 +55,37 @@ pub fn association_document_not_found(name: &str) -> String {
     format!("Document does not exist: {name}")
 }
 
-/// How this service states an output location that names no bucket.
+/// How this service states an output location that names no bucket, or names one the object
+/// store does not hold.
 /// `InvalidOutputLocation`'s own documentation is "The output location isn't valid or
 /// doesn't exist.", and the error itself carries no message member, so this is the
 /// description a batch reports for that entry.
 pub const INVALID_OUTPUT_LOCATION: &str = "The output location isn't valid or doesn't exist.";
+
+/// How an association write states a `DocumentVersion` the document holds no version of.
+///
+/// Fixed text around two facts — the version the call asked to pin the association to and the
+/// version that document holds LAST — so the caller is handed the figure it needs to retry
+/// rather than being told only that the one it sent was wrong. The sentence names no
+/// document: which document was read is already settled by the `Name` the call carried.
+///
+/// One function, so every write that pins an association to a document version — a single
+/// create, an entry of a batch and an update — reports a version the document does not hold in
+/// the same words.
+pub fn invalid_document_version(version: &str, latest: u64) -> String {
+    format!("Document version: {version} is invalid, latest version is {latest}")
+}
+
+/// How an association write states a document that does not run on a managed node the write
+/// NAMED.
+///
+/// Fixed text around the node the write named and the `PlatformType` that node registered
+/// ([`super::commands::unsupported_node_platform`]) — the two facts the refusal is about: the
+/// caller is told WHICH of the nodes it named the document cannot be applied to, and which
+/// platform that node runs, so it can pick the document that platform takes.
+pub fn unsupported_platform_type(instance_id: &str, platform: &str) -> String {
+    format!("Cannot perform operation for instance id {instance_id} of platform type {platform}")
+}
 
 /// How this service states an association that is already there. `AssociationAlreadyExists`'s
 /// own documentation is "The specified association already exists.", and it carries no
@@ -136,8 +167,17 @@ pub enum AssociationCreateRejection {
     /// resolved to no document reachable through this endpoint.
     InvalidDocument { name: String },
     /// "The document version isn't valid or doesn't exist" (`InvalidDocumentVersion`), for
-    /// a version the resolved document does not hold.
-    InvalidDocumentVersion { document: String, version: String },
+    /// a version the resolved document does not hold, beside the version that document holds
+    /// last ([`invalid_document_version`]).
+    InvalidDocumentVersion { version: String, latest: u64 },
+    /// "The document doesn't support the platform type of the given managed node IDs"
+    /// (`UnsupportedPlatformType`), for a managed node the write NAMED whose registered
+    /// `PlatformType` the document's own platforms leave out
+    /// ([`unsupported_platform_type`]).
+    UnsupportedPlatformType {
+        instance_id: String,
+        platform: String,
+    },
     /// "You must specify values for all required parameters … You can only supply values to
     /// parameters defined in the SSM document" (`InvalidParameters`), carrying the sentence
     /// the association plane words that refusal with: the parameter at fault
@@ -155,7 +195,9 @@ pub enum AssociationCreateRejection {
     /// `ValidationException` reports — so the single create answers it as a bad request
     /// ([`super::associations::SCHEDULE_OFFSET_WITHOUT_CRON_INTERVAL`]).
     ScheduleOffsetWithoutCronInterval,
-    /// "The output location isn't valid or doesn't exist" (`InvalidOutputLocation`).
+    /// "The output location isn't valid or doesn't exist" (`InvalidOutputLocation`): a
+    /// location naming no bucket, and one naming a bucket the object store does not hold
+    /// ([`output_bucket_is_absent`]).
     InvalidOutputLocation,
     /// "Both Targets and TargetMaps can't be specified together"
     /// (`CreateAssociationRequest$TargetMaps`), which `InvalidTargetMaps` reports.
@@ -178,9 +220,13 @@ impl AssociationCreateRejection {
     pub fn message(&self) -> String {
         match self {
             Self::InvalidDocument { name } => association_document_not_found(name),
-            Self::InvalidDocumentVersion { document, version } => {
-                format!("Document {document} has no version '{version}'")
+            Self::InvalidDocumentVersion { version, latest } => {
+                invalid_document_version(version, *latest)
             }
+            Self::UnsupportedPlatformType {
+                instance_id,
+                platform,
+            } => unsupported_platform_type(instance_id, platform),
             Self::InvalidParameters { why } | Self::InvalidSchedule { why } => why.clone(),
             Self::ScheduleOffsetWithoutCronInterval => {
                 super::associations::SCHEDULE_OFFSET_WITHOUT_CRON_INTERVAL.to_string()
@@ -207,7 +253,7 @@ impl AssociationCreateRejection {
     }
 }
 
-/// What ONE create of an association supplies — the same three things whether it arrived on
+/// What ONE create of an association supplies — the same things whether it arrived on
 /// its own or as an entry of a batch.
 #[derive(Debug, Clone)]
 pub struct AssociationCreate<'a> {
@@ -217,12 +263,76 @@ pub struct AssociationCreate<'a> {
     /// The tag set the create persists on the association. A batch entry carries none:
     /// `Tags` is a member of the single create only.
     pub tags: BTreeMap<String, String>,
+    /// Whether the bucket this create's output location names is one the object store does
+    /// NOT hold ([`output_bucket_is_absent`]).
+    ///
+    /// Resolved by the handler before this service's store is locked, because the bucket
+    /// lives in another service's store and the two guards are never held together — so what
+    /// reaches the create is the ANSWER rather than the lookup.
+    pub output_bucket_is_absent: bool,
     /// The FIRST version of the association, holding everything the call set
     /// ([`AssociationVersionRecord`]) — including the document it names, in whichever
     /// spelling the call named it by
     /// ([`AssociationVersionRecord::document_name`]); the create resolves that spelling to
     /// the name the document is held under before anything is persisted.
     pub version: AssociationVersionRecord,
+}
+
+/// Whether the bucket `location` names is one the object store does NOT hold.
+///
+/// "An Amazon Simple Storage Service (Amazon S3) bucket where you want to store the output
+/// details of the request" (`CreateAssociationRequest$OutputLocation`): the location is a
+/// destination the association's output is written to, so a name no bucket answers to is no
+/// output location at all — which is what `InvalidOutputLocation` ("the output location isn't
+/// valid or doesn't exist") reports. The bucket is resolved against the store that OWNS
+/// buckets, so what an association is held to is what a `CreateBucket` of this emulator
+/// actually left there.
+///
+/// A location naming no bucket at all is not this reading's subject
+/// ([`super::associations::names_no_output_bucket`] refuses that one), and an engine with no
+/// object store in it resolves nothing: the association is served rather than refused on a
+/// resolution that never happened.
+///
+/// Called with NO guard of this service's store held: the object store takes its own guard,
+/// and the two are never held together.
+pub fn output_bucket_is_absent<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    location: Option<&crate::ops::types::InstanceAssociationOutputLocation>,
+) -> bool {
+    let Some(bucket) = location
+        .and_then(|location| location.s3_location.as_ref())
+        .and_then(|s3| super::non_empty(s3.output_s3_bucket_name.as_deref()))
+    else {
+        return false;
+    };
+    let Some(objects) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine) else {
+        return false;
+    };
+    let held = objects.lock().bucket(bucket).is_some();
+    !held
+}
+
+/// The managed nodes an association write NAMES by id, as opposed to the ones its criteria
+/// describe.
+///
+/// A write names a node through the deprecated `InstanceId` member or through a target that
+/// is an IDENTITY rather than a criterion ([`super::commands::node_ids_a_target_names`]) —
+/// the two spellings of the same selection — while a tag or a resource group describes
+/// whatever matches. The nodes a document's platform compatibility is read against are these:
+/// "the platform type of the GIVEN managed node IDs" (`UnsupportedPlatformType`).
+pub fn association_named_nodes<'a>(
+    instance_id: Option<&'a str>,
+    targets: &'a [Target],
+) -> Vec<&'a str> {
+    let mut named: Vec<&str> = super::non_empty(instance_id).into_iter().collect();
+    for target in targets {
+        for id in super::commands::node_ids_a_target_names(target) {
+            if !named.contains(&id) {
+                named.push(id);
+            }
+        }
+    }
+    named
 }
 
 impl ComAmazonawsSsmAmazonssmState {
@@ -234,6 +344,64 @@ impl ComAmazonawsSsmAmazonssmState {
             in_region: self.associations_in_region_count(region),
             in_store: self.associations.len(),
         }
+    }
+
+    /// Why the document an association write applies cannot be applied to a managed node that
+    /// write NAMED, or `None` when every node it named can take it.
+    ///
+    /// The nodes read are the ones the write names by id ([`association_named_nodes`]) —
+    /// "the platform type of the GIVEN managed node IDs" (`UnsupportedPlatformType`) — and
+    /// each is read against the platforms the document version being associated declares
+    /// ([`super::ParsedDocumentContent::platform_types`]), through the one reading a send is
+    /// held to ([`super::commands::unsupported_node_platform`]). A node this Region does not
+    /// hold is left to the readings that resolve a node, and the FIRST node the document
+    /// cannot be applied to is the one the refusal names.
+    fn unsupported_named_node_platform(
+        &self,
+        region: &str,
+        platform_types: &[String],
+        instance_id: Option<&str>,
+        targets: &[Target],
+    ) -> Option<AssociationCreateRejection> {
+        for named in association_named_nodes(instance_id, targets) {
+            let Some(node) = self.managed_node(region, named) else {
+                continue;
+            };
+            if let Some(platform) = super::commands::unsupported_node_platform(platform_types, node)
+            {
+                return Some(AssociationCreateRejection::UnsupportedPlatformType {
+                    instance_id: named.to_string(),
+                    platform: platform.to_string(),
+                });
+            }
+        }
+        None
+    }
+
+    /// The same reading for a write that has not resolved its document yet: the document and
+    /// the version it names are resolved here and the platforms they declare are read against
+    /// the nodes the write named. The answer is always
+    /// [`AssociationCreateRejection::UnsupportedPlatformType`] or `None`.
+    ///
+    /// This is what lets `CreateAssociationBatch` answer the refusal as the OPERATION's error
+    /// rather than as one entry's `Failed` report, which is what an unsupported platform is:
+    /// a name and a node that can never be associated, whatever the entries beside it asked
+    /// for. A document or a version that resolves to nothing is no subject of this reading —
+    /// those refusals are the create's own.
+    pub fn unsupported_association_platform(
+        &mut self,
+        region: &str,
+        document_name: &str,
+        document_version: Option<&str>,
+        instance_id: Option<&str>,
+        targets: &[Target],
+        now: SystemTime,
+    ) -> Option<AssociationCreateRejection> {
+        let document = self.resolve_document_for_request(document_name, region, now)?;
+        let selector =
+            super::non_empty(document_version).unwrap_or(super::DOCUMENT_VERSION_DEFAULT);
+        let platform_types = document.select(selector)?.parsed.platform_types.clone();
+        self.unsupported_named_node_platform(region, &platform_types, instance_id, targets)
     }
 
     /// Create ONE association in `region`, or report why the request names none that can be
@@ -256,6 +424,7 @@ impl ComAmazonawsSsmAmazonssmState {
         let AssociationCreate {
             instance_id,
             tags,
+            output_bucket_is_absent,
             mut version,
         } = create;
         // "You can specify Amazon Web Services-predefined documents, documents you created,
@@ -279,8 +448,8 @@ impl ComAmazonawsSsmAmazonssmState {
             .to_string();
         let Some(document_version) = document.select(&requested_version) else {
             return Err(AssociationCreateRejection::InvalidDocumentVersion {
-                document: document.name.clone(),
                 version: requested_version,
+                latest: document.latest_version(),
             });
         };
         // "A key-value mapping of document parameters to target resources" (`TargetMaps`) is
@@ -326,19 +495,37 @@ impl ComAmazonawsSsmAmazonssmState {
         }
         // "An Amazon Simple Storage Service (Amazon S3) bucket where you want to store the
         // output details of the request" (`OutputLocation`): a location that names no bucket
-        // is no output location.
-        if super::associations::names_no_output_bucket(version.output_location.as_ref()) {
+        // is no output location, and so is one naming a bucket nothing answers to
+        // ([`output_bucket_is_absent`], resolved before this store was locked).
+        if super::associations::names_no_output_bucket(version.output_location.as_ref())
+            || output_bucket_is_absent
+        {
             return Err(AssociationCreateRejection::InvalidOutputLocation);
         }
         // "Both Targets and TargetMaps can't be specified together" (`TargetMaps`).
         if !version.targets.is_empty() && !version.target_maps.is_empty() {
             return Err(AssociationCreateRejection::InvalidTargetMaps);
         }
+        // The managed node this create was written FOR, read once for the two readings about
+        // it below.
+        let instance_id = super::non_empty(instance_id);
+        // "The document doesn't support the platform type of the given managed node IDs. For
+        // example, you sent an document for a Windows managed node to a Linux node"
+        // (`UnsupportedPlatformType`): the nodes this create NAMED have to be nodes the
+        // document can be applied to, so an association that could never run on the node it
+        // was written for is refused instead of being bound to it.
+        if let Some(rejection) = self.unsupported_named_node_platform(
+            region,
+            &document_version.parsed.platform_types,
+            instance_id,
+            &version.targets,
+        ) {
+            return Err(rejection);
+        }
         // "The specified association already exists" (`AssociationAlreadyExists`): a node
         // named through the deprecated `InstanceId` member carries the association of one
         // document once, so a second create of the same pair names the association that is
         // already there.
-        let instance_id = super::non_empty(instance_id);
         if let Some(instance_id) = instance_id {
             if self
                 .association_of_node(region, &document.name, instance_id)

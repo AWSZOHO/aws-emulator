@@ -1921,25 +1921,40 @@ pub fn parameter_mismatch_message(document_name: &str, mismatch: &ParameterMisma
     }
 }
 
-/// Why the document cannot run on a node the send NAMED, or `None` when it can.
+/// The `PlatformType` `node` reports that a document compatible with `platform_types` does
+/// not run on, or `None` when that node can run it.
 ///
 /// "The document doesn't support the platform type of the given managed node IDs. For
 /// example, you sent an document for a Windows managed node to a Linux node"
 /// (`UnsupportedPlatformType`), so the platforms a document's own content restricts it to
 /// ([`super::ParsedDocumentContent::platform_types`]) have to include the platform the
-/// node reported. A node that has reported no platform restricts nothing.
+/// node reported. A document that restricts nothing runs anywhere, and a node that has
+/// reported no platform is held to nothing.
+///
+/// The ONE reading of "does this node's platform run this document", shared by every
+/// operation that binds a document to a node the request named — a send
+/// ([`unsupported_platform`]) and an association create
+/// ([`super::association_create::unsupported_platform_type`]) — each of which words that
+/// refusal in its own sentence.
+pub fn unsupported_node_platform<'a>(
+    platform_types: &[String],
+    node: &'a ManagedNodeRecord,
+) -> Option<&'a str> {
+    let platform = node.properties.platform_type.as_deref()?;
+    (!platform_types.is_empty() && !platform_types.iter().any(|held| held == platform))
+        .then_some(platform)
+}
+
+/// Why the document cannot run on a node the send NAMED, or `None` when it can
+/// ([`unsupported_node_platform`]).
 pub fn unsupported_platform(
     document_name: &str,
     platform_types: &[String],
     node: &ManagedNodeRecord,
 ) -> Option<String> {
-    let platform = node.properties.platform_type.as_deref()?;
-    if platform_types.is_empty() || platform_types.iter().any(|held| held == platform) {
-        return None;
-    }
-    Some(format!(
-        "Document {document_name} doesn't support platform type {platform}"
-    ))
+    unsupported_node_platform(platform_types, node).map(|platform| {
+        format!("Document {document_name} doesn't support platform type {platform}")
+    })
 }
 
 /// The `CommandFilterKey` that narrows the history by when a command was requested:

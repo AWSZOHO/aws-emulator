@@ -336,6 +336,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the nodes it is dispatched to are resolved below — which means the registrations
         // the clock already owed are materialised first, with no guard of the store held.
         crate::state::node_registration::settle_registrations(&*self.engine, &region);
+        // The bucket an output location names lives in the store that OWNS buckets, so it is
+        // resolved here, before this service's store is locked: the two guards are never held
+        // together ([`crate::state::association_create::output_bucket_is_absent`]).
+        let output_bucket_is_absent = crate::state::association_create::output_bucket_is_absent(
+            &*self.engine,
+            input.output_location.as_ref(),
+        );
         let mut store = state.lock();
 
         // The association's FIRST version holds everything this call set
@@ -384,6 +391,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::association_create::AssociationCreate {
                     instance_id: input.instance_id.as_deref(),
                     tags: crate::state::to_btree_map(input.tags.clone()),
+                    output_bucket_is_absent,
                     version: first,
                 },
                 &mut capacity,
@@ -409,6 +417,12 @@ fn refusal(rejection: AssociationCreateRejection) -> CreateAssociationError {
         }
         AssociationCreateRejection::InvalidDocumentVersion { .. } => {
             CreateAssociationErrorModeled::InvalidDocumentVersion(InvalidDocumentVersion {
+                message,
+            })
+            .into()
+        }
+        AssociationCreateRejection::UnsupportedPlatformType { .. } => {
+            CreateAssociationErrorModeled::UnsupportedPlatformType(UnsupportedPlatformType {
                 message,
             })
             .into()
