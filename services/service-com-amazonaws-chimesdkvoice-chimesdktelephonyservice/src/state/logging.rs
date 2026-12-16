@@ -8,10 +8,11 @@
 //! sub-resource that comes and goes: the model binds a write and a read under the connector's
 //! own path (`/voice-connectors/{VoiceConnectorId}/logging-configuration`) and NO delete,
 //! unlike every removable sub-resource of a connector (termination, origination, streaming,
-//! emergency calling, proxy, external systems), each of which has one. So a connector always
-//! HAS a logging configuration — the one a write last stored, or, until a write stores one,
-//! this service's defaults ([`LoggingConfigurationRecord::default`]) — and the read of it is
-//! never a miss on a stored connector.
+//! emergency calling, proxy, external systems), each of which has one. So the pair is two
+//! switches that are OFF until a write turns them on
+//! ([`LoggingConfigurationRecord::default`]), and the READ of it is never a miss — not on a
+//! stored connector, and not on an id that names none
+//! ([`super::ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState::logging_configuration_of`]).
 //!
 //! The record below is held ON the connector's record
 //! ([`super::VoiceConnectorRecord::logging_configuration`]) rather than in a second map keyed
@@ -78,5 +79,29 @@ impl LoggingConfigurationRecord {
             enable_sip_logs: Some(self.enable_sip_logs),
             enable_media_metric_logs: Some(self.enable_media_metric_logs),
         }
+    }
+}
+
+impl super::ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState {
+    /// The logging switch pair the Voice Connector id ADDRESSES — the stored connector's
+    /// record when the id resolves to one, and this service's defaults
+    /// ([`LoggingConfigurationRecord::default`], both switches off) when it does not.
+    ///
+    /// The read of the pair resolves no resource, so it never misses: the wire answers
+    /// `GetVoiceConnectorLoggingConfiguration` for an id no Voice Connector holds with the
+    /// all-off pair rather than a lookup failure (recorded in the
+    /// `chime-sdk-voice-voice-connector-not-found-and-list` trace of the
+    /// `simparity-wire-aws-v1` corpus, whose other steps on the SAME id are each refused as
+    /// not-found). That follows from what the pair IS: two switches that are off until a
+    /// write turns them on, under a route the model binds no delete for, so there is no state
+    /// in which an id carries no pair at all. A WRITE still resolves the connector, because it
+    /// has to store the pair on a record.
+    #[must_use]
+    pub fn logging_configuration_of(&self, voice_connector_id: &str) -> LoggingConfigurationRecord {
+        self.voice_connectors
+            .get(voice_connector_id)
+            .map_or_else(LoggingConfigurationRecord::default, |connector| {
+                connector.logging_configuration
+            })
     }
 }

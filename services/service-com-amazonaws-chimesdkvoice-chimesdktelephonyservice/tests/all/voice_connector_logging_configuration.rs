@@ -14,14 +14,16 @@
 //!    same connector reports exactly that — so the table below spans the member set (both
 //!    switches named, each one alone, neither) crossed with the boolean values each takes, and
 //!    a re-write that drops a switch the previous one named;
-//! 2. a stored connector ALWAYS has a logging configuration: the model binds a write and a
-//!    read for it and no delete, so a connector no write has reached reports both switches
-//!    off rather than a miss, and reading it leaves what the next read sees unchanged;
+//! 2. the logging configuration is a switch pair every well-formed id CARRIES: the model binds
+//!    a write and a read for it and no delete, so an id no write has reached — a stored
+//!    connector included — reports both switches off rather than a miss, and reading it leaves
+//!    what the next read sees unchanged;
 //! 3. the configuration belongs to the connector the path addresses: two connectors report
 //!    their own, and a deleted connector takes its configuration with it;
-//! 4. a well-formed connector id that names no stored connector is refused — on the write and
-//!    on the read alike — with the class the model declares for a lookup failure, and nothing
-//!    is written for it;
+//! 4. a well-formed connector id that names no stored connector is refused on the WRITE — which
+//!    has a record to store the pair on — with the class the model declares for a lookup
+//!    failure, and nothing is written for it, while the READ of that same id still answers 200
+//!    with both switches off;
 //! 5. a request outside a constraint the MODEL declares is refused by the input-validation
 //!    layer and stores nothing.
 //!
@@ -397,8 +399,8 @@ async fn the_configuration_belongs_to_the_connector_the_path_addresses() {
          {reported}"
     );
 
-    // A deleted connector takes its logging configuration with it: the read is the lookup
-    // failure, not a report of the configuration that connector held.
+    // A deleted connector takes its logging configuration with it: the read of its id reports
+    // the unset pair again rather than the configuration that connector held.
     let deleted = call(&router, "DELETE", &format!("/voice-connectors/{first}"), None).await;
     assert_eq!(
         deleted.status,
@@ -416,18 +418,27 @@ async fn the_configuration_belongs_to_the_connector_the_path_addresses() {
     .await;
     assert_eq!(
         after_delete.status,
-        404,
-        "case {case:?}: expected HTTP 404 after the connector was deleted, got {} with body {:?}",
+        200,
+        "case {case:?}: expected HTTP 200 after the connector was deleted, got {} with body {:?}",
         after_delete.status,
         String::from_utf8_lossy(&after_delete.body)
     );
+    let reported = configuration_of(&after_delete, case);
+    let defaults = LoggingCase::new("the deleted connector's").expected_configuration();
+    assert_eq!(
+        reported, defaults,
+        "case {case:?}: expected the deleted connector's id to report the unset pair {defaults} \
+         rather than the configuration it held, got {reported}"
+    );
 }
 
-/// RULE 4: a well-formed connector id that names no stored connector is refused — on the write
-/// and on the read alike — with the class the model declares for a lookup failure, and a
-/// sentence naming the connector it could not resolve.
+/// RULE 4: a well-formed connector id that names no stored connector is refused on the WRITE,
+/// with the class the model declares for a lookup failure and a sentence naming the connector it
+/// could not resolve, while the READ of that same id answers 200 with both switches off — the
+/// pair every id carries until a write turns one on.
 #[tokio::test]
-async fn an_id_naming_no_connector_is_a_lookup_failure() {
+async fn an_id_naming_no_connector_is_a_lookup_failure_on_the_write_and_the_unset_pair_on_the_read()
+{
     let router = emulator();
     // Both id forms the modelled pattern admits: 21 and 22 characters of `[a-z0-9]`, and the
     // UUID form. Source: `smithy_query(query="operation",
@@ -438,43 +449,58 @@ async fn an_id_naming_no_connector_is_a_lookup_failure() {
         ("a uuid-form id", "0f1e2d3c-4b5a-6978-8765-43210fedcba9"),
     ];
     let written = LoggingCase::new("a configuration for an absent connector").sip_logs(true);
+    let defaults = LoggingCase::new("an id no connector holds").expected_configuration();
 
     for (label, id) in absent_ids {
         let path = format!("/voice-connectors/{id}/logging-configuration");
-        // This path addresses ONE resource — the connector — because the configuration on it
-        // can never be absent, so both methods are refused with the sentence this service
-        // words a connector that resolves to nothing with.
+        // The WRITE stores the pair ON a connector record, so it resolves one and is refused
+        // with the sentence this service words a connector that resolves to nothing with.
+        let case = format!("{label} on PUT");
+        let reply = call(&router, "PUT", &path, Some(written.request_body())).await;
+        assert_eq!(
+            reply.status,
+            404,
+            "case {case:?}: expected HTTP 404, got {} with body {:?}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        );
+        let class = reply.error_code(&case);
+        assert_eq!(
+            class, NOT_FOUND_CLASS,
+            "case {case:?}: expected the {NOT_FOUND_CLASS} class, got {class:?}"
+        );
         let expected = format!("Could not find VoiceConnector with Id '{id}'");
-        for (method, body) in [("PUT", Some(written.request_body())), ("GET", None)] {
-            let case = format!("{label} on {method}");
-            let reply = call(&router, method, &path, body).await;
-            assert_eq!(
-                reply.status,
-                404,
-                "case {case:?}: expected HTTP 404, got {} with body {:?}",
-                reply.status,
-                String::from_utf8_lossy(&reply.body)
-            );
-            let class = reply.error_code(&case);
-            assert_eq!(
-                class, NOT_FOUND_CLASS,
-                "case {case:?}: expected the {NOT_FOUND_CLASS} class, got {class:?}"
-            );
-            let message = reply.json(&case)["Message"]
-                .as_str()
-                .unwrap_or_else(|| {
-                    panic!(
-                        "case {case:?}: expected a Message member, got {}",
-                        reply.json(&case)
-                    )
-                })
-                .to_string();
-            assert_eq!(
-                message, expected,
-                "case {case:?}: expected the refusal worded for the connector it could not \
-                 resolve, {expected:?}, got {message:?}"
-            );
-        }
+        let message = reply.json(&case)["Message"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a Message member, got {}",
+                    reply.json(&case)
+                )
+            })
+            .to_string();
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal worded for the connector it could not resolve, \
+             {expected:?}, got {message:?}"
+        );
+
+        // The READ resolves nothing: the id carries the unset pair, and the refused write left
+        // nothing behind for it to report.
+        let case = format!("{label} on GET");
+        let read = call(&router, "GET", &path, None).await;
+        assert_eq!(
+            read.status,
+            200,
+            "case {case:?}: expected HTTP 200, got {} with body {:?}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+        let reported = configuration_of(&read, &case);
+        assert_eq!(
+            reported, defaults,
+            "case {case:?}: expected the unset pair {defaults}, got {reported}"
+        );
     }
 }
 
@@ -703,6 +729,132 @@ async fn a_never_written_configuration_is_read_before_any_write_and_round_trips(
             "case {label:?}: expected the restored configuration {defaults}, got {reported_again}"
         );
     }
+}
+
+/// RULE 2, over ids NO connector holds: the switch pair is what the read reports for every
+/// well-formed id, so an id the store cannot resolve reports both switches off instead of a
+/// lookup failure, whatever form it takes and however it came to resolve to nothing.
+///
+/// The table spans the id forms the modelled pattern admits and the ways an id ends up naming
+/// no connector — never minted at all, minted and then deleted (with and without a write of its
+/// own in between), and one character away from a live connector's id — and each row is read
+/// twice, so a read that reported the pair cannot have created it. The live connector beside
+/// them keeps the pair its own write stored, so the default those rows report is not something
+/// the read wrote anywhere.
+#[tokio::test]
+async fn the_read_answers_the_unset_pair_for_every_id_no_connector_holds() {
+    let router = emulator();
+    let case = "an id no connector holds";
+    let defaults = LoggingCase::new("an unresolvable id's").expected_configuration();
+
+    // A live connector with a written pair, to tell "the read reports the default" apart from
+    // "the read reports whatever it finds first".
+    let live = create_connector(&router, case, "live-logging-connector").await;
+    let live_written = LoggingCase::new("the live connector's")
+        .sip_logs(true)
+        .media_metric_logs(true);
+    let live_path = format!("/voice-connectors/{live}/logging-configuration");
+    let stored = call(&router, "PUT", &live_path, Some(live_written.request_body())).await;
+    assert_eq!(
+        stored.status,
+        200,
+        "case {case:?}: expected the live connector's write to answer HTTP 200, got {} with body \
+         {:?}",
+        stored.status,
+        String::from_utf8_lossy(&stored.body)
+    );
+
+    // An id one character away from the live connector's, still inside the modelled
+    // `[a-z0-9]{21,22}` alternative.
+    let mut near_miss: Vec<char> = live.chars().collect();
+    if let Some(last) = near_miss.last_mut() {
+        *last = if *last == 'z' { 'y' } else { 'z' };
+    }
+    let near_miss: String = near_miss.into_iter().collect();
+
+    // Minted, then deleted: once with a write of its own before the delete, once without.
+    let mut removed = Vec::new();
+    for (label, written) in [
+        ("deleted after a write of its own", true),
+        ("deleted with no write of its own", false),
+    ] {
+        let id = create_connector(&router, label, &format!("doomed-{}", removed.len())).await;
+        if written {
+            let path = format!("/voice-connectors/{id}/logging-configuration");
+            let body = LoggingCase::new(label).sip_logs(true).request_body();
+            let reply = call(&router, "PUT", &path, Some(body)).await;
+            assert_eq!(
+                reply.status,
+                200,
+                "case {label:?}: expected the write before the delete to answer HTTP 200, got {} \
+                 with body {:?}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            );
+        }
+        let deleted = call(&router, "DELETE", &format!("/voice-connectors/{id}"), None).await;
+        assert_eq!(
+            deleted.status,
+            204,
+            "case {label:?}: expected the connector delete to answer HTTP 204, got {} with body \
+             {:?}",
+            deleted.status,
+            String::from_utf8_lossy(&deleted.body)
+        );
+        removed.push((label.to_string(), id));
+    }
+
+    // The id forms the modelled pattern admits, from `smithy_query(query="operation",
+    // operation="GetVoiceConnectorLoggingConfiguration")`, member `VoiceConnectorId`
+    // (`^([a-z0-9]{21,22}|<uuid>)$`): both lengths of the lowercase-alphanumeric alternative,
+    // and the UUID alternative.
+    let mut rows: Vec<(String, String)> = vec![
+        (
+            "a never-minted 21-character id".to_string(),
+            "qrstuvwxyz0123456789a".to_string(),
+        ),
+        (
+            "a never-minted 22-character id".to_string(),
+            "0123456789abcdefghijkl".to_string(),
+        ),
+        (
+            "a never-minted uuid-form id".to_string(),
+            "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d".to_string(),
+        ),
+        ("one character off a live id".to_string(), near_miss),
+    ];
+    rows.extend(removed);
+
+    for (label, id) in &rows {
+        let path = format!("/voice-connectors/{id}/logging-configuration");
+        for round in 1..=2 {
+            let read = call(&router, "GET", &path, None).await;
+            assert_eq!(
+                read.status,
+                200,
+                "case {label:?}: expected read {round} of {id:?} to answer HTTP 200, got {} with \
+                 body {:?}",
+                read.status,
+                String::from_utf8_lossy(&read.body)
+            );
+            let reported = configuration_of(&read, label);
+            assert_eq!(
+                reported, defaults,
+                "case {label:?}: expected read {round} of {id:?} to report {defaults}, got \
+                 {reported}"
+            );
+        }
+    }
+
+    // None of those reads reached the live connector's own pair.
+    let live_read = call(&router, "GET", &live_path, None).await;
+    let reported = configuration_of(&live_read, case);
+    assert_eq!(
+        reported,
+        live_written.expected_configuration(),
+        "case {case:?}: expected the live connector to still report {}, got {reported}",
+        live_written.expected_configuration()
+    );
 }
 
 /// RULE 2, past the connector's own writes: a connector's logging configuration survives an

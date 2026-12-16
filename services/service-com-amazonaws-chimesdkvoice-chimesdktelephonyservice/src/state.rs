@@ -309,19 +309,21 @@ pub fn get_voice_connector_group_not_found(voice_connector_group_id: &str) -> No
 }
 
 /// `NotFoundException`'s payload for an UPDATE of a group id that names no stored group:
-/// `UpdateVoiceConnectorGroup`'s own sentence, which labels the id `Id` in mixed case, with no
-/// colon, and quotes it.
+/// `UpdateVoiceConnectorGroup`'s own sentence, which appends the id BARE — no label, no colon
+/// and no quotes — after the resource spelled as one word.
 ///
 /// This is the ONE place the update's sentence is written, and it is stated for EVERY id that
 /// resolves to no stored group: an id nothing ever minted and an id a delete has removed are
 /// the same miss to a lookup, so neither the id's form nor the way it came to be absent
-/// changes the wording. An older recording of this operation shows the id appended bare,
-/// without the label or the quotes; the later recordings of the same operation and the same
-/// condition, from both corpora, show the labelled and quoted form below, so that is the
-/// sentence this operation states.
+/// changes the wording. The fixed text below is the one the WIRE answers this operation with
+/// (the `chime-sdk-voice-voice-connector-group-not-found-and-list` and
+/// `chime-sdk-voice-voice-connector-group-validation-and-not-found` recordings of the
+/// `simparity-wire-aws-v1` corpus); the id the request's URI label carried is its only
+/// variable part, and it is the same bare form this service's termination-credential refusals
+/// use ([`list_voice_connector_termination_credentials_not_found`]).
 pub fn update_voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
     not_found(format!(
-        "Could not find VoiceConnectorGroup for Id '{voice_connector_group_id}'"
+        "Could not find VoiceConnectorGroup for {voice_connector_group_id}"
     ))
 }
 

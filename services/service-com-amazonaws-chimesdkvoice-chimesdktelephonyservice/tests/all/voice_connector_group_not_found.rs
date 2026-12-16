@@ -9,8 +9,8 @@
 //! one's model declares with `@httpError 404`) and the `Code` (`NotFound`, a value of the
 //! model's `ErrorCode` enum), so the `Message` is the only part of the answer that tells a
 //! client WHICH call failed: the read names the id by the input member's prose words
-//! ("voice connector group id") and quotes it, the update labels it `Id` in mixed case and
-//! quotes it, and the delete labels it `ID` in upper case and quotes it.
+//! ("voice connector group id") and quotes it, the update appends it bare, and the delete
+//! labels it `ID` in upper case and quotes it.
 //!
 //! The table spans the id forms the modelled `VoiceConnectorGroupId` admits (`NonEmptyString`,
 //! pattern `\S`, `smithy_query(query="operation", operation="GetVoiceConnectorGroup")`): the
@@ -48,15 +48,14 @@ fn expected_read_message(voice_connector_group_id: &str) -> String {
     )
 }
 
-/// The fixed half of the sentence the group UPDATE states for a miss, up to the opening quote.
-/// The only variable part that follows is the id the request's URI label carried, closed by a
-/// single quote.
-const UPDATE_MESSAGE_PREFIX: &str = "Could not find VoiceConnectorGroup for Id '";
+/// The fixed half of the sentence the group UPDATE states for a miss. The only variable part
+/// that follows is the id the request's URI label carried, appended bare.
+const UPDATE_MESSAGE_PREFIX: &str = "Could not find VoiceConnectorGroup for ";
 
 /// The sentence the group UPDATE states for the same miss: its own wording, with the id
-/// labelled in mixed case, with no colon, and quoted.
+/// appended bare — no label, no colon and no quotes.
 pub fn expected_update_message(voice_connector_group_id: &str) -> String {
-    format!("{UPDATE_MESSAGE_PREFIX}{voice_connector_group_id}'")
+    format!("{UPDATE_MESSAGE_PREFIX}{voice_connector_group_id}")
 }
 
 /// The sentence the group DELETE states for the same miss: its own wording, with the id
@@ -315,12 +314,12 @@ async fn a_stored_group_is_served_rather_than_refused() {
 }
 
 /// The UPDATE's sentence is a TEMPLATE: the fixed text `Could not find VoiceConnectorGroup for
-/// Id '`, then the id the request's URI label carried, then the closing quote — nothing else.
-/// Checked structurally rather than against a second copy of the string, over every id form
-/// above and over an id this emulator minted and a delete then removed, so an id appended bare
-/// (the wording this operation used to state), labelled with a colon or left unquoted fails.
+/// `, then the id the request's URI label carried — nothing else. Checked structurally rather
+/// than against a second copy of the string, over every id form above and over an id this
+/// emulator minted and a delete then removed, so an id labelled (`Id`, `ID`), introduced by a
+/// colon or wrapped in quotes fails.
 #[tokio::test]
-async fn the_group_update_labels_and_quotes_the_requested_id() {
+async fn the_group_update_appends_the_requested_id_bare() {
     let router = emulator();
     let bodies = update_bodies();
 
@@ -397,10 +396,9 @@ async fn the_group_update_labels_and_quotes_the_requested_id() {
             );
         };
         assert_eq!(
-            rest,
-            format!("{id}'"),
-            "case {case:?}: expected the requested id {id:?} closed by a single quote and \
-             nothing after it, got {rest:?}"
+            rest, id,
+            "case {case:?}: expected the requested id {id:?} appended bare with nothing after \
+             it, got {rest:?}"
         );
     }
 }

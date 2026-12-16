@@ -83,8 +83,8 @@ fn expected_group_read(voice_connector_group_id: &str) -> String {
     )
 }
 
-/// The sentence `UpdateVoiceConnectorGroup` states: the identifier labelled `Id`, with no
-/// colon, and quoted. Taken from the suite that owns this sentence's table
+/// The sentence `UpdateVoiceConnectorGroup` states: the identifier appended bare, with no
+/// label, no colon and no quotes. Taken from the suite that owns this sentence's table
 /// (`crate::voice_connector_group_not_found`), so the two tables cannot drift apart.
 fn expected_group_update(voice_connector_group_id: &str) -> String {
     crate::voice_connector_group_not_found::expected_update_message(voice_connector_group_id)

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetVoiceConnectorLoggingConfiguration
-//! Reports the logging configuration stored on the addressed Voice Connector, exactly as
-//! `PutVoiceConnectorLoggingConfiguration` wrote it. The read resolves ONE resource — the
-//! connector — because the logging configuration is a switch pair every stored connector
-//! carries rather than a sub-resource that can be absent (the model binds no delete for it),
-//! so a connector no write has reached reports this service's defaults
-//! ([`crate::state::LoggingConfigurationRecord`]) rather than a miss. A well-formed connector
-//! id that names no stored connector is a `NotFoundException` (404). Nothing is written: the
-//! read reports what the store holds.
+//! Reports the logging configuration the addressed Voice Connector id carries, exactly as
+//! `PutVoiceConnectorLoggingConfiguration` wrote it. The read resolves NO resource: the
+//! logging configuration is a switch pair that is off until a write turns it on, under a route
+//! the model binds no delete for, so every well-formed id carries one — the pair stored on the
+//! connector when the id names one, and this service's defaults
+//! ([`crate::state::LoggingConfigurationRecord`]) when it does not — and the read answers 200
+//! rather than a lookup failure in both cases
+//! ([`crate::state::ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState::logging_configuration_of`]).
+//! Nothing is written: the read reports what the store holds.
 //!
 //! ## Shape of an operation
 //!
@@ -165,23 +166,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The configuration belongs to the connector the path addresses, so the read resolves
-        // that connector: the id's pattern is modelled, so a malformed one never reaches here,
-        // and a well-formed id that names no stored connector is the 404.
-        let store = state.lock();
-        let Some(record) = store.voice_connectors.get(&input.voice_connector_id) else {
-            return Err(
-                GetVoiceConnectorLoggingConfigurationErrorModeled::NotFoundException(
-                    crate::state::voice_connector_not_found(&input.voice_connector_id),
-                )
-                .into(),
-            );
-        };
-
-        // The connector resolved, so it HAS a logging configuration — the one a write last
-        // stored, or the defaults it was created with — and the read projects it through the
+        // The pair the path's id addresses: the one a write last stored on the connector, or
+        // the all-off defaults for an id no write has reached — including one that names no
+        // stored connector, which carries the same unset pair. The id's pattern is modelled,
+        // so a malformed one never reaches here, and the read projects the pair through the
         // one conversion the write's answer goes through. Nothing is written here.
-        let logging_configuration = record.logging_configuration.to_shape();
+        let store = state.lock();
+        let logging_configuration = store
+            .logging_configuration_of(&input.voice_connector_id)
+            .to_shape();
         drop(store);
 
         Ok(GetVoiceConnectorLoggingConfigurationOutput {
