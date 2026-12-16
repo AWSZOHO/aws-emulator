@@ -33,10 +33,12 @@ pub(crate) const INVALID_NEXT_TOKEN: &str =
 
 /// The cursor prefixes a caller can assemble a token-shaped value from.
 ///
-/// This is the only part of a minted token that is written in the open (the handler's
-/// `TOKEN_SCOPE` constant, which carries the collection and the layout version), so it
-/// is exactly what a caller reads off the source: the rows cover the live spelling, the
-/// neighbouring layout versions, and no prefix at all.
+/// The cursor layout is declared in the source (the handler's `TOKEN_SCOPE` constant,
+/// which carries the collection and the layout version), so this is exactly what a caller
+/// reads off it and can write a token-shaped value from: the rows cover the live spelling,
+/// the neighbouring layout versions, and no prefix at all. A token this service HANDS OUT
+/// carries none of it readably — the sibling `next_token_conceals_the_stored_name` suite
+/// owns that half.
 const ASSEMBLED_PREFIXES: &[&str] = &[
     "pinpointsmsvoice:configuration-sets:4:",
     "pinpointsmsvoice:configuration-sets:2:",
@@ -184,10 +186,10 @@ impl Harness {
 ///
 /// The rows span what "assembled" can mean: a cursor written from the prefix in the open
 /// (at every position in the collection, and at one name the store does not hold), the
-/// same cursor behind an authenticator of the right WIDTH but the caller's choosing, and
-/// the same cursor minted under a key of the caller's own — which is byte for byte the
-/// shape of a token this service hands out, and the case only the authenticator can
-/// refuse.
+/// same cursor behind an authenticator of the right WIDTH but the caller's choosing, the
+/// same cursor authenticated under a key of the caller's own, and the same cursor SEALED
+/// under a key of the caller's own — which is byte for byte the shape of a token this
+/// service hands out, and the case only this store's own key can refuse.
 fn assembled_tokens() -> Vec<(String, String)> {
     // Positions in the listing: each stored name, a name the store does not hold, and
     // the empty cursor, which would resume from the very beginning.
@@ -222,6 +224,10 @@ fn assembled_tokens() -> Vec<(String, String)> {
             rows.push((
                 format!("the cursor {cursor:?} minted under the caller's own key"),
                 ::hex::encode(caller_key.mint(&cursor)),
+            ));
+            rows.push((
+                format!("the cursor {cursor:?} sealed under the caller's own key"),
+                ::hex::encode(caller_key.seal(&cursor)),
             ));
         }
     }
@@ -335,9 +341,9 @@ async fn an_issued_token_is_readable_only_by_the_store_that_issued_it() {
         resumed.listed()
     );
 
-    // The candidates no store minted FOR THIS STORE: the other store's token, and the
-    // issued one altered — each byte of the authenticator and of the cursor in turn, at
-    // the ends and at their boundary, plus one truncated and one extended.
+    // The candidates no store issued FOR THIS STORE: the other store's token, and the
+    // issued one altered — a byte at each end, one in the middle and ones at the widths
+    // the page-token module measures its envelope in, plus one truncated and one extended.
     let bytes = ::hex::decode(&issued).expect("an issued token is hexadecimal");
     let mut altered: Vec<(String, String)> = vec![(
         "a token another store of this service issued".to_string(),

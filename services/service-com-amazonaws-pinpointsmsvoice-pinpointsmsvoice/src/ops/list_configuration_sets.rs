@@ -93,13 +93,15 @@ const DEFAULT_PAGE_SIZE: usize = 50;
 const MAX_PAGE_SIZE: usize = 1_000;
 
 /// The collection-and-version prefix every `NextToken` this operation mints carries,
-/// INSIDE the bytes the store's key authenticates.
+/// INSIDE the bytes the store's key seals.
 ///
 /// It names which listing of this service the cursor belongs to and the cursor layout's
 /// version, so a later change of format rejects the old shape instead of misreading it.
 /// It is NOT what makes a token this service's: a prefix declared in the source is a
-/// shape any caller can reproduce. That distinction is the authenticator
-/// [`crate::state::PageTokenKey`] puts over these bytes — see [`decode_token`].
+/// shape any caller can reproduce. That distinction is the seal
+/// [`crate::state::PageTokenKey`] puts over these bytes, which authenticates them as well
+/// as keeping them unreadable — see [`decode_token`]. Nor does this prefix travel in the
+/// open: it is sealed along with the position it labels ([`encode_token`]).
 ///
 /// The region the cursor was issued for travels inside those bytes after this prefix,
 /// because a position in a listing is a position in ONE region's listing: a token minted
@@ -210,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // mint cannot name a position in the listing, so it is a parameter this
         // service's validation cannot use — and one it names in the refusal, because the
         // caller can only have got a usable token from this service. What decides that
-        // is the authenticator the store's key puts over the cursor, never the token's
+        // is the seal the store's key puts over the cursor, never the token's
         // shape ([`decode_token`]).
         //
         // A value that bound NOTHING (absent, or present and empty) names no position to
@@ -346,21 +348,33 @@ fn parse_page_size(raw: &str) -> Option<usize> {
 /// The cursor travels inside the token — [`TOKEN_SCOPE`], the stand-in for the region the
 /// listing was of ([`cursor_scope`]), and then the exclusive-start name, which is enough to
 /// resume because the stored order
-/// of one region's partition is total — behind the authenticator this store's `key` puts
-/// over it. That authenticator is what makes the token THIS store's: the key is drawn from
-/// the system's randomness, stays in memory and is never reported, so no caller can produce
-/// the authenticator for a cursor of its own ([`decode_token`]).
+/// of one region's partition is total — SEALED under this store's `key`.
+///
+/// Sealed and not merely authenticated because the position this listing resumes at IS the
+/// NAME of a stored record: a cursor carried in the clear would report that name to everyone
+/// a paging cursor reaches — a client log, a request trace — so nothing of the record the
+/// position names is left readable in the token. `PageTokenKey::seal` is the page-token
+/// module's operation for exactly that case; its `mint`, which authenticates a cursor
+/// travelling in the clear, is what a position that is a number or an instant needs, and
+/// such a position discloses nothing.
+///
+/// The seal AUTHENTICATES as well as conceals, so it is also what makes the token THIS
+/// store's: the key is drawn from the system's randomness, stays in memory and is never
+/// reported, so no caller can produce a cursor this key opens ([`decode_token`]). And it is
+/// deterministic, so one position of one listing always travels as the same token and a read
+/// repeated answers the same way.
 ///
 /// Rendered hex rather than base64 because the token travels back in a query string
 /// (`?NextToken=...`), where hex needs no escaping while base64's `+` would arrive as a
-/// space.
+/// space. How the bytes are RENDERED is this service's own; whether the cursor inside them
+/// is readable is the module's rule above, and the two are independent.
 fn encode_token(key: &crate::state::PageTokenKey, region: &str, after: &str) -> String {
-    hex::encode(key.mint(&cursor_scope(region, after)))
+    hex::encode(key.seal(&cursor_scope(region, after)))
 }
 
-/// The bytes a cursor of `region`'s listing is minted and verified over: the scope, a
+/// The bytes a cursor of `region`'s listing is sealed and opened over: the scope, a
 /// fixed-width stand-in for the region whose listing it is, and the exclusive-start name.
-/// Written once, so the mint and the verify cannot disagree about the layout.
+/// Written once, so the sealing and the opening cannot disagree about the layout.
 ///
 /// The region travels DIGESTED — `service_common::page_tokens::scope_digest`, this
 /// workspace's one stand-in for the sequence a cursor belongs to — and not verbatim,
@@ -383,31 +397,32 @@ fn cursor_scope(region: &str, after: &str) -> String {
     )
 }
 
-/// The inverse of [`encode_token`]; `None` for anything THIS store did not mint for
+/// The inverse of [`encode_token`]; `None` for anything THIS store did not issue for
 /// `region`'s listing.
 ///
-/// The authenticator is verified, not just the shape: a value that is not hex, one whose
-/// bytes this store's key does not authenticate (a cursor a caller assembled from the
-/// prefix above, one another store minted, one altered on the way back) and one carrying
-/// a cursor of another layout all name no position in this listing. Checking the shape
-/// alone would honour any value of that shape, and a caller that assembled one would
-/// silently get a listing resumed after a position this service never handed out.
+/// The seal is OPENED, not just the shape checked: a value that is not hex, one whose bytes
+/// this store's key does not open (a cursor a caller assembled from the prefix above, one
+/// another store sealed, one authenticated but not sealed, one altered on the way back) and
+/// one carrying a cursor of another layout all name no position in this listing. Checking
+/// the shape alone would honour any value of that shape, and a caller that assembled one
+/// would silently get a listing resumed after a position this service never handed out.
 ///
-/// A token this store minted for ANOTHER region's listing is rejected the same way: it
+/// A token this store issued for ANOTHER region's listing is rejected the same way: it
 /// names a position among that region's sets, which is not a position among these. That
 /// holds for every region label a request can be signed for, because the cursor's fields
 /// are composed so that no label's own text can be read as the boundary between them
 /// ([`cursor_scope`]).
 ///
 /// What is accepted is exactly what [`encode_token`] WRITES, character for character: the
-/// decoder's acceptance set is the minter's output set and nothing wider. Verifying the
+/// decoder's acceptance set is the minter's output set and nothing wider. Opening the
 /// bytes alone is not that, because a rendering reads back more spellings than it emits —
 /// `hex::decode` reads the upper- and mixed-case digits `hex::encode` never writes — and
 /// every one of those is a string this service never handed out. So the cursor read back
-/// is re-minted and the result compared with the value as it arrived, which ties the two
-/// halves together whatever the rendering is.
+/// is re-sealed and the result compared with the value as it arrived, which ties the two
+/// halves together whatever the rendering is; the seal is deterministic, so that
+/// comparison is of one position's one token and not of two sealings of it.
 fn decode_token(key: &crate::state::PageTokenKey, region: &str, token: &str) -> Option<String> {
-    let cursor = key.cursor_of(&hex::decode(token).ok()?)?;
+    let cursor = key.unseal(&hex::decode(token).ok()?)?;
     let after = cursor.strip_prefix(&cursor_scope(region, ""))?;
     (encode_token(key, region, after) == token).then(|| after.to_string())
 }
