@@ -543,13 +543,11 @@ async fn a_state_members_failure_names_the_member_the_definition_wrote() {
             "Timestamp",
         ),
         (
-            "Timestamp written as a string that denotes no instant",
-            json!({"Type":"Wait","Timestamp":"yesterday","End":true}),
-            "{}".to_string(),
-            "Timestamp",
-            "TimestampPath",
-        ),
-        (
+            // A `Timestamp` the definition WROTE that denotes no instant is refused when
+            // the state machine is created, so no execution of it ever reads the member
+            // (`definition_literal_timestamps` is that rule): what a row here reads is a
+            // value no definition could have been judged on, which is the one a PATH
+            // resolved.
             "a Map state's MaxConcurrencyPath resolving to a fraction",
             map_state(json!({"MaxConcurrencyPath":"$.c"})),
             r#"{"items":[1],"c":1.5}"#.to_string(),

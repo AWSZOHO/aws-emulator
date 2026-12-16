@@ -139,10 +139,15 @@ fn reported(position: usize) -> Value {
 }
 
 /// The state machine one handing-over branch runs: a `Task` state naming `activity`.
-fn handing_over(activity: &str) -> Value {
+///
+/// Its state name differs per position, for the reason [`nested_handing_over`]'s does:
+/// "state names must be unique within the scope of the whole state machine", and the
+/// branches of one `Parallel` are states of one state machine.
+fn handing_over(activity: &str, position: usize) -> Value {
+    let waits = format!("Waits{position}");
     json!({
-        "StartAt": "Waits",
-        "States": { "Waits": { "Type": "Task", "Resource": activity, "End": true } },
+        "StartAt": waits.as_str(),
+        "States": { waits.as_str(): { "Type": "Task", "Resource": activity, "End": true } },
     })
 }
 
@@ -157,7 +162,7 @@ fn nested_handing_over(activity: &str, position: usize) -> Value {
         "States": {
             format!("Nested{position}"): {
                 "Type": "Parallel",
-                "Branches": [handing_over(activity)],
+                "Branches": [handing_over(activity, position)],
                 "OutputPath": "$[0]",
                 "End": true,
             }
@@ -183,7 +188,7 @@ fn definition(activities: &[String], row: &Row) -> String {
                 let activity = &activities[*position];
                 match row.nested {
                     true => nested_handing_over(activity, *position),
-                    false => handing_over(activity),
+                    false => handing_over(activity, *position),
                 }
             }
             Branch::Finishes => finishing(),

@@ -42,15 +42,24 @@ const TWO_ITEMS: &str = r#"{"items":[1,2]}"#;
 ///
 /// The items are LITERAL so a row may chain several of these: a `Map` state's output
 /// is what its iterations produced, so a second state reading the execution input
-/// through `ItemsPath` would not find it.
+/// through `ItemsPath` would not find it. A row that chains several of them names each
+/// processor's state through [`distributed_map_with`], since "state names must be unique
+/// within the scope of the whole state machine".
 fn distributed_map(label: Option<&str>, next: Option<&str>) -> Value {
+    distributed_map_with("P", label, next)
+}
+
+/// [`distributed_map`] whose processor runs the one state `processor_state`, for a
+/// definition that declares more than one of them: each `Map` state's processor is a state
+/// machine of the same definition, so the names they declare are the names of one workflow.
+fn distributed_map_with(processor_state: &str, label: Option<&str>, next: Option<&str>) -> Value {
     let mut state = json!({
         "Type": "Map",
         "Items": [1, 2],
         "ItemProcessor": {
             "ProcessorConfig": { "Mode": "DISTRIBUTED" },
-            "StartAt": "P",
-            "States": { "P": { "Type": "Pass", "End": true } },
+            "StartAt": processor_state,
+            "States": { processor_state: { "Type": "Pass", "End": true } },
         },
     });
     match next {
@@ -153,8 +162,8 @@ fn cases() -> Vec<MapRunCase> {
             definition: machine_definition(
                 "First",
                 json!({
-                    "First": distributed_map(None, Some("Second")),
-                    "Second": distributed_map(None, None),
+                    "First": distributed_map_with("FirstItem", None, Some("Second")),
+                    "Second": distributed_map_with("SecondItem", None, None),
                 }),
             ),
             labels: &[
@@ -724,16 +733,18 @@ async fn list_map_runs_pages_by_max_results_and_next_token() {
     let definition = machine_definition(
         "A",
         json!({
-            "A": distributed_map(None, Some("B")),
-            "B": distributed_map(None, Some("C")),
-            "C": distributed_map(None, None),
+            "A": distributed_map_with("AItem", None, Some("B")),
+            "B": distributed_map_with("BItem", None, Some("C")),
+            "C": distributed_map_with("CItem", None, None),
         }),
     );
     let machine = create_machine(&emulator, "maprun-paged", &definition).await;
     let execution = start_execution(&emulator, &machine, "only", TWO_ITEMS).await;
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
 
-    let whole: Vec<String> = list_map_runs(&emulator, &execution)
+    // What is paged is the three Map Runs the execution started, so the wait is for THAT
+    // condition — the run settled with three stopped Map Runs — rather than for a span of
+    // the host's clock ([`map_runs_once_settled`]).
+    let whole: Vec<String> = map_runs_once_settled(&emulator, "paging", &execution, 3)
         .await
         .iter()
         .map(|map_run| string(map_run, "mapRunArn"))

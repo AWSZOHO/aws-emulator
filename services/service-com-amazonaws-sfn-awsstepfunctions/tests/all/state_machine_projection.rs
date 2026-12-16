@@ -347,10 +347,14 @@ async fn describe_reports_the_variables_each_state_references() {
             json!({ "Left": ["leftVar"] }),
         ),
         (
-            "a nested state sharing a top-level state's name",
-            r#"{"StartAt":"Work","States":{"Work":{"Type":"Parallel","Output":"{% $outer %}","Branches":[{"StartAt":"Work","States":{"Work":{"Type":"Pass","Output":"{% $inner %}","End":true}}}],"End":true}}}"#
+            // A nested state carries a name of its own — "state names must be unique
+            // within the scope of the whole state machine" — so what the branch's state
+            // reads is reported under that state and what the `Parallel` declaring it
+            // reads under its own.
+            "a nested state's read reported beside the state whose machine declares it",
+            r#"{"StartAt":"Work","States":{"Work":{"Type":"Parallel","Output":"{% $outer %}","Branches":[{"StartAt":"Inner","States":{"Inner":{"Type":"Pass","Output":"{% $inner %}","End":true}}}],"End":true}}}"#
                 .to_string(),
-            json!({ "Work": ["inner", "outer"] }),
+            json!({ "Work": ["outer"], "Inner": ["inner"] }),
         ),
         (
             "a literal payload member that happens to be called States",

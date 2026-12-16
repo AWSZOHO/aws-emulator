@@ -1006,12 +1006,16 @@ async fn an_execution_waiting_at_a_task_past_its_definition_timeout_times_out() 
 #[tokio::test]
 async fn a_definition_past_what_the_interpreter_bounds_fails_rather_than_running() {
     /// `levels` `Map` states nested one inside the next, around a `Pass`.
+    ///
+    /// Each level names its state for its own depth, because "state names must be unique
+    /// within the scope of the whole state machine" and every processor here is a state
+    /// machine of the same definition.
     fn nested_maps(levels: usize) -> String {
         let mut definition =
             r#"{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}"#.to_string();
-        for _ in 0..levels {
+        for level in 0..levels {
             definition = format!(
-                r#"{{"StartAt":"M","States":{{"M":{{"Type":"Map","ItemProcessor":{definition},"End":true}}}}}}"#
+                r#"{{"StartAt":"M{level}","States":{{"M{level}":{{"Type":"Map","ItemProcessor":{definition},"End":true}}}}}}"#
             );
         }
         definition

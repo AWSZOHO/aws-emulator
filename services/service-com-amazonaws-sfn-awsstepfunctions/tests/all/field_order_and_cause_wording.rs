@@ -776,16 +776,6 @@ fn instant_rows() -> Vec<InstantRow> {
             diagnosis: not_an_instant("TimestampPath", "2024-11-22"),
         },
         InstantRow {
-            // And for a member the definition wrote as a LITERAL, which no expression
-            // produced.
-            case: "a Timestamp literal that denotes no instant",
-            state: json!({ "Type": "Wait", "Timestamp": "2024-11-22", "End": true }),
-            input: "{}",
-            jsonpath: false,
-            error: RUNTIME_ERROR,
-            diagnosis: not_an_instant("Timestamp", "2024-11-22"),
-        },
-        InstantRow {
             // The complement: a value of another JSON type never denoted an instant, and is
             // reported as the result type it is.
             case: "a JSONata Timestamp expression resolving to a number",

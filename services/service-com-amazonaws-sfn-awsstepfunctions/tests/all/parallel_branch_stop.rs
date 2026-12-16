@@ -73,21 +73,30 @@ async fn received(emulator: &Emulator, url: &str, want: usize, window: Duration)
 
 /// The branch that sends `body` to `url` after waiting `after` seconds — or at once,
 /// for `after` of zero, which is the instant the failing branch's own failure falls on.
-fn sending_branch(url: &str, body: &str, after: u64) -> Value {
-    let send = json!({
+///
+/// `branch` tells the branch's own states from those of the branch beside it: a state
+/// name is unique within the whole state machine, so two branches of one `Parallel`
+/// declare two names apiece rather than the same name twice over.
+fn sending_branch(url: &str, body: &str, after: u64, branch: usize) -> Value {
+    let send = format!("Send{branch}");
+    let sending = json!({
         "Type": "Task",
         "Resource": "arn:aws:states:::sqs:sendMessage",
         "Parameters": { "QueueUrl": url, "MessageBody": body },
         "End": true,
     });
     if after == 0 {
-        return json!({ "StartAt": "Send", "States": { "Send": send } });
+        return json!({
+            "StartAt": send.as_str(),
+            "States": { send.as_str(): sending },
+        });
     }
+    let hold = format!("Hold{branch}");
     json!({
-        "StartAt": "Hold",
+        "StartAt": hold.as_str(),
         "States": {
-            "Hold": { "Type": "Wait", "Seconds": after, "Next": "Send" },
-            "Send": send,
+            hold.as_str(): { "Type": "Wait", "Seconds": after, "Next": send.as_str() },
+            send.as_str(): sending,
         },
     })
 }
@@ -169,12 +178,12 @@ async fn a_failed_branch_stops_a_siblings_integration_call() {
             // sibling failed is work the failure caught in flight: it does not complete.
             case: "a sibling that would send at once",
             machine: "stops-an-immediate-send",
-            branches: |url, body| vec![failing_branch(), sending_branch(url, body, 0)],
+            branches: |url, body| vec![failing_branch(), sending_branch(url, body, 0, 1)],
         },
         Row {
             case: "a sibling that would send after a hold",
             machine: "stops-a-held-send",
-            branches: |url, body| vec![failing_branch(), sending_branch(url, body, 5)],
+            branches: |url, body| vec![failing_branch(), sending_branch(url, body, 5, 1)],
         },
         Row {
             case: "two siblings that would send at spans of their own",
@@ -182,8 +191,8 @@ async fn a_failed_branch_stops_a_siblings_integration_call() {
             branches: |url, body| {
                 vec![
                     failing_branch(),
-                    sending_branch(url, body, 2),
-                    sending_branch(url, body, 30),
+                    sending_branch(url, body, 2, 1),
+                    sending_branch(url, body, 30, 2),
                 ]
             },
         },
@@ -228,8 +237,8 @@ async fn a_parallel_whose_branches_all_succeed_sends_from_each_of_them() {
         &emulator,
         "sends-from-both",
         vec![
-            sending_branch(&url, "from-the-first", 0),
-            sending_branch(&url, "from-the-second", 5),
+            sending_branch(&url, "from-the-first", 0, 1),
+            sending_branch(&url, "from-the-second", 5, 2),
         ],
     )
     .await;

@@ -379,22 +379,35 @@ impl Chain {
 
 /// The `ItemProcessor` every row runs: an item carrying `"ok": true` succeeds with a
 /// document of its own, and one carrying `false` fails at a `Fail` state.
-fn gate_processor() -> Value {
+///
+/// `label` tells one processor's states from another's where a definition declares two
+/// `Map` states: "state names must be unique within the scope of the whole state
+/// machine", and each processor is a state machine of the definition that declares it.
+fn gate_processor(label: &str) -> Value {
+    let (check, keep, boom) = (
+        format!("Check{label}"),
+        format!("Keep{label}"),
+        format!("Boom{label}"),
+    );
     json!({
         "ProcessorConfig": { "Mode": "DISTRIBUTED" },
-        "StartAt": "Check",
+        "StartAt": check.as_str(),
         "States": {
-            "Check": {
+            check.as_str(): {
                 "Type": "Choice",
-                "Choices": [{ "Variable": "$.ok", "BooleanEquals": true, "Next": "Keep" }],
-                "Default": "Boom",
+                "Choices": [{ "Variable": "$.ok", "BooleanEquals": true, "Next": keep.as_str() }],
+                "Default": boom.as_str(),
             },
-            "Keep": {
+            keep.as_str(): {
                 "Type": "Pass",
                 "Parameters": { "id.$": "$.id", "done": true },
                 "End": true,
             },
-            "Boom": { "Type": "Fail", "Error": "ItemRejected", "Cause": "the item said so" },
+            boom.as_str(): {
+                "Type": "Fail",
+                "Error": "ItemRejected",
+                "Cause": "the item said so",
+            },
         },
     })
 }
@@ -428,7 +441,7 @@ fn json_dataset() -> Value {
 fn mapping(reader: Option<Value>, writer: Option<Value>, tolerance: Option<Value>) -> Value {
     let mut state = json!({
         "Type": "Map",
-        "ItemProcessor": gate_processor(),
+        "ItemProcessor": gate_processor(""),
         "End": true,
     });
     let members = state.as_object_mut().expect("the state is an object");
@@ -846,7 +859,7 @@ async fn a_failed_write_fails_the_state_and_is_retried() {
         // The destination bucket does not exist, so the write S3 answers is a refusal.
         let mut state = json!({
             "Type": "Map",
-            "ItemProcessor": gate_processor(),
+            "ItemProcessor": gate_processor(""),
             "ResultWriter": {
                 "Resource": "arn:aws:states:::s3:putObject",
                 "Parameters": { "Bucket": "no-such-bucket", "Prefix": "runs" },
@@ -1263,13 +1276,13 @@ async fn a_later_distributed_map_is_the_same_map_run_when_redriven() {
             "Alpha": {
                 "Type": "Map",
                 "ItemReader": reader("datasets/first.json"),
-                "ItemProcessor": gate_processor(),
+                "ItemProcessor": gate_processor("Alpha"),
                 "Next": "Beta",
             },
             "Beta": {
                 "Type": "Map",
                 "ItemReader": reader("datasets/second.json"),
-                "ItemProcessor": gate_processor(),
+                "ItemProcessor": gate_processor("Beta"),
                 "End": true,
             },
         },

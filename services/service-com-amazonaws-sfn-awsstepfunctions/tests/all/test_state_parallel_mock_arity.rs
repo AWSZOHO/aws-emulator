@@ -33,12 +33,19 @@ const BRANCH_ARITY_REFUSAL: &str =
 
 /// One branch of a `Parallel` state: a state machine carrying its input through, since
 /// what is under test is the state around the branches.
-const BRANCH: &str = r#"{"StartAt":"B","States":{"B":{"Type":"Pass","End":true}}}"#;
+///
+/// Its state is named for the branch's POSITION, because "state names must be unique
+/// within the scope of the whole state machine" — the branches of one `Parallel` are
+/// state machines of one definition, so two of them declare two names.
+fn branch(position: usize) -> String {
+    format!(r#"{{"StartAt":"B{position}","States":{{"B{position}":{{"Type":"Pass","End":true}}}}}}"#)
+}
 
 /// A `Parallel` state declaring `branches` branches, as the whole `definition` a request
 /// carries.
 fn parallel_state(branches: usize) -> String {
-    let declared = vec![BRANCH; branches].join(",");
+    let declared: Vec<String> = (0..branches).map(branch).collect();
+    let declared = declared.join(",");
     format!(r#"{{"Type":"Parallel","Branches":[{declared}],"End":true}}"#)
 }
 

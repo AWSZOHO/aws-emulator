@@ -340,14 +340,25 @@ fn iterating(name: &str, catching: bool) -> Value {
 
 /// A `Parallel` state whose branches each select the input's document, so the array they
 /// build together is past what a state's output may carry.
+///
+/// Each branch names its state for its own position: "state names must be unique within
+/// the scope of the whole state machine", so branches that do the same work still declare
+/// a name apiece.
 fn branching(name: &str, catching: bool) -> Value {
-    let branch = json!({
-        "StartAt": "Take",
-        "States": { "Take": { "Type": "Pass", "OutputPath": "$.blob", "End": true } },
-    });
+    let branches: Vec<Value> = (0..PRODUCED_COUNT)
+        .map(|position| {
+            let takes = format!("Take{position}");
+            json!({
+                "StartAt": takes.as_str(),
+                "States": {
+                    takes.as_str(): { "Type": "Pass", "OutputPath": "$.blob", "End": true },
+                },
+            })
+        })
+        .collect();
     let state = json!({
         "Type": "Parallel",
-        "Branches": vec![branch; PRODUCED_COUNT],
+        "Branches": branches,
     });
     one_state(name, state, catching)
 }

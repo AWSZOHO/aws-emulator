@@ -67,6 +67,25 @@ pub const MISSING_TRANSITION_TARGET: &str = "MISSING_TRANSITION_TARGET";
 /// `INVALID_STATE_NAME`: "The state name does not follow the naming convention".
 pub const INVALID_STATE_NAME: &str = "INVALID_STATE_NAME";
 
+/// `DUPLICATE_STATE_NAME`: "The same state name appears more than once" — the Amazon
+/// States Language requires a state name to be unique "within the scope of the whole
+/// state machine", so a name a SECOND state machine of the definition declares names two
+/// states of one workflow and nothing says which of them a transition to that name, or an
+/// event recorded under it, is about.
+pub const DUPLICATE_STATE_NAME: &str = "DUPLICATE_STATE_NAME";
+
+/// What a diagnostic says about a state name the definition declares more than once: the
+/// name, as the definition declares it.
+///
+/// The name is the only variable part of it; WHICH of the declarations is reported is what
+/// `location` says — the second and every one after it, since the first declaration of a
+/// name is the one that is not a duplicate of anything. It is quoted as the definition
+/// DECLARES it, like every other sentence about a state's own name
+/// ([`state_name_too_long_message`]).
+pub fn duplicate_state_name_message(name: &str) -> String {
+    format!("Duplicate State name: {name}")
+}
+
 /// `MISSING_END_STATE`: "The workflow does not have a terminal state" — no state the
 /// state machine DECLARES ends an execution, so nothing it can run ever stops.
 pub const MISSING_END_STATE: &str = "MISSING_END_STATE";
@@ -1523,20 +1542,25 @@ const fn required_group(fields: &'static [&'static str]) -> ExclusiveFields {
 /// The groups of state fields the Amazon States Language declares as ALTERNATIVES, in
 /// the order the diagnostic about each group lists them.
 ///
-/// Three kinds of alternative, which are one rule: a value and the `*Path` that READS
+/// Four kinds of alternative, which are one rule: a value and the `*Path` that READS
 /// that value from the state's input ("Error and Cause […] can also be specified using
 /// ErrorPath and CausePath", and the same pairing for a `Task`'s two bounds and a
 /// `Map`'s items and tolerances); the four ways a `Wait` state declares how long it
-/// waits; and the two ways any state declares where the execution goes after it
-/// (`Next`, or `"End": true`). A state carrying two fields of one group has declared
-/// the same thing twice and the language says which of the two it meant in neither.
+/// waits; the two ways any state declares where the execution goes after it (`Next`, or
+/// `"End": true`); and the two NAMES one and the same thing is declared under, which is
+/// what a `Map` state's processor carries ([`PROCESSOR_FIELDS_OF_A_MAP`]). A state
+/// carrying two fields of one group has declared the same thing twice and the language
+/// says which of the two it meant in neither.
 ///
 /// Two of the groups are REQUIRED of the state types that declare them: a state the
 /// execution continues from says where it goes ("Either Next or End MUST be present"),
 /// and a `Wait` state says how long it waits ("A Wait state MUST contain exactly one of
 /// Seconds, SecondsPath, Timestamp or TimestampPath"), so a state of such a type
 /// carrying none of the group's fields is reported for the same rule from the other
-/// side.
+/// side. A `Map` state's processor is required of it as well, and THAT side of its rule
+/// is reported by the one table a state's owed fields are read off
+/// ([`state_required_fields`], which states the very same sentence) — so the group is
+/// written here as an optional one and a `Map` carrying neither name is reported once.
 ///
 /// Each group is judged only for a state whose TYPE declares its fields
 /// ([`state_fields`]), so a field a type does not declare at all is reported as the
@@ -1559,6 +1583,7 @@ const EXCLUSIVE_FIELD_GROUPS: &[ExclusiveFields] = &[
     optional_group(&["MaxConcurrency", "MaxConcurrencyPath"]),
     optional_group(&["ToleratedFailureCount", "ToleratedFailureCountPath"]),
     optional_group(&["ToleratedFailurePercentage", "ToleratedFailurePercentagePath"]),
+    optional_group(PROCESSOR_FIELDS_OF_A_MAP),
 ];
 
 /// The two ways a state says where the execution goes when its own work is done:
@@ -1798,6 +1823,16 @@ const REFERENCE_PATH_FIELDS: &[&str] = &[RESULT_PATH_MEMBER];
 
 /// The field a state, and each of its catchers, places its result at.
 const RESULT_PATH_MEMBER: &str = "ResultPath";
+
+/// The fields of a STATE whose value the language declares as a LITERAL instant: a `Wait`
+/// state's `Timestamp`, the absolute instant such a state waits until.
+///
+/// The `*Path` form beside it READS its instant from the state's data, so there is nothing
+/// about its own text to judge: it is a path, and is read as one
+/// ([`diagnose_reference_paths`]) — the same split as the timestamp comparators of a
+/// `Choice` rule ([`LITERAL_TIMESTAMP_COMPARATORS`]), which are the other position the
+/// language writes an instant out at.
+const TIMESTAMP_FIELDS_OF_A_STATE: &[&str] = &["Timestamp"];
 
 /// The two members the language declares as a PATH rather than as a reference path: "The
 /// value of 'InputPath' MUST be a Path" and the same for `OutputPath`, each of which
@@ -2147,6 +2182,12 @@ pub struct Diagnosis {
     /// test", so a state under test reads them exactly as it reads what a state before
     /// it assigned. A walk told of none judges every read against the definition alone.
     given: BTreeSet<String>,
+    /// Every state NAME this walk has read declared, in the definition and in every state
+    /// machine nested in it: the language requires a name to be unique "within the scope of
+    /// the whole state machine", so uniqueness is a property of the WALK rather than of one
+    /// machine ([`Self::declare_state_name`]) — the nested machines of a definition are one
+    /// workflow, whose state names reach one execution history.
+    names: BTreeSet<String>,
 }
 
 /// A walk with every budget of it unspent.
@@ -2165,6 +2206,7 @@ impl Default for Diagnosis {
             order: MemberOrder::none(),
             workflow_type: crate::state::STATE_MACHINE_TYPE_STANDARD,
             given: BTreeSet::new(),
+            names: BTreeSet::new(),
         }
     }
 }
@@ -2256,6 +2298,19 @@ impl Diagnosis {
     /// resolves against however the definition assigns it.
     pub(super) fn given_variable(&self, name: &str) -> bool {
         self.given.contains(name)
+    }
+
+    /// Record that a state machine of the definition declares a state called `name`, and
+    /// answer whether it is the FIRST declaration of that name in the whole definition.
+    ///
+    /// A name is unique "within the scope of the whole state machine", so what answers this
+    /// is the walk and not the machine: a name a nested machine declares is a duplicate of
+    /// the same name declared anywhere else in the definition, and the one declaration that
+    /// is a duplicate of nothing is the first the walk reads — which is the first the
+    /// DEFINITION writes, since the walk reads every machine in the order its members are
+    /// written ([`MemberOrder`]).
+    pub(super) fn declare_state_name(&mut self, name: &str) -> bool {
+        self.names.insert(name.to_string())
     }
 
     /// Whether this walk reports WARNINGS at all: the lints that cost a walk of their
@@ -2641,6 +2696,21 @@ pub(super) fn diagnose_machine(
         if !into.looking() {
             break;
         }
+        // "State names must be unique within the scope of the whole state machine": a name
+        // the walk has already read declared — by this machine or by any other state
+        // machine of the definition, however deeply nested — names a second state of one
+        // workflow, and nothing says which of the two a transition to that name, or a
+        // history event recorded under it, is about. It is reported at the declaration
+        // that REPEATS the name, since the first declaration of a name repeats nothing,
+        // and before what is wrong INSIDE that state, which is about the state rather than
+        // about its name.
+        if !into.declare_state_name(name) {
+            into.push(error(
+                DUPLICATE_STATE_NAME,
+                at(&state_pointer(prefix, name), ""),
+                duplicate_state_name_message(name),
+            ));
+        }
         diagnose_state(
             name,
             state,
@@ -3019,6 +3089,19 @@ fn diagnose_state<'a>(
     } else {
         diagnose_jsonpath_state(name, state, state_type, &here, into);
     }
+    // And the fields whose value the language declares as a LITERAL instant, judged here
+    // because WHICH strings such a field admits is the state's own query language's answer:
+    // a JSONata state writes an embedded expression where an instant belongs and what that
+    // evaluates to is known when the state RUNS, where a JSONPath state's field carries the
+    // literal it is written as.
+    diagnose_literal_timestamps(
+        state,
+        TIMESTAMP_FIELDS_OF_A_STATE,
+        state_fields(state_type),
+        language == JSONATA,
+        &here,
+        into,
+    );
     // The members a `Task` state's own API cannot be called without, and the members it
     // ADMITS at all, judged against the payload template that state builds its request
     // in — which is the one its own query language declares.
@@ -3098,29 +3181,39 @@ fn diagnose_state<'a>(
     // to the one this state declares: `QueryLanguage` set on a state overrides the
     // state machine's language for that state alone, and a sub-workflow is a state list
     // of its own rather than part of the state that declares it.
-    for member in ["ItemProcessor", "Iterator"] {
-        if let Some(processor) = state.get(member) {
-            diagnose_machine(
-                processor,
-                &nested_at(&here, format_args!("/{member}")),
-                Some(definition_language),
-                depth + 1,
-                // A processor is the one position the language declares
-                // `ProcessorConfig` at.
-                true,
-                // A processor the state runs in DISTRIBUTED mode is a scope BOUNDARY:
-                // each of its items "starts a child workflow execution", which begins
-                // with the variables such an execution begins with — none — so a state
-                // inside it inherits nothing the enclosing scope assigned, whatever
-                // that scope holds. The INLINE mode runs the processor inside this
-                // execution, which is what inherits.
-                match distributed_processor(processor) {
-                    true => Outer::Nothing,
-                    false => outer,
-                },
-                into,
-            );
-        }
+    //
+    // A `Map` state runs ONE processor, which the language declares under either of two
+    // names ([`PROCESSOR_FIELDS_OF_A_MAP`]), so a state writing both has written one
+    // processor twice over rather than two sub-workflows: what is judged is the one the
+    // state would run — the current spelling where the state carries it, as the walk that
+    // RUNS a `Map` state reads it — and that the other declaration is there at all is
+    // already reported as the alternative-field rule it breaks
+    // ([`diagnose_exclusive_fields`]). Judging both would read the SAME processor twice
+    // and report everything in it, its state names included, as a second machine's.
+    if let Some((member, processor)) = PROCESSOR_FIELDS_OF_A_MAP
+        .iter()
+        .find_map(|member| state.get(*member).map(|processor| (*member, processor)))
+    {
+        diagnose_machine(
+            processor,
+            &nested_at(&here, format_args!("/{member}")),
+            Some(definition_language),
+            depth + 1,
+            // A processor is the one position the language declares
+            // `ProcessorConfig` at.
+            true,
+            // A processor the state runs in DISTRIBUTED mode is a scope BOUNDARY:
+            // each of its items "starts a child workflow execution", which begins
+            // with the variables such an execution begins with — none — so a state
+            // inside it inherits nothing the enclosing scope assigned, whatever
+            // that scope holds. The INLINE mode runs the processor inside this
+            // execution, which is what inherits.
+            match distributed_processor(processor) {
+                true => Outer::Nothing,
+                false => outer,
+            },
+            into,
+        );
     }
     if let Some(branches) = state.get("Branches").and_then(Value::as_array) {
         // The `Branches` array holds the state machines a `Parallel` runs, so it holds
@@ -3296,37 +3389,63 @@ fn diagnose_choice_rules(
         diagnose_reference_paths(entry, CHOICE_RULE_FIELDS, &at_entry, into);
         // And the operands the language declares as LITERAL instants, which is the other
         // half of the same reading: a comparator naming no path writes the instant out.
-        diagnose_literal_timestamps(entry, &at_entry, into);
+        diagnose_literal_timestamps(
+            entry,
+            LITERAL_TIMESTAMP_COMPARATORS,
+            CHOICE_RULE_FIELDS,
+            false,
+            &at_entry,
+            into,
+        );
     }
 }
 
-/// The LITERAL-TIMESTAMP rules of ONE `Choice` rule: each comparator it writes whose
-/// operand the language declares as an instant written out
-/// ([`LITERAL_TIMESTAMP_COMPARATORS`]) and that carries text denoting no instant,
-/// reported at the comparator itself.
+/// The LITERAL-TIMESTAMP rule of ONE object of the definition: each field of `fields` the
+/// object wrote that carries text denoting no instant, reported at that field.
 ///
-/// A timestamp of the Amazon States Language "MUST conform to the RFC3339 profile of ISO
-/// 8601", so text outside that profile — the shorthand a variable is read by, a path, a
-/// date with no time, a word — names no instant for ANY execution's data, whatever that
-/// data turns out to be: the rule could never hold and the definition is refused where it
-/// is submitted rather than silently matching nothing once per execution. A rule that
-/// means to take its operand FROM the data writes the `*Path` form of the comparator,
-/// which is where a path, and the variable shorthand with it, is served.
+/// The fields are the positions the Amazon States Language writes an instant OUT at — the
+/// timestamp comparators of a `Choice` rule ([`LITERAL_TIMESTAMP_COMPARATORS`]) and the
+/// `Timestamp` a `Wait` state waits until ([`TIMESTAMP_FIELDS_OF_A_STATE`]) — and each is
+/// judged only where the object DECLARES it (`declared`, the object's own closed field
+/// set), exactly as a bounded figure is ([`diagnose_figures`]): a member the object cannot
+/// carry at all is reported as the unsupported field it is rather than twice.
 ///
-/// The ONE reading of such text this service has is the one a timestamp comparator
-/// compares instants by ([`super::iso_millis`]), so what a create accepts and what an
-/// execution can compare cannot disagree. A value of another JSON type carries no text to
-/// read as an instant at all: what is wrong with such a value is its TYPE, which is the
-/// schema's own reading of the member rather than this rule, so it is not reported here.
-fn diagnose_literal_timestamps(rule: &Map<String, Value>, here: &str, into: &mut Diagnosis) {
-    for (field, value) in into.order().members(here, rule) {
-        if !LITERAL_TIMESTAMP_COMPARATORS.contains(&field.as_str()) {
+/// A timestamp of the language "MUST conform to the RFC3339 profile of ISO 8601", so text
+/// outside that profile — the shorthand a variable is read by, a path, a date with no time,
+/// a word — names no instant for ANY execution's data, whatever that data turns out to be:
+/// the field could never be read and the definition is refused where it is submitted rather
+/// than failing once per execution. An object that means to take the value FROM the data
+/// writes the `*Path` form of the same field, which is where a path, and the variable
+/// shorthand with it, is served.
+///
+/// The ONE reading of such text this service has is the one a timestamp comparator compares
+/// instants by ([`super::iso_millis`]), so what a create accepts and what an execution can
+/// read cannot disagree. A value of another JSON type carries no text to read as an instant
+/// at all: what is wrong with such a value is its TYPE, which is the schema's own reading of
+/// the member rather than this rule, so it is not reported here. `expressions` is whether an
+/// embedded JSONata expression is admitted at the object's fields — a JSONata state writes
+/// one where an instant belongs and what it evaluates to is known when the state RUNS — and
+/// it is false everywhere the language reads the field as the literal it is written as, a
+/// `Choice` rule's comparators included, since a JSONata rule states its test in its own
+/// `Condition` instead.
+fn diagnose_literal_timestamps(
+    object: &Map<String, Value>,
+    fields: &[&str],
+    declared: &[&str],
+    expressions: bool,
+    here: &str,
+    into: &mut Diagnosis,
+) {
+    for (field, value) in into.order().members(here, object) {
+        if !fields.contains(&field.as_str()) || !declared.contains(&field.as_str()) {
             continue;
         }
         let Some(written) = value.as_str() else {
             continue;
         };
-        if iso_millis(written).is_ok() {
+        if iso_millis(written).is_ok()
+            || (expressions && crate::state::jsonata::is_expression(written))
+        {
             continue;
         }
         into.push(error(

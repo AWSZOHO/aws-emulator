@@ -122,10 +122,9 @@ struct Group {
     fields: &'static str,
     /// The state declaring none of the group's fields.
     none: Value,
-    /// The same state declaring TWO of them, for a group whose fields are two
-    /// different things to declare; `None` for the one group whose two names declare
-    /// the SAME work, which an object cannot carry twice.
-    two: Option<Value>,
+    /// The same state declaring TWO of them, which every group has: two fields that
+    /// are different things to declare, and two names for one and the same thing.
+    two: Value,
     /// The same state declaring exactly one, which is accepted.
     one: Value,
 }
@@ -144,19 +143,19 @@ fn groups() -> Vec<Group> {
             case: "the two ways a Pass state says where the execution goes",
             fields: "Next, End",
             none: json!({ "Type": "Pass" }),
-            two: Some(json!({ "Type": "Pass", "Next": "Done", "End": true })),
+            two: json!({ "Type": "Pass", "Next": "Done", "End": true }),
             one: json!({ "Type": "Pass", "Next": "Done" }),
         },
         Group {
             case: "the same group at a Task state",
             fields: "Next, End",
             none: json!({ "Type": "Task", "Resource": RESOURCE }),
-            two: Some(json!({
+            two: json!({
                 "Type": "Task",
                 "Resource": RESOURCE,
                 "Next": "Done",
                 "End": true,
-            })),
+            }),
             one: json!({ "Type": "Task", "Resource": RESOURCE, "Next": "Done" }),
         },
         Group {
@@ -166,12 +165,12 @@ fn groups() -> Vec<Group> {
                 "Type": "Map",
                 "ItemProcessor": { "StartAt": "I", "States": { "I": { "Type": "Pass", "End": true } } },
             }),
-            two: Some(json!({
+            two: json!({
                 "Type": "Map",
                 "ItemProcessor": { "StartAt": "I", "States": { "I": { "Type": "Pass", "End": true } } },
                 "Next": "Done",
                 "End": true,
-            })),
+            }),
             one: json!({
                 "Type": "Map",
                 "ItemProcessor": { "StartAt": "I", "States": { "I": { "Type": "Pass", "End": true } } },
@@ -182,12 +181,12 @@ fn groups() -> Vec<Group> {
             case: "the four ways a Wait state says how long it waits",
             fields: "SecondsPath, Seconds, TimestampPath, Timestamp",
             none: json!({ "Type": "Wait", "Next": "Done" }),
-            two: Some(json!({
+            two: json!({
                 "Type": "Wait",
                 "Seconds": 1,
                 "Timestamp": "2026-01-01T00:00:00Z",
                 "Next": "Done",
-            })),
+            }),
             one: json!({ "Type": "Wait", "Seconds": 1, "Next": "Done" }),
         },
         Group {
@@ -195,8 +194,15 @@ fn groups() -> Vec<Group> {
             fields: "ItemProcessor, Iterator",
             none: json!({ "Type": "Map", "Next": "Done" }),
             // The two names are the same work under the language's current and its
-            // earlier spelling, so there is no state that declares both things.
-            two: None,
+            // earlier spelling, so a state writing both has declared its processor
+            // twice over and the language says which of the two it meant in neither —
+            // the same rule as every other group here, from the too-many side.
+            two: json!({
+                "Type": "Map",
+                "ItemProcessor": { "StartAt": "I", "States": { "I": { "Type": "Pass", "End": true } } },
+                "Iterator": { "StartAt": "L", "States": { "L": { "Type": "Pass", "End": true } } },
+                "Next": "Done",
+            }),
             one: json!({
                 "Type": "Map",
                 "Iterator": { "StartAt": "I", "States": { "I": { "Type": "Pass", "End": true } } },
@@ -267,10 +273,6 @@ async fn a_group_of_alternatives_carried_twice_is_reported_as_one_too_many() {
             two,
             one: _,
         } = group;
-        // The one group whose two names declare the same work has no such state.
-        let Some(two) = two else {
-            continue;
-        };
         let definition = machine("Work", two);
         let found = reported(&emulator, case, &definition).await;
         assert!(

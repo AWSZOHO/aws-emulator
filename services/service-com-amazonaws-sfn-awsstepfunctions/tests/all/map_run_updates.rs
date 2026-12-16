@@ -82,10 +82,19 @@ fn distributed_map(items: Value, configuration: Value, processor: Value) -> Valu
 /// sibling suite that needs a Distributed Map's processor reads THIS fixture rather
 /// than carrying a second copy of it.
 pub(crate) fn passing_processor() -> Value {
+    passing_processor_for("")
+}
+
+/// [`passing_processor`] whose one state is named for the `Map` state that runs it, which
+/// is what a definition declaring MORE than one Distributed Map needs: "state names must
+/// be unique within the scope of the whole state machine", and each processor is a state
+/// machine of the definition that declares it.
+pub(crate) fn passing_processor_for(label: &str) -> Value {
+    let passes = format!("P{label}");
     json!({
         "ProcessorConfig": { "Mode": "DISTRIBUTED" },
-        "StartAt": "P",
-        "States": { "P": { "Type": "Pass", "End": true } },
+        "StartAt": passes.as_str(),
+        "States": { passes.as_str(): { "Type": "Pass", "End": true } },
     })
 }
 
@@ -329,7 +338,7 @@ async fn an_update_reaches_only_the_map_run_its_arn_names() {
                 "MaxConcurrency": DECLARED_CONCURRENCY,
                 "ToleratedFailureCount": DECLARED_TOLERATED_COUNT,
                 "ToleratedFailurePercentage": DECLARED_TOLERATED_PERCENTAGE,
-                "ItemProcessor": passing_processor(),
+                "ItemProcessor": passing_processor_for("First"),
                 "Next": "Second",
             },
             "Second": {
@@ -338,7 +347,7 @@ async fn an_update_reaches_only_the_map_run_its_arn_names() {
                 "MaxConcurrency": DECLARED_CONCURRENCY,
                 "ToleratedFailureCount": DECLARED_TOLERATED_COUNT,
                 "ToleratedFailurePercentage": DECLARED_TOLERATED_PERCENTAGE,
-                "ItemProcessor": passing_processor(),
+                "ItemProcessor": passing_processor_for("Second"),
                 "End": true,
             },
         },
