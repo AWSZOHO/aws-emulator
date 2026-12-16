@@ -347,15 +347,18 @@ async fn untag_resource_refuses_a_key_outside_the_published_bound() {
                 );
                 assert_eq!(
                     reply.message(),
-                    format!(
-                        "1 validation error detected: Value '[{key}]' \
-                         at 'removedTagKeys' failed to satisfy constraint: Member must \
-                         satisfy constraint: [Member must have length less than or equal to \
-                         {MAX_TAG_KEY_LEN}, Member must have length greater than or equal to \
-                         {MIN_TAG_KEY_LEN}]"
+                    crate::tagging_refusal_wording::carried_message(
+                        "removedTagKeys",
+                        &format!(
+                            "1 validation error detected: Value '[{key}]' \
+                             at 'removedTagKeys' failed to satisfy constraint: Member must \
+                             satisfy constraint: [Member must have length less than or equal \
+                             to {MAX_TAG_KEY_LEN}, Member must have length greater than or \
+                             equal to {MIN_TAG_KEY_LEN}]"
+                        ),
                     ),
                     "case {case:?}: expected the member-and-bound report the tagging layer \
-                     words, as the sentence it is, got {reply:?}"
+                     words, passed on the way that layer passes one on, got {reply:?}"
                 );
             }
         }

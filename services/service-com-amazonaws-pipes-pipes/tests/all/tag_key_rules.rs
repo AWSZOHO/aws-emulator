@@ -87,19 +87,20 @@ enum Broken {
     CharacterSet,
 }
 
-/// A report the resource-tagging layer worded and one the SERVICE worded are carried the
-/// same way — as the message itself — so this hands the report back as it stands. Kept as a
-/// named step because WHICH layer worded a report still decides the member it names.
-/// Spelled out here rather than read from the service.
-fn carried_at(_member: &str, report: &str) -> String {
-    report.to_string()
+/// A report the resource-tagging layer worded and one the SERVICE worded are carried
+/// differently — the layer passes its report on inside a one-member document of its own,
+/// the service's report is the message itself — so which layer named `member` decides the
+/// framing as well as the member name. The framing itself is owned by
+/// `tagging_refusal_wording`, so this is the one seam both suites share.
+fn carried_at(member: &str, report: &str) -> String {
+    crate::tagging_refusal_wording::carried_message(member, report)
 }
 
 impl Broken {
     /// The message this refusal carries for a write whose tags arrived on `member`.
     ///
     /// A broken `@length` is stated as request validation states one and carried as the
-    /// prose it is ([`carried_at`];
+    /// layer that worded it passes a report on ([`carried_at`];
     /// `tagging_refusal_wording` owns that rule); a
     /// rule the model expresses nowhere is the documented sentence itself, stated bare.
     fn message(&self, member: &str) -> String {
@@ -438,9 +439,14 @@ async fn a_refused_tag_names_the_input_member_it_arrived_on() {
         "TagResource must refuse an over-long key with 400 {TAG_RULE_CODE}, got {refused:?}"
     );
     // The report names that member, quoted with the plain apostrophes the sentence states it
-    // with.
+    // with — read out of the document the layer that worded it passes a report on in.
     assert!(
-        refused.message().contains(&format!("at '{ADDED_TAGS}'")),
+        crate::tagging_refusal_wording::report_of(
+            "merge-an-over-long-key",
+            ADDED_TAGS,
+            &refused.message()
+        )
+        .contains(&format!("at '{ADDED_TAGS}'")),
         "TagResource's refusal must name its own validation member, got {refused:?}"
     );
     assert_eq!(

@@ -74,8 +74,8 @@
 //! because the layer is not the service. `crate::state::tag_refusal` states the same
 //! sentences for the rules the handlers enforce themselves, so one tag rule is worded one
 //! way whichever layer catches it. A rule the model states as a `@length` is reported as the
-//! request-validation report that layer words, carried as the refusal's own `message` prose,
-//! while a rule the model states nowhere is the documented
+//! request-validation report that layer words, passed on in the one-member document that
+//! layer passes a report on in, while a rule the model states nowhere is the documented
 //! sentence itself — see `crate::state::ADDED_TAGS_MEMBER` and `crate::state::tag_refusal`
 //! for both.
 //!
