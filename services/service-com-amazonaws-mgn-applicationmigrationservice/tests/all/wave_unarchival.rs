@@ -3,17 +3,19 @@
 //! `UnarchiveWave` end to end over HTTP: which waves it can unarchive, what unarchiving
 //! WRITES, and which requests it refuses.
 //!
-//! THE RULE UNDER TEST: `UnarchiveWave` acts on one of the account's ARCHIVED waves and
+//! THE RULE UNDER TEST: `UnarchiveWave` acts on one of the account's waves, resolved by its
+//! `waveID` alone, and
 //! records that one wave as no longer archived — the status is written on the stored record,
 //! every other member of the record stays as it stood, and the answer is the record every
 //! later reader reports, so the wave is listed as active again and is addressable by its id
-//! (a further archive of it is served). A `waveID` that names none of the account's archived
-//! waves — nothing at all, a wave another account holds, or one that is not archived,
-//! including the wave this very operation has just restored — is the modelled
-//! `ResourceNotFoundException` (404) with nothing written, the mirror of the rule
-//! `ArchiveWave` resolves the wave it acts on by; and an account this service holds no
-//! initialization of is told about the ACCOUNT ahead of the wave
-//! (`UninitializedAccountException`, 400).
+//! (a further archive of it is served). A `waveID` that names no wave of the account —
+//! nothing at all, or a wave another account holds — is the modelled
+//! `ResourceNotFoundException` (404) with nothing written; a wave that is NOT archived is one
+//! the account holds, so the call is served and leaves the record exactly as it stands
+//! (archiving is the mirror operation but NOT the mirror rule: it takes a wave out of the
+//! account's active inventory, so it resolves only one still in it); and an
+//! account this service holds no initialization of is told about the ACCOUNT ahead of the
+//! wave (`UninitializedAccountException`, 400).
 //!
 //! The rows differ along what the rule generalises over: what the wave carries (name only, a
 //! description, tags, the modelled maximum lengths, a single-character name), how many
@@ -360,18 +362,102 @@ async fn unarchiving_records_the_status_on_the_record_every_reader_reports() {
     }
 }
 
-/// RULE: a `waveID` that names none of the account's ARCHIVED waves is the modelled
-/// missing-resource refusal, and the store is left exactly as it was: an id nothing holds, a
-/// wave another account holds, a wave that was never archived and a wave this operation has
-/// just restored are the same refusal.
+/// RULE: unarchiving a wave the account holds is served whatever archival status the record
+/// already carries — recording the status the record already has changes nothing, so a wave
+/// that was never archived, and one this operation has just restored, are both answered with
+/// their record exactly as it stands.
 #[tokio::test]
-async fn a_wave_id_naming_no_archived_wave_of_the_account_is_refused() {
-    let case = "no archived wave";
+async fn unarchiving_a_wave_that_is_not_archived_changes_nothing() {
+    // The rows differ along what the rule generalises over: what the wave carries, whether it
+    // was ever archived at all, whether the request names the served account, and how many
+    // unarchives in a row it takes.
+    let rows: Vec<(&str, Value, bool, bool, usize)> = vec![
+        (
+            "a wave that was never archived",
+            json!({"name": "planning"}),
+            false,
+            false,
+            1,
+        ),
+        (
+            "a tagged wave that was never archived, unarchived twice",
+            json!({"name": "tagged", "description": "demo", "tags": {"env": "dev"}}),
+            false,
+            false,
+            2,
+        ),
+        (
+            "a wave this operation has just restored",
+            json!({"name": "cycled"}),
+            true,
+            false,
+            2,
+        ),
+        (
+            "the repeat names the served account",
+            json!({"name": "explicit-account"}),
+            true,
+            true,
+            2,
+        ),
+    ];
+
+    for (row, request, archived_first, names_the_account, unarchives) in rows {
+        let mgn = Mgn::new();
+        mgn.initialize().await;
+        let id = create_wave_from(&mgn, row, &request).await;
+        if archived_first {
+            archive_wave(&mgn, row, &json!({"waveID": id})).await;
+        }
+
+        let mut first: Option<Value> = None;
+        for attempt in 1..=unarchives {
+            let mut unarchive_request = json!({"waveID": id});
+            if names_the_account {
+                unarchive_request["accountID"] = json!(EMULATOR_ACCOUNT);
+            }
+            let (status, answer) = unarchive_wave(&mgn, &unarchive_request).await;
+            assert_eq!(
+                (status, answer["isArchived"].as_bool()),
+                (UNARCHIVE_STATUS, Some(false)),
+                "case {row:?} unarchive {attempt}: expected {UNARCHIVE_STATUS} and an active \
+                 record, got {status} with {answer:?}"
+            );
+            if let Some(expected) = first.as_ref() {
+                assert_eq!(
+                    &answer, expected,
+                    "case {row:?} unarchive {attempt}: a repeat must answer the record the first \
+                     unarchive left ({expected:?}), got {answer:?}"
+                );
+            } else {
+                first = Some(answer);
+            }
+        }
+
+        let expected = first.unwrap_or_default();
+        assert_eq!(
+            listed(&mgn, row, &id).await,
+            expected,
+            "case {row:?}: every later reader reports the record the unarchive answered"
+        );
+        assert!(
+            !stored_is_archived(&mgn, row, EMULATOR_ACCOUNT, &id),
+            "case {row:?}: the stored wave must stay active"
+        );
+    }
+}
+
+/// RULE: a `waveID` that names no wave of the account is the modelled
+/// missing-resource refusal, and the store is left exactly as it was: an id nothing holds and
+/// a wave another account holds are the same refusal.
+#[tokio::test]
+async fn a_wave_id_naming_no_wave_of_the_account_is_refused() {
+    let case = "no wave of the account";
     let mgn = Mgn::new();
     mgn.initialize().await;
 
-    // One wave restored through the operation under test, so the row below asks for a status
-    // the record already carries.
+    // One wave restored through the operation under test, so a refused row cannot be read as
+    // "the store held nothing at all".
     let restored_id = create_wave_from(&mgn, case, &json!({"name": "restored"})).await;
     archive_wave(&mgn, case, &json!({"waveID": restored_id})).await;
     let (status, restored) = unarchive_wave(&mgn, &json!({"waveID": restored_id})).await;
@@ -407,8 +493,6 @@ async fn a_wave_id_naming_no_archived_wave_of_the_account_is_refused() {
     let rows: Vec<(&str, &str)> = vec![
         ("a waveID nothing holds", ABSENT_WAVE_ID),
         ("an archived wave another account holds", other_account_wave),
-        ("a wave that was never archived", &never_archived_id),
-        ("a wave that is unarchived already", &restored_id),
     ];
 
     for (row, requested) in rows {

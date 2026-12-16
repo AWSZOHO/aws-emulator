@@ -2,11 +2,14 @@
 
 //! @op UnarchiveWave
 //! Records the stored wave as no longer archived and returns the whole record. The wave it
-//! acts on is one of the account's ARCHIVED waves, so a `waveID` that names none — no wave
-//! of this account, or one that is not archived — is a `ResourceNotFoundException`: the
-//! mirror of the rule `ArchiveWave` resolves the wave it acts on by. The restored record
-//! keeps every other member it carried, so it is the same wave the active listing reports
-//! again.
+//! acts on is one the account holds, resolved by its `waveID` alone, so only an id that
+//! names none — nothing at all, or a wave another account holds — is a
+//! `ResourceNotFoundException`. A wave that is not archived is one the account holds, so the
+//! call is served and answers its record as it stands. This is NOT the rule `ArchiveWave`
+//! acts by: archiving takes a wave OUT of the account's active inventory, so it resolves
+//! only a wave that is still in it, while restoring one resolves the record itself. The
+//! restored record keeps every other member it carried, so it is the same wave the active
+//! listing reports again.
 //!
 //! ## Shape of an operation
 //!
@@ -175,14 +178,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Unarchiving acts on a wave that IS archived: an id naming one that is not archived
-        // names no wave this operation can act on, exactly as an id naming no record of the
-        // account does, so both are the same missing-resource refusal — the mirror of the
-        // rule `ArchiveWave` acts on a wave by. Decided before anything is written.
-        if store
-            .wave_of(&account, &input.wave_id)
-            .is_none_or(|wave| !wave.is_archived())
-        {
+        // Unarchiving acts on a wave the account holds: only a `waveID` that names none of
+        // its records — nothing at all, or a record another account holds — is the
+        // missing-resource refusal the model declares. The archival status the request asks
+        // for is a status OF that record, not a condition on resolving it, so a wave that is
+        // not archived is resolved here too. Decided before anything is written.
+        if store.wave_of(&account, &input.wave_id).is_none() {
             crate::state::audit(
                 ctx.parts(),
                 Self::NAME,
@@ -198,7 +199,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The archival status moves through the ONE accessor that holds it, so the record
         // this answers is the record the store now holds — mutated in place, so the wave
-        // stays addressable by its id and the active listing reports it again.
+        // stays addressable by its id and the active listing reports it again. A record
+        // already carrying the status the request asks for is not touched at all, so
+        // neither its status nor its `lastModifiedDateTime` moves.
         let now = crate::state::now_iso8601();
         let Some(restored) = store.set_wave_archived(&account, &input.wave_id, false, &now) else {
             // The lookup above resolved this id in this account under the SAME borrow of

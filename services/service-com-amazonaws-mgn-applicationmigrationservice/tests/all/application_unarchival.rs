@@ -3,17 +3,19 @@
 //! `UnarchiveApplication` end to end over HTTP: which applications it can restore, what
 //! unarchiving WRITES, and which requests it refuses.
 //!
-//! THE RULE UNDER TEST: `UnarchiveApplication` acts on one of the account's ARCHIVED
-//! applications and records that one application as no longer archived — the status is
-//! written on the stored record, every other member of the record stays as it stood, and the
-//! answer is the record every later reader reports, so the application is listed as active
-//! again, is addressable by its id (a further archive of it is served) and once more accepts
-//! the requests an archived application refuses. An `applicationID` that names none of the
-//! account's archived applications — nothing at all, an application another account holds, or
-//! one that is not archived, including the application this very operation has just restored
-//! — is the modelled `ResourceNotFoundException` (404) with nothing written, the mirror of
-//! the rule `ArchiveApplication` resolves the application it acts on by; and an account this
-//! service holds no initialization of is told about the ACCOUNT ahead of the application
+//! THE RULE UNDER TEST: `UnarchiveApplication` acts on one of the account's applications,
+//! resolved by its `applicationID` alone, and records that one application as no longer
+//! archived — the status is written on the stored record, every other member of the record
+//! stays as it stood, and the answer is the record every later reader reports, so the
+//! application is listed as active again, is addressable by its id (a further archive of it
+//! is served) and once more accepts the requests an archived application refuses. An
+//! `applicationID` that names no application of the account — nothing at all, or an
+//! application another account holds — is the modelled `ResourceNotFoundException` (404)
+//! with nothing written; an application that is NOT archived is one the account holds, so
+//! the call is served and leaves the record exactly as it stands (archiving is the mirror
+//! operation but NOT the mirror rule: it takes an application out of the account's active
+//! inventory, so it resolves only one still in it); and an account this service holds no
+//! initialization of is told about the ACCOUNT ahead of the application
 //! (`UninitializedAccountException`, 400).
 //!
 //! The rows differ along what the rule generalises over: what the application carries (name
@@ -503,18 +505,102 @@ async fn a_restored_application_accepts_the_changes_an_archived_one_refuses() {
     }
 }
 
-/// RULE: an `applicationID` that names none of the account's ARCHIVED applications is the
-/// modelled missing-resource refusal, and the store is left exactly as it was: an id nothing
-/// holds, an application another account holds, an application that was never archived and an
-/// application this operation has just restored are the same refusal.
+/// RULE: unarchiving an application the account holds is served whatever archival status the
+/// record already carries — recording the status the record already has changes nothing, so
+/// an application that was never archived, and one this operation has just restored, are both
+/// answered with their record exactly as it stands.
 #[tokio::test]
-async fn an_id_naming_no_archived_application_of_the_account_is_refused() {
-    let case = "no archived application";
+async fn unarchiving_an_application_that_is_not_archived_changes_nothing() {
+    // The rows differ along what the rule generalises over: what the application carries,
+    // whether it was ever archived at all, whether the request names the served account, and
+    // how many unarchives in a row it takes.
+    let rows: Vec<(&str, Value, bool, bool, usize)> = vec![
+        (
+            "an application that was never archived",
+            json!({"name": "billing-app"}),
+            false,
+            false,
+            1,
+        ),
+        (
+            "a tagged application that was never archived, unarchived twice",
+            json!({"name": "inventory", "description": "demo", "tags": {"env": "dev"}}),
+            false,
+            false,
+            2,
+        ),
+        (
+            "an application this operation has just restored",
+            json!({"name": "cycled-app", "tags": {"tier": "billing"}}),
+            true,
+            false,
+            2,
+        ),
+        (
+            "the repeat names the served account",
+            json!({"name": "explicit-account"}),
+            true,
+            true,
+            2,
+        ),
+    ];
+
+    for (row, request, archived_first, names_the_account, unarchives) in rows {
+        let mgn = Mgn::new();
+        mgn.initialize().await;
+        let id = create_application_from(&mgn, row, &request).await;
+        if archived_first {
+            archive(&mgn, row, &json!({"applicationID": id})).await;
+        }
+
+        let mut first: Option<Value> = None;
+        for attempt in 1..=unarchives {
+            let mut unarchive_request = json!({"applicationID": id});
+            if names_the_account {
+                unarchive_request["accountID"] = json!(EMULATOR_ACCOUNT);
+            }
+            let (status, answer) = unarchive(&mgn, &unarchive_request).await;
+            assert_eq!(
+                (status, answer["isArchived"].as_bool()),
+                (UNARCHIVE_STATUS, Some(false)),
+                "case {row:?} unarchive {attempt}: expected {UNARCHIVE_STATUS} and an active \
+                 record, got {status} with {answer:?}"
+            );
+            if let Some(expected) = first.as_ref() {
+                assert_eq!(
+                    &answer, expected,
+                    "case {row:?} unarchive {attempt}: a repeat must answer the record the first \
+                     unarchive left ({expected:?}), got {answer:?}"
+                );
+            } else {
+                first = Some(answer);
+            }
+        }
+
+        let expected = first.unwrap_or_default();
+        assert_eq!(
+            listed(&mgn, row, &id).await,
+            expected,
+            "case {row:?}: every later reader reports the record the unarchive answered"
+        );
+        assert!(
+            !stored_is_archived(&mgn, row, EMULATOR_ACCOUNT, &id),
+            "case {row:?}: the stored application must stay active"
+        );
+    }
+}
+
+/// RULE: an `applicationID` that names no application of the account is the modelled
+/// missing-resource refusal, and the store is left exactly as it was: an id nothing holds and
+/// an application another account holds are the same refusal.
+#[tokio::test]
+async fn an_id_naming_no_application_of_the_account_is_refused() {
+    let case = "no application of the account";
     let mgn = Mgn::new();
     mgn.initialize().await;
 
-    // One application restored through the operation under test, so the row below asks for a
-    // status the record already carries.
+    // One application restored through the operation under test, so a refused row cannot be
+    // read as "the store held nothing at all".
     let restored_id = create_application(&mgn, case, "restored").await;
     archive(&mgn, case, &json!({"applicationID": restored_id})).await;
     let (status, restored) = unarchive(&mgn, &json!({"applicationID": restored_id})).await;
@@ -560,11 +646,6 @@ async fn an_id_naming_no_archived_application_of_the_account_is_refused() {
             "an archived application another account holds",
             other_account_application,
         ),
-        (
-            "an application that was never archived",
-            &never_archived_id,
-        ),
-        ("an application that is unarchived already", &restored_id),
     ];
 
     for (row, requested) in rows {

@@ -305,6 +305,30 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         true
     }
 
+    /// Drop one of `account_id`'s waves from the store and from the creation order,
+    /// answering the removed record.
+    ///
+    /// The account key is REQUIRED, exactly as it is on every accessor above and on
+    /// [`ComAmazonawsMgnApplicationmigrationserviceState::remove_application`]: the
+    /// `waves` map is keyed by id alone, so a removal that took only the
+    /// request-controlled `waveID` could destroy another account's record. `None`
+    /// (nothing removed) when the id names no wave of this account.
+    ///
+    /// Membership is the application record's one wave, so this clears it from every
+    /// application assigned to the removed wave: no stored record may name a wave the
+    /// store no longer holds. An application whose membership this cleared records `at`
+    /// as the instant it was last modified, exactly as a disassociation does.
+    pub fn remove_wave(&mut self, account_id: &str, wave_id: &str, at: &str) -> Option<Wave> {
+        self.wave_of(account_id, wave_id)?;
+        let members: Vec<String> = self
+            .applications_assigned_to_wave(account_id, wave_id)
+            .map(|application| application.application_id.clone())
+            .collect();
+        self.set_wave_membership(&members, None, at);
+        self.wave_order.retain(|id| id != wave_id);
+        self.waves.remove(wave_id)
+    }
+
     /// Record every application the request names as belonging to the wave, answering how
     /// many memberships that CHANGED.
     ///

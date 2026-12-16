@@ -2,12 +2,15 @@
 
 //! @op UnarchiveApplication
 //! Records the stored application as no longer archived and returns the whole record. The
-//! application it acts on is one of the account's ARCHIVED applications, so an
-//! `applicationID` that names none — no application of this account, or one that is not
-//! archived — is a `ResourceNotFoundException`: the mirror of the rule `ArchiveApplication`
-//! resolves the application it acts on by. The restored record keeps every other member it
-//! carried, so it is the same application the active listing reports again, and the
-//! requests an archived application refuses are served for it once more.
+//! application it acts on is one the account holds, resolved by its `applicationID` alone, so
+//! only an id that names none — nothing at all, or an application another account holds — is
+//! a `ResourceNotFoundException`. An application that is not archived is one the account
+//! holds, so the call is served and answers its record as it stands. This is NOT the rule
+//! `ArchiveApplication` acts by: archiving takes an application OUT of the account's active
+//! inventory, so it resolves only an application that is still in it, while restoring one
+//! resolves the record itself. The restored record keeps every other member it carried, so it
+//! is the same application the active listing reports again, and the requests an archived
+//! application refuses are served for it once more.
 //!
 //! ## Shape of an operation
 //!
@@ -189,14 +192,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Unarchiving acts on an application that IS archived: an id naming one that is not
-        // archived names no application this operation can act on, exactly as an id naming
-        // no record of the account does, so both are the same missing-resource refusal —
-        // the mirror of the rule `ArchiveApplication` acts on an application by. Decided
-        // before anything is written.
+        // Unarchiving acts on an application the account holds: only an `applicationID`
+        // that names none of its records — nothing at all, or a record another account
+        // holds — is the missing-resource refusal the model declares. The archival status
+        // the request asks for is a status OF that record, not a condition on resolving
+        // it, so an application that is not archived is resolved here too. Decided before
+        // anything is written.
         if store
             .application_of(&account, &input.application_id)
-            .is_none_or(|application| !application.is_archived())
+            .is_none()
         {
             crate::state::audit(
                 ctx.parts(),
@@ -214,7 +218,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The archival status moves through the ONE accessor that holds it, so the record
         // this answers is the record the store now holds — mutated in place, so the
         // application stays addressable by its id, keeps its wave membership, and the
-        // active listing reports it again.
+        // active listing reports it again. A record already carrying the status the
+        // request asks for is not touched at all, so neither its status nor its
+        // `lastModifiedDateTime` moves.
         let now = crate::state::now_iso8601();
         let Some(restored) =
             store.set_application_archived(&account, &input.application_id, false, &now)
