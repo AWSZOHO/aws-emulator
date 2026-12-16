@@ -1321,8 +1321,28 @@ impl ProvisionedProductPlan {
 pub struct Record {
     /// The minted record id (`rec-…`).
     pub id: String,
-    /// A `RecordType` value: which request this record is the record OF.
+    /// A `RecordType` value: which request this record is the record OF, as the request
+    /// that created it was ACCEPTED — the type every read of this record reports while
+    /// the operation it describes is still in flight ([`Record::reported_type`]).
     pub record_type: String,
+    /// The `RecordType` every read reports once the operation this record describes has
+    /// been PERFORMED, for a record whose completed operation Service Catalog classifies
+    /// differently from the request it accepted; `None` — every record but the execution
+    /// of a plan that provisioned the product — is reported under [`Record::record_type`]
+    /// throughout.
+    ///
+    /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+    /// `servicecatalog-provisioned-product-plan-execute`): the execution of a plan that
+    /// provisions a product this account does not yet hold is ANSWERED as
+    /// [`RECORD_TYPE_PROVISION_PRODUCT`] — the provisioning the caller asked the plan to
+    /// carry out — while a read of that same record once the provisioning has been
+    /// performed reports [`RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT`], the change the
+    /// execution made to the provisioned product Service Catalog registered when the plan
+    /// was created. Both types are reported from this ONE stored record, through the one
+    /// projection every reader uses ([`Record::detail`]), so the execution's answer,
+    /// `DescribeRecord` and `ListRecordHistory` never report one record two ways at the
+    /// same instant.
+    pub completed_record_type: Option<String>,
     pub provisioned_product_id: String,
     pub provisioned_product_name: String,
     pub provisioned_product_type: String,
@@ -1569,6 +1589,33 @@ impl Record {
         PROVISIONING_RECORD_TYPES.contains(&self.record_type.as_str())
     }
 
+    /// Whether the operation this record describes is what PROVISIONED the product: the
+    /// one whose outputs are "information about the product created as the result of a
+    /// request", as opposed to a change or a termination of one already provisioned.
+    ///
+    /// Read from the stored type the request was accepted as, which is what the operation
+    /// DID to the provisioned product, and not from the type a read reports it under
+    /// ([`Record::reported_type`]).
+    pub fn provisions_the_product(&self) -> bool {
+        self.record_type == RECORD_TYPE_PROVISION_PRODUCT
+    }
+
+    /// The `RecordType` every read of this record reports at `now`.
+    ///
+    /// The type the request was accepted as while the operation it started is still in
+    /// flight, and from the instant that operation has been PERFORMED the type its
+    /// completed work is classified under, for a record that carries one
+    /// ([`Record::completed_record_type`]) — the same clock the service's own record tags
+    /// are owed by ([`Record::tag_list`]). An operation that did NOT happen performed no
+    /// work to reclassify, so a failed record keeps reporting the type its request was
+    /// accepted as.
+    pub fn reported_type(&self, now: SystemTime) -> &str {
+        match &self.completed_record_type {
+            Some(completed) if self.status(now) == RECORD_STATUS_SUCCEEDED => completed,
+            _ => &self.record_type,
+        }
+    }
+
     /// "The time when the record was last updated": the instant it was created
     /// while the operation is still in flight, and the instant the operation
     /// completed once the clock owes that transition.
@@ -1581,7 +1628,10 @@ impl Record {
     }
 
     /// This record as the modelled `RecordDetail`: every member comes from stored
-    /// state, so the provisioning request and a later read report the same values.
+    /// state, so the provisioning request and a later read report the same values — and
+    /// the members the CLOCK owes (the status, the updated time, the service's own record
+    /// tags, and the type a completed operation is classified under) are derived HERE
+    /// from `now`, so every reader of one record reports it the one way at any instant.
     pub fn detail(&self, now: SystemTime) -> RecordDetail {
         RecordDetail {
             record_id: Some(self.id.clone()),
@@ -1590,7 +1640,7 @@ impl Record {
             created_time: Some(reported_time(self.created_time)),
             updated_time: Some(reported_time(self.updated_time(now))),
             provisioned_product_type: Some(self.provisioned_product_type.clone()),
-            record_type: Some(self.record_type.clone()),
+            record_type: Some(self.reported_type(now).to_string()),
             provisioned_product_id: Some(self.provisioned_product_id.clone()),
             product_id: Some(self.product_id.clone()),
             provisioning_artifact_id: Some(self.provisioning_artifact_id.clone()),

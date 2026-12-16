@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // report none — except the record of an EXECUTION of a self-service action,
             // which reports the action it ran
             // (`crate::state::service_action_record_outputs`).
-            let launch = (record.record_type == crate::state::RECORD_TYPE_PROVISION_PRODUCT
+            let launch = (record.provisions_the_product()
                 && record.status(now) == crate::state::RECORD_STATUS_SUCCEEDED)
                 .then(|| state.provisioned_product(&record.provisioned_product_id, now))
                 .flatten()

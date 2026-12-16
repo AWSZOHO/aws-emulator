@@ -246,6 +246,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::Record {
             id: record_id.clone(),
             record_type: RECORD_TYPE_TERMINATE_PROVISIONED_PRODUCT.to_string(),
+            // A termination removes what a launch stood up, which is the one operation
+            // this record is ever the record of.
+            completed_record_type: None,
             provisioned_product_id: provisioned_product_id.clone(),
             provisioned_product_name,
             provisioned_product_type,
