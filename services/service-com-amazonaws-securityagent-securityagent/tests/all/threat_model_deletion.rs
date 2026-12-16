@@ -24,7 +24,9 @@
 //!
 //! Each case asserts its rule over a TABLE of inputs: the rows differ along how many ids
 //! the request carries, how many of them resolve, how often each is repeated, which space
-//! they belong to and in which order they are asked for.
+//! they belong to and in which order they are asked for; the records they delete are
+//! themselves seeded across the three input paths a stored threat model may name (see
+//! [`analysable_inputs`]), so no row rests on one form of configuration.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_securityagent_securityagent::state::{
@@ -54,34 +56,47 @@ async fn create_agent_space(router: &MultiServiceRouter, name: &str) -> String {
         .unwrap_or_else(|| panic!("case {name:?}: CreateAgentSpace returned no agentSpaceId"))
 }
 
+/// The request fragment a seeded threat model names something to ANALYSE with: a threat
+/// model is analysed over the documents and the code it is pointed at, so a configuration
+/// naming none of `scopeDocs`, `assets.sourceCode` or `assets.integratedRepositories` is
+/// refused rather than stored (that rule, and the sentence it is refused with, belong to
+/// the `threat_model_analysable_inputs` suite). A seed for THIS suite must therefore name
+/// one of the three, and `nth` rotates through them so no row of this suite rests on a
+/// single form — nor on a configuration carrying only asset lists the analysis does not
+/// read, which is what a stored threat model may NOT be.
+fn analysable_inputs(nth: usize, title: &str) -> Value {
+    match nth % 3 {
+        0 => json!({"scopeDocs": [{"s3Location": format!("s3://sec-agent/{title}-scope.md")}]}),
+        1 => json!({"assets": {
+            "endpoints": [{"uri": format!("https://{title}.example.com")}],
+            "sourceCode": [{"s3Location": format!("s3://sec-agent/{title}.zip")}],
+        }}),
+        _ => json!({"assets": {"integratedRepositories": [{
+            "integrationId": "int-1",
+            "providerResourceId": format!("repo-{title}"),
+        }]}}),
+    }
+}
+
 /// One stored threat model in `agent_space_id`, as the id the create minted.
 ///
-/// The configuration names material the analysis READS — a source code repository — beside
-/// the endpoint it is reached at: a threat model that names none of `scopeDocs`,
-/// `assets.sourceCode` or `assets.integratedRepositories` has nothing to analyse and is
-/// refused rather than stored (`tests/all/threat_model_analysable_inputs.rs` owns that
-/// rule). This suite is about what a delete REMOVES, so its fixtures are configurations the
-/// service stores.
+/// The configuration names material the analysis READS — source code, an integrated
+/// repository or the scoped documents, picked by `nth` (see [`analysable_inputs`]) — because
+/// a threat model that names none of those three has nothing to analyse and is refused
+/// rather than stored (`tests/all/threat_model_analysable_inputs.rs` owns that rule). This
+/// suite is about what a delete REMOVES, so its fixtures are configurations the service
+/// stores.
 async fn create_threat_model(
     router: &MultiServiceRouter,
     agent_space_id: &str,
     title: &str,
+    nth: usize,
 ) -> String {
-    let created = ok(
-        router,
-        "CreateThreatModel",
-        &json!({
-            "agentSpaceId": agent_space_id,
-            "title": title,
-            "serviceRole": LISTED_ROLE,
-            "assets": {
-                "endpoints": [{"uri": format!("https://{title}.example.com")}],
-                "sourceCode": [{"s3Location": format!("s3://sec-agent/{title}.zip")}],
-            },
-        }),
-        title,
-    )
-    .await;
+    let mut request = analysable_inputs(nth, title);
+    request["agentSpaceId"] = json!(agent_space_id);
+    request["title"] = json!(title);
+    request["serviceRole"] = json!(LISTED_ROLE);
+    let created = ok(router, "CreateThreatModel", &request, title).await;
     member(&created, "threatModelId")
         .unwrap_or_else(|| panic!("case {title:?}: CreateThreatModel returned no threatModelId"))
 }
@@ -198,9 +213,10 @@ async fn a_batch_delete_removes_exactly_the_ids_the_named_space_holds() {
         let elsewhere = create_agent_space(&router, "threat-deletes-elsewhere").await;
         let mut held = Vec::new();
         for index in 0..held_count {
-            held.push(create_threat_model(&router, &here, &format!("model-{index}")).await);
+            held.push(create_threat_model(&router, &here, &format!("model-{index}"), index).await);
         }
-        let neighbour = create_threat_model(&router, &elsewhere, "neighbour-model").await;
+        let neighbour =
+            create_threat_model(&router, &elsewhere, "neighbour-model", held_count).await;
 
         let requested: Vec<String> = asked
             .iter()
@@ -312,7 +328,9 @@ async fn a_delete_naming_no_agent_space_is_refused_and_removes_nothing() {
     let agent_space_id = create_agent_space(&router, "threat-delete-refusals").await;
     let mut held = Vec::new();
     for index in 0..3 {
-        held.push(create_threat_model(&router, &agent_space_id, &format!("kept-{index}")).await);
+        held.push(
+            create_threat_model(&router, &agent_space_id, &format!("kept-{index}"), index).await,
+        );
     }
 
     // The rows differ along the form of the `agentSpaceId` at fault and how many ids the
