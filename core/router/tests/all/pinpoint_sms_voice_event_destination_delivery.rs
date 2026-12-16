@@ -608,9 +608,9 @@ async fn a_cloudwatch_logs_event_destination_takes_the_events_it_watches() {
         assert_voice_event(case, record, &event_type, &message_id);
         assert_eq!(
             stream,
-            &format!("{set}/to-logs"),
-            "case {case:?} ({event_type}): the stream names the destination that wrote it, got \
-             {stream:?}"
+            &format!("{REGION}/{set}/to-logs"),
+            "case {case:?} ({event_type}): the stream names the destination that wrote it — the \
+             region its set lives in, that set and its own name — got {stream:?}"
         );
     }
 

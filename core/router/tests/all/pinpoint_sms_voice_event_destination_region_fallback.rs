@@ -2,7 +2,7 @@
 
 //! WHETHER an accepted voice message's events reach the log group a destination names when the
 //! destination's own ARN names no Region, so the Region the publication addresses its client in
-//! comes from the send itself.
+//! comes from the send itself — and WHICH Region the stream those records land in is named for.
 //!
 //! RULE: the Region a publication's client is built from reaches the AUTHORITY of that client's
 //! endpoint URL, so whichever value it comes from — the destination ARN's Region field or the
@@ -10,6 +10,11 @@
 //! outside that grammar names no Region any endpoint has, so the publication is addressed in
 //! the service's own default Region instead of at a host assembled out of the request's text,
 //! where nothing could take the records.
+//!
+//! RULE: a configuration-set name is the identity of a set only together with a Region, so the
+//! stream a destination's records go in names the Region its set belongs to as well as the set
+//! and the destination — two Regions each holding a set of one name hold two DIFFERENT
+//! destinations, whose records must not run together in one log group.
 //!
 //! Only a cross-service suite can pin this: the configuration set, its event destination and
 //! the send are Amazon Pinpoint SMS and Voice's, while whether a log event EXISTS at all is
@@ -21,7 +26,8 @@
 //! — a well-formed label, the service's own default, each character class an authority is
 //! delimited by (`:`, `/`, `@`), a character the label grammar does not admit (a space, a dot,
 //! upper case) and a value past the published length bound — and whether the destination's ARN
-//! names a Region of its own at all.
+//! names a Region of its own at all. The second rule is driven over two Regions holding one
+//! set name, one destination name and one log group between them.
 
 use std::time::{Duration, Instant};
 
@@ -235,6 +241,11 @@ struct Row {
     /// The Region field of the `LogGroupArn` the destination carries; empty for the
     /// partition-global form, which names no Region and so takes the Region off the send.
     arn_region: &'static str,
+    /// The Region the records' log STREAM names — the Region the destination that wrote them
+    /// belongs to, since a configuration-set name is the identity of a set only within one
+    /// Region. It is read through the same label grammar as the endpoint's, so a scope Region
+    /// outside that grammar is the service's own default Region here too.
+    stream_region: &'static str,
 }
 
 /// Every row this suite sends: whatever the Region the send is signed for, and whether the
@@ -244,46 +255,55 @@ const ROWS: &[Row] = &[
         case: "a partition-global ARN, signed for the default Region",
         signed_for: DEFAULT_REGION,
         arn_region: "",
+        stream_region: DEFAULT_REGION,
     },
     Row {
         case: "a partition-global ARN, signed for another Region label",
         signed_for: "eu-west-1",
         arn_region: "",
+        stream_region: "eu-west-1",
     },
     Row {
         case: "a partition-global ARN, signed for a scope Region that truncates an authority",
         signed_for: "a:b",
         arn_region: "",
+        stream_region: DEFAULT_REGION,
     },
     Row {
         case: "a partition-global ARN, signed for a scope Region that re-points a path",
         signed_for: "us-east-1/../sms",
         arn_region: "",
+        stream_region: DEFAULT_REGION,
     },
     Row {
         case: "a partition-global ARN, signed for a scope Region naming another authority",
         signed_for: "host@elsewhere",
         arn_region: "",
+        stream_region: DEFAULT_REGION,
     },
     Row {
         case: "a partition-global ARN, signed for a scope Region carrying a space and a dot",
         signed_for: "us east.1",
         arn_region: "",
+        stream_region: DEFAULT_REGION,
     },
     Row {
         case: "a partition-global ARN, signed for a scope Region in upper case",
         signed_for: "US-EAST-1",
         arn_region: "",
+        stream_region: DEFAULT_REGION,
     },
     Row {
         case: "a partition-global ARN, signed for a scope Region past the label length bound",
         signed_for: "aaaaaaaaaaaaaaaaaaaaa",
         arn_region: "",
+        stream_region: DEFAULT_REGION,
     },
     Row {
         case: "an ARN naming a Region of its own, signed for a scope Region that is no label",
         signed_for: "a:b",
         arn_region: DEFAULT_REGION,
+        stream_region: DEFAULT_REGION,
     },
 ];
 
@@ -375,10 +395,138 @@ async fn the_events_of_a_send_reach_the_log_group_whatever_region_the_send_was_s
                 Some(message_id.as_str()),
                 "case {case:?}: every delivered record names the send it reports, got {record}"
             );
+            // The destination that wrote them is the Region its set lives in, that set and its
+            // own name — the Region read through the same label grammar as the endpoint's, so a
+            // scope value that grammar does not admit names the default Region here too.
             assert_eq!(
                 stream,
-                &format!("{set}/{destination}"),
+                &format!("{}/{set}/{destination}", row.stream_region),
                 "case {case:?}: the stream names the destination that wrote it, got {stream:?}"
+            );
+        }
+    }
+}
+
+/// The Regions the cross-Region rows below hold a set of ONE name in: two Region labels, so
+/// each one's set is a different set under the region-partition rule.
+const SAME_NAME_REGIONS: &[&str] = &["us-east-1", "eu-west-1"];
+
+/// RULE (above), end to end: a configuration-set name is the identity of a set only together
+/// with a Region, so two Regions each holding a set of one name, each holding an event
+/// destination of one name, hold two DIFFERENT destinations — and the records of two sends
+/// through them do not run together in the ONE log group both are pointed at, because each
+/// destination's stream names the Region its set belongs to as well as the two names.
+#[tokio::test]
+async fn same_named_sets_of_two_regions_keep_their_records_apart_in_one_log_group() {
+    let router = emulator();
+    let account = engine::emulator_account_id();
+    let case = "one name held in two Regions, both pointed at one log group";
+    // The ONE group both destinations name, in a Region of its own, so both publications are
+    // addressed at the same group whichever Region their send was signed for.
+    logs(
+        &router,
+        case,
+        "CreateLogGroup",
+        &json!({ "logGroupName": LOG_GROUP }),
+    )
+    .await;
+
+    // The same two names in each Region: under the region-partition rule these are different
+    // sets, so each create is served rather than conflicting with the other Region's.
+    let set = "voice-events";
+    let destination = "to-logs";
+    for region in SAME_NAME_REGIONS {
+        sms_voice(
+            &router,
+            case,
+            region,
+            "/v1/sms-voice/configuration-sets",
+            &json!({ "ConfigurationSetName": set }),
+        )
+        .await;
+        sms_voice(
+            &router,
+            case,
+            region,
+            &format!("/v1/sms-voice/configuration-sets/{set}/event-destinations"),
+            &json!({
+                "EventDestinationName": destination,
+                "EventDestination": {
+                    "Enabled": true,
+                    "MatchingEventTypes": CALL_EVENTS,
+                    "CloudWatchLogsDestination": {
+                        "IamRoleArn": format!("arn:aws:iam::{account}:role/voice-events"),
+                        "LogGroupArn": format!(
+                            "arn:aws:logs:{DEFAULT_REGION}:{account}:log-group:{LOG_GROUP}"
+                        ),
+                    },
+                },
+            }),
+        )
+        .await;
+    }
+
+    let mut streams_by_region: Vec<(&str, String)> = Vec::new();
+    for region in SAME_NAME_REGIONS {
+        let answered = sms_voice(
+            &router,
+            case,
+            region,
+            "/v1/sms-voice/voice/message",
+            &json!({
+                "ConfigurationSetName": set,
+                "DestinationPhoneNumber": DESTINATION_NUMBER,
+                "OriginationPhoneNumber": ORIGINATION_NUMBER,
+                "Content": { "PlainTextMessage": { "Text": "a call a client wants the events of" } },
+            }),
+        )
+        .await;
+        let message_id = answered["MessageId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the send answers a MessageId, got {answered}"))
+            .to_string();
+
+        let delivered = records_until_the_call_is_reported(&router, case, &message_id).await;
+        let mut wrote_into: Vec<String> = delivered
+            .iter()
+            .map(|(stream, _)| stream.clone())
+            .collect();
+        wrote_into.sort();
+        wrote_into.dedup();
+        assert_eq!(
+            wrote_into,
+            vec![format!("{region}/{set}/{destination}")],
+            "case {case:?}: the send signed for {region:?} is reported by the destination of \
+             THAT Region's set, in its own stream, got {wrote_into:?}"
+        );
+        streams_by_region.push((region, format!("{region}/{set}/{destination}")));
+    }
+
+    // The separation itself: two destinations of one name in two Regions are two streams, and
+    // each stream holds only the records of the send its own Region accepted.
+    for (region, stream) in &streams_by_region {
+        let in_stream = logs(
+            &router,
+            case,
+            "FilterLogEvents",
+            &json!({ "logGroupName": LOG_GROUP, "logStreamNames": [stream] }),
+        )
+        .await;
+        let events = in_stream["events"].as_array().cloned().unwrap_or_default();
+        assert_eq!(
+            events.len(),
+            CALL_EVENTS.len(),
+            "case {case:?}: the stream of {region:?} holds the events of its OWN send alone, got \
+             {events:?}"
+        );
+        for (other_region, other_stream) in &streams_by_region {
+            if other_region == region {
+                continue;
+            }
+            assert_ne!(
+                stream, other_stream,
+                "case {case:?}: {region:?} and {other_region:?} hold DIFFERENT destinations, so \
+                 their records go in different streams"
             );
         }
     }

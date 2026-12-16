@@ -15,9 +15,12 @@
 //! The rows span what the rule generalises over: the `MatchingEventTypes` a destination
 //! declares (one type, several, every value of the enum, a type the call does not reach, and
 //! none at all), whether `Enabled` is true, false or absent, the destination number a send
-//! names (several countries, both E.164 forms, a number whose digits name no country), and
-//! which of the send's three numbers it named (a caller id of its own, one equal to the
-//! origination number, one of another country, one in either E.164 form, and none at all).
+//! names (several countries, both E.164 forms, a number whose digits name no country), which
+//! of the send's three numbers it named (a caller id of its own, one equal to the origination
+//! number, one of another country, one in either E.164 form, and none at all), and — for the
+//! stream a destination's records are kept apart in — the REGION its configuration set lives
+//! in, written as a label, as the service's own default, outside the Region grammar and past
+//! its length bound.
 //!
 //! WHERE a record lands — the Amazon SNS topic, the Amazon Data Firehose delivery stream or
 //! the CloudWatch Logs log group a destination names — is a cross-service question and is
@@ -36,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_pinpointsmsvoice_pinpointsmsvoice::ops::types::EVENT_TYPE_VALUES;
 use service_com_amazonaws_pinpointsmsvoice_pinpointsmsvoice::state::{
     voice_events, CloudWatchLogsDest, EventDestinationRecord, KinesisFirehoseDest, SentVoiceMessage,
-    SnsDest, VoiceContentRecord, VoiceTextRecord,
+    SnsDest, VoiceContentRecord, VoiceTextRecord, DEFAULT_REGION,
 };
 use service_com_amazonaws_pinpointsmsvoice_pinpointsmsvoice::{
     ComAmazonawsPinpointsmsvoicePinpointsmsvoiceState, EmulatedService,
@@ -386,19 +389,162 @@ fn a_record_reports_the_send_it_is_about() {
     }
 }
 
-/// RULE: a destination's records are kept apart per destination within its configuration set,
-/// so two destinations of one set pointed at ONE log group do not run their records together.
+/// One stream-name case: the Region a send was signed for — which is the Region the
+/// configuration set it names belongs to — with the set and the destination that wrote the
+/// records.
+struct StreamRow {
+    case: &'static str,
+    /// The credential-scope Region, which this store keeps exactly as signed
+    /// (`state::request_region`), so a value outside the Region grammar reaches the stream
+    /// name too.
+    signed_for: &'static str,
+    set: &'static str,
+    destination: &'static str,
+    /// The Region the stream names: the signed one where it is a Region LABEL — non-empty, at
+    /// most `service_common::arn::MAX_REGION_LENGTH` characters, only `[a-z0-9-]` — and this
+    /// service's own default Region where it is not, which is the Region the publication is
+    /// addressed in for such a value.
+    expected_region: &'static str,
+}
+
+/// The stream-name rows: the same set and destination names across several Regions, the Region
+/// written as a label, as the service's default, in each character class an endpoint grammar
+/// excludes, and past the published label length bound.
+const STREAM_ROWS: &[StreamRow] = &[
+    StreamRow {
+        case: "a set of the Region its sends are signed for",
+        signed_for: REGION,
+        set: "voice-events",
+        destination: "to-sns",
+        expected_region: REGION,
+    },
+    StreamRow {
+        case: "a set of ANOTHER Region under the same two names",
+        signed_for: "eu-west-1",
+        set: "voice-events",
+        destination: "to-sns",
+        expected_region: "eu-west-1",
+    },
+    StreamRow {
+        case: "a third Region holding the same two names",
+        signed_for: "ap-southeast-2",
+        set: "voice-events",
+        destination: "to-sns",
+        expected_region: "ap-southeast-2",
+    },
+    StreamRow {
+        case: "names carrying every delimiter either one admits",
+        signed_for: "eu-west-1",
+        set: "voice.events_2026-config",
+        destination: "a destination named with a space",
+        expected_region: "eu-west-1",
+    },
+    StreamRow {
+        case: "a signing Region that would truncate an authority",
+        signed_for: "a:b",
+        set: "voice-events",
+        destination: "to-logs",
+        expected_region: DEFAULT_REGION,
+    },
+    StreamRow {
+        case: "a signing Region that would re-point a path",
+        signed_for: "us-east-1/../sms",
+        set: "voice-events",
+        destination: "to-logs",
+        expected_region: DEFAULT_REGION,
+    },
+    StreamRow {
+        case: "a signing Region in upper case",
+        signed_for: "US-EAST-1",
+        set: "voice-events",
+        destination: "to-logs",
+        expected_region: DEFAULT_REGION,
+    },
+    StreamRow {
+        case: "a signing Region past the label length bound",
+        signed_for: "aaaaaaaaaaaaaaaaaaaaa",
+        set: "voice-events",
+        destination: "to-logs",
+        expected_region: DEFAULT_REGION,
+    },
+];
+
+/// RULE: a destination's records are kept apart per DESTINATION, which in this store is the
+/// region its configuration set lives in, that set's name and its own name together — a
+/// `ConfigurationSetName` is the identity of a set only within one region — so no two
+/// destinations pointed at ONE log group run their records together.
 #[test]
 fn each_destinations_records_name_the_destination_that_wrote_them() {
-    for (set, destination_name) in [
-        ("voice-events", "to-sns"),
-        ("voice.events_2026-config", "a destination named with a space"),
-    ] {
-        let stream = voice_events::log_stream(set, destination_name);
+    let mut streams: Vec<String> = Vec::new();
+    for row in STREAM_ROWS {
+        let stream = voice_events::log_stream(row.signed_for, row.set, row.destination);
         assert_eq!(
             stream,
-            format!("{set}/{destination_name}"),
-            "case {set:?}/{destination_name:?}: expected the stream to name both, got {stream:?}"
+            format!("{}/{}/{}", row.expected_region, row.set, row.destination),
+            "case {:?}: expected the stream to name the region, the set and the destination, \
+             got {stream:?}",
+            row.case
+        );
+        // A stream name travels as a `logStreamName`, which CloudWatch Logs bounds at
+        // `^[^:*]*$` — so no region reaches it unread.
+        assert!(
+            !stream.contains(':') && !stream.contains('*'),
+            "case {:?}: a stream name carries neither ':' nor '*', got {stream:?}",
+            row.case
+        );
+        streams.push(stream);
+    }
+
+    // The rows that differ ONLY in the region each name a different stream: that is the
+    // separation the rule is about, and the one a name of the set and the destination alone
+    // could not make.
+    for (index, row) in STREAM_ROWS.iter().enumerate() {
+        for (other_index, other) in STREAM_ROWS.iter().enumerate() {
+            if index == other_index {
+                continue;
+            }
+            let same_destination = row.set == other.set && row.destination == other.destination;
+            let same_region = row.expected_region == other.expected_region;
+            if same_destination && !same_region {
+                assert_ne!(
+                    streams[index], streams[other_index],
+                    "case {:?} against {:?}: two destinations of one name in different regions \
+                     are different destinations, so their records go in different streams",
+                    row.case, other.case
+                );
+            }
+        }
+    }
+}
+
+/// RULE: a region a stream name reports is the one the publication is addressed in, so a
+/// signing region the label grammar admits is reported exactly as signed and one it does not is
+/// reported as this service's own default region.
+#[test]
+fn a_streams_region_is_the_one_the_publication_is_addressed_in() {
+    for row in STREAM_ROWS {
+        let expected = service_common::arn::region_label(row.signed_for).unwrap_or(DEFAULT_REGION);
+        assert_eq!(
+            row.expected_region, expected,
+            "case {:?}: the row states the region the label grammar reads, got {expected:?}",
+            row.case
+        );
+        // The bound itself, as `service_common::arn` publishes it: a label of exactly the
+        // longest admitted length is a region, one character more is not.
+        let longest = "a".repeat(service_common::arn::MAX_REGION_LENGTH);
+        let past = format!("{longest}a");
+        let stream = voice_events::log_stream(&longest, row.set, row.destination);
+        assert!(
+            stream.starts_with(&format!("{longest}/")),
+            "case {:?}: a region of the longest admitted length names the stream, got {stream:?}",
+            row.case
+        );
+        let stream = voice_events::log_stream(&past, row.set, row.destination);
+        assert!(
+            stream.starts_with(&format!("{DEFAULT_REGION}/")),
+            "case {:?}: a region past the length bound names no region, so the stream names the \
+             default one, got {stream:?}",
+            row.case
         );
     }
 }

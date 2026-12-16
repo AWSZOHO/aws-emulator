@@ -267,14 +267,48 @@ pub fn reports(destination: &EventDestinationRecord, event_type: &str) -> bool {
 }
 
 /// The log stream one destination's records go in: the destination that wrote them, within the
-/// configuration set that holds it.
+/// configuration set that holds it, within the REGION that set belongs to.
 ///
-/// A `ConfigurationSetName` is word characters with delimiters
-/// (`ops::types::member_form::is_word_characters_with_delimiters`), so it cannot carry the `/`
-/// this joins with and two destinations pointed at ONE log group keep their records apart.
+/// All THREE name the destination, because that is what identifies one here: this store
+/// partitions configuration sets per region and a `ConfigurationSetName` is the identity of a
+/// set only together with a region ([`crate::state`]), so two regions can each hold a set of
+/// one name, each holding an event destination of one name, and those are two DIFFERENT
+/// destinations. A stream named for the set and the destination alone would be the same stream
+/// for both of them, so two such destinations pointed at ONE log group would run their records
+/// together — and a record names neither its set nor its region, so no consumer could tell
+/// them apart again.
+///
+/// None of the parts before the last can carry the `/` this joins with: the region is read as a
+/// `[a-z0-9-]` LABEL first ([`stream_region`]) and a `ConfigurationSetName` is word characters
+/// with delimiters (`ops::types::member_form::is_word_characters_with_delimiters`), so the
+/// parts cannot run together and two destinations pointed at ONE log group keep their records
+/// apart.
 #[must_use]
-pub fn log_stream(configuration_set_name: &str, event_destination_name: &str) -> String {
-    format!("{configuration_set_name}/{event_destination_name}")
+pub fn log_stream(
+    region: &str,
+    configuration_set_name: &str,
+    event_destination_name: &str,
+) -> String {
+    format!(
+        "{}/{configuration_set_name}/{event_destination_name}",
+        stream_region(region)
+    )
+}
+
+/// The Region a stream name reports a publication was made in: the Region the send was signed
+/// for read as a `[a-z0-9-]` LABEL, and [`DEFAULT_REGION`] where that value is no label at all.
+///
+/// The same reading [`endpoint_region`] holds the signing Region to, so a stream names the
+/// Region its publication was actually addressed in rather than a second, differently written
+/// value: a region the label grammar does not admit names no Region any endpoint has, so the
+/// publication is made in this service's own [`DEFAULT_REGION`] and the stream says so. The
+/// value needs reading at all because this service's store keeps the signing Region exactly as
+/// signed ([`crate::state::request_region`]), while a stream name is a `LogStreamName`, which
+/// CloudWatch Logs bounds at `^[^:*]*$`.
+///
+/// [`DEFAULT_REGION`]: crate::state::DEFAULT_REGION
+fn stream_region(signed_for: &str) -> &str {
+    ::service_common::arn::region_label(signed_for).unwrap_or(super::DEFAULT_REGION)
 }
 
 /// The service namespace an Amazon SNS topic ARN carries, which is also the host its in-process
@@ -385,7 +419,10 @@ pub fn endpoint_region<'value>(
 ///
 /// `region` is the Region the send was signed for, which is where a destination whose ARN names
 /// none is reached — as a Region LABEL, which is what [`endpoint_region`] holds every value
-/// reaching a client's endpoint to. Each destination takes the records of exactly the events it
+/// reaching a client's endpoint to — and which `destinations` BELONG to, since the
+/// configuration set holding them is the one that region's partition holds under
+/// `configuration_set_name`: so it is part of the identity a record's stream names
+/// ([`log_stream`]). Each destination takes the records of exactly the events it
 /// reports ([`reports`]), in the order the call reached them, once per destination kind it names.
 ///
 /// The fan-out one send can cause is bounded by the store it reads: a configuration set holds at
@@ -515,7 +552,8 @@ async fn published_to_stream(
 ///
 /// The group is the ACCOUNT's — a `CloudWatchLogsDestination` names a group of the caller's —
 /// so the records go into the group CloudWatch Logs already holds and none is created; the
-/// STREAM inside it is this publication's own ([`log_stream`]).
+/// STREAM inside it is this publication's own ([`log_stream`]), named for the destination that
+/// wrote the records, which is the set and the REGION it belongs to as much as its own name.
 async fn published_to_log_group(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -533,7 +571,7 @@ async fn published_to_log_group(
         return;
     };
     let log_region = endpoint_region(log_group_arn, LOGS_VENDOR, region);
-    let stream = log_stream(configuration_set_name, &destination.name);
+    let stream = log_stream(region, configuration_set_name, &destination.name);
     let written = ::service_common::cloudwatch_logs::delivered_into_held_group(
         ctx,
         log_region,
