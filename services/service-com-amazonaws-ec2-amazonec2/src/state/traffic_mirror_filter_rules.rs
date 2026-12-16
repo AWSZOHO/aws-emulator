@@ -76,17 +76,19 @@ pub const MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER: i32 = 32_766;
 /// [`MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER`], so anything outside those bounds names no rule
 /// of the filter — which is a parameter error and never a parameter the request left out.
 ///
-/// The sentence is the one EC2 words for a rule number outside a NUMBERED rule set's range,
-/// which is the class this violation belongs to — the member named as a message names it, the
-/// number taken from the REQUEST and the bounds from the constants above
-/// ([`super::rule_number_out_of_range_message`], shared with a network ACL's numbered
-/// entries). ONE wording site, so the create and the modify of a rule refuse the same number
-/// in the same words.
-pub fn traffic_mirror_filter_rule_number_out_of_range<E>(rule_number: i32) -> Scaffolded<E> {
-    invalid_parameter_value(super::rule_number_out_of_range_message(
-        rule_number,
-        MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER,
-        MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER,
+/// The sentence is the one Traffic Mirroring itself words for this cause: it names the member
+/// as the API spells it (`RuleNumber`) and the inclusive range that member's rules run in, and
+/// interpolates no value of the request. The bounds are the constants above, so a range this
+/// rule set publishes differently is stated with its own. It is NOT the generic
+/// parameter-echo sentence a network ACL's numbered entries carry
+/// ([`super::rule_number_out_of_range_message`]): each numbered rule set of this service is
+/// recorded wording its own range refusal, so the wording belongs to the rule set rather than
+/// to the violation class. ONE wording site, so the create and the modify of a rule refuse
+/// the same number in the same words.
+pub fn traffic_mirror_filter_rule_number_out_of_range<E>() -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "RuleNumber is outside the allowed range of \
+         {MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}-{MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}"
     ))
 }
 

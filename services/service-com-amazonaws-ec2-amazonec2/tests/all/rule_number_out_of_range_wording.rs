@@ -6,10 +6,14 @@
 //! harness).
 //!
 //! RULE: a rule number outside the range its numbered rule set publishes is a VALUE the
-//! parameter cannot take, so the call is refused with HTTP 400 `InvalidParameterValue` and
-//! the one sentence EC2 words such a number with — the value the REQUEST sent, the member as
-//! the wire spells it (`ruleNumber`) and the bounds of that set — with nothing of the stored
-//! rule set changed; a number AT either published bound is served.
+//! parameter cannot take, so the call is refused with HTTP 400 `InvalidParameterValue` and the
+//! ONE sentence that rule set's own refusal is worded in — naming the bounds of that set —
+//! with nothing of the stored rule set changed; a number AT either published bound is served.
+//! The sentence belongs to the SET rather than to the violation: a network ACL's entries are
+//! refused in the parameter-echo form, naming the member as the wire spells it (`ruleNumber`)
+//! and the value the request sent, while a Traffic Mirror filter's rules are refused in
+//! Traffic Mirroring's own form, naming the member as the API spells it (`RuleNumber`) and the
+//! allowed range alone.
 //!
 //! This service holds two kinds of numbered rule set — a network ACL's two sets of entries
 //! ("each network ACL has a set of numbered ingress rules and a separate set of numbered
@@ -83,6 +87,27 @@ impl Set {
         }
     }
 
+    /// The sentence a number outside this set's range has to be refused with, built from the
+    /// set's OWN published bounds — so the rows are about the rule rather than about one
+    /// range — and written out here rather than imported, so a change to the service's own
+    /// wording fails this suite instead of following it.
+    ///
+    /// Two sets, two sentences: a network ACL's entries carry EC2's parameter-echo form, and
+    /// a Traffic Mirror filter's rules carry the form Traffic Mirroring itself words for the
+    /// same cause, which interpolates no value of the request.
+    fn refusal_message(self, number: i32) -> String {
+        let (first, last) = self.bounds();
+        match self {
+            Self::NetworkAcl => format!(
+                "Value ({number}) for parameter ruleNumber is invalid. Rulenumber must be \
+                 in range {first}..{last}"
+            ),
+            Self::TrafficMirrorFilter => {
+                format!("RuleNumber is outside the allowed range of {first}-{last}")
+            }
+        }
+    }
+
     /// The operations that read a rule number INTO this set, each named by the action a client
     /// sends.
     fn operations(self) -> &'static [&'static str] {
@@ -106,16 +131,6 @@ struct Row {
     case: &'static str,
     set: Set,
     number: i32,
-}
-
-/// The sentence a rule number outside `bounds` has to be refused with: the value the request
-/// sent, the member as the wire spells it, and the bounds of the set the number was meant for.
-fn expected_message(number: i32, bounds: (i32, i32)) -> String {
-    let (first, last) = bounds;
-    format!(
-        "Value ({number}) for parameter ruleNumber is invalid. Rulenumber must be \
-         in range {first}..{last}"
-    )
 }
 
 /// The ids every row addresses: one network ACL, and one Traffic Mirror filter carrying one
@@ -245,8 +260,8 @@ async fn acl_entries(
 }
 
 /// RULE: every operation that reads a rule number refuses one outside its set's published
-/// range in ONE sentence — naming the member and the value the request sent, beside the bounds
-/// of that set — and writes nothing.
+/// range in the ONE sentence that set's refusal is worded in — naming the bounds of that set —
+/// and writes nothing.
 #[tokio::test]
 async fn every_operation_refuses_a_rule_number_outside_its_set_in_one_sentence() {
     let rows = [
@@ -313,7 +328,7 @@ async fn every_operation_refuses_a_rule_number_outside_its_set_in_one_sentence()
     .await;
 
     for Row { case, set, number } in rows {
-        let expected = expected_message(number, set.bounds());
+        let expected = set.refusal_message(number);
         for action in set.operations() {
             let (status, body) = invoke(&router, action, &request(&fixtures, action, number)).await;
             assert_eq!(

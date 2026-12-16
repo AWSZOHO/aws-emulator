@@ -8,8 +8,9 @@
 //!
 //! The rule under test: the delete acts on the secondary subnet the request NAMES and reports
 //! that subnet as the store then holds it — the id is read for its FORM before anything is
-//! looked up, a subnet that still contains a secondary interface is refused, and a subnet the
-//! delete accepts is handed to the clock in the non-terminal `delete-in-progress` state with
+//! looked up, a subnet that still contains a secondary interface is refused, a subnet whose
+//! delete has already been accepted is refused for the state it is in, and a subnet the delete
+//! accepts is handed to the clock in the non-terminal `delete-in-progress` state with
 //! its IPv4 CIDR block associations `disassociating`, reaching `delete-complete` with them
 //! `disassociated` one transition later without anybody asking. Every table row is a distinct
 //! input along what that generalises over — how many CIDR associations the subnet carries,
@@ -64,6 +65,10 @@ const CODE_NOT_FOUND: &str = "InvalidSecondarySubnetID.NotFound";
 
 /// The code a delete of a subnet something still holds a place in is refused with.
 const CODE_DEPENDENCY_VIOLATION: &str = "DependencyViolation";
+
+/// The code a request against a subnet whose state no longer admits one is refused with — the
+/// recorded response's own code for a repeat of this delete.
+const CODE_INVALID_STATE: &str = "InvalidState";
 
 /// One form parameter.
 fn p(key: &str, value: impl Into<String>) -> (String, String) {
@@ -377,10 +382,16 @@ async fn deleting_a_secondary_subnet_hands_it_to_the_clock_and_the_store_keeps_r
     }
 }
 
-/// A repeat of a delete reports the same deletion and does NOT restart its clock: a repeat
-/// made after the move fell due still answers `delete-complete`.
+/// One row of the repeat table: `(case, the state the subnet is in by then, whether the clock
+/// has been waited out, the members the repeat carries beyond the id)`.
+type RepeatRow = (&'static str, &'static str, bool, Vec<(String, String)>);
+
+/// A delete acts on a subnet that is still THERE to delete: once the first delete has been
+/// accepted the subnet is on its way out, so every later delete of it is refused for the state
+/// it is in — whether that deletion is still under way or has already finished, and whatever
+/// else the repeat carries — and nothing it carries restarts the deletion's clock.
 #[tokio::test]
-async fn repeating_a_delete_reports_the_same_deletion_without_restarting_its_clock() {
+async fn a_repeat_of_a_delete_is_refused_while_the_subnet_is_not_modifiable() {
     let (router, engine) = super::ec2_query::emulator();
     let id = seed_subnet(&engine, 0, &plain_fixture());
     let params = vec![p("SecondarySubnetId", id.clone())];
@@ -399,39 +410,70 @@ async fn repeating_a_delete_reports_the_same_deletion_without_restarting_its_clo
         "first delete: expected the states of a subnet being deleted, got {first}"
     );
 
-    let (status, immediate_repeat) = delete(&router, &params).await;
-    assert_eq!(
-        status, 200,
-        "immediate repeat: expected HTTP 200, got {status} with body {immediate_repeat}"
-    );
-    assert_eq!(
-        reported_states("immediate repeat", &immediate_repeat),
-        reported_states("first delete", &first),
-        "immediate repeat: expected the deletion already under way, got {immediate_repeat}"
-    );
-    assert_eq!(
-        element(&immediate_repeat, "secondarySubnetId").as_deref(),
-        Some(id.as_str()),
-        "immediate repeat: expected the same subnet, got {immediate_repeat}"
-    );
-
-    past_the_transition().await;
-
-    // The repeat AFTER the move fell due is what shows the clock was never restarted: a
-    // restarted deletion would answer `delete-in-progress` again.
-    let (status, late_repeat) = delete(&router, &params).await;
-    assert_eq!(
-        status, 200,
-        "late repeat: expected HTTP 200, got {status} with body {late_repeat}"
-    );
-    assert_eq!(
-        reported_states("late repeat", &late_repeat),
+    // The rows differ along WHICH non-modifiable state the subnet sits in and what else the
+    // request asks for — a bare repeat, one carrying a `ClientToken`, and one asking whether
+    // the call WOULD have worked, which is answered with the reason it would have been refused
+    // rather than with `DryRunOperation`.
+    let repeats: Vec<RepeatRow> = vec![
+        ("a bare repeat while the deletion is under way", DELETE_IN_PROGRESS, false, Vec::new()),
         (
-            DELETE_COMPLETE.to_string(),
-            vec![DISASSOCIATED.to_string()]
+            "a repeat carrying a client token while it is under way",
+            DELETE_IN_PROGRESS,
+            false,
+            vec![p("ClientToken", "a-token-of-this-repeat")],
         ),
-        "late repeat: a repeat must not restart the deletion's clock, got {late_repeat}"
-    );
+        (
+            "a dry run of the repeat while it is under way",
+            DELETE_IN_PROGRESS,
+            false,
+            vec![p("DryRun", "true")],
+        ),
+        ("a bare repeat once the deletion has finished", DELETE_COMPLETE, true, Vec::new()),
+        (
+            "a dry run of the repeat once it has finished",
+            DELETE_COMPLETE,
+            true,
+            vec![p("DryRun", "true")],
+        ),
+    ];
+
+    let mut waited = false;
+    for (case, state, after_the_clock, extra) in repeats {
+        if after_the_clock && !waited {
+            past_the_transition().await;
+            waited = true;
+        }
+        let mut repeat = params.clone();
+        repeat.extend(extra);
+        let (status, body) = delete(&router, &repeat).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            CODE_INVALID_STATE,
+            "case {case:?}: expected {CODE_INVALID_STATE}, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("The secondary subnet '{id}' is not in a modifiable state."),
+            "case {case:?}: the refusal must name the subnet the request named, got {body}"
+        );
+        // The refused repeat left the deletion exactly where the clock had it: a restarted
+        // deletion would report `delete-in-progress` again.
+        let (_, read) = describe(&router, &indexed("SecondarySubnetId", &[&id])).await;
+        let expected_association = if state == DELETE_IN_PROGRESS {
+            DISASSOCIATING
+        } else {
+            DISASSOCIATED
+        };
+        assert_eq!(
+            reported_states(case, &read),
+            (state.to_string(), vec![expected_association.to_string()]),
+            "case {case:?}: a refused repeat must not move the deletion, got {read}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

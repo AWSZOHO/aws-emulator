@@ -282,9 +282,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // AFIs, private AFIs that you own, and AFIs owned by other Amazon Web Services
         // accounts for which you have load permissions": the stored AFIs this caller may see
         // (the crate's one reading of that question,
-        // [`crate::state::fpga_image_is_visible`]), and nothing besides — every AFI an
-        // account can see was created by some account, so a store holding none has none to
-        // report, whatever owner or alias the request narrows to.
+        // [`crate::state::fpga_image_is_visible`]), and nothing besides — the public AFIs
+        // published under an owner alias ([`crate::state::published_fpga_image_specs`]) are in
+        // that store like the account's own, so what an owner or alias narrows to is always
+        // what the store holds for it.
         //
         // Projected before any narrowing, bounded by what the store holds
         // ([`crate::state::MAX_FPGA_IMAGES`]), and sorted into `FpgaImageId` order — the
@@ -416,8 +417,13 @@ fn unresolvable_fpga_image_id(fpga_image_id: &str) -> DescribeFpgaImagesError {
 /// The owner aliases `Owners` accepts beside an account id and `self`: "an Amazon Web
 /// Services owner alias (valid values are `amazon` | `aws-marketplace`)"
 /// (`DescribeFpgaImagesRequest$Owners`), which is also what `FpgaImage$OwnerAlias` reports
-/// ("possible values include `self`, `amazon`, and `aws-marketplace`").
-const FPGA_IMAGE_OWNER_ALIASES: [&str; 2] = ["amazon", "aws-marketplace"];
+/// ("possible values include `self`, `amazon`, and `aws-marketplace`") and what the published
+/// AFI catalog is published under ([`crate::state::published_fpga_image_specs`]), read by the
+/// names that catalog writes them by rather than spelled a second time here.
+const FPGA_IMAGE_OWNER_ALIASES: [&str; 2] = [
+    crate::state::FPGA_IMAGE_OWNER_ALIAS_AMAZON,
+    crate::state::FPGA_IMAGE_OWNER_ALIAS_AWS_MARKETPLACE,
+];
 
 /// Is `term` something `Owners` may carry — "an Amazon Web Services account ID, self (owner
 /// is the sender of the request), or an Amazon Web Services owner alias"

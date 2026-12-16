@@ -86,8 +86,25 @@ async fn describe(router: &MultiServiceRouter, params: &[(String, String)]) -> (
     op(router, "DescribeFpgaImages", params).await
 }
 
+/// The emulator these tables run against, with the PUBLISHED AFI CATALOG taken back out of
+/// the store.
+///
+/// The public AFIs published under an owner alias are part of a fresh account's state
+/// ([`ec2::state::published_fpga_image_specs`]) and the rules about them are pinned by
+/// [`super::published_fpga_image_catalog`]. The tables here are about the AFIs an ACCOUNT's
+/// own calls store and compare against EXACT sets of them — every row naming the ids it
+/// seeded — so they run against a store holding only their own seeds.
 fn emulator() -> (MultiServiceRouter, std::sync::Arc<engine::InMemoryEngine>) {
-    super::ec2_query::emulator()
+    let (router, engine) = super::ec2_query::emulator();
+    {
+        let store = engine.state::<Ec2State>();
+        let mut guard = store.lock();
+        let published: Vec<String> = guard.fpga_images.keys().cloned().collect();
+        for fpga_image_id in published {
+            guard.remove_fpga_image(&fpga_image_id);
+        }
+    }
+    (router, engine)
 }
 
 /// One AFI a `DescribeFpgaImages` answer reported: its direct members as the text the
@@ -362,17 +379,16 @@ const VISIBLE_ROWS: [usize; 4] = [0, 1, 2, 3];
 const INVISIBLE_ROW: usize = 4;
 
 /// The `FpgaImage$OwnerAlias` an AFI a publisher owns carries, and the `Owners` term that
-/// names that publisher: no AFI is reported for it unless the STORE holds one carrying it.
+/// names that publisher: no AFI is reported for it unless the STORE holds one carrying it,
+/// which the seeds of these tables do not.
 const PUBLISHED_OWNER_ALIAS: &str = "amazon";
 
 /// The `FpgaImageStateCode` of an AFI that is ready for use, with nothing owed on it.
 const FPGA_IMAGE_STATE_AVAILABLE: &str = "available";
 
-/// Pin that a report carries ONLY the AFIs the store holds: no AFI an account never created
-/// is reported to it, so nothing a report carries is outside the account's own AFI store.
-///
-/// An AFI exists because an account created it, and no AFI catalog is published to an account
-/// that created none — so this is asked of every table below, whatever it seeded.
+/// Pin that a report carries ONLY the AFIs the store holds: nothing a report carries is
+/// outside the AFI store, whatever the request narrowed by — so this is asked of every table
+/// below, whatever it seeded.
 async fn only_stored_afis_are_reported(
     case: &str,
     router: &MultiServiceRouter,
@@ -555,11 +571,10 @@ async fn every_available_afi_is_reported_as_the_store_holds_it() {
     }
 }
 
-/// RULE 1: an account that has created no AFI of its own is reported none — there is no AFI
-/// catalog published to it — answered as an empty result rather than as a refusal, with no
-/// `NextToken` while nothing follows the page.
+/// RULE 1: a store holding no AFI at all is reported none — answered as an empty result rather
+/// than as a refusal, with no `NextToken` while nothing follows the page.
 #[tokio::test]
-async fn an_account_that_created_no_afi_is_reported_none() {
+async fn a_store_holding_no_afi_is_reported_none() {
     let (router, engine) = emulator();
 
     only_stored_afis_are_reported("an account with no AFI of its own", &router, &engine).await;
@@ -575,10 +590,10 @@ async fn an_account_that_created_no_afi_is_reported_none() {
         .collect();
     assert!(
         reported_ids.is_empty(),
-        "an account with no AFI of its own has none to report, got {reported_ids:?}"
+        "a store holding no AFI has none to report, got {reported_ids:?}"
     );
-    // The publisher aliases are owner TERMS rather than a catalog of their own: narrowing to
-    // one selects the stored AFIs that carry it, of which this account holds none.
+    // Every owner term narrows to the stored AFIs that carry it, of which an empty store
+    // holds none — the publisher aliases included.
     for alias in [PUBLISHED_OWNER_ALIAS, "aws-marketplace", "self"] {
         let narrowed = described_ids(&router, alias, &indexed("Owner", &[alias])).await;
         assert!(

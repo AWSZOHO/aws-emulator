@@ -327,14 +327,21 @@ async fn dry_run_is_answered_before_any_resource_is_resolved() {
         );
     }
 
-    // A DryRun writes nothing: no AFI was minted by the row above, and the store is as a
-    // fresh account's is.
+    // A DryRun writes nothing: no AFI was minted by the row above, so the store holds none of
+    // this account's own — only the AFIs published to it under an owner alias, which a fresh
+    // account's store already held.
+    let account = engine::emulator_account_id();
     let store = engine.state::<Ec2State>();
     let guard = store.lock();
+    let minted: Vec<&String> = guard
+        .fpga_images
+        .iter()
+        .filter(|(_, record)| record.view.owner_id.as_deref() == Some(account))
+        .map(|(fpga_image_id, _)| fpga_image_id)
+        .collect();
     assert!(
-        guard.fpga_images.is_empty(),
-        "expected a DryRun CreateFpgaImage to store no AFI, got {} stored",
-        guard.fpga_images.len()
+        minted.is_empty(),
+        "expected a DryRun CreateFpgaImage to store no AFI, got {minted:?} stored"
     );
 }
 

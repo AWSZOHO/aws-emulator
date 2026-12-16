@@ -6,11 +6,12 @@
 //!
 //! The two rules under test:
 //!
-//! 1. A REPORT CARRIES ONLY THE AFIs THE STORE HOLDS: an AFI exists because an account created
-//!    it, and no AFI catalog is published to an account that created none, so
-//!    `DescribeFpgaImages` reports nothing at all in a fresh account — for every `Owners`
-//!    term, the `amazon` and `aws-marketplace` aliases included — and reports exactly the
-//!    stored AFIs the caller may see once the store holds some.
+//! 1. A REPORT CARRIES ONLY THE AFIs THE STORE HOLDS: an AFI an account owns exists because
+//!    that account created it, so `DescribeFpgaImages` reports none of its own in a fresh
+//!    account — under `self` or under its account id — while the AFIs published under an owner
+//!    alias are part of a fresh account's store ([`ec2::state::published_fpga_image_specs`])
+//!    and are reported for the aliases that name their publishers; once the store holds more,
+//!    a report carries exactly the stored AFIs the caller may see.
 //! 2. AN AFI IS CHANGED BY ITS OWNER: an operation that changes one — the attribute modify,
 //!    the attribute reset, the delete — refuses an AFI the account CAN see and does not OWN
 //!    with EC2's permission class `AuthFailure`, naming the image it is not authorized for,
@@ -129,6 +130,35 @@ fn is_stored(engine: &engine::InMemoryEngine, fpga_image_id: &str) -> bool {
         .contains_key(fpga_image_id)
 }
 
+/// One row of the owner-narrowing table: `(case, the request's form parameters, the AFI ids
+/// the narrowing must select, in report order)`.
+type OwnerRow = (&'static str, Vec<(String, String)>, Vec<String>);
+
+/// The ids of the stored AFIs carrying the owner alias `alias`, or carrying ANY owner alias
+/// when `alias` is `None`, in the id order a report lists them in.
+///
+/// Read OUT OF THE STORE rather than written down here: what a fresh account's store holds is
+/// the published AFI catalog ([`ec2::state::published_fpga_image_specs`]), whose rows are the
+/// ones carrying an alias at all, and this suite is about the rule that an owner term narrows
+/// to the AFIs carrying it — not about what that catalog contains, which is the subject of
+/// [`super::published_fpga_image_catalog`].
+fn stored_ids_with_alias(engine: &engine::InMemoryEngine, alias: Option<&str>) -> Vec<String> {
+    engine
+        .state::<Ec2State>()
+        .lock()
+        .fpga_images
+        .iter()
+        .filter(|(_, record)| {
+            record
+                .view
+                .owner_alias
+                .as_deref()
+                .is_some_and(|carried| alias.is_none_or(|alias| carried == alias))
+        })
+        .map(|(fpga_image_id, _)| fpga_image_id.clone())
+        .collect()
+}
+
 /// The parameters each changing operation names one AFI through.
 fn change_params(action: &str, fpga_image_id: &str) -> Vec<(String, String)> {
     match action {
@@ -160,38 +190,61 @@ const CHANGING_ACTIONS: [&str; 3] = [
     "DeleteFpgaImage",
 ];
 
-/// RULE 1: an account that created no AFI is reported none, whatever owner it asks for —
-/// there is no published AFI catalog for a report to carry.
+/// RULE 1: an account that created no AFI of its own is reported none under the owner terms
+/// that name IT, while the AFIs published under an owner alias are reported for the aliases
+/// that name their publishers.
 #[tokio::test]
-async fn an_account_holding_no_afi_is_reported_none_for_every_owner_term() {
-    let (router, _engine) = super::ec2_query::emulator();
+async fn an_account_holding_no_afi_of_its_own_is_reported_only_the_published_catalog() {
+    let (router, engine) = super::ec2_query::emulator();
+    let published = stored_ids_with_alias(&engine, None);
+    assert!(
+        !published.is_empty(),
+        "a fresh account's store already holds the published AFI catalog"
+    );
 
     // The rows are the `Owners` terms the member documents — "an Amazon Web Services account
     // ID, self (owner is the sender of the request), or an Amazon Web Services owner alias
     // (valid values are amazon | aws-marketplace)" — asked one at a time and together, plus
-    // the request that narrows by no owner at all.
-    let rows: Vec<(&str, Vec<(String, String)>)> = vec![
-        ("no owner term at all", Vec::new()),
-        ("self", indexed("Owner", &["self"])),
-        ("the calling account by id", indexed("Owner", &[engine::emulator_account_id()])),
-        ("another account by id", indexed("Owner", &[OTHER_ACCOUNT])),
-        ("the amazon alias", indexed("Owner", &["amazon"])),
-        ("the aws-marketplace alias", indexed("Owner", &["aws-marketplace"])),
+    // the request that narrows by no owner at all. What each selects is read off the store,
+    // so the row is about the narrowing rather than about one catalog's contents.
+    let rows: Vec<OwnerRow> = vec![
+        ("no owner term at all", Vec::new(), published.clone()),
+        ("self", indexed("Owner", &["self"]), Vec::new()),
+        (
+            "the calling account by id",
+            indexed("Owner", &[engine::emulator_account_id()]),
+            Vec::new(),
+        ),
+        (
+            "another account by id",
+            indexed("Owner", &[OTHER_ACCOUNT]),
+            Vec::new(),
+        ),
+        (
+            "the amazon alias",
+            indexed("Owner", &["amazon"]),
+            stored_ids_with_alias(&engine, Some("amazon")),
+        ),
+        (
+            "the aws-marketplace alias",
+            indexed("Owner", &["aws-marketplace"]),
+            stored_ids_with_alias(&engine, Some("aws-marketplace")),
+        ),
         (
             "both publisher aliases at once",
             indexed("Owner", &["amazon", "aws-marketplace"]),
+            published.clone(),
         ),
     ];
 
-    for (case, mut params) in rows {
+    for (case, mut params, expected) in rows {
         // A page size the modelled range admits, so the answer is the whole set rather than a
         // page of it.
         params.push(p("MaxResults", "10"));
         let reported = described_ids(case, &router, &params).await;
-        assert!(
-            reported.is_empty(),
-            "case {case:?}: an account that created no AFI holds none to report, got \
-             {reported:?}"
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {expected:?}, got {reported:?}"
         );
     }
 }
@@ -209,7 +262,9 @@ async fn a_report_carries_exactly_the_stored_afis_the_caller_may_see() {
 
     let reported = described_ids(case, &router, &[p("MaxResults", "10")]).await;
     let mut expected = vec![own.clone(), public.clone(), shared.clone()];
+    expected.extend(stored_ids_with_alias(&engine, None));
     expected.sort();
+    expected.dedup();
     assert_eq!(
         reported, expected,
         "case {case:?}: expected the AFIs the caller may see in id order, got {reported:?}"
@@ -219,17 +274,24 @@ async fn a_report_carries_exactly_the_stored_afis_the_caller_may_see() {
         "case {case:?}: another account's private AFI must not be reported, got {reported:?}"
     );
 
-    // An alias narrows to the stored AFIs that CARRY it, which is none of these: the aliases
-    // are not a catalog of their own.
+    // An alias narrows to the stored AFIs that CARRY it, which none of the seeds above does:
+    // the aliases select by the alias a stored AFI carries rather than by anything else.
     for alias in ["amazon", "aws-marketplace"] {
         let mut params = indexed("Owner", &[alias]);
         params.push(p("MaxResults", "10"));
         let reported = described_ids(alias, &router, &params).await;
-        assert!(
-            reported.is_empty(),
-            "case {alias:?}: no stored AFI carries that alias, so none may be reported, got \
-             {reported:?}"
+        assert_eq!(
+            reported,
+            stored_ids_with_alias(&engine, Some(alias)),
+            "case {alias:?}: an alias selects the stored AFIs carrying it, got {reported:?}"
         );
+        for seeded in [&own, &public, &shared] {
+            assert!(
+                !reported.contains(seeded),
+                "case {alias:?}: an AFI carrying no alias must not be reported for one, got \
+                 {reported:?}"
+            );
+        }
     }
 }
 

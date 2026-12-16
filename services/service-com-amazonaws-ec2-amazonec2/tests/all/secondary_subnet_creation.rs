@@ -773,8 +773,8 @@ async fn a_block_outside_its_published_size_is_refused() {
         assert_eq!(
             error_message(&body),
             format!(
-                "The CIDR block '{requested}' is invalid. Secondary subnet CIDR blocks \
-                 must be within the CIDR block of the secondary network."
+                "The CIDR block '{requested}' is not contained within an IPv4 CIDR block \
+                 in the specified secondary network."
             ),
             "case {case:?}: the refusal must state the rule the request has to satisfy, \
              in {body}"

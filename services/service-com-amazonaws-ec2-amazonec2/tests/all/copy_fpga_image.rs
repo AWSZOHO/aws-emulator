@@ -106,11 +106,20 @@ fn copy_params(source_fpga_image_id: &str) -> Params {
     ]
 }
 
-/// How many AFIs the store holds.
+/// How many AFIs OF THIS ACCOUNT the store holds.
+///
+/// Scoped to the calling account's own, because a fresh account's store already holds the
+/// AFIs published to it under an owner alias
+/// (`state::published_fpga_image_specs`), which no copy of this suite adds to or takes from.
 fn stored_afi_count(engine: &engine::InMemoryEngine) -> usize {
+    let account = engine::emulator_account_id();
     let store = engine.state::<Ec2State>();
     let guard = store.lock();
-    guard.fpga_images.len()
+    guard
+        .fpga_images
+        .values()
+        .filter(|record| record.view.owner_id.as_deref() == Some(account))
+        .count()
 }
 
 // ---------------------------------------------------------------------------

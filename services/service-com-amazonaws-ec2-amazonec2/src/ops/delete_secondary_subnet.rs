@@ -145,10 +145,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Unique, case-sensitive identifier that you provide to ensure the idempotency of
         // the request" (`ClientToken`), held to the published constraint every client token
         // of this crate is held to ([`state::MAX_CLIENT_TOKEN_CHARS`]). Nothing is stored for
-        // it, and nothing needs to be: this delete is already idempotent in the subnet it
-        // names — the store keeps the due instant the first call gave it — so a repeat
-        // reports that same deletion without a token map to keep, and no caller-chosen bytes
-        // are added to the store.
+        // it, and nothing needs to be: a repeat of this delete is refused by the subnet's own
+        // state rather than served from a token map, so no caller-chosen bytes are added to
+        // the store.
         if input
             .client_token
             .as_ref()
@@ -178,6 +177,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller has to be able to tell the deletion it performed from one it did not, and a
         // typo from a resource that is gone.
         state::require_known_secondary_subnet(&store, &input.secondary_subnet_id)?;
+
+        // A delete acts on a subnet that is THERE to delete: once a delete has been accepted
+        // the subnet is on its way out, so the deletion this call asks for is not one it can
+        // perform — the subnet is in a state no delete runs from, whether that deletion is
+        // still under way or has already completed. The request is refused rather than
+        // answered 200 with a `delete-complete` subnet, which would tell a caller its delete
+        // had just happened and that the record is still a live, modifiable resource. The
+        // resource is there and its STATE is what refuses the call, which is the class this
+        // resource answers through one wording site
+        // ([`state::secondary_subnet_not_modifiable`], the subnet's own counterpart of the
+        // sentence `DeleteSecondaryNetwork` answers for a network already going down).
+        let deleting = store
+            .secondary_subnets
+            .get(&input.secondary_subnet_id)
+            .and_then(|secondary_subnet| secondary_subnet.state.clone());
+        if matches!(
+            deleting.as_deref(),
+            Some(
+                state::SECONDARY_SUBNET_STATE_DELETE_IN_PROGRESS
+                    | state::SECONDARY_SUBNET_STATE_DELETE_COMPLETE
+            )
+        ) {
+            return Err(state::secondary_subnet_not_modifiable(
+                &input.secondary_subnet_id,
+            ));
+        }
 
         // "A secondary subnet must not contain any secondary interfaces prior to deletion"
         // (`DeleteSecondarySubnet`) — the same dependency refusal `DeleteSubnet` answers for

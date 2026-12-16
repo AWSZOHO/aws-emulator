@@ -4,7 +4,8 @@ use super::*;
 
 /// A fresh account's EC2 state: the ambient network AWS gives it — the default VPC, that
 /// VPC's per-zone default subnets and its default security group — plus the public images
-/// Amazon publishes, and nothing else.
+/// Amazon publishes and the public Amazon FPGA Images published under an owner alias, and
+/// nothing else.
 impl Default for ComAmazonawsEc2Amazonec2State {
     fn default() -> Self {
         let mut state = Self {
@@ -307,6 +308,10 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             route_server_associations: BTreeMap::new(),
             route_server_propagations: BTreeMap::new(),
             allowed_images_settings: BTreeMap::new(),
+            // The public AFI catalog is written in below
+            // ([`ComAmazonawsEc2Amazonec2State::insert_published_fpga_images`]), after the
+            // store exists to mint its ids from; a fresh account has created no AFI of its
+            // own, so no token names one either.
             fpga_images: BTreeMap::new(),
             fpga_image_client_tokens: HashMap::new(),
             volumes_in_recycle_bin: BTreeMap::new(),
@@ -533,6 +538,9 @@ impl Default for ComAmazonawsEc2Amazonec2State {
         // After the resources of the default VPC, so the ids those are minted with do not
         // depend on how many images the published catalog holds.
         state.insert_published_images();
+        // The public AFI catalog, after the images for the same reason: the ids a published
+        // AFI is minted with do not depend on how many images the catalog holds.
+        state.insert_published_fpga_images();
         state
     }
 }

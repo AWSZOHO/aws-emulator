@@ -2357,6 +2357,13 @@ pub use snapshots::*;
 pub mod direct_api_snapshots;
 pub use direct_api_snapshots::*;
 
+/// The PUBLIC Amazon FPGA Image catalog a fresh account can already see — the AFIs published
+/// under an owner alias and loadable by every account, which no operation of this service
+/// creates — in a module of its own, re-exported so a handler reaches them as
+/// `crate::state::<item>` like every other primitive here.
+pub mod published_fpga_images;
+pub use published_fpga_images::*;
+
 /// The snapshots the AMI CATALOGUE restores its devices from — the public ones Amazon
 /// publishes its images with — derived from the image records rather than copied, in a module
 /// of its own, re-exported so a handler reaches them as `crate::state::<item>` like every

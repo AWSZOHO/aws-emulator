@@ -208,19 +208,19 @@ pub fn invalid_secondary_subnet_range<E>(cidr_block: &str, min: u8, max: u8) -> 
 /// ([`invalid_secondary_subnet_conflict`]) — so a block outside it names no part of that
 /// network.
 ///
-/// The SENTENCE states the rule the request failed, in the voice the recorded refusal of this
-/// class one resource up states its own rule in ("The CIDR block '<cidr>' is invalid.
-/// Secondary network CIDR blocks must be between /12 and /28.") and in the words the model
-/// states this rule in; the block from the REQUEST is its only variable part. The published
-/// block SIZE is the other range rule, which states itself the same way
-/// ([`invalid_secondary_subnet_range`]).
+/// The SENTENCE is the one the recorded refusal of this cause carries: the block is not
+/// CONTAINED WITHIN one of the IPv4 CIDR blocks the named secondary network holds, which is a
+/// different statement from "that block is invalid" — the block itself is a block this
+/// resource admits, and what it fails is the containment rule. Everything but the block from
+/// the REQUEST is fixed text. The published block SIZE is the other range rule, which states
+/// itself its own way ([`invalid_secondary_subnet_range`]).
 pub fn invalid_secondary_subnet_not_within_network<E>(cidr_block: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_SECONDARY_SUBNET_RANGE,
         400,
         format!(
-            "The CIDR block '{cidr_block}' is invalid. Secondary subnet CIDR blocks must be \
-             within the CIDR block of the secondary network."
+            "The CIDR block '{cidr_block}' is not contained within an IPv4 CIDR block in the \
+             specified secondary network."
         ),
     )
 }
@@ -259,6 +259,24 @@ pub const SECONDARY_SUBNET_STATE_DELETE_IN_PROGRESS: &str = "delete-in-progress"
 /// (`smithy_query(query="doc",shape="DescribeSecondarySubnetsRequest",member="Filters")`),
 /// which no report could ever select on if a deleted subnet left the account's subnets.
 pub const SECONDARY_SUBNET_STATE_DELETE_COMPLETE: &str = "delete-complete";
+
+/// Refuse a request against a secondary subnet that is not in a state it can be made against:
+/// HTTP 400 [`INVALID_STATE`].
+///
+/// ONE wording site for that class on this resource, the way
+/// [`secondary_network_not_modifiable`] is for the network a subnet sits in: once a delete has
+/// been accepted the subnet is on its way out, and the record that stays in the store is a
+/// REPORT of a resource that is gone rather than one a further call can act on. The sentence
+/// states that the subnet is there and its state is what refuses the call, WITHOUT naming the
+/// state it is in — so one sentence serves every state that refuses one — and the id it names
+/// is the one the REQUEST carried.
+pub fn secondary_subnet_not_modifiable<E>(secondary_subnet_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_STATE,
+        400,
+        format!("The secondary subnet '{secondary_subnet_id}' is not in a modifiable state."),
+    )
+}
 
 /// The IPv4 CIDR block of a secondary subnet that is being deleted:
 /// `SecondarySubnetCidrBlockAssociationState`'s `disassociating` member.
@@ -536,8 +554,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// against [`MAX_STORED_SECONDARY_SUBNETS`], which bounds the records this process holds.
     ///
     /// A subnet whose deletion has already been asked for keeps the states and the due
-    /// instant that first delete gave it: a repeat of the call reports the deletion already
-    /// under way, or the one that has finished, instead of restarting its clock.
+    /// instant that first delete gave it, so no writer can restart a deletion's clock — a
+    /// REPEAT of the call never reaches here, the delete refusing a subnet that is no longer
+    /// in a modifiable state ([`secondary_subnet_not_modifiable`]).
     pub fn begin_secondary_subnet_deletion(
         &mut self,
         secondary_subnet_id: &str,

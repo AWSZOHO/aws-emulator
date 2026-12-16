@@ -155,14 +155,14 @@ async fn a_rule_number_outside_its_published_range_is_refused_as_a_value() {
     let filter = ok("the fixtures", &router, "CreateTrafficMirrorFilter", &[]).await;
     let filter_id = member("the fixtures", &filter, "trafficMirrorFilterId");
 
-    // The sentence EC2 words for a number outside a numbered rule set's range names the
-    // member and the range it publishes, and its one echoed part is the number the REQUEST
-    // sent — the same sentence a network ACL's numbered entries are refused with
-    // (`state::rule_number_out_of_range_message`).
-    let expected_message = |rule_number: &str| {
+    // The sentence Traffic Mirroring words for a number outside its rules' range names the
+    // member as the API spells it and the range it publishes, and echoes no value of the
+    // request — unlike the parameter-echo sentence a network ACL's numbered entries are
+    // refused with (`state::rule_number_out_of_range_message`).
+    let expected_message = || {
         format!(
-            "Value ({rule_number}) for parameter ruleNumber is invalid. Rulenumber must be in \
-             range {MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}..\
+            "RuleNumber is outside the allowed range of \
+             {MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}-\
              {MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}"
         )
     };
@@ -197,8 +197,8 @@ async fn a_rule_number_outside_its_published_range_is_refused_as_a_value() {
         );
         assert_eq!(
             error_message(&body),
-            expected_message(rule_number),
-            "case {case:?}: expected the sentence EC2 words for this, got {body}"
+            expected_message(),
+            "case {case:?}: expected the sentence Traffic Mirroring words for this, got {body}"
         );
     }
 
@@ -249,7 +249,7 @@ async fn a_rule_number_outside_its_published_range_is_refused_as_a_value() {
         );
         assert_eq!(
             error_message(&body),
-            expected_message(rule_number),
+            expected_message(),
             "case {case:?}: expected the same sentence from the modify, got {body}"
         );
     }

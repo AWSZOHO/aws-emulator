@@ -137,13 +137,19 @@ impl Emulator {
         body
     }
 
-    /// Every AFI `DescribeFpgaImages` reports, as this suite reads one.
+    /// Every AFI OF THIS ACCOUNT that `DescribeFpgaImages` reports, as this suite reads one.
+    ///
+    /// The AFIs published to every account under an owner alias
+    /// (`state::published_fpga_image_specs`) are part of a fresh account's store and carry
+    /// that alias; an AFI this account minted carries none, so the alias is what separates
+    /// what a create of this suite produced from what was already there.
     async fn described(&self, case: &str) -> Vec<ReportedImage> {
         let body = self.ec2_ok(case, "DescribeFpgaImages", &[]).await;
         let parsed = document(case, &body);
         parsed
             .descendants()
             .filter(|node| node.is_element() && child_text(*node, "fpgaImageId").is_some())
+            .filter(|node| child_text(*node, "ownerAlias").is_none())
             .map(|node| ReportedImage {
                 id: child_text(node, "fpgaImageId").unwrap_or_default(),
                 global_id: child_text(node, "fpgaImageGlobalId").unwrap_or_default(),
@@ -377,7 +383,7 @@ async fn a_location_the_object_store_does_not_serve_is_refused() {
         );
     }
 
-    // Not one of them minted an AFI: the store holds none at all.
+    // Not one of them minted an AFI: the account holds none of its own at all.
     let reported = emulator.described("after the refusals").await;
     assert!(
         reported.is_empty(),

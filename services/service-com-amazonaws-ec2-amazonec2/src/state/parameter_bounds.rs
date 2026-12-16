@@ -994,11 +994,12 @@ pub fn fields_for_multiple_attribute_types<E>(
 /// its own bounds rather than with a range copied from another. The member is named as EC2
 /// names it in a message, `ruleNumber`.
 ///
-/// The ONE definition of that sentence, for every rule set of this service whose rules are
-/// NUMBERED: a network ACL's entries ([`NETWORK_ACL_ENTRY_RULE_NUMBERS`], whose create,
-/// replace and delete all answer through it) and a Traffic Mirror filter's rules
-/// ([`traffic_mirror_filter_rule_number_out_of_range`]), so no two of them can word the same
-/// violation differently.
+/// The ONE definition of that sentence for the rule sets of this service whose range refusal
+/// EC2 words that way: a network ACL's entries ([`NETWORK_ACL_ENTRY_RULE_NUMBERS`], whose
+/// create, replace and delete all answer through it), so no two of them can word the same
+/// violation differently. A Traffic Mirror filter's rules are recorded wording their own
+/// range refusal instead ([`traffic_mirror_filter_rule_number_out_of_range`]), the wording
+/// belonging to the rule set rather than to the violation class.
 pub fn rule_number_out_of_range_message(number: i32, first: i32, last: i32) -> String {
     format!(
         "Value ({number}) for parameter ruleNumber is invalid. Rulenumber must be in range \
