@@ -1700,7 +1700,7 @@ impl AssetFileRecord {
     /// described it with, completed with the media type of THIS file
     /// ([`maintained_media_type`]) through [`metadata_with_maintained`].
     fn metadata_to_api(&self) -> Option<::aws_smithy_types::Document> {
-        let media_type = maintained_media_type(&self.path, &self.body);
+        let media_type = maintained_media_type(&self.body);
         Some(metadata_with_maintained(
             self.metadata.as_ref(),
             &[(METADATA_MIME_TYPE_FIELD, media_type)],
@@ -1921,53 +1921,22 @@ pub const ASSET_STATUS_ACTIVE: &str = "ACTIVE";
 /// content the service holds for that file.
 pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
-/// The media type this service maintains for ONE stored file: the media type the file's own
-/// NAME names, and the generic type of the form its content was stored in when the name
-/// names none.
+/// The media type this service maintains for ONE stored file: the generic media type of the
+/// FORM its content was stored in.
 ///
-/// A file of an asset is addressed by its path, and the suffix of that path is what says
-/// what the bytes behind it are — the same reading every plane that serves a named file
-/// makes ([`::service_common::web_media_type`]), widened with the prose format this
-/// service's assets are authored in (`.md`). A path whose suffix names nothing, and a path
-/// with no suffix at all, leaves only the FORM the content arrived in — TEXT, the markdown
-/// those assets are authored in, or opaque BYTES — and that form answers for it.
+/// The model admits a file's content in one of two forms — TEXT, which is the markdown this
+/// service's assets are authored in, or opaque BYTES, a binary stream — and that form is the
+/// only thing the service knows such content to be. Neither the SUFFIX of the path the file
+/// is stored under nor the syntax its content happens to parse as re-types it: a text file
+/// is reported as the prose it was authored as however it is named and whatever its text
+/// reads as, and a byte file as a stream of bytes.
 ///
 /// This is only what the service maintains for a file nobody declared a type for: a media
 /// type the caller wrote into the file's own metadata document, on the create or on a later
 /// update, is the file's declared type and is reported instead
 /// ([`metadata_with_maintained`]).
 #[must_use]
-pub fn maintained_media_type(path: &str, body: &AssetFileBody) -> &'static str {
-    published_media_type_of_path(path).unwrap_or_else(|| stored_form_media_type(body))
-}
-
-/// The media type the SUFFIX of `path` names, or `None` when it names none — which includes
-/// a path whose last segment carries no `.` at all.
-///
-/// The suffix is read case-insensitively (a file may be named `README.MD`). The markdown
-/// suffixes are answered here because the shared reading is the one a built web app is
-/// served from and deliberately carries no prose format; everything else is that reading,
-/// whose own "these are just bytes" answer means the suffix named nothing.
-#[must_use]
-fn published_media_type_of_path(path: &str) -> Option<&'static str> {
-    let file_name = path.rsplit('/').next().unwrap_or(path);
-    let (_, extension) = file_name.rsplit_once('.')?;
-    let extension = extension.to_ascii_lowercase();
-    if matches!(extension.as_str(), "md" | "markdown") {
-        return Some(MEDIA_TYPE_MARKDOWN);
-    }
-    let published = ::service_common::web_media_type::media_type_of_extension(&extension);
-    (published != ::service_common::web_media_type::GENERIC_MEDIA_TYPE).then_some(published)
-}
-
-/// The media type of the FORM one file's content was stored in.
-///
-/// What a file whose name names no media type is reported as
-/// ([`maintained_media_type`]): a file's content arrives in one of the two forms the model
-/// admits — TEXT or opaque BYTES — and where the name says nothing, that form is the only
-/// thing the service knows such content to be.
-#[must_use]
-pub fn stored_form_media_type(body: &AssetFileBody) -> &'static str {
+pub fn maintained_media_type(body: &AssetFileBody) -> &'static str {
     match body {
         AssetFileBody::Text(_) => MEDIA_TYPE_MARKDOWN,
         AssetFileBody::Bytes(_) => MEDIA_TYPE_OCTET_STREAM,

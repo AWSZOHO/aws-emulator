@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What the FORM an asset file's content is stored in does to the media type its served
-//! `metadata` reports: it is the whole of it, for every file whose NAME names no media type
-//! and whose caller declared none.
+//! `metadata` reports: it is the whole of it, for every file whose caller declared none.
 //!
 //! THE RULE: `AssetFile$metadata` is an open `Document`, and the one member this service
-//! maintains in it — `mimeType` — is the media type the SUFFIX of the individual file's path
-//! names, and the generic type of the FORM its content was stored in where that suffix names
-//! none. Text is the markdown this plane's
+//! maintains in it — `mimeType` — is the generic media type of the FORM the individual file's
+//! content was stored in. Text is the markdown this plane's
 //! assets are authored in, opaque bytes are a binary stream. So the stored form moves the
-//! reported value for a suffix no registry carries, a name that is all suffix and no suffix
-//! at all, while a suffix a registry publishes a type for answers on its own; a media type the
-//! caller wrote into the file's own metadata document is reported instead of either.
+//! reported value whatever the file is named — a suffix a registry publishes a type for, a
+//! suffix no registry carries, a name that is all suffix, no suffix at all — and whatever its
+//! content parses as; a media type the
+//! caller wrote into the file's own metadata document is reported instead of it.
 //!
 //! Every row drives `CreateAssetFile`, `GetAssetFile`, `ListAssetFiles` and
 //! `UpdateAssetFile` through the same router the emulator serves, so the routes, status
@@ -188,8 +187,8 @@ struct FormRow {
 const DECLARED_JSON: &str = "application/json";
 
 /// The rows this suite pins. Every row carries a path and a stored form: the reported media
-/// type is what the path's SUFFIX names where it names one (`.css`, `.png`, `.json`, `.md`,
-/// `.gif`), and the generic type of the stored FORM for the rows whose name reads as nothing.
+/// type is the generic type of the stored FORM, whatever the path's suffix names (`.css`,
+/// `.png`, `.json`, `.md`, `.gif`) and whatever the content reads as.
 fn rows() -> Vec<FormRow> {
     vec![
         FormRow {
@@ -204,14 +203,14 @@ fn rows() -> Vec<FormRow> {
             path: "config/data.json",
             content: json!({"text": "{\"stage\": \"published\", \"replicas\": 2}"}),
             described: None,
-            media_type: "application/json",
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         FormRow {
             case: "a JSON array held as text at a path that names a stylesheet",
             path: "rows.css",
             content: json!({"text": "[1, 2, 3]"}),
             described: None,
-            media_type: "text/css",
+            media_type: MEDIA_TYPE_MARKDOWN,
         },
         FormRow {
             case: "a bare scalar held as text at a path whose suffix names nothing",
@@ -239,7 +238,7 @@ fn rows() -> Vec<FormRow> {
             path: "pixels.png",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            media_type: "image/png",
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         FormRow {
             case: "bytes at a path whose suffix names nothing",
@@ -267,14 +266,14 @@ fn rows() -> Vec<FormRow> {
             path: "described/payload.gif",
             content: json!({"bytes": "BAUGBw=="}),
             described: Some(json!({"owner": "team"})),
-            media_type: "image/gif",
+            media_type: MEDIA_TYPE_OCTET_STREAM,
         },
     ]
 }
 
-/// RULE: the `mimeType` this service maintains for a stored asset file is the media type
-/// its own path names, and the generic type of the FORM its content is held in — a text body
-/// is markdown, an opaque byte body is a binary stream — where that path names none; a media
+/// RULE: the `mimeType` this service maintains for a stored asset file is the generic type of
+/// the FORM its content is held in — a text body is markdown, an opaque byte body is a binary
+/// stream — whatever its own path names; a media
 /// type the caller wrote into the file's own metadata document is reported instead, and every
 /// operation that serves the document reports the same value.
 #[tokio::test]
@@ -326,8 +325,7 @@ async fn the_stored_form_completes_the_document_of_every_file_nobody_declared_a_
 
 /// RULE (where the form moves the value): a write that leaves the content of a file in the
 /// other form reports the generic type of the form it left — at the same path and with the
-/// same described members — for a path whose suffix names no media type; a path whose suffix
-/// names one keeps reporting that, because the name did not move.
+/// same described members — whatever the path's suffix names.
 #[tokio::test]
 async fn a_write_that_changes_the_form_moves_the_reported_media_type() {
     let router = new_router();
@@ -335,9 +333,9 @@ async fn a_write_that_changes_the_form_moves_the_reported_media_type() {
     let asset = create_multi_file_asset(&router, &space, "media type follows the form").await;
 
     // Each case writes the file in one form and then rewrites it in the other: the first
-    // two under names whose suffix no registry publishes a type for, where the form answers,
-    // and the last two under names whose suffix one does, where the name answers and the
-    // reported value does not move at all.
+    // two under names whose suffix no registry publishes a type for, and the last two under
+    // names whose suffix one does, where the reported value moves with the form just the
+    // same.
     let cases = [
         (
             "text then bytes, under a name that names nothing",
@@ -359,17 +357,17 @@ async fn a_write_that_changes_the_form_moves_the_reported_media_type() {
             "text then bytes, under a name whose suffix names JSON",
             "kept/as-json.json",
             json!({"text": "{\"first\": true}"}),
-            "application/json",
+            MEDIA_TYPE_MARKDOWN,
             json!({"bytes": "AAECAw=="}),
-            "application/json",
+            MEDIA_TYPE_OCTET_STREAM,
         ),
         (
             "bytes then text, under a name whose suffix names an image",
             "kept/as-png.png",
             json!({"bytes": "AAECAw=="}),
-            "image/png",
+            MEDIA_TYPE_OCTET_STREAM,
             json!({"text": "# now text"}),
-            "image/png",
+            MEDIA_TYPE_MARKDOWN,
         ),
     ];
 

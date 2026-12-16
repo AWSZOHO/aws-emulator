@@ -6,10 +6,9 @@
 //! THE RULE: `AssetFile$metadata` is an open `Document`, so the document a file is served with is
 //! the one the CALLER wrote for it, completed with the member this service maintains for a file —
 //! the media type of the file, under `mimeType` — and never with a member the caller wrote
-//! replaced. What the service maintains is the media type the SUFFIX of the file's own PATH names,
-//! and the generic type of the FORM the content was stored in where that suffix names none
-//! (text is the markdown this plane's assets are authored in, opaque bytes are a binary
-//! stream). A caller that
+//! replaced. What the service maintains is the generic media type of the FORM the content was
+//! stored in (text is the markdown this plane's assets are authored in, opaque bytes are a
+//! binary stream), and never what the file's own path names. A caller that
 //! declares a media type of its own — on the create, or on a later update of the file's metadata —
 //! declares what the file is, and that is what every read of it reports.
 //!
@@ -40,7 +39,7 @@ const AUTHORIZATION: &str = concat!(
 );
 
 /// A media type a CALLER may declare for a file of its own (IANA `application/json`), and the
-/// one the registry publishes for a `.json` name.
+/// one the registry publishes for a `.json` name — which this service maintains for no file.
 const DECLARED_JSON: &str = "application/json";
 
 /// Another such declared type, for a row that declares one on the create (IANA `text/plain`),
@@ -175,12 +174,12 @@ async fn a_files_served_media_type_is_maintained_unless_the_caller_declares_one(
         Row {
             case: "a text file at a data-format path, re-declared by an update",
             path: "data.json",
-            // Text that IS a JSON document, stored under a name that names JSON: the NAME
-            // decides the type — not the syntax the content parses as — until the caller
-            // declares one.
+            // Text that IS a JSON document, stored under a name that names JSON: neither the
+            // name nor the syntax the content parses as decides the type — the form it is
+            // held in does, until the caller declares one.
             content: json!({"text": "{\"stage\": \"published\"}"}),
             described: None,
-            created_media_type: DECLARED_JSON,
+            created_media_type: MEDIA_TYPE_MARKDOWN,
             updated_content: None,
             updated_metadata: Some(json!({"mimeType": DECLARED_PLAIN_TEXT})),
             updated_media_type: DECLARED_PLAIN_TEXT,
@@ -200,12 +199,12 @@ async fn a_files_served_media_type_is_maintained_unless_the_caller_declares_one(
             path: "binary.md",
             content: json!({"bytes": "AAECAw=="}),
             described: None,
-            // The name names markdown, so that is what the file is reported as however its
-            // content arrived.
-            created_media_type: MEDIA_TYPE_MARKDOWN,
+            // The content arrived as opaque bytes, so that is what the file is reported as
+            // however it is named.
+            created_media_type: MEDIA_TYPE_OCTET_STREAM,
             updated_content: Some(json!({"bytes": "BAUGBw=="})),
             updated_metadata: None,
-            updated_media_type: MEDIA_TYPE_MARKDOWN,
+            updated_media_type: MEDIA_TYPE_OCTET_STREAM,
         },
         Row {
             case: "a text file at a path with no extension, turned into bytes by the update",
