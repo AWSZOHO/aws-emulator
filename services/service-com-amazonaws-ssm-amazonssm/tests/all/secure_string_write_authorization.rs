@@ -35,7 +35,7 @@ use crate::parameter_store::{error_code, error_message, REGION, TARGET_PREFIX};
 /// The access-key id standing for the account's own published credential: neither STS nor
 /// IAM holds a record of it, so it resolves to the identity this emulator publishes that
 /// credential as.
-const ACCOUNT_KEY: &str = "AKIDTEST";
+pub(crate) const ACCOUNT_KEY: &str = "AKIDTEST";
 
 /// The KMS action the write performs on the key.
 const ENCRYPT_ACTION: &str = "kms:Encrypt";
@@ -56,14 +56,14 @@ const ALLOW_THE_WRITE_AND_THE_ENCRYPT: &str = r#"{"Version":"2012-10-17","Statem
 
 /// A principal a write is signed as: the access key id it presents, and the ARN a
 /// caller-identity read reports for it.
-struct Principal {
-    access_key_id: String,
-    arn: String,
+pub(crate) struct Principal {
+    pub(crate) access_key_id: String,
+    pub(crate) arn: String,
 }
 
 /// An emulator holding Systems Manager beside the KMS, IAM and STS services the keys and
 /// principals are made with, all on ONE shared engine.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suite signs nothing: the `Authorization` header carries only the credential
@@ -87,7 +87,7 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One call to this service, signed with `access_key_id` in the credential scope.
-async fn call_as(
+pub(crate) async fn call_as(
     router: &MultiServiceRouter,
     access_key_id: &str,
     operation: &str,
@@ -157,7 +157,11 @@ async fn kms_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: 
 
 /// A symmetric encryption key, created with `policy` as its key policy when one is given
 /// and with the service's own default policy otherwise, as `(key id, key ARN)`.
-async fn key(router: &MultiServiceRouter, case: &str, policy: Option<String>) -> (String, String) {
+pub(crate) async fn key(
+    router: &MultiServiceRouter,
+    case: &str,
+    policy: Option<String>,
+) -> (String, String) {
     let mut body = json!({ "Description": case });
     if let Some(policy) = policy {
         body["Policy"] = json!(policy);
@@ -311,7 +315,11 @@ async fn user(router: &MultiServiceRouter, user_name: &str, policy: &str) -> Pri
 
 /// Create an IAM role carrying `policy`, assume it through STS, and answer the session's
 /// temporary access key beside the ARN a caller-identity read reports for it.
-async fn assumed_role(router: &MultiServiceRouter, role_name: &str, policy: &str) -> Principal {
+pub(crate) async fn assumed_role(
+    router: &MultiServiceRouter,
+    role_name: &str,
+    policy: &str,
+) -> Principal {
     let account = engine::emulator_account_id();
     let trust = format!(
         "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
@@ -486,10 +494,9 @@ async fn a_caller_with_no_encrypt_on_the_key_cannot_store_a_securestring() {
                 "case {row:?}: expected the denial class, got {response}"
             );
             let stated = error_message(&response);
-            assert_eq!(
-                stated, expected,
-                "case {row:?}: expected {expected:?}, got {stated:?}"
-            );
+            // The sentence is KMS's own and the envelope is the KMS call's, so what the put
+            // reports names the service that refused it ([`crate::secure_string_kms_denial_relay`]).
+            crate::secure_string_kms_denial_relay::assert_relayed_denial(&row, &stated, &expected);
             // And nothing of the refused put is stored: the name holds no parameter.
             let (status, response) = call_as(
                 &router,

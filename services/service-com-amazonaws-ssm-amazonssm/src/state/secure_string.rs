@@ -52,6 +52,15 @@
 //! reports it as the `InvalidKeyId` both the read and the write model for a key that cannot
 //! serve the request.
 //!
+//! An AUTHORIZATION refusal is relayed the same way, in either direction
+//! ([`relayed_denial`]): the sentence is KMS's own and the metadata block names the service
+//! that refused, the status and error code it answered under and the id of that inner call, so
+//! a client reads off the message that the key service withheld the cryptographic operation
+//! rather than that Parameter Store withheld the read or the write. What this service words
+//! itself — a refusal of the identifier the request supplied
+//! ([`UNUSABLE_KEY_SPEC_MESSAGE`]), or an account of stored bytes the key cannot open —
+//! carries no such block, there being no KMS answer behind it.
+//!
 //! WHICH KEY the value is encrypted under is settled once, by the put: a value is sealed
 //! under the key the `KeyId` resolved to AT WRITE TIME and the stored bytes record that key,
 //! so a read resolves the key off the CIPHERTEXT ([`sealing_key_identifier`]) rather than off
@@ -106,6 +115,10 @@ const DISABLED_EXCEPTION: &str = "DisabledException";
 /// it cannot run in — a key awaiting deletion or awaiting imported key material.
 const INVALID_STATE_EXCEPTION: &str = "KMSInvalidStateException";
 
+/// The error code KMS refuses a cryptographic operation under when the key's policy and the
+/// documents in force on the caller do not permit it that operation on the key.
+const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+
 /// A refusal KMS answered, as the caller of Parameter Store sees it: this service words
 /// none of these refusals itself, it RELAYS what its KMS call failed with, so the message
 /// is KMS's own sentence followed by the metadata block an AWS error carries — the service
@@ -115,11 +128,29 @@ const INVALID_STATE_EXCEPTION: &str = "KMSInvalidStateException";
 /// The request id is the only per-call field: KMS mints one per call, so it is drawn from
 /// this emulator's one request-id mint rather than taken from anything the caller sent.
 fn relayed(message: &str, code: &str) -> String {
-    format!(
-        "{message} (Service: {KMS_SERVICE_NAME}; Status Code: {KMS_REFUSAL_STATUS}; \
-         Error Code: {code}; Request ID: {}; Proxy: null)",
-        ::service_common::query_error_envelope::new_request_id()
+    ::service_common::relayed_refusal::caught_exception_message(
+        "",
+        "",
+        message,
+        ::service_common::relayed_refusal::CaughtCall {
+            service: KMS_SERVICE_NAME,
+            status: KMS_REFUSAL_STATUS,
+            code,
+            request_id: &::service_common::query_error_envelope::new_request_id(),
+        },
     )
+}
+
+/// An AUTHORIZATION refusal KMS answered, as the caller of Parameter Store sees it: KMS's own
+/// authorization sentence, relayed with the envelope of the KMS call that answered it
+/// ([`relayed`]).
+///
+/// A caller the key does not permit the cryptographic operation is refused by KMS, not by this
+/// service, so the sentence travels verbatim and the envelope states which service refused it,
+/// under which status and error code, and the id of that inner call — the only account a client
+/// has of the refusal having come from the key service rather than from Parameter Store.
+fn relayed_denial(message: &str) -> String {
+    relayed(message, ACCESS_DENIED_EXCEPTION)
 }
 
 /// Why `key` cannot run the cryptographic operation this call needs of it right now, as
@@ -181,7 +212,8 @@ pub fn value_to_open(
 #[derive(Debug)]
 pub enum SealRefusal {
     /// The key is there and its policy does not permit this caller the encrypt:
-    /// `AccessDeniedException`. Carries the sentence KMS words for the refusal.
+    /// `AccessDeniedException`. Carries the sentence KMS words for the refusal, relayed
+    /// ([`relayed_denial`]).
     Denied(String),
     /// The `KeyId` names no key this endpoint holds, so there is no key to encrypt the
     /// value under: `InvalidKeyId`. Carries KMS's own sentence for the identifier.
@@ -307,7 +339,7 @@ fn authorize_encrypt(
         ENCRYPT_OPERATION,
         parameter_arn,
     )
-    .map_err(SealRefusal::Denied)
+    .map_err(|message| SealRefusal::Denied(relayed_denial(&message)))
 }
 
 /// `plaintext` as the ENVELOPE an advanced parameter's value is stored as: a data key of
@@ -336,7 +368,8 @@ fn envelope_sealed(
 #[derive(Debug)]
 pub enum OpenRefusal {
     /// The parameter's key does not permit this caller the decrypt:
-    /// `AccessDeniedException`. Carries the sentence KMS words for the refusal.
+    /// `AccessDeniedException`. Carries the sentence KMS words for the refusal, relayed
+    /// ([`relayed_denial`]).
     Denied(String),
     /// The value cannot be opened under the key the version names at all — the identifier
     /// resolves to no key at this endpoint any more, the key's key state runs no
@@ -469,9 +502,9 @@ fn resolved_key<'store>(
         // An identifier whose account segment is not an account id is refused for
         // want of permission before any key is looked up, so the value cannot be
         // opened under it at all.
-        kms_store::KeyRef::UnauthorizedAccount => Err(OpenRefusal::Denied(
-            kms_store::unauthorized_account_message(DECRYPT_OPERATION),
-        )),
+        kms_store::KeyRef::UnauthorizedAccount => Err(OpenRefusal::Denied(relayed_denial(
+            &kms_store::unauthorized_account_message(DECRYPT_OPERATION),
+        ))),
         // The key the value was sealed under is no longer there, so nothing can open
         // the ciphertext this read would have to report.
         kms_store::KeyRef::NotFound | kms_store::KeyRef::MalformedArn => Err(OpenRefusal::Key(
@@ -521,7 +554,7 @@ fn authorize_decrypt(
         DECRYPT_OPERATION,
         &value.parameter_arn,
     )
-    .map_err(OpenRefusal::Denied)
+    .map_err(|message| OpenRefusal::Denied(relayed_denial(&message)))
 }
 
 /// Whether `key`'s policy and the documents in force on `caller` permit it `operation` on

@@ -774,10 +774,12 @@ async fn the_refusal_carries_the_sentence_kms_words() {
         .as_str()
         .or_else(|| response["message"].as_str())
         .unwrap_or_default();
-    assert_eq!(
+    // KMS's own sentence, and then the envelope of the KMS call that answered it — which is
+    // what says the KEY SERVICE withheld the read (`all/secure_string_kms_denial_relay.rs`).
+    crate::secure_string_kms_denial_relay::assert_relayed_denial(
+        case,
         message,
-        kms_state::authorization::no_resource_policy_message(&caller(), DECRYPT_ACTION, &key_arn),
-        "case {case}: the refusal carries KMS's own sentence, got {response}"
+        &kms_state::authorization::no_resource_policy_message(&caller(), DECRYPT_ACTION, &key_arn),
     );
 }
 

@@ -458,6 +458,40 @@ fn no_identity_policy_refusal(principal: &str, action: &str, resource: &str) -> 
     )
 }
 
+/// The envelope a refusal Parameter Store RELAYED from the key service ends with: the service
+/// that answered, the status and the error code it answered under, that call's own id and the
+/// proxy it came through. Written out here for the same reason the sentence above is.
+const RELAYED_ENVELOPE_HEAD: &str =
+    " (Service: AWSKMS; Status Code: 400; Error Code: AccessDeniedException; Request ID: ";
+const RELAYED_ENVELOPE_TAIL: &str = "; Proxy: null)";
+
+/// The SENTENCE `message` opens with, having asserted the relayed envelope it ends with.
+///
+/// Parameter Store words none of a key's refusals itself: it relays what its KMS call failed
+/// with, so the message a handler reads carries that call's envelope. The request id in it
+/// belongs to the inner call and is minted per call, so it is asserted by shape and then taken
+/// off, leaving the sentence the expectation states.
+fn relayed_sentence(case: &str, message: &str) -> String {
+    let (sentence, rest) = message.split_once(RELAYED_ENVELOPE_HEAD).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the relayed refusal to carry {RELAYED_ENVELOPE_HEAD:?}, got \
+             {message:?}"
+        )
+    });
+    let request_id = rest.strip_suffix(RELAYED_ENVELOPE_TAIL).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected the relayed refusal to end {RELAYED_ENVELOPE_TAIL:?}, got \
+             {message:?}"
+        )
+    });
+    assert!(
+        !request_id.is_empty() && request_id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'),
+        "case {case:?}: expected the inner call's own request id, got {request_id:?} in \
+         {message:?}"
+    );
+    sentence.to_string()
+}
+
 /// The trust policy a Lambda execution role needs.
 fn trust_policy() -> String {
     json!({
@@ -817,6 +851,15 @@ async fn a_handler_reads_a_cmk_encrypted_parameter_with_the_runtimes_own_sdk() {
             );
 
             let expected = expected_answer(index, row, parameter, &key_arn, &imported);
+            // A refusal the read RELAYED from the key service carries the envelope of that
+            // inner call, whose request id is minted per call: it is asserted by shape and
+            // reduced to the sentence it opens with, so the rest of the answer is compared
+            // literally.
+            let mut payload = payload;
+            if row.grant.reads() && parameter.is_sealed() && !row.grant.decrypts() {
+                let stated = payload["message"].as_str().unwrap_or_default().to_string();
+                payload["message"] = json!(relayed_sentence(&case, &stated));
+            }
             assert_eq!(
                 payload, expected,
                 "case {case:?}: expected the handler to report {expected}, got {payload}"
