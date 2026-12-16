@@ -63,6 +63,13 @@
 //! so the only seam handed that verdict is this service's own definition, which is why the
 //! entry below is served wrapped in
 //! [`service_common::front_door::UnauthorizedDefinition`] ([`ServedDefinition`]).
+//!
+//! That same stage decides one thing more, which no verdict of that layer carries: WHICH
+//! resources a call is authorized against. Most operations of this model name theirs in a URI
+//! label the model requires; the four SEARCHES name a LIST of them in the body, and a search
+//! that names none gives the stage nothing to authorize the caller against, so it is refused
+//! in the same words — ahead of the door and ahead of every handler ([`searched_resources`],
+//! [`unauthorized_caller`]).
 
 /// How this service answers a refusal of a value a request carries OUTSIDE its body, which
 /// is the half it states in the `ValidationException` its model declares.
@@ -70,6 +77,13 @@ mod validation;
 
 /// How this service words a refusal of a value its request carries in its BODY.
 pub mod constraint_refusal;
+
+/// Which resources a search is authorized against, the stage this endpoint's front door takes
+/// once it knows who is calling.
+mod searched_resources;
+
+/// What this endpoint answers a call it can reach no authorization verdict for.
+mod unauthorized_caller;
 
 /// The `mod` lines of this service's HAND-AUTHORED type modules, declared from THIS file
 /// because it is the one file the scaffold emits once and never regenerates: the rendered
@@ -308,6 +322,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // module docs and [`constraint_refusal`]). A request this table cannot serve is
         // declined, so the router answers it as the unroutable request it is.
         let operation = self.definition().protocol().routing_key(req).ok()?;
+        // The door's own stage first: a search this endpoint has no resource to authorize the
+        // caller against is refused there, ahead of the body-schema validation the door
+        // performs and ahead of the operation itself, so nothing the request asked for runs
+        // ([`searched_resources`], [`unauthorized_caller`]). The refusal is stateless, so one
+        // value answers every such request.
+        if !searched_resources::names_searched_resources(operation, req) {
+            static UNAUTHORIZED_CALLER: unauthorized_caller::UnauthorizedCaller =
+                unauthorized_caller::UnauthorizedCaller;
+            return Some(&UNAUTHORIZED_CALLER);
+        }
         self.front_door.get(operation)
     }
 

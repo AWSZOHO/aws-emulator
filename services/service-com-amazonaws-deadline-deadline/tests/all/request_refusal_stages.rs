@@ -8,7 +8,10 @@
 //! * the CALLER is decided before the call is read: a request whose credentials this
 //!   emulator does not accept is refused HTTP 401, `x-amzn-errortype: UnauthorizedException`
 //!   and the one fixed sentence `Unauthorized`, whatever its body carries — so a body that
-//!   would ALSO have been refused is never reported back to a caller that was not verified;
+//!   would ALSO have been refused is never reported back to a caller that was not verified.
+//!   Every body below names a resource for the search it makes to be authorized against, so
+//!   what each row shows is THAT stage: a search naming none is refused ahead of the body as
+//!   well, whoever the caller is (`searched_resources`);
 //! * a required property the request left out of its body is stated by the body's own schema
 //!   validator, about the OBJECT that lacks it and naming every property of that object the
 //!   request omitted, rather than member by member;
@@ -120,8 +123,8 @@ async fn a_caller_this_emulator_cannot_verify_is_refused_before_its_body_is_read
     let farm_id = any_farm_id();
 
     // The rows differ along what the request carries, because the rule is that NONE of it
-    // decides the answer: a body outside a modelled constraint (`fleetIds` is `@length min
-    // 1`, so the empty list breaks it), a body that satisfies every constraint, a body
+    // decides the answer: a body outside a modelled constraint (`sortExpressions` is `@length
+    // min 1`, so the empty list breaks it), a body that satisfies every constraint, a body
     // missing a required property, and a read that carries no body at all. Each would be
     // answered differently by the stages behind this one; all four are the same refusal here.
     let rows: Vec<(&str, &str, String, Option<Value>)> = vec![
@@ -129,7 +132,11 @@ async fn a_caller_this_emulator_cannot_verify_is_refused_before_its_body_is_read
             "a search whose body breaks a modelled constraint",
             "POST",
             format!("/2023-10-12/farms/{farm_id}/search/workers"),
-            Some(json!({"itemOffset": 0, "fleetIds": []})),
+            Some(json!({
+                "itemOffset": 0,
+                "fleetIds": [format!("fleet-{}", "b".repeat(32))],
+                "sortExpressions": [],
+            })),
         ),
         (
             "a search whose body satisfies every constraint",
@@ -182,7 +189,11 @@ async fn the_body_stage_answers_the_same_requests_once_the_caller_is_accepted() 
     let (status, refused) = emulator
         .post(
             &format!("/2023-10-12/farms/{farm_id}/search/workers"),
-            json!({"itemOffset": 0, "fleetIds": []}),
+            json!({
+                "itemOffset": 0,
+                "fleetIds": [format!("fleet-{}", "b".repeat(32))],
+                "sortExpressions": [],
+            }),
         )
         .await;
     assert_eq!(
@@ -193,8 +204,8 @@ async fn the_body_stage_answers_the_same_requests_once_the_caller_is_accepted() 
             "[array is too short: must have at least 1 elements but instance has 0 elements]"
                 .to_string()
         ),
-        "an accepted caller's empty fleetIds: expected the body stage's finding, got {status} \
-         with {refused}"
+        "an accepted caller's empty sortExpressions: expected the body stage's finding, got \
+         {status} with {refused}"
     );
 }
 
