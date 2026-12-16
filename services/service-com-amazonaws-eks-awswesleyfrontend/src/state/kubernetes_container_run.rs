@@ -141,7 +141,6 @@ use super::kubernetes_persistent_volumes::{ClaimMount, WrittenVolume};
 use super::kubernetes_image_pull::{PullRegistries, PULL_REASON_FAILED};
 use super::kubernetes_objects::{
     ClusterObjects, POD_NO_CONTAINER_RUNTIME_MESSAGE, POD_PHASE_FAILED, POD_PHASE_SUCCEEDED,
-    POD_START_DELAY,
 };
 use super::kubernetes_pod_spec::{
     MAX_CONTAINERS_PER_POD, POD_RESTART_POLICY_ALWAYS, POD_RESTART_POLICY_NEVER,
@@ -201,13 +200,16 @@ pub const MAX_CONTAINER_RUNS_PER_REQUEST: usize = 16;
 /// clock owes the pod the phase its containers' exit statuses decide.
 ///
 /// The move out of `Running` is a clock-owed step like every other one of this service,
-/// so it is owed a SPAN: the span is the one this service owes its other asynchronous
-/// moves ([`POD_START_DELAY`]) and it is non-zero, so a client that reads the pod as
-/// soon as its containers were started still observes the phase a pod whose containers
-/// are running is in. A program that states a time of its own
+/// so it is owed a SPAN: a container RUNS for it, so it is the span of the moves this
+/// service owes a resource nothing else is waiting on ([`UPDATE_COMPLETION_DELAY`])
+/// rather than the shorter one of the moves a client drives a flow through
+/// ([`super::kubernetes_objects::POD_START_DELAY`]) — a client reads the pod it has just
+/// started and must find the
+/// phase a pod whose containers are running is in, and nothing waits on the container's
+/// program having finished. A program that states a time of its own
 /// ([`ShellSession::slept`]) runs for that time instead, which is longer. The due
 /// instant is stored on the pod; nothing sleeps for it.
-pub const POD_CONTAINER_RUN_SPAN: Duration = POD_START_DELAY;
+pub const POD_CONTAINER_RUN_SPAN: Duration = UPDATE_COMPLETION_DELAY;
 
 /// What ONE container's program did, or the fact that nothing was performed for it.
 #[derive(Debug, Clone)]

@@ -16,11 +16,11 @@
 //! is `cluster_lifecycle`'s and the add-on install, read-back and association
 //! read-back are the helpers `tests/all/addon_lifecycle.rs` already exposes.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     ADDON_ACTIVATION_DELAY, ADDON_DELETION_DELAY, CLUSTER_ACTIVATION_DELAY,
-    UPDATE_COMPLETION_DELAY,
+    OWED_MOVE_SETTLEMENT_WINDOW,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -28,8 +28,9 @@ use crate::addon_lifecycle::{
     create_addon, default_cluster_version, describe_addon, describe_association,
     installable_addon_names,
 };
+use crate::addon_update::hold_addon_update;
 use crate::cluster_lifecycle::{create as create_cluster, minimal_request, REGION};
-use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
+use crate::wire::{call, emulator, emulator_with_engine, encode_label, error_code, read_until, Answer};
 
 /// An IAM role ARN of the form the add-on members that take one want.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/AddonRole";
@@ -649,7 +650,7 @@ async fn deleting_one_addon_leaves_the_cluster_its_others() {
 
 #[tokio::test]
 async fn an_update_in_flight_when_the_addon_is_deleted_does_not_succeed() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     active_cluster(&router, "interrupted").await;
 
     // Rows differ along what the in-flight update asked to change: a member of the
@@ -712,6 +713,16 @@ async fn an_update_in_flight_when_the_addon_is_deleted_does_not_succeed() {
             !update_id.is_empty(),
             "case {case:?}: the update must carry an id, got {update:?}"
         );
+        // The update is held IN FLIGHT until the delete lands — driven rather than
+        // raced, so what this case asserts is what a delete does to a change still
+        // being carried and not how fast the host reached the instant it was owed.
+        hold_addon_update(
+            &engine,
+            "interrupted",
+            &addon_name,
+            &update_id,
+            SystemTime::now() + 10 * OWED_MOVE_SETTLEMENT_WINDOW,
+        );
 
         let deleted = delete_addon(&router, "interrupted", &addon_name, *preserve).await;
         assert_eq!(
@@ -719,8 +730,15 @@ async fn an_update_in_flight_when_the_addon_is_deleted_does_not_succeed() {
             "case {case:?}: expected 200 from DeleteAddon, got {deleted:?}"
         );
 
-        // Past the instant the update would have been owed its completion.
-        tokio::time::sleep(UPDATE_COMPLETION_DELAY + Duration::from_millis(250)).await;
+        // Once the removal has finished — waited for by looking again — the update is
+        // owed nothing: the change it carried can no longer be made.
+        read_until(
+            case,
+            "the removed add-on to leave the cluster",
+            || describe_addon(&router, "interrupted", &addon_name),
+            |answer| answer.status == 404,
+        )
+        .await;
         let described = call(
             &router,
             REGION,

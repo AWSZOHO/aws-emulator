@@ -296,7 +296,13 @@ pub(crate) async fn cluster_with_a_node(name: &str) -> Kubeconfig {
 
 #[tokio::test]
 async fn a_watch_streams_every_change_of_the_collection_it_watches() {
-    let config = cluster_with_a_node("k8s-watch-pods").await;
+    // A cluster whose node group has registered NO node yet: the pod created below is
+    // admitted and stays Pending until a node joins, so the status move the cluster
+    // makes on its own happens while the watch is open — driven rather than raced
+    // against the span the clock owes a pod that is already on a node.
+    let cluster = "k8s-watch-pods";
+    let (router, engine, config) = published_cluster(cluster).await;
+    active_nodegroup(&router, cluster, NODEGROUP).await;
     let case = "a watch of the namespace's pods";
 
     // An object that is already there when the watch is opened, which a watch opened
@@ -353,9 +359,20 @@ async fn a_watch_streams_every_change_of_the_collection_it_watches() {
         "case {case:?}: every event carries the object it reports, got {read:?}"
     );
 
-    // A change the CLUSTER makes on its own: the pod's containers are started at an
-    // instant no client calls at, so the watch reports the pod moving out of Pending
-    // without anything being asked for.
+    // A change the CLUSTER makes on its own: a node joins the cluster, so the pod is
+    // bound to it and its containers are started at an instant no client calls at, and
+    // the watch reports the pod moving out of Pending without anything being asked for.
+    register_nodes(
+        &engine,
+        cluster,
+        NODEGROUP,
+        std::slice::from_ref(&instance(
+            "i-0watch0000000000",
+            &format!("{REGION}a"),
+            "t3.medium",
+            "10.0.1.21",
+        )),
+    );
     until(
         &mut watching,
         case,

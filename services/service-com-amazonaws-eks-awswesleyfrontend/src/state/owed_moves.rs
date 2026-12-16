@@ -35,3 +35,38 @@ use super::*;
 /// period, a window measured in days — falls inside it, so an instant further out than
 /// this window is one no transition of this service is owed at.
 pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = CLUSTER_DELETION_DELAY;
+
+/// How long a move the clock owes a resource a client DRIVES A FLOW THROUGH
+/// reports its transitional status before the next one is owed.
+///
+/// A client installs an add-on, reconfigures it, waits for the workload it runs and
+/// removes it again — several accepted calls in ONE session, each waited for by polling
+/// the resource at an interval the client chose. Such a client probes as soon as the call
+/// it made answers, so a span that outlasts that one request costs it a WHOLE poll
+/// interval per step whatever the span is: its first probe lands inside the window every
+/// time, and a flow of a few steps spends the session on the gaps between the steps
+/// rather than on the steps. The span of these moves is therefore shorter than the next
+/// request a client makes, while the move stays one the clock OWES rather than one that
+/// already happened:
+///
+/// * the call that starts the move answers with the transitional status (`CREATING`,
+///   `UPDATING`, `DELETING`), which is where a client reads it;
+/// * the due instant is stored on the record and materialised when the clock reaches it,
+///   so two callers read the same status and nothing sleeps for it;
+/// * a suite that has to observe the window DRIVES the clock to hold that instant past
+///   [`OWED_MOVE_SETTLEMENT_WINDOW`] rather than racing the span.
+///
+/// The CLUSTER's own moves are not these: a cluster is the resource a client acts on
+/// while it is still being created, so its span stays the longer
+/// [`CLUSTER_ACTIVATION_DELAY`] and the state errors of a cluster that is not running yet
+/// stay observable.
+pub const DRIVEN_MOVE_SETTLEMENT_DELAY: Duration = Duration::from_millis(1);
+
+/// How long the asynchronous update of an ADD-ON reports `InProgress`, and the add-on it
+/// changes `UPDATING`, before the clock owes the change ([`AddonRecord::apply_update`]).
+///
+/// An add-on update is a step of the same client-driven flow its install is, so it
+/// settles in [`DRIVEN_MOVE_SETTLEMENT_DELAY`] rather than in the span a CLUSTER's own
+/// updates take ([`UPDATE_COMPLETION_DELAY`]), which a client acts against while the
+/// cluster is under them.
+pub const ADDON_UPDATE_COMPLETION_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;

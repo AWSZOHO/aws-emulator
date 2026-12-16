@@ -507,31 +507,47 @@ async fn the_log_of_an_addon_workloads_container_holds_nothing() {
 /// answering an empty one would read as a program that wrote nothing.
 #[tokio::test]
 async fn the_log_of_a_container_that_has_not_been_created_names_what_it_waits_for() {
+    // TWO clusters, differing only in whether they have a node: the pod of the one
+    // with NO node is a pod no node will ever take, so the container it waits for is
+    // never created — the state under test holds for every call this case makes
+    // rather than for the span the clock owes a pod that IS on a node.
+    let (_waiting_router, _waiting_engine, waiting_config) =
+        published_cluster("pod-log-waiting-cluster").await;
     let (_router, _engine, config) =
-        cluster_with_a_node("pod-log-waiting-cluster", "i-0eee5555eee5555ee", "10.0.5.55").await;
+        cluster_with_a_node("pod-log-running-cluster", "i-0eee5555eee5555ee", "10.0.5.55").await;
 
     let pod = "log-waiting";
-    let created = dial(
-        &config,
+    let manifest = json!({
+        "metadata": { "name": pod },
+        "spec": {
+            "restartPolicy": "Never",
+            "containers": [{ "name": "app", "image": IMAGE, "command": ["sh", "-c", "echo late"] }],
+        },
+    });
+    for (case, config) in [
+        ("no node has taken the pod", &waiting_config),
+        ("the pod is on a node", &config),
+    ] {
+        let created = dial(
+            config,
+            case,
+            "POST",
+            &format!("/api/v1/namespaces/{NAMESPACE}/pods"),
+            Some(&manifest),
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: the pod must be created, got {created:?}"
+        );
+    }
+    let waiting = read_log(
+        &waiting_config,
+        "a container the node has not created",
         pod,
-        "POST",
-        &format!("/api/v1/namespaces/{NAMESPACE}/pods"),
-        Some(&json!({
-            "metadata": { "name": pod },
-            "spec": {
-                "restartPolicy": "Never",
-                "containers": [{ "name": "app", "image": IMAGE, "command": ["sh", "-c", "echo late"] }],
-            },
-        })),
+        "",
     )
     .await;
-    assert_eq!(
-        created.status, 201,
-        "the pod must be created, got {created:?}"
-    );
-    // Read at once: the move the node is owed is a non-zero span away, so the container
-    // has not been created yet.
-    let waiting = read_log(&config, "a container the node has not created", pod, "").await;
     assert_eq!(
         waiting.status, 400,
         "a container with no log file yet is refused, got {waiting:?}"

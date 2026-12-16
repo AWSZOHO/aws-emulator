@@ -32,7 +32,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::addon_lifecycle::{create_addon, describe_addon};
 use crate::nodegroup_lifecycle::{create_nodegroup_in, minimal_request as nodegroup_request};
-use crate::wire::{call, emulator, encode_label, Answer};
+use crate::wire::{call, emulator, encode_label, read_until, Answer};
 
 /// The region every request in this suite is signed for — the one the shared
 /// add-on helpers use.
@@ -90,6 +90,47 @@ async fn wait_for_addon_settled() {
 /// running and a pod can be scheduled onto them.
 async fn wait_for_nodes_running() {
     tokio::time::sleep(NODEGROUP_ACTIVATION_DELAY + Duration::from_millis(250)).await;
+}
+
+/// Wait until the compute a cluster was given is RUNNING, by LOOKING AGAIN rather
+/// than waiting out the span the clock owes it.
+///
+/// An install settles against the compute its cluster holds at the instant that
+/// settlement is owed, so a case about what a cluster could give an add-on installs
+/// only once the compute it is about is there.
+async fn wait_for_nodes_running_on(router: &MultiServiceRouter, cluster: &str) {
+    let path = format!("/clusters/{}/node-groups/nodes", encode_label(cluster));
+    read_until(
+        cluster,
+        "the node group the cluster was given to be running",
+        || call(router, REGION, "GET", &path, ""),
+        |answer| answer.body["nodegroup"]["status"] == serde_json::json!("ACTIVE"),
+    )
+    .await;
+}
+
+/// The same for whichever compute a row's cluster carries ([`wait_for_nodes_running_on`]).
+async fn wait_for_compute_running(router: &MultiServiceRouter, compute: Compute) {
+    let cluster = compute.cluster();
+    match compute {
+        // Nothing to wait for: the case is about a cluster that has no compute.
+        Compute::None => {}
+        Compute::Nodes => wait_for_nodes_running_on(router, &cluster).await,
+        Compute::FargateFor(namespace) => {
+            let path = format!(
+                "/clusters/{}/fargate-profiles/{}",
+                encode_label(&cluster),
+                encode_label(&format!("fp-{namespace}"))
+            );
+            read_until(
+                &cluster,
+                "the Fargate profile the cluster was given to be running",
+                || call(router, REGION, "GET", &path, ""),
+                |answer| answer.body["fargateProfile"]["status"] == serde_json::json!("ACTIVE"),
+            )
+            .await;
+        }
+    }
 }
 
 /// Give one cluster a managed node group at the default scaling size: compute a
@@ -371,6 +412,12 @@ async fn an_install_settles_in_the_state_the_cluster_could_give_it() {
             }
         }
     }
+    // The compute has to be RUNNING before an install settles against it: what each
+    // row asserts is the state the cluster could give the add-on, not the state a
+    // cluster whose own compute is still coming up could.
+    for compute in &clusters {
+        wait_for_compute_running(&router, *compute).await;
+    }
 
     for row in &rows {
         let mut body = serde_json::json!({ "addonName": row.addon });
@@ -437,6 +484,7 @@ async fn an_addon_installed_against_another_settles_by_what_that_one_is_doing() 
     start_cluster(&router, replica_less).await;
     wait_for_cluster_active().await;
     add_nodes(&router, healthy).await;
+    wait_for_nodes_running_on(&router, healthy).await;
 
     for cluster in [healthy, replica_less] {
         install(

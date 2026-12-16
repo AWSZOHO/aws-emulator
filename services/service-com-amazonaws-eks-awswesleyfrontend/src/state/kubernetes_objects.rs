@@ -355,12 +355,14 @@ pub struct ServiceAccountObject {
 /// clock owes it the phase it ENDS in.
 ///
 /// A pod is scheduled by the control plane and then handed to the node it was
-/// bound to, so the move is owed a span rather than being instant: a client that
-/// reads the pod straight after creating it sees the phase a pod the node has not
-/// taken yet is in. The span is the one this service owes its other
-/// asynchronous moves ([`UPDATE_COMPLETION_DELAY`]), it is non-zero, and the due
-/// instant is stored on the pod — nothing sleeps for it.
-pub const POD_START_DELAY: Duration = UPDATE_COMPLETION_DELAY;
+/// bound to, so the move is owed a span rather than being instant: the create
+/// answers with the phase a pod the node has not taken yet is in. The span is the
+/// one this service owes the moves a client DRIVES A FLOW THROUGH
+/// ([`DRIVEN_MOVE_SETTLEMENT_DELAY`]) — a client applies a workload and then polls
+/// the pods it runs, and the replicas of an add-on's workload are owed their start
+/// from the instant that install was applied — it is non-zero, and the due instant
+/// is stored on the pod: nothing sleeps for it.
+pub const POD_START_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;
 
 /// The `Pod$status.phase` a pod reports before the node has taken it.
 pub const POD_PHASE_PENDING: &str = "Pending";

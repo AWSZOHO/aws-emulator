@@ -3112,11 +3112,12 @@ pub const UPDATE_PARAM_POD_IDENTITY_ASSOCIATIONS: &str = "PodIdentityAssociation
 /// ([`ComAmazonawsEksAwswesleyfrontendState::addon_install_outcome`]).
 ///
 /// `CreateAddon` publishes no duration for the install, so this span is CHOSEN
-/// rather than cited — the same reasoning as [`CLUSTER_ACTIVATION_DELAY`]: long
-/// enough that a caller which describes the add-on straight after creating it
-/// still observes `CREATING`, short enough to be worth waiting for. The due
-/// instant is stored on the record; nothing sleeps for it.
-pub const ADDON_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// rather than cited: an install is one step of a flow a client drives — install,
+/// reconfigure, read the workload, remove — so it settles in
+/// [`DRIVEN_MOVE_SETTLEMENT_DELAY`], the span that leaves such a client the
+/// session to drive the rest of it. The due instant is stored on the record;
+/// nothing sleeps for it.
+pub const ADDON_ACTIVATION_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;
 
 /// How long an add-on `DeleteAddon` has taken off its cluster reports `DELETING`
 /// before the clock has finished removing it and the cluster no longer holds it.
@@ -3127,7 +3128,7 @@ pub const ADDON_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 /// add-on is still there to be read — and still in the way of installing it again
 /// — until the clock has finished. The due instant is stored on the record;
 /// nothing sleeps for it.
-pub const ADDON_DELETION_DELAY: Duration = Duration::from_millis(500);
+pub const ADDON_DELETION_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;
 
 /// The `owner` of an add-on Amazon EKS builds itself.
 ///

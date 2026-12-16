@@ -8,7 +8,7 @@
 //! it mints an [`crate::state::UpdateRecord`] on the cluster, scoped to the add-on
 //! ([`crate::state::UpdateScope::Addon`]), moves the add-on to `UPDATING`, and parks
 //! the change on the record as a [`crate::state::PendingAddonUpdate`]. The clock owes
-//! that update its `Successful` status [`crate::state::UPDATE_COMPLETION_DELAY`]
+//! that update its `Successful` status [`crate::state::ADDON_UPDATE_COMPLETION_DELAY`]
 //! later, and materialising it is what writes the new version, service account role,
 //! configuration values and EKS Pod Identity associations and hands the add-on back
 //! to `ACTIVE`. `DescribeUpdate` and `ListUpdates` report the update; `DescribeAddon`
@@ -116,9 +116,10 @@
 use super::types::*;
 use crate::state::{
     self, PendingAddonUpdate, UpdateRecord, UpdateScope, ADDON_STATUSES_AN_UPDATE_STARTS_FROM,
-    ADDON_STATUS_UPDATING, CLUSTER_STATUSES_AN_ADDON_IS_MANAGED_IN, DEFAULT_KUBERNETES_VERSION,
+    ADDON_STATUS_UPDATING, ADDON_UPDATE_COMPLETION_DELAY,
+    CLUSTER_STATUSES_AN_ADDON_IS_MANAGED_IN, DEFAULT_KUBERNETES_VERSION,
     MAX_POD_IDENTITY_ASSOCIATIONS_PER_CLUSTER,
-    UPDATE_COMPLETION_DELAY, UPDATE_IN_PROGRESS, UPDATE_PARAM_ADDON_VERSION,
+    UPDATE_IN_PROGRESS, UPDATE_PARAM_ADDON_VERSION,
     UPDATE_PARAM_CONFIGURATION_VALUES, UPDATE_PARAM_POD_IDENTITY_ASSOCIATIONS,
     UPDATE_PARAM_RESOLVE_CONFLICTS, UPDATE_PARAM_SERVICE_ACCOUNT_ROLE_ARN, UPDATE_TYPE_ADDON,
 };
@@ -669,7 +670,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let sequence = guard.next_update_sequence();
-        let completes_at = now + UPDATE_COMPLETION_DELAY;
+        let completes_at = now + ADDON_UPDATE_COMPLETION_DELAY;
         let update_id = state::new_update_id(sequence);
         let update = UpdateRecord {
             id: update_id.clone(),

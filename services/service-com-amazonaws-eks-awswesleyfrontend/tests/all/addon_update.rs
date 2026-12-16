@@ -24,7 +24,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::addon_lifecycle::{create_addon, describe_addon};
 use crate::nodegroup_lifecycle::{create_nodegroup_in, minimal_request as nodegroup_request};
-use crate::wire::{call, emulator, emulator_with_engine, encode_label, error_code, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, read_until, Answer,
+};
 
 /// The region every request in this suite is signed for — the one the shared
 /// add-on helpers use.
@@ -196,7 +198,7 @@ async fn wait_for_update() {
 /// on the wall clock: held PAST [`OWED_MOVE_SETTLEMENT_WINDOW`] the update is in
 /// flight for every call, and moved into the past it is one the clock has already
 /// completed.
-fn hold_addon_update(
+pub(crate) fn hold_addon_update(
     engine: &std::sync::Arc<engine::InMemoryEngine>,
     cluster: &str,
     addon: &str,
@@ -788,7 +790,7 @@ async fn an_addon_update_is_reported_for_that_addon_alone() {
 
 #[tokio::test]
 async fn one_addon_takes_one_update_at_a_time() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cluster = "addon-update-conflict";
     active_cluster(&router, cluster).await;
     active_addon(&router, cluster, &serde_json::json!({ "addonName": "vpc-cni" })).await;
@@ -807,6 +809,16 @@ async fn one_addon_takes_one_update_at_a_time() {
     .await;
     assert_eq!(started.status, 200, "the update must start, got {started:?}");
     let id = update_id(&started);
+    // The update is held IN FLIGHT for every call below — driven rather than raced,
+    // so what the rows assert is the refusal an add-on under an update answers with
+    // and not how fast the host reached the instant that update is owed.
+    hold_addon_update(
+        &engine,
+        cluster,
+        "vpc-cni",
+        &id,
+        SystemTime::now() + 10 * OWED_MOVE_SETTLEMENT_WINDOW,
+    );
 
     // The rows differ along what the second call carries: the same token (a retry),
     // a different token, and no token at all.
@@ -885,8 +897,16 @@ async fn one_addon_takes_one_update_at_a_time() {
         update_of(&other)
     );
 
-    // Once the update has completed the add-on takes another one.
-    wait_for_update().await;
+    // Once the update has completed the add-on takes another one: the instant it was
+    // owed is moved into the past, which is a completed update for every later call.
+    hold_addon_update(&engine, cluster, "vpc-cni", &id, SystemTime::now());
+    read_until(
+        "a completed update",
+        "the add-on to be handed back to its running status",
+        || describe_addon(&router, cluster, "vpc-cni"),
+        |answer| answer.addon()["status"] == serde_json::json!("ACTIVE"),
+    )
+    .await;
     let again = update_addon(
         &router,
         cluster,
