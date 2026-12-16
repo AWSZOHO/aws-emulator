@@ -51,9 +51,11 @@
 //!   answered in the `Message` member every error shape of this model declares. Routing,
 //!   status, the error code and the text itself all stay with the framework.
 //!
-//! Every request this service claims is one its routing key names: it serves no route the
-//! Smithy model does not describe, which is also where a provider's portal icon is NOT
-//! served (see [`provider_icon`]).
+//! Every request this service claims is one its routing key names, and every surface it
+//! serves is admitted through the framework's own front door — the modelled operations, plus
+//! the one address this service PUBLISHES for a client to fetch: the portal icon of an
+//! application-provider catalog entry, which [`provider_icon`] serves as an operation of this
+//! service, resolved and its caller verified exactly as a modelled one is.
 
 pub mod provider_icon;
 pub mod refusal;
@@ -73,6 +75,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The wrapper `override_operation` hands back. Stateless, and held here rather than
     /// built per request because that method answers with a reference to it.
     detail_member: refusal::DetailMemberOperation,
+    /// Serves the addresses the two provider reads publish for a catalog entry's portal icon.
+    /// Claimed through [`Service::override_operation`], which hands it the requests it claims,
+    /// so the framework verifies their caller before it runs (see [`provider_icon`]).
+    provider_icon: provider_icon::ProviderIconRoute,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -83,6 +89,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             detail_member: refusal::DetailMemberOperation,
+            provider_icon: provider_icon::ProviderIconRoute,
         }
     }
 }
@@ -99,13 +106,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
+        //
+        // A fetch of the icon address this service PUBLISHED resolves the same key: the address
+        // is an unsigned address of this emulator, so a client sends a normally signed request
+        // to it and its credential scope names this service exactly as an API request's does
+        // (see [`provider_icon`]).
         match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) => key == self.entry.identity().signing_name(),
             // A request that resolves no route key names no service, so this one does not
-            // claim it: every surface this service serves is a modelled operation, reached
-            // through the framework's own front door. The portal icon a provider read
-            // reports is published on the service's static asset host and not here (see
-            // [`provider_icon`]).
+            // claim it: every surface this service serves is reached through the framework's
+            // own front door, which is also what verifies its caller.
             None => false,
         }
     }
@@ -114,6 +124,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The FETCH of a catalog entry's portal ICON, which the generated table cannot serve:
+        // the model binds no operation to that path, because an icon is the artifact a
+        // `DisplayData` member points at rather than an API call. Naming it HERE is what puts
+        // it behind the framework's own caller verification, which runs on whatever operation
+        // this seam names (see [`provider_icon`]).
+        if self.provider_icon.claims(req).is_some() {
+            return Some(&self.provider_icon as _);
+        }
         // Every request the generated routing table can serve is served through the
         // wrapper, which delegates to that same operation and then reports the detail text
         // of whatever it answered in this service's `Message` member (see [`refusal`]). A
@@ -139,12 +157,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<aws_smithy_runtime_api::http::Response> {
         // The router calls this when a request reached this service but named no
         // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. This service serves no route the Smithy model does not
-        // describe — a provider's portal icon is published on the service's own static asset
-        // host rather than on this endpoint (see [`provider_icon`]) — so an unrouted request
-        // keeps the protocol-correct default for this service's envelope (query -> 400
-        // InvalidAction text/xml, awsJson -> 404, rpcv2Cbor -> 404, rest -> 501), and no
-        // request is answered before the framework has authenticated its caller.
+        // routing table resolved it. This seam is reached BEFORE the framework verifies the
+        // caller, so this service answers nothing from it: every surface it serves, the
+        // published icon address included, is named as an operation above and therefore
+        // verified first (see [`provider_icon`]). An unrouted request keeps the
+        // protocol-correct default for this service's envelope (query -> 400 InvalidAction
+        // text/xml, awsJson -> 404, rpcv2Cbor -> 404, rest -> 501).
         let _ = req;
         None
     }

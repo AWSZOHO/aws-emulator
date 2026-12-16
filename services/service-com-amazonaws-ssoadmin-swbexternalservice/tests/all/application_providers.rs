@@ -11,8 +11,8 @@
 //! `DescribeApplicationProvider` answers from): every entry exactly once, in the
 //! CATALOGUE'S OWN order (the order of a service-published catalogue is the service's
 //! data, not something this read imposes), every entry carrying the `DisplayData` the
-//! record holds (`DisplayName`, `Description` and the `IconUrl` of the entry's own published
-//! asset where the record carries one) and a `ResourceServerConfig` exactly when the entry
+//! record holds (`DisplayName`, `Description` and the `IconUrl` of the entry's own icon
+//! asset, reported for every entry) and a `ResourceServerConfig` exactly when the entry
 //! publishes access scopes. The enumeration
 //! is PAGED: a response carries at most the effective page size — the caller's
 //! `MaxResults` when it named one, this service's default page size
@@ -354,10 +354,9 @@ async fn every_listed_entry_matches_the_catalogue_and_its_describe() {
 }
 
 /// RULE — `DisplayData` carries the record's display name, its display name as an
-/// application as the description, and the `IconUrl` of the entry's own published asset for
-/// an entry the catalogue records that asset for, each inside the member's modelled length
-/// (`DisplayName` 1..100, `Description` 1..128, `IconUrl` 1..768 matching
-/// `^(http|https)://.*$`).
+/// application as the description, and the `IconUrl` of the entry's own icon asset, each
+/// inside the member's modelled length (`DisplayName` 1..100, `Description` 1..128,
+/// `IconUrl` 1..768 matching `^(http|https)://.*$`).
 ///
 /// The description rule holds for EVERY entry, whichever of the two id forms it carries:
 /// `application_provider_display_data.rs` owns the suite that states it and the
@@ -400,41 +399,13 @@ pub(crate) fn assert_display_data(
          {description:?}"
     );
 
-    // `IconUrl` is the icon of the entry's own published asset, reported for an entry whose
-    // asset id the catalogue records and ABSENT for an entry it does not — the member is
-    // optional and its presence is data. `application_provider_published_icons.rs` owns the
-    // suite that states this rule.
-    match provider.icon_url() {
-        None => assert_eq!(
-            display_data["IconUrl"],
-            Value::Null,
-            "case {id:?}: the catalogue records no icon asset for this entry, so no IconUrl \
-             may be reported, got {display_data}"
-        ),
-        Some(published) => {
-            let icon_url = display_data["IconUrl"].as_str().unwrap_or_else(|| {
-                panic!(
-                    "case {id:?}: expected the published IconUrl {published:?}, got \
-                     {display_data}"
-                )
-            });
-            assert_eq!(
-                icon_url, published,
-                "case {id:?}: expected the entry's published icon address {published:?}, got \
-                 {icon_url:?}"
-            );
-            assert!(
-                icon_url.starts_with(&format!("https://{}/", state::PROVIDER_ICON_ASSET_HOST)),
-                "case {id:?}: an IconUrl is published on the static asset host {:?}, got \
-                 {icon_url:?}",
-                state::PROVIDER_ICON_ASSET_HOST
-            );
-            assert!(
-                (1..=768).contains(&icon_url.chars().count()),
-                "case {id:?}: IconUrl is 1..768 characters, got {icon_url:?}"
-            );
-        }
-    }
+    // `IconUrl` is the icon of the entry's OWN asset, reported for EVERY entry at the address
+    // this emulator serves it at. `application_provider_published_icons.rs` owns the suite
+    // that states this rule and follows the address.
+    let icon_url = display_data["IconUrl"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {id:?}: expected a reported IconUrl, got {display_data}"));
+    crate::application_provider_published_icons::assert_entry_icon_address(id, icon_url, provider);
 }
 
 /// RULE — `ResourceServerConfig` is reported exactly when the record publishes access
@@ -558,9 +529,8 @@ async fn every_published_scope_carries_the_published_consent_text() {
     }
 }
 
-/// RULE — a provider's icon address is the catalogue record's own, so it is reported exactly
-/// for the entries whose published asset the catalogue records, STABLE across reads and
-/// DISTINCT per provider: no two entries of the catalogue share one.
+/// RULE — a provider's icon address is the catalogue record's own: reported for EVERY entry,
+/// STABLE across reads and DISTINCT per provider, so no two entries of the catalogue share one.
 #[tokio::test]
 async fn every_published_icon_url_is_stable_and_its_own() {
     let router = router();
@@ -576,14 +546,10 @@ async fn every_published_icon_url_is_stable_and_its_own() {
         .filter_map(|entry| entry["DisplayData"]["IconUrl"].as_str())
         .collect();
     let total = urls.len();
-    let published = state::BUILT_IN_APPLICATION_PROVIDERS
-        .iter()
-        .filter(|provider| provider.published_icon_asset_id.is_some())
-        .count();
+    let published = state::BUILT_IN_APPLICATION_PROVIDERS.len();
     assert_eq!(
         total, published,
-        "an IconUrl is reported for exactly the entries whose published asset the catalogue \
-         records ({published}), got {total}"
+        "every entry of the published catalogue reports an IconUrl ({published}), got {total}"
     );
     assert!(
         total > 0,

@@ -166,9 +166,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = &self.engine;
-        // This read answers from the fixed catalog alone, so it reads nothing off the
-        // request beyond its input.
-        let _ = ctx;
+        // The catalog is fixed, so the only thing this read takes off the request is where to
+        // publish each entry's portal icon: the endpoint THIS emulator answers requests at,
+        // which is where that icon is served (`crate::service::provider_icon`).
+        let endpoint_base = ::service_common::data_plane_addressing::announced_emulator_base(
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+        );
 
         // A `NextToken` this service did not issue for THIS enumeration is a bad
         // request, not an empty page: answering an empty page would silently end a
@@ -191,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // data and is therefore stable across calls without this read sorting it.
         let catalog = crate::state::BUILT_IN_APPLICATION_PROVIDERS
             .iter()
-            .map(|provider| (provider.arn(), provider.to_shape()));
+            .map(|provider| (provider.arn(), provider.to_shape(&endpoint_base)));
 
         // Paged like every other enumeration of this service: at most the caller's
         // `MaxResults`, and at most the default page size when the caller named none, with

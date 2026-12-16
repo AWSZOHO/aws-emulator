@@ -48,17 +48,16 @@ pub struct BuiltInApplicationProvider {
     /// provider — empty for a provider that exposes no resource server, which is then
     /// reported with no `ResourceServerConfig` at all rather than an empty one.
     pub scopes: &'static [BuiltInAccessScope],
-    /// The ASSET ID this entry's portal icon is published under — the only variable part of
-    /// its `DisplayData$IconUrl` ([`provider_icon_url`]) — where this catalog records the
-    /// one IAM Identity Center publishes, and `None` for an entry it does not.
+    /// The ASSET ID the RECORDED catalog publishes this entry's portal icon under, for an
+    /// entry it names one for, and `None` for an entry it does not.
     ///
     /// Per-entry published data: the asset id belongs to the catalog entry, not to the
-    /// provider's id or display name, so it cannot be read off either. `DisplayData$IconUrl`
-    /// is an OPTIONAL member, so an entry this catalog records no asset id for is reported
-    /// with no `IconUrl` at all ([`Self::icon_url`]): the member's presence is itself data —
-    /// it says the provider publishes an icon — so an address no record carries is left out
-    /// rather than composed from the entry.
-    pub published_icon_asset_id: Option<&'static str>,
+    /// provider's id or display name. Every entry of the catalog publishes an icon
+    /// ([`Self::icon_asset_id`]), so an entry no recorded address names is published under the
+    /// asset id derived from its own id ([`derived_icon_asset_id`]) — an asset of this
+    /// emulator's own, which is the namespace the published address is composed in
+    /// ([`provider_icon_url`]).
+    pub recorded_icon_asset_id: Option<&'static str>,
 }
 
 /// One IAM Identity Center access scope of a provider's resource server, as
@@ -153,25 +152,34 @@ pub const FEDERATION_SAML: &str = "SAML";
 pub const FEDERATION_OAUTH: &str = "OAUTH";
 
 impl BuiltInApplicationProvider {
-    /// This provider's `DisplayData$IconUrl`, or `None` when this catalog records no asset
-    /// id for the entry: the icon of the entry's OWN asset
-    /// ([`Self::published_icon_asset_id`]) on the static asset host IAM Identity Center
-    /// publishes a catalog provider's icon from ([`provider_icon_url`]).
+    /// The ASSET this entry's portal icon is published under: the asset id the recorded
+    /// catalog names for the entry ([`Self::recorded_icon_asset_id`]), and otherwise the one
+    /// derived from the entry's own id ([`derived_icon_asset_id`]).
     ///
-    /// The member is optional, and its presence is data — it says the provider publishes a
-    /// portal icon — so an entry whose published asset id this catalog does not record is
-    /// reported WITHOUT it rather than under an address derived from the entry's id or
-    /// display name: such an address names the asset of no provider.
-    pub fn icon_url(&self) -> Option<String> {
-        self.published_icon_asset_id.map(provider_icon_url)
+    /// Every entry of the published catalog publishes an icon — it is a catalog of
+    /// applications a portal shows — so the asset is what differs between two entries, never
+    /// whether there is one.
+    pub fn icon_asset_id(&self) -> String {
+        match self.recorded_icon_asset_id {
+            Some(recorded) => recorded.to_string(),
+            None => derived_icon_asset_id(self.id),
+        }
+    }
+
+    /// This provider's `DisplayData$IconUrl`: the address of the icon of the entry's own
+    /// asset ([`Self::icon_asset_id`]) on `endpoint_base`, the endpoint THIS emulator answers
+    /// requests at ([`provider_icon_url`]), which is where this service serves that icon
+    /// (`crate::service::provider_icon`).
+    pub fn icon_url(&self, endpoint_base: &str) -> String {
+        provider_icon_url(endpoint_base, &self.icon_asset_id())
     }
 
     /// This provider's `DisplayData`: the display name from the record, the description
-    /// composed from it, and the entry's published portal icon where the record carries one.
-    pub fn display_data(&self) -> DisplayData {
+    /// composed from it, and the address of the entry's own portal icon on `endpoint_base`.
+    pub fn display_data(&self, endpoint_base: &str) -> DisplayData {
         DisplayData {
             display_name: Some(self.display_name.to_string()),
-            icon_url: self.icon_url(),
+            icon_url: Some(self.icon_url(endpoint_base)),
             description: Some(self.description()),
         }
     }
@@ -233,8 +241,8 @@ impl BuiltInApplicationProvider {
     /// projection `ListApplicationProviders` reports, holding exactly what
     /// `DescribeApplicationProvider` reports for the same entry, under this provider's ARN
     /// in the `aws` partition.
-    pub fn to_shape(&self) -> ApplicationProvider {
-        self.to_shape_under_arn(self.arn())
+    pub fn to_shape(&self, endpoint_base: &str) -> ApplicationProvider {
+        self.to_shape_under_arn(self.arn(), endpoint_base)
     }
 
     /// This provider as the modeled `ApplicationProvider` shape, reported under
@@ -244,11 +252,15 @@ impl BuiltInApplicationProvider {
     /// ([`built_in_application_provider`] matches on the id alone), so a read that was
     /// ASKED about one partition reports the entry under the ARN it was asked about; an
     /// enumeration, which is asked about no ARN at all, reports [`Self::arn`].
-    pub fn to_shape_under_arn(&self, application_provider_arn: String) -> ApplicationProvider {
+    pub fn to_shape_under_arn(
+        &self,
+        application_provider_arn: String,
+        endpoint_base: &str,
+    ) -> ApplicationProvider {
         ApplicationProvider {
             application_provider_arn,
             federation_protocol: Some(self.federation_protocol.to_string()),
-            display_data: Some(self.display_data()),
+            display_data: Some(self.display_data(endpoint_base)),
             resource_server_config: self.resource_server_config(),
         }
     }
@@ -276,7 +288,7 @@ const fn aws_managed_provider(
         customer_managed: false,
         display_name,
         scopes,
-        published_icon_asset_id: None,
+        recorded_icon_asset_id: None,
     }
 }
 
@@ -294,7 +306,7 @@ const fn customer_managed_provider(
         customer_managed: true,
         display_name,
         scopes,
-        published_icon_asset_id: None,
+        recorded_icon_asset_id: None,
     }
 }
 
@@ -313,19 +325,19 @@ const fn catalog_application(
         customer_managed: false,
         display_name,
         scopes: &[],
-        published_icon_asset_id: None,
+        recorded_icon_asset_id: None,
     }
 }
 
-/// `provider` with the asset id IAM Identity Center publishes its portal icon under, for
-/// an entry this catalog records that id for
-/// ([`BuiltInApplicationProvider::published_icon_asset_id`]).
-const fn published_icon(
+/// `provider` with the asset id the RECORDED catalog publishes its portal icon under, for an
+/// entry a recorded address names
+/// ([`BuiltInApplicationProvider::recorded_icon_asset_id`]).
+const fn recorded_icon(
     provider: BuiltInApplicationProvider,
     asset_id: &'static str,
 ) -> BuiltInApplicationProvider {
     BuiltInApplicationProvider {
-        published_icon_asset_id: Some(asset_id),
+        recorded_icon_asset_id: Some(asset_id),
         ..provider
     }
 }
@@ -389,8 +401,8 @@ const fn published_consent_text(
 /// written here, which is not the published order of any larger catalog.
 /// What IS a rule — every entry carries a `DisplayData` whose `Description` is its display
 /// name as an application ([`BuiltInApplicationProvider::description`]) and whose `IconUrl`
-/// is the icon of the entry's own published asset, reported only for an entry this catalog
-/// records that asset id for ([`BuiltInApplicationProvider::icon_url`]); an id of one of the
+/// is the icon of the entry's own asset, reported for EVERY entry at the address this
+/// emulator serves it at ([`BuiltInApplicationProvider::icon_url`]); an id of one of the
 /// two forms above; and a `ResourceServerConfig` exactly when it publishes access scopes,
 /// each scope reported with the consent text the catalog records for it, or the trusted
 /// identity propagation sentence naming the service it propagates an identity into
@@ -406,15 +418,16 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     // Statuspage entry's icon under `app-d77638588eff9057`, the Glue provider's under
     // `app-f6f06139684c6ff5`, the Dmarcian entry's under `app-e033e0abe6cf11d2`, the Athena
     // provider's under `app-ef2b73498322a6ec` and the custom provider's under
-    // `app-efbe0dd582ec4f87`. An asset id is per-entry data no rule derives from the entry,
-    // so an entry this catalog records none for is reported with no `IconUrl` at all.
-    published_icon(
+    // `app-efbe0dd582ec4f87`. An asset id is per-entry data, so an entry no recorded address
+    // names is published under the asset derived from its own id
+    // (`BuiltInApplicationProvider::icon_asset_id`).
+    recorded_icon(
         catalog_application("catalog/Statuspage", "Statuspage"),
         "d77638588eff9057",
     ),
     catalog_application("catalog/DuoNetworkGateway", "Duo Network Gateway"),
     catalog_application("catalog/DruvaInSync", "DruvaInSync"),
-    published_icon(
+    recorded_icon(
         aws_managed_provider(
             "glue",
             "AWS Glue",
@@ -424,7 +437,7 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     ),
     catalog_application("catalog/AdobeConnect", "Adobe Connect"),
     catalog_application("catalog/CMNTY", "CMNTY"),
-    published_icon(
+    recorded_icon(
         catalog_application("catalog/Dmarcian", "Dmarcian"),
         "e033e0abe6cf11d2",
     ),
@@ -433,7 +446,7 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     // the access scope of its WorkGroup resource server with the consent text written out
     // here — recorded behavior, which the propagation sentence does not state because the
     // scope grants a request on a WorkGroup rather than an identity propagation.
-    published_icon(
+    recorded_icon(
         aws_managed_provider(
             "athena",
             "Amazon Athena",
@@ -465,7 +478,7 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
         &[propagation_scope("s3:access_grants:read_write", "S3")],
     ),
     // ---- The custom (customer managed) provider ---------------------------------------
-    published_icon(
+    recorded_icon(
         customer_managed_provider("custom", "SSO Custom Application Provider", &[]),
         "efbe0dd582ec4f87",
     ),

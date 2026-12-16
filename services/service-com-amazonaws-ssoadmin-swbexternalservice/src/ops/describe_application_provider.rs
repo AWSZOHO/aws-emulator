@@ -177,8 +177,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = &self.engine;
         // A pure READ of a fixed catalogue: there is no per-account state to reach, and
-        // nothing here writes, and nothing of the request beyond its input is read.
-        let _ = ctx;
+        // nothing here writes. The one thing read off the request beyond its input is where to
+        // publish the entry's portal icon: the endpoint THIS emulator answers requests at,
+        // which is where that icon is served (`crate::service::provider_icon`).
+        let endpoint_base = ::service_common::data_plane_addressing::announced_emulator_base(
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+        );
         let Some(provider) =
             crate::state::built_in_application_provider(&input.application_provider_arn)
         else {
@@ -196,7 +201,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        let provider_shape = provider.to_shape_under_arn(input.application_provider_arn);
+        let provider_shape =
+            provider.to_shape_under_arn(input.application_provider_arn, &endpoint_base);
         Ok(DescribeApplicationProviderOutput {
             // The entry as the modelled `ApplicationProvider`, under the ARN as ASKED
             // FOR: the catalog is keyed by provider id, so the partition the caller
