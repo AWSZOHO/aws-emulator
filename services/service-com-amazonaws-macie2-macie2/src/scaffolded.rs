@@ -205,6 +205,17 @@ pub enum Scaffolded<E> {
     ValidationException(ValidationException),
 }
 
+/// The sentence the resource-tagging layer in front of this service refuses a tag WRITE
+/// that carries no pair with: FIXED text, naming neither a key, nor a value, nor the ARN
+/// the call addressed, so nothing of the request is echoed into it.
+///
+/// It travels with that layer's own bad-request class
+/// ([`::service_common::tagging_refusal::TAG_BAD_REQUEST`]) rather than with this service's
+/// modelled `ValidationException`, because it is a refusal of the REQUEST the layer decides
+/// for itself — like the refusal of a `resourceArn` it cannot read — and not a report about
+/// the tag set a resource would hold.
+pub const EMPTY_TAGS_MAP_MESSAGE: &str = "Invalid request input, expected non-empty tags map";
+
 impl<E> Scaffolded<E> {
     /// The scaffold signal for `operation`.
     pub fn not_implemented(operation: &str) -> Self {
@@ -236,6 +247,18 @@ impl<E> Scaffolded<E> {
         Self::Tagging(
             ::service_common::tagging_refusal::TaggingRefusal::malformed_resource_arn(),
         )
+    }
+
+    /// Refuse a tag write whose tag map is PRESENT but carries no pair, as the
+    /// resource-tagging layer in front of this service refuses it: its own bad-request
+    /// class with [`EMPTY_TAGS_MAP_MESSAGE`]. Decided from the request alone, so it is
+    /// answered before any `resourceArn` is resolved and whether or not the addressed
+    /// resource exists.
+    pub fn empty_tags_map() -> Self {
+        Self::Tagging(::service_common::tagging_refusal::TaggingRefusal::worded(
+            &::service_common::tagging_refusal::TAG_BAD_REQUEST,
+            EMPTY_TAGS_MAP_MESSAGE,
+        ))
     }
 
     /// Refuse a `resourceArn` that layer read as an ARN and resolved to no resource of

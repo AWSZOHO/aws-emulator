@@ -8,8 +8,10 @@
 //! `DescribeClassificationJob`, `GetMember`) and `ListTagsForResource` report the merged
 //! set. A `resourceArn` that is not an ARN, and one that names no resource of the
 //! addressed region, each earn the refusal the resource-tagging layer in front of this
-//! service answers for itself; a tag map outside the documented bounds is refused with
-//! this service's own `ValidationException`.
+//! service answers for itself, as does a `tags` map that carries no pair at all — a write
+//! that would write nothing — which is refused from the request alone, before the ARN is
+//! resolved; a tag map outside the documented bounds is refused with this service's own
+//! `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -68,9 +70,11 @@
 //! declares, and which therefore travels through [`crate::scaffolded::Scaffolded`] — or a
 //! shape this SERVICE models, widened onto the error enum through `extra_errors`:
 //!
-//! * `BadRequestException` (HTTP 400) — `resourceArn` is not an ARN at all, which the
-//!   layer refuses in its own fixed sentence before any resource is looked up
-//!   ([`crate::scaffolded::Scaffolded::malformed_resource_arn`]).
+//! * `BadRequestException` (HTTP 400) — a request this layer refuses for itself, in its
+//!   own fixed sentence and before any resource is looked up: a `tags` map that is present
+//!   but carries no pair, so the write would write nothing
+//!   ([`crate::scaffolded::Scaffolded::empty_tags_map`]), and a `resourceArn` that is not
+//!   an ARN at all ([`crate::scaffolded::Scaffolded::malformed_resource_arn`]).
 //! * `NotFoundException` (HTTP 404) — `resourceArn` IS an ARN and names no resource this
 //!   service holds in the addressed region, resolved through the one tag-plane resolution
 //!   ([`crate::state::ComAmazonawsMacie2Macie2State::resource_tags_mut`]) and refused as
@@ -177,6 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A write that names no pair writes nothing, which is a request the caller has to
+        // correct rather than a report about any resource: the layer that fronts this
+        // tagging surface refuses it in its own bad-request class, from the request alone
+        // and so before an ARN is resolved — the request is wrong whether or not the
+        // resource it addressed exists. The bounds on the tag set further down are the
+        // other direction of the same member and are reached only by a request that names
+        // at least one pair.
+        if input.tags.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::empty_tags_map());
+        }
+
         // A `resourceArn` that is not an ARN at all is a value the caller has to correct,
         // and the layer that fronts this tagging surface states so in its own fixed
         // sentence — before any resource is looked up, because there is nothing to look
@@ -272,7 +287,10 @@ mod tests {
     //!   resource's own read then report;
     //! * a `resourceArn` the tagging layer cannot read is refused in its
     //!   bad-request class, an ARN it reads and resolves to no resource of the
-    //!   addressed region in its not-found class, and neither writes anything.
+    //!   addressed region in its not-found class, and neither writes anything;
+    //! * a `tags` map carrying no pair is refused in that layer's bad-request
+    //!   class from the request alone, whatever the ARN beside it would resolve
+    //!   to.
 
     use std::collections::BTreeMap;
 
@@ -294,6 +312,14 @@ mod tests {
     /// expectations can fail.
     const NOT_FOUND_MESSAGE: &str = "Resource was not found";
     const BAD_ARN_MESSAGE: &str = "Invalid input resource arn: bad syntax";
+
+    /// How that layer refuses a write whose tag map carries no pair. Fixed text
+    /// too, and spelled out here rather than read from the crate for the same
+    /// reason.
+    const EMPTY_TAGS_MESSAGE: &str = "Invalid request input, expected non-empty tags map";
+
+    /// A region where no case enables Macie, so it holds no resource at all.
+    const UNENABLED_REGION: &str = "ap-south-1";
 
     /// Write `tags` onto `resource_arn`, as `TagResource`'s `@http` binding
     /// describes it: the ARN in the path, the map in the body.
@@ -597,6 +623,96 @@ mod tests {
         assert_eq!(
             from_listing, after,
             "the listing must agree with the resource's own read, got {from_listing:?}"
+        );
+    }
+
+    /// A write whose tag map carries NO pair is refused as an invalid request
+    /// input, in the bad-request class of the layer fronting this surface, and is
+    /// decided from the request alone — so the same refusal answers whether or not
+    /// the addressed resource exists, and nothing is written.
+    ///
+    /// The rows differ along what the rule generalises over: what the `resourceArn`
+    /// would resolve to if it were resolved at all — a resource of the addressed
+    /// region, a resource of another region, an id no resource carries, a resource
+    /// type this service mints none of, another service's ARN, and an ARN addressed
+    /// to a region where Macie was never enabled.
+    #[tokio::test]
+    async fn a_write_whose_tag_map_names_no_pair_is_refused_before_the_arn_is_resolved() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        enable(&router, OTHER_REGION).await;
+
+        let held = json!({ "owner": "platform" });
+        let case_held = "a resource of the addressed region";
+        let (arn, read_uri) = filter(&router, REGION, 0, &held, case_held).await;
+        let (elsewhere, _) = filter(&router, OTHER_REGION, 1, &held, "a filter elsewhere").await;
+        let account = ::engine::emulator_account_id();
+
+        // (case, the region the call is signed for, the `resourceArn` it carries)
+        let rows: Vec<(&str, &str, String)> = vec![
+            (case_held, REGION, arn.clone()),
+            ("a resource of another region", REGION, elsewhere),
+            (
+                "an id no resource of the region carries",
+                REGION,
+                format!("arn:aws:macie2:{REGION}:{account}:findings-filter/nothing-here"),
+            ),
+            (
+                "a resource type this service mints no ARN for",
+                REGION,
+                format!("arn:aws:macie2:{REGION}:{account}:nothing-of-the-kind/abc123"),
+            ),
+            (
+                "another service's ARN",
+                REGION,
+                "arn:aws:s3:::a-bucket/an-object".to_string(),
+            ),
+            (
+                "a region where Macie was never enabled",
+                UNENABLED_REGION,
+                format!(
+                    "arn:aws:macie2:{UNENABLED_REGION}:{account}:findings-filter/nothing-here"
+                ),
+            ),
+        ];
+
+        for (case, region, resource_arn) in rows {
+            let (status, reply) = tag(&router, region, &resource_arn, &json!({})).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a write naming no tag is refused 400, got {status} with \
+                 {reply:?}"
+            );
+            assert_eq!(
+                error_code(&reply),
+                "BadRequestException",
+                "case {case:?}: expected the layer's bad-request class, got {reply:?}"
+            );
+            assert_eq!(
+                error_message(&reply),
+                EMPTY_TAGS_MESSAGE,
+                "case {case:?}: expected the sentence {EMPTY_TAGS_MESSAGE:?}, got {reply:?}"
+            );
+        }
+
+        // Nothing was written, and a map naming one pair still lands: what the
+        // refusal answers is the empty map, not the resource the call addressed.
+        let after = reported(&router, REGION, &read_uri, case_held).await;
+        assert_eq!(
+            after,
+            expected(&[("owner", "platform")]),
+            "a refused write must leave every tag where it was, got {after:?}"
+        );
+        let (status, reply) = tag(&router, REGION, &arn, &json!({ "env": "test" })).await;
+        assert_eq!(
+            status, 204,
+            "a write naming one pair is accepted, got {status} with {reply:?}"
+        );
+        let merged = listed(&router, REGION, &arn, case_held).await;
+        assert_eq!(
+            merged,
+            expected(&[("env", "test"), ("owner", "platform")]),
+            "the write naming a pair must be the one that lands, got {merged:?}"
         );
     }
 
