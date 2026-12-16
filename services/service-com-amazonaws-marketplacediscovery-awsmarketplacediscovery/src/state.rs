@@ -676,6 +676,13 @@ impl Listing {
     pub fn average_customer_rating(&self) -> f64 {
         average_customer_rating(self.reviews.as_ref().map(ReviewRecord::stored))
     }
+
+    /// How many customer reviews the catalog holds of this listing
+    /// ([`total_customer_reviews`]): the standing a search ranks it by where the sort key the
+    /// request named ranks it alike with another match.
+    pub fn total_customer_reviews(&self) -> i64 {
+        total_customer_reviews(self.reviews.as_ref().map(ReviewRecord::stored))
+    }
 }
 
 /// A product in the seeded catalog.
@@ -1602,6 +1609,25 @@ pub fn average_customer_rating(review_summary: Option<&ReviewSummary>) -> f64 {
     } else {
         0.0
     }
+}
+
+/// How many customer reviews the catalog holds of a listing: what each of its review sources
+/// reports in `totalReviews`, summed.
+///
+/// This is how far a record STANDS in the catalog — how much customer feedback is behind it —
+/// which is a different figure from the rating that feedback averages to
+/// ([`average_customer_rating`]): a record one customer rated 5.0 and a record five hundred
+/// customers rated 5.0 report the same rating and nothing like the same standing. A listing no
+/// source holds reviews of stands at 0.
+pub fn total_customer_reviews(review_summary: Option<&ReviewSummary>) -> i64 {
+    let Some(summary) = review_summary else {
+        return 0;
+    };
+    summary
+        .review_source_summaries
+        .iter()
+        .map(|source| source.total_reviews.max(0))
+        .sum()
 }
 
 /// Resolve the locale a request asked for, before content availability is considered.

@@ -209,7 +209,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Narrow first, so `totalResults` counts MATCHES rather than the page. The match set
         // is the shared one `SearchFacets` also answers from.
-        let mut matches: Vec<(f64, &crate::state::Listing)> = state
+        //
+        // Each match is scored on the key the request named and carries the standing the
+        // catalog holds of it, which is what ranks two matches the key itself ranks alike.
+        let mut matches: Vec<(f64, i64, &crate::state::Listing)> = state
             .search_matches(locale, &search_text, &filters)
             .map_err(SearchListingsError::validation)?
             .into_iter()
@@ -224,28 +227,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &state.search_haystack(listing, locale),
                     ),
                 };
-                (score, listing)
+                (score, listing.total_customer_reviews(), listing)
             })
             .collect();
 
-        // Order by the requested key, then by listing id so a page boundary is stable and
-        // `nextToken` neither repeats nor skips an entry.
+        // Order by the requested key, then — where that key ranks two matches alike — by how
+        // far each record STANDS in the catalog, and only then by listing id, so a page
+        // boundary is stable and `nextToken` neither repeats nor skips an entry.
+        //
+        // A listing id is an identifier and not a ranking signal, so it cannot be what decides
+        // which record a page leads with: where the sort key ties, the record more customers
+        // have reviewed is the better-ranked match (`crate::state::total_customer_reviews`),
+        // and the id settles only what that leaves, which is what makes the ordering total.
         //
         // `sortOrder` is "the sort direction" of the RESULT, so it reverses the whole
-        // ordering, tie-break included: ASCENDING and DESCENDING are exact reverses of each
+        // ordering, tie-breaks included: ASCENDING and DESCENDING are exact reverses of each
         // other even where every match carries the same sort key.
         let ascending = input.sort_order.as_str() == "ASCENDING";
-        matches.sort_by(|(left, left_listing), (right, right_listing)| {
-            let ascending_order = left
-                .total_cmp(right)
-                .then_with(|| left_listing.listing_id.cmp(&right_listing.listing_id));
-            if ascending {
-                ascending_order
-            } else {
-                // DESCENDING, the model's default.
-                ascending_order.reverse()
-            }
-        });
+        matches.sort_by(
+            |(left, left_standing, left_listing), (right, right_standing, right_listing)| {
+                let ascending_order = left
+                    .total_cmp(right)
+                    .then_with(|| left_standing.cmp(right_standing))
+                    .then_with(|| left_listing.listing_id.cmp(&right_listing.listing_id));
+                if ascending {
+                    ascending_order
+                } else {
+                    // DESCENDING, the model's default.
+                    ascending_order.reverse()
+                }
+            },
+        );
 
         let total_results = i64::try_from(matches.len()).unwrap_or(i64::MAX);
         let identity = query_identity(locale, &search_text, &filters, &input.sort_by, &input.sort_order);
@@ -262,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             total_results,
             listing_summaries: page
                 .iter()
-                .map(|(_, listing)| state.listing_summary(listing, locale, &announced))
+                .map(|(_, _, listing)| state.listing_summary(listing, locale, &announced))
                 .collect(),
             next_token,
         })
