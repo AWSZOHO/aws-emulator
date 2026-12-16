@@ -926,8 +926,8 @@ pub fn dataset_load_primary_key_problem(
     ))
 }
 
-/// The `DataIntegrationEventDatasetLoadStatus` the load of an accepted event reports when
-/// the data lake holds no dataset for it to load into.
+/// The `DataIntegrationEventDatasetLoadStatus` the load of an accepted event reports when it
+/// had no destination in the data lake to write to at all.
 ///
 /// The value `FAILED` of that enum
 /// (`smithy_query(query="shape", shape="DataIntegrationEventDatasetLoadStatus")`): the send
@@ -2120,22 +2120,34 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// dataset for ([`DATA_INTEGRATION_EVENT_TYPE_DATASET`], whose event names its own
     /// target), whose event therefore reports no load of this kind at all.
     ///
-    /// Every other event type is loaded into the data-lake dataset the service keeps for
-    /// that type ([`ENTITY_EVENT_DATASETS`], from the `eventType` member's own
-    /// documentation) in [`SERVICE_DATASET_NAMESPACE`], so the load the event reports is a
-    /// projection of THAT dataset rather than a value of its own: while this instance's lake
-    /// holds it, the load appended the event's records to it
-    /// ([`DATASET_LOAD_OPERATION_TYPE_APPEND`], the request having named no operation) and so
-    /// reached [`DATASET_LOAD_STATUS_SUCCEEDED`]; while the lake holds no such dataset the
-    /// load had nothing to write and reports [`DATASET_LOAD_STATUS_FAILED`] with the
-    /// crate's one sentence for a dataset the lake does not hold
-    /// ([`dataset_not_found_message`]) in the `message` the modelled execution carries for a
-    /// failure. Either way the SEND is accepted and the event recorded: the event is stored
-    /// before it is processed into the data lake, so a missing destination fails the load,
-    /// not the send.
+    /// Every other event type is loaded into the data entity the service KEEPS for that type
+    /// ([`ENTITY_EVENT_DATASETS`], from the `eventType` member's own documentation) in the
+    /// pre-defined [`SERVICE_DATASET_NAMESPACE`] — a namespace every instance "comes with"
+    /// (the `namespace` member's own documentation, which is what
+    /// [`Self::seed_predefined_namespaces`] makes true of this store) and that no caller
+    /// creates or deletes ([`namespace_name_is_reserved`],
+    /// [`predefined_namespace_delete_message`]). Such an event therefore has its destination
+    /// from the moment the instance exists: the load appended the event's records to it
+    /// ([`DATASET_LOAD_OPERATION_TYPE_APPEND`], the request having named no operation) and
+    /// reached [`DATASET_LOAD_STATUS_SUCCEEDED`] with no failure to report. RECORDED: the
+    /// recorded read of an entity event reports a succeeded load, and carries no `message`
+    /// member at all, for an instance whose lake no caller had created a dataset in.
     ///
-    /// The load is read ONCE, by the send that drove it, and recorded — a dataset created or
-    /// deleted afterwards cannot change what an event that was already loaded reports.
+    /// What a CLIENT created in that namespace is no part of it: a dataset a caller creates
+    /// there is the caller's own data-lake dataset, addressed by the dataset operations,
+    /// while the destination of an entity event is the one the service keeps and the model
+    /// notes no client may write the internal fields of. So a load of this kind reports
+    /// [`DATASET_LOAD_STATUS_FAILED`], with the crate's one sentence for a dataset the lake
+    /// does not hold ([`dataset_not_found_message`]) in the `message` the modelled execution
+    /// carries for a failure, only where the destination GENUINELY cannot exist: an
+    /// `instanceId` whose data lake this store does not hold, which has no pre-defined
+    /// namespace and so no data entity to load into. Either way the SEND is accepted and the
+    /// event recorded: the event is stored before it is processed into the data lake, so a
+    /// missing destination fails the load, not the send.
+    ///
+    /// The load is read ONCE, by the send that drove it, and recorded — nothing a later call
+    /// does to that instance's data lake changes what an event that was already loaded
+    /// reports.
     ///
     /// It reports NO `datasetIdentifier`: that member is the dataset ARN a client addressed,
     /// and no client addresses the dataset the service keeps for an entity type (the model
@@ -2149,10 +2161,17 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         event_type: &str,
     ) -> Option<DataIntegrationEventDatasetTargetDetails> {
         let dataset_name = entity_event_dataset_name(event_type)?;
-        // Addressed exactly as every dataset of this store is — the instance, the namespace
-        // and the name — so the dataset the load wrote is one THIS instance's lake holds and
-        // a dataset of another instance's lake is no destination for this send.
-        let held = self.entity_event_dataset(instance_id, event_type).is_some();
+        // The destination is addressed through the instance, as every resource of this store
+        // is: the data entity the service keeps sits in the pre-defined namespace the
+        // instance came with, so this instance's lake has it while the lake exists at all —
+        // and an `instanceId` this store holds no data lake for has no such namespace, and so
+        // nothing for the load to write. A dataset of that name a CALLER created
+        // ([`Self::entity_event_dataset`]) is a resource of its own, which is what the runs a
+        // load owes the flows reading it are resolved through, not what this load's status
+        // follows.
+        let held = self
+            .namespace(instance_id, SERVICE_DATASET_NAMESPACE)
+            .is_some();
         Some(DataIntegrationEventDatasetTargetDetails {
             dataset_identifier: None,
             operation_type: DATASET_LOAD_OPERATION_TYPE_APPEND.to_string(),

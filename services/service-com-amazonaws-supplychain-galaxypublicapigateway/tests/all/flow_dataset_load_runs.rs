@@ -564,8 +564,9 @@ async fn each_load_into_a_dataset_begins_its_own_run() {
 }
 
 /// RULE: only a load that actually WROTE a dataset of the addressed lake is a change at that
-/// dataset — a send refused before anything was recorded, a load the lake held no destination
-/// for (reported FAILED), and a load into another dataset each begin no run.
+/// dataset — a send refused before anything was recorded, a load into the destination the
+/// service keeps for an entity type that this lake holds no dataset of that name for, and a
+/// load into another dataset each begin no run.
 #[tokio::test]
 async fn a_load_that_wrote_no_dataset_of_a_flow_begins_no_run() {
     let emulator = Emulator::new();
@@ -600,8 +601,9 @@ async fn a_load_that_wrote_no_dataset_of_a_flow_begins_no_run() {
     );
 
     // Rows differ along WHY the load wrote no dataset either flow reads: the target is not in
-    // the lake at all (refused, nothing recorded), the dataset the service keeps for the event
-    // type is not in the lake (recorded, the load failed), or the records went into another
+    // the lake at all (refused, nothing recorded), the event's records went into the
+    // destination the service keeps for its type and this lake holds no dataset of that name
+    // for a flow to read (recorded, the load succeeded), or the records went into another
     // dataset of the same lake.
     let rows: Vec<(&str, Value, u16, Option<&str>)> = vec![
         (
@@ -611,10 +613,10 @@ async fn a_load_that_wrote_no_dataset_of_a_flow_begins_no_run() {
             None,
         ),
         (
-            "an entity type whose dataset the lake does not hold",
+            "an entity type whose dataset of that name the lake does not hold",
             entity_event("scn.data.supplyplan"),
             200,
-            Some("FAILED"),
+            Some("SUCCEEDED"),
         ),
         (
             "a load into another dataset of the same lake",

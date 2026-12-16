@@ -15,10 +15,11 @@
 //! `ServiceQuotaExceededException` (402); and a replayed `clientToken` answers with the
 //! event the first call recorded.
 //!
-//! An event of any OTHER type is loaded into the data-lake dataset the service keeps for
-//! that type (`crate::state::ENTITY_EVENT_DATASETS`, in the `asc` namespace), so the load
-//! such an event reports is READ from that dataset of the addressed instance's data lake —
-//! succeeded while the lake holds it, failed while it does not — rather than assumed; see
+//! An event of any OTHER type is loaded into the data entity the service KEEPS for that type
+//! (`crate::state::ENTITY_EVENT_DATASETS`, in the pre-defined `asc` namespace every instance
+//! comes with), which no caller creates and none deletes, so such an event has a destination
+//! from the moment the instance exists and its load is recorded as succeeded with no failure
+//! to report; see
 //! [`crate::state::ComAmazonawsSupplychainGalaxypublicapigatewayState::entity_event_dataset_load`].
 //!
 //! A load that SUCCEEDED is new data at the dataset it wrote, so it begins one run of each
@@ -342,12 +343,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 })
             }
-            // Every other type is loaded into the dataset the service keeps for it, which no
-            // client addresses, so the load is read from THAT dataset of this instance's
-            // data lake and reported without naming one: it succeeded while the lake holds
-            // the dataset the event's type is loaded into, and failed while it does not. The
-            // pair above has already been settled, so neither mismatched pairing reaches
-            // this arm.
+            // Every other type is loaded into the data entity the service keeps for it, which
+            // no client addresses and which the instance came with, so the load is reported
+            // without naming a dataset and reaches its succeeded status for every instance
+            // this store holds a data lake for. The pair above has already been settled, so
+            // neither mismatched pairing reaches this arm.
             _ => store.entity_event_dataset_load(&input.instance_id, &input.event_type),
         };
 
