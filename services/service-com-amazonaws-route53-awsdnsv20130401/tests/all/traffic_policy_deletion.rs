@@ -126,7 +126,7 @@ async fn update_comment(
 // ---------------------------------------------------------------------------
 
 /// The version numbers a policy's version listing reports, in the order it
-/// reports them.
+/// reports them, which is newest first.
 async fn listed_versions(router: &MultiServiceRouter, case: &str, id: &str) -> Vec<String> {
     let reply = list_versions(router, id).await;
     assert_eq!(
@@ -344,10 +344,11 @@ async fn each_deleted_version_stops_being_one_the_account_holds() {
             }
 
             // The version listing reports the versions the account still
-            // holds, in numerical order — and a policy with none of them left
+            // holds, newest first — and a policy with none of them left
             // lists an EMPTY collection: the policy record is still there, so
             // the listing is not a missing resource.
-            let expected: Vec<String> = live.iter().map(|version| version.to_string()).collect();
+            let expected: Vec<String> =
+                live.iter().rev().map(|version| version.to_string()).collect();
             let got = listed_versions(&router, case, &id).await;
             assert_eq!(
                 got, expected,
@@ -399,7 +400,7 @@ async fn each_deleted_version_stops_being_one_the_account_holds() {
             let bystander_versions = listed_versions(&router, case, &bystander[0].id).await;
             assert_eq!(
                 bystander_versions,
-                vec!["1".to_string(), "2".to_string()],
+                vec!["2".to_string(), "1".to_string()],
                 "case {case:?}: deleting version {version} of one policy must leave another \
                  policy's versions alone, got {bystander_versions:?}"
             );
@@ -526,7 +527,7 @@ async fn a_deleted_version_number_is_not_handed_out_again() {
     let listed = listed_versions(&router, case, &id).await;
     assert_eq!(
         listed,
-        vec!["2".to_string(), "4".to_string()],
+        vec!["4".to_string(), "2".to_string()],
         "case {case:?}: only the versions the account holds are listed, got {listed:?}"
     );
     let summaries = listed_policies(&router, case).await;
@@ -613,7 +614,7 @@ async fn an_id_or_version_the_account_does_not_hold_is_refused() {
     let listed = listed_versions(&case_router, "after the refusals", &id).await;
     assert_eq!(
         listed,
-        vec!["1".to_string(), "2".to_string()],
+        vec!["2".to_string(), "1".to_string()],
         "a refused delete must leave the policy's versions as they were, got {listed:?}"
     );
 }
@@ -705,7 +706,7 @@ async fn a_version_traffic_policy_instances_were_created_from_cannot_be_deleted(
     let listed = listed_versions(&router, case, &id).await;
     assert_eq!(
         listed,
-        vec!["1".to_string(), "2".to_string()],
+        vec!["2".to_string(), "1".to_string()],
         "case {case:?}: a refused delete must leave the policy's versions as they were, \
          got {listed:?}"
     );

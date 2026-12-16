@@ -4,14 +4,19 @@
 //!
 //! The rule under test: the operation REPORTS every version the traffic policy
 //! its `Id` names holds at the moment of the call, read from the service's
-//! state in numerical order by version number, as a page that starts at the
-//! requested `TrafficPolicyVersionMarker`, carries at most `MaxItems` versions,
-//! echoes that `maxitems` back and carries in `TrafficPolicyVersionMarker` the
-//! version number the next page starts at — so the pages concatenate to the
-//! policy's whole version set exactly once, each listed version reports the
-//! same `TrafficPolicy` `GetTrafficPolicy` reports for it, a policy the account
-//! does not hold is the modelled `NoSuchTrafficPolicy`, and nothing a caller
-//! reads changes what a later caller sees.
+//! state by version number NEWEST FIRST, as a page that starts at the requested
+//! `TrafficPolicyVersionMarker` and runs from it towards the policy's first
+//! version, carries at most `MaxItems` versions, echoes that `maxitems` back
+//! and carries in `TrafficPolicyVersionMarker` the version number the next page
+//! starts at — so the pages concatenate to the policy's whole version set
+//! exactly once, each listed version reports the same `TrafficPolicy`
+//! `GetTrafficPolicy` reports for it, a policy the account does not hold is the
+//! modelled `NoSuchTrafficPolicy`, and nothing a caller reads changes what a
+//! later caller sees.
+//!
+//! The marker is a version NUMBER, so it is read as the decimal number it
+//! denotes: a spelling carrying leading zeros names the same version, and a
+//! value that denotes no version of the published range is refused.
 //!
 //! The tables therefore vary the axes the rule generalises over rather than
 //! renaming a policy: the POPULATION of versions (one, then one more at a
@@ -19,8 +24,9 @@
 //! that reported one version's document for another could not pass), whether a
 //! version has a comment and how long it is, the PAGE SIZE (every size from one
 //! to one past the population, plus the page bound and one past it) and the
-//! MARKER (every version number in the listing, one past the highest, the
-//! published range bounds, and values that are no version number at all).
+//! MARKER (every version number in the listing, its wider spellings, one past
+//! the highest, the published range bounds, and values that are no version
+//! number at all).
 //!
 //! Every test drives the service through the real router, using the SAME
 //! harness the other traffic-policy suites use, so what is asserted is the
@@ -221,6 +227,20 @@ fn expected_comments(expected: &[Expected]) -> Vec<String> {
         .collect()
 }
 
+/// `created` in the order the listing REPORTS a policy's versions in: newest
+/// first, the reverse of the order they were created in.
+///
+/// The one place this suite turns a creation order into a reported order, so no
+/// row states the listing's order a second time.
+fn reported(created: &[Expected]) -> Vec<Expected> {
+    created.iter().rev().cloned().collect()
+}
+
+/// The views of `expected`, in the order it holds them.
+fn views(expected: &[Expected]) -> Vec<VersionView> {
+    expected.iter().map(|held| held.view.clone()).collect()
+}
+
 /// The policy's first version, created with the policy itself.
 async fn first_version(router: &MultiServiceRouter, name: &str) -> Expected {
     let document = document_with_start_endpoint("A", "192.0.2.1");
@@ -279,7 +299,8 @@ async fn add_version(
 }
 
 /// Create a policy with every version of [`later_versions`] added to it, and
-/// return what a listing of it must report, in numerical version order.
+/// return them in the order they were CREATED — which [`reported`] turns into
+/// the order a listing reports them in.
 async fn populate(router: &MultiServiceRouter, name: &str) -> Vec<Expected> {
     let first = first_version(router, name).await;
     let mut expected = vec![first.clone()];
@@ -295,7 +316,7 @@ async fn the_listing_reports_every_version_the_policy_holds() {
     // The population is the varying axis: one version, then one more after
     // every row — so the listing is asserted against a set that grows by a
     // version of a different record type, document form and comment each time,
-    // in the numerical order the versions are numbered in.
+    // reported newest first.
     let router = router();
 
     // Every record type the table spans is one the model's own `RRType` enum
@@ -320,16 +341,16 @@ async fn the_listing_reports_every_version_the_policy_holds() {
         );
         let reply = listing(&router, &case, &first.view.id, "").await;
         let listed = versions_of(&reply, &case);
-        let wanted: Vec<VersionView> = expected.iter().map(|held| held.view.clone()).collect();
+        let wanted = views(&reported(&expected));
         assert_eq!(
             listed, wanted,
-            "case {case:?}: the listing must report every version the policy holds, in \
-             numerical order by version number; body {}",
+            "case {case:?}: the listing must report every version the policy holds, newest \
+             first; body {}",
             reply.body
         );
         assert_eq!(
             comments_of(&reply),
-            expected_comments(&expected),
+            expected_comments(&reported(&expected)),
             "case {case:?}: each listed version must carry the comment it was created with; \
              body {}",
             reply.body
@@ -382,7 +403,7 @@ async fn the_listing_reports_every_version_the_policy_holds() {
     let case = "every version created";
     let reply = listing(&router, case, &first.view.id, "").await;
     let listed = versions_of(&reply, case);
-    let wanted: Vec<VersionView> = expected.iter().map(|held| held.view.clone()).collect();
+    let wanted = views(&reported(&expected));
     assert_eq!(
         listed, wanted,
         "case {case:?}: the listing must report the whole version set; body {}",
@@ -399,7 +420,7 @@ async fn version_paging_covers_the_listing_exactly_once() {
     let router = router();
     let created = populate(&router, "version-paging").await;
     let id = created[0].view.id.clone();
-    let all: Vec<VersionView> = created.iter().map(|held| held.view.clone()).collect();
+    let all = views(&reported(&created));
 
     let unpaged = listing(&router, "the whole listing", &id, "").await;
     assert_eq!(
@@ -540,34 +561,45 @@ async fn the_listing_echoes_the_page_size_it_was_asked_for() {
 #[tokio::test]
 async fn a_marker_resumes_the_listing_at_the_version_it_names() {
     // The marker is the version number "of the first version that Route 53
-    // will return", and the listing runs in numerical order by that number, so
-    // a listing resumed at any version reports exactly the tail from it. Every
-    // version number is a row, plus one past the highest and the top of the
-    // published range, where nothing is left to report.
+    // will return", and the listing runs from it towards the policy's first
+    // version, so a listing resumed at any version reports exactly the tail
+    // from it. Every version number is a row, in three spellings of the same
+    // decimal number — the digits alone, padded to the width of the marker
+    // member's own bound, and one past that width — plus a number above the
+    // highest version and the top of the published range, which the whole
+    // listing sits below.
     let router = router();
     let created = populate(&router, "version-marker").await;
     let id = created[0].view.id.clone();
-    let all: Vec<VersionView> = created.iter().map(|held| held.view.clone()).collect();
+    let all = views(&reported(&created));
 
     for (at, held) in all.iter().enumerate() {
-        let case = format!("trafficpolicyversion={}", held.version);
-        let page = listing(
-            &router,
-            &case,
-            &id,
-            &format!("?trafficpolicyversion={}", held.version),
-        )
-        .await;
-        assert_eq!(
-            versions_of(&page, &case),
-            all[at..].to_vec(),
-            "case {case:?}: the listing must resume at the version the marker names; body {}",
-            page.body
-        );
+        for spelling in [
+            held.version.clone(),
+            format!("{:0>4}", held.version),
+            format!("{:0>5}", held.version),
+        ] {
+            let case = format!("trafficpolicyversion={spelling}");
+            let page = listing(
+                &router,
+                &case,
+                &id,
+                &format!("?trafficpolicyversion={spelling}"),
+            )
+            .await;
+            assert_eq!(
+                versions_of(&page, &case),
+                all[at..].to_vec(),
+                "case {case:?}: the listing must resume at the version the marker names; body \
+                 {}",
+                page.body
+            );
+        }
     }
 
-    // A version number past the highest the policy holds leaves nothing to
-    // report: an empty, untruncated page rather than a page from elsewhere.
+    // A version number ABOVE the highest the policy holds names a position the
+    // whole listing sits below, so the page starts at the policy's newest
+    // version — the same page a request naming no marker is served.
     let past = all.len() + 1;
     for marker in [past.to_string(), MAX_TRAFFIC_POLICY_VERSION.to_string()] {
         let case = format!("trafficpolicyversion={marker}");
@@ -580,13 +612,13 @@ async fn a_marker_resumes_the_listing_at_the_version_it_names() {
         .await;
         assert_eq!(
             versions_of(&page, &case),
-            Vec::new(),
-            "case {case:?}: no version is at or past that number; body {}",
+            all,
+            "case {case:?}: every version is below that number; body {}",
             page.body
         );
         assert!(
             !truncated(&page),
-            "case {case:?}: an empty page must not be truncated; body {}",
+            "case {case:?}: a listing that fits one page must not be truncated; body {}",
             page.body
         );
     }
@@ -599,12 +631,14 @@ async fn a_marker_that_is_no_version_number_is_refused() {
     // `range 1..1000`) positions nothing: the request is refused rather than
     // answered from somewhere else. The rows are a non-numeric value, the
     // number below the range's minimum, a negative one, a numeric literal that
-    // is not an integer, and one past the range's maximum.
+    // is not an integer, one past the range's maximum, and a wider spelling of
+    // a number past that maximum — which is refused for the number it denotes
+    // rather than for how many characters it took to write it.
     let router = router();
     let created = populate(&router, "version-marker-refusals").await;
     let id = created[0].view.id.clone();
 
-    for marker in ["abc", "0", "-1", "1e3", "1001"] {
+    for marker in ["abc", "0", "-1", "1e3", "1001", "01001"] {
         let page = list_versions(&router, &id, &format!("?trafficpolicyversion={marker}")).await;
         assert_eq!(
             page.status, 400,
@@ -628,13 +662,14 @@ async fn a_marker_that_is_no_version_number_is_refused() {
     }
 
     // An empty marker is what a first request sends, so it lists from the
-    // policy's first version rather than being refused.
+    // policy's newest version rather than being refused.
     let case = "an empty marker";
     let page = listing(&router, case, &id, "?trafficpolicyversion=").await;
     assert_eq!(
-        versions_of(&page, case).len(),
-        created.len(),
-        "case {case:?}: an empty marker must list from the first version; body {}",
+        versions_of(&page, case),
+        views(&reported(&created)),
+        "case {case:?}: an empty marker must list the whole set from the newest version; body \
+         {}",
         page.body
     );
 }
@@ -652,7 +687,7 @@ async fn versions_are_listed_per_policy_and_a_missing_policy_is_refused() {
     let listed_one = versions_of(&listing(&router, case, &one[0].view.id, "").await, case);
     assert_eq!(
         listed_one,
-        one.iter().map(|held| held.view.clone()).collect::<Vec<_>>(),
+        views(&reported(&one)),
         "case {case:?}: a policy's listing must report its own versions"
     );
 
@@ -699,11 +734,11 @@ async fn versions_are_listed_per_policy_and_a_missing_policy_is_refused() {
 async fn listing_the_versions_leaves_the_policy_exactly_as_it_was() {
     // The rule is a report: repeating it answers the same listing, creates and
     // consumes nothing, and the version set it reports still moves with a later
-    // create — which the numerical order puts at the END of the listing.
+    // create — which the reported order puts at the HEAD of the listing.
     let router = router();
     let created = populate(&router, "version-listing-is-a-read").await;
     let id = created[0].view.id.clone();
-    let all: Vec<VersionView> = created.iter().map(|held| held.view.clone()).collect();
+    let all = views(&reported(&created));
     let policies_before = policy_count(&router).await;
 
     for attempt in 1..=3 {
@@ -739,12 +774,12 @@ async fn listing_the_versions_leaves_the_policy_exactly_as_it_was() {
 
     let case = "after a later create";
     let reply = listing(&router, case, &id, "").await;
-    let mut expected = all.clone();
-    expected.push(added.view);
+    let mut expected = vec![added.view];
+    expected.extend(all.clone());
     assert_eq!(
         versions_of(&reply, case),
         expected,
-        "case {case:?}: the listing must follow the state, with the newest version last; \
+        "case {case:?}: the listing must follow the state, with the newest version first; \
          body {}",
         reply.body
     );

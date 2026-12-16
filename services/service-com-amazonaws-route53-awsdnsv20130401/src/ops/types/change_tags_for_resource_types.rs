@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53-awsdnsv20130401.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.route53#ChangeTagsForResourceRequest")]
+// `skip_validation = ["RemoveTagKeys"]`: Route 53 does not hold the removal list to
+// `TagKeyList`'s `@length 1..10` at the boundary. That maximum is the number of tags one
+// request may ADD ("You can add a maximum of 10 tags to a health check or a hosted zone",
+// `ChangeTagsForResourceRequest$AddTags`), while `RemoveTagKeys` names keys to DELETE: the
+// service deletes every key the list names, and recorded behaviour shows it answering 200
+// for a list naming more keys than that maximum. So the removal list is judged in the
+// handler — which is the only place that can tell a key the resource carries from one it
+// does not — and `AddTags` keeps the bound the boundary enforces for it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.route53#ChangeTagsForResourceRequest",
+    skip_validation = ["RemoveTagKeys"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ChangeTagsForResourceInput {
     pub resource_type: String,

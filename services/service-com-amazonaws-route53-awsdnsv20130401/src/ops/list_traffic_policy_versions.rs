@@ -3,11 +3,17 @@
 //! @op ListTrafficPolicyVersions
 //!
 //! Reports every version the traffic policy the request names holds, as one
-//! page of a listing ordered the way the versions are numbered ("Traffic policy
-//! versions are listed in numerical order by VersionNumber"), which is the
-//! order the versions are keyed by on the policy. A page stops after `MaxItems`
-//! versions, with `TrafficPolicyVersionMarker` carrying the version number the
-//! next page starts at. A pure read — nothing here writes to the store.
+//! page of a listing ordered by version number NEWEST FIRST: the page starts at
+//! the version the `TrafficPolicyVersionMarker` names — the policy's highest
+//! live version when the request names none — and runs from there towards the
+//! policy's first version. The operation's own documentation says only that
+//! versions are "listed in numerical order by VersionNumber", which does not
+//! state a direction; the direction here is the one the service's recorded
+//! answers show, where the first page of a two-version policy carries the
+//! SECOND version and names the first as the page to come. A page stops after
+//! `MaxItems` versions, with `TrafficPolicyVersionMarker` carrying the version
+//! number the next page starts at. A pure read — nothing here writes to the
+//! store.
 //!
 //! ## Shape of an operation
 //!
@@ -228,42 +234,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // The marker is a VERSION NUMBER (`TrafficPolicyVersionMarker`), and the
-        // listing runs in numerical order by it, so the marker positions the
-        // page at the first version at or past the number it carries. Anything
-        // that is not a version number positions nothing: the caller is told so
-        // rather than handed a page starting somewhere else.
+        // The marker is a VERSION NUMBER (`TrafficPolicyVersionMarker`) and the
+        // listing reports a policy's versions newest first, so the marker
+        // positions the page at the first version at or BELOW the number it
+        // carries, which is "the ID of the first version that Route 53 will
+        // return" for the page it names. Anything that is not a version number
+        // positions nothing: the caller is told so rather than handed a page
+        // starting somewhere else.
         let start_version = match marker {
-            None => FIRST_TRAFFIC_POLICY_VERSION,
-            Some(marker) => marker
-                .parse::<i32>()
-                .ok()
-                .filter(|version| {
-                    (FIRST_TRAFFIC_POLICY_VERSION..=MAX_TRAFFIC_POLICY_VERSION).contains(version)
-                })
-                .ok_or_else(|| {
-                    ListTrafficPolicyVersionsErrorModeled::InvalidInput(InvalidInput {
-                        message: Some(format!(
-                            "trafficpolicyversion {marker:?} is not a traffic policy version \
-                             number between {FIRST_TRAFFIC_POLICY_VERSION} and \
-                             {MAX_TRAFFIC_POLICY_VERSION}; the marker positions the listing at a \
-                             version, so it has to be the TrafficPolicyVersionMarker a previous \
-                             ListTrafficPolicyVersions response returned"
-                        )),
+            None => None,
+            Some(marker) => Some(
+                marker
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|version| {
+                        (FIRST_TRAFFIC_POLICY_VERSION..=MAX_TRAFFIC_POLICY_VERSION)
+                            .contains(version)
                     })
-                })?,
+                    .ok_or_else(|| {
+                        ListTrafficPolicyVersionsErrorModeled::InvalidInput(InvalidInput {
+                            message: Some(format!(
+                                "trafficpolicyversion {marker:?} is not a traffic policy version \
+                                 number between {FIRST_TRAFFIC_POLICY_VERSION} and \
+                                 {MAX_TRAFFIC_POLICY_VERSION}; the marker positions the listing \
+                                 at a version, so it has to be the TrafficPolicyVersionMarker a \
+                                 previous ListTrafficPolicyVersions response returned"
+                            )),
+                        })
+                    })?,
+            ),
         };
 
         let mut traffic_policies = Vec::new();
         let mut next_marker = None;
         // The versions are keyed by number on the policy, so walking them from
-        // the marker upwards IS the documented numerical order, and no version
-        // can be reported twice or skipped. A version a delete has flagged is
-        // not one of the policy's versions any more, so the walk is over the
-        // live ones: "deleted traffic policies aren't listed".
+        // the marker DOWNWARDS is the order the listing reports them in, and no
+        // version can be reported twice or skipped. A version a delete has
+        // flagged is not one of the policy's versions any more, so the walk is
+        // over the live ones: "deleted traffic policies aren't listed".
         for (version, _) in policy
             .live_versions()
-            .filter(|(version, _)| *version >= start_version)
+            .rev()
+            .filter(|(version, _)| start_version.is_none_or(|start| *version <= start))
         {
             if traffic_policies.len() >= page_size as usize {
                 next_marker = Some(version);

@@ -373,11 +373,19 @@ const CHANGE_RETENTION: Duration = Duration::from_secs(3_600);
 
 /// The most tags one taggable resource may carry.
 ///
-/// `ChangeTagsForResource$AddTags`'s own documentation: "You can add a maximum
-/// of 10 tags to a health check or a hosted zone", and the modelled `TagList`
-/// behind `ResourceTagSet$Tags` is `len 1..10`, so a resource holding more than
-/// ten tags could not even be reported on the wire.
-pub const MAX_TAGS_PER_RESOURCE: usize = 10;
+/// AWS's tag restrictions, which every taggable resource shares ("Tagging AWS
+/// resources" in the AWS General Reference states a maximum of 50 tags per
+/// resource). It is a quota on the RESOURCE, well above the ten tags one
+/// `AddTags` list may name — which is a bound on the BATCH ("You can add a
+/// maximum of 10 tags to a health check or a hosted zone",
+/// `ChangeTagsForResourceRequest$AddTags`, enforced at the request boundary
+/// from the model's `TagList len 1..10`) — so a client that tags a resource in
+/// several batches, which is how a resource comes to carry more than ten tags
+/// at all, is served every batch up to this quota.
+///
+/// `pub` so this crate's tests assert against the quota rather than a copy of
+/// it.
+pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
 /// The most health checks the account may hold.
 ///
@@ -3933,6 +3941,15 @@ pub fn resource_tag_set(
 /// key named in both lists ends up with the value `AddTags` gives it rather
 /// than being dropped.
 ///
+/// How many tags the resource ends up carrying is bounded by the RESOURCE's own
+/// quota ([`MAX_TAGS_PER_RESOURCE`]) rather than by the ten tags one `AddTags`
+/// list may name (the model's `TagList len 1..10`, which the request boundary
+/// enforces): a batch whose lists are within what the service holds them to is
+/// applied in full, so a resource tagged by several batches carries more tags
+/// than one batch could name. The REMOVAL list is held to no count at all —
+/// every key it names is deleted — which is why it reaches here unchecked (see
+/// the note on `ChangeTagsForResourceInput`).
+///
 /// The batch is applied to a COPY and committed only once it is wholly valid,
 /// so a refused batch leaves the resource's tags exactly as they were. `Err`
 /// carries the refusal text for the caller's `InvalidInput`.
@@ -3941,6 +3958,11 @@ pub fn apply_tag_changes(
     add_tags: Option<&[Tag]>,
     remove_tag_keys: Option<&[String]>,
 ) -> Result<(), String> {
+    // A batch that names no tag in either list asks for no change at all: there
+    // is nothing to add, edit or delete, whether the lists are absent or present
+    // and empty.
+    let add_tags = add_tags.filter(|tags| !tags.is_empty());
+    let remove_tag_keys = remove_tag_keys.filter(|keys| !keys.is_empty());
     if add_tags.is_none() && remove_tag_keys.is_none() {
         return Err(
             "the request must specify AddTags, RemoveTagKeys, or both: it asks for no change"

@@ -11,7 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-route53-awsdnsv20130401.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.route53#ListTrafficPolicyVersionsRequest")]
+// `skip_validation = ["TrafficPolicyVersionMarker"]`: the marker is a traffic policy
+// VERSION NUMBER, which the service reads as the decimal number it denotes rather than as
+// text of a bounded width, so a spelling carrying leading zeros names the same version as
+// the digits alone and is served the page that version starts. `TrafficPolicyVersionMarker`
+// is `@length 0..4` because a version number is at most four digits
+// (`TrafficPolicyVersion` is `range 1..1000`), and recorded behaviour shows the service
+// answering 200 for a wider spelling of a version inside that range. The handler therefore
+// judges the marker as a version number, refusing one that denotes no version of the
+// published range; `Id` keeps the bound the boundary enforces for it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.route53#ListTrafficPolicyVersionsRequest",
+    skip_validation = ["TrafficPolicyVersionMarker"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListTrafficPolicyVersionsInput {
     pub id: String,

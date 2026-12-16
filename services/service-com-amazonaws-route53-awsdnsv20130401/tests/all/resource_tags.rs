@@ -6,11 +6,13 @@
 //! The rule under test is that a resource's tag set is a MAP from tag key to
 //! tag value: `ChangeTagsForResource` removes every key in `RemoveTagKeys` and
 //! then upserts every `Tag` in `AddTags`, the whole batch or none of it, and
-//! `ListTagsForResource` reports exactly what the last batch left — bounded by
-//! the ten tags a resource may carry. So the tables below differ along what
-//! that rule generalises over: the number of tags in a batch, the value and
-//! length of a key and a value, whether a key is new, edited, removed or both
-//! added and removed, and whether the batch fits the bound — never merely along
+//! `ListTagsForResource` reports exactly what the last batch left. The modelled
+//! `len 1..10` bounds one REQUEST's `AddTags` list rather than the number of
+//! tags a resource carries, which is bounded by the resource's own tag quota.
+//! So the tables below differ along what that rule
+//! generalises over: the number of tags in a batch, the value and length of a
+//! key and a value, whether a key is new, edited, removed or both added and
+//! removed, and how a batch's size sits against that bound — never merely along
 //! which zone is tagged.
 //!
 //! Every test drives the service through the real router, using the SAME
@@ -18,6 +20,8 @@
 //! behaviour a Route 53 client sees.
 
 use smithy_server_runtime::MultiServiceRouter;
+
+use service_com_amazonaws_route53_awsdnsv20130401::state::MAX_TAGS_PER_RESOURCE;
 
 use crate::hosted_zone_records::{
     call, create_zone_ok, escape_xml, router, unescape_xml, Reply,
@@ -28,7 +32,7 @@ use crate::hosted_zone_records::{
 // ---------------------------------------------------------------------------
 
 /// A `ChangeTagsForResource` body. An empty list is OMITTED rather than sent as
-/// an empty element, because `TagList`/`TagKeyList` are `len 1..10`.
+/// an empty element, because a batch names the tags it changes.
 ///
 /// `pub(crate)` so a sibling suite in this test target tags a resource through
 /// the SAME request rather than growing a second copy of it.
@@ -479,53 +483,125 @@ struct CountRow {
     expected_keys: &'static [&'static str],
 }
 
+/// As many tags as one `AddTags` list may name: `TagList` is `len 1..10`
+/// (smithy_query(query="shape",shape="TagList")), the bound the request
+/// boundary enforces from the model.
+const MAX_TAGS_PER_BATCH_LIST: usize = 10;
+
+/// Ten tags, which is as many as one `AddTags` list may name.
+const TEN: &[(&str, &str)] = &[
+    ("k00", "0"),
+    ("k01", "1"),
+    ("k02", "2"),
+    ("k03", "3"),
+    ("k04", "4"),
+    ("k05", "5"),
+    ("k06", "6"),
+    ("k07", "7"),
+    ("k08", "8"),
+    ("k09", "9"),
+];
+
+/// Those ten keys, in the order a tag set is reported in.
+const TEN_KEYS: &[&str] = &[
+    "k00", "k01", "k02", "k03", "k04", "k05", "k06", "k07", "k08", "k09",
+];
+
+/// One tag past what an `AddTags` list may name.
+const ELEVEN: &[(&str, &str)] = &[
+    ("k00", "0"),
+    ("k01", "1"),
+    ("k02", "2"),
+    ("k03", "3"),
+    ("k04", "4"),
+    ("k05", "5"),
+    ("k06", "6"),
+    ("k07", "7"),
+    ("k08", "8"),
+    ("k09", "9"),
+    ("k10", "10"),
+];
+
 #[tokio::test]
-async fn a_resource_carries_at_most_the_documented_ten_tags() {
-    // The rule: a resource's tag set never exceeds ten tags, and a batch that
-    // would overshoot is refused WHOLE, leaving the set as it was.
-    // `ChangeTagsForResource$AddTags`: "You can add a maximum of 10 tags to a
-    // health check or a hosted zone", and `ResourceTagSet$Tags` is `len 1..10`.
-    const TEN: &[(&str, &str)] = &[
-        ("k0", "0"),
-        ("k1", "1"),
-        ("k2", "2"),
-        ("k3", "3"),
-        ("k4", "4"),
-        ("k5", "5"),
-        ("k6", "6"),
-        ("k7", "7"),
-        ("k8", "8"),
-        ("k9", "9"),
-    ];
+async fn one_batch_is_bounded_while_a_resources_tag_set_is_not() {
+    // The rule: `AddTags`'s `len 1..10` bounds how many tags ONE REQUEST adds
+    // ("You can add a maximum of 10 tags to a health check or a hosted zone",
+    // `ChangeTagsForResourceRequest$AddTags`) — not how many tags the resource
+    // ends up carrying, which grows with every accepted batch — while
+    // `RemoveTagKeys` is held to no count at all: every key it names is
+    // deleted. The rows therefore vary the batch SIZE around that bound, in
+    // both lists, over the same zone, so each row also proves the previous
+    // batch was persisted.
+    assert_eq!(
+        TEN.len(),
+        MAX_TAGS_PER_BATCH_LIST,
+        "the table's full batch must be exactly the modelled maximum, got {}",
+        TEN.len()
+    );
 
     let rows = [
         CountRow {
-            case: "ten tags fit",
+            case: "a batch of ten tags fits the bound",
             add: TEN,
             remove: &[],
             status: 200,
-            expected_keys: &["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"],
+            expected_keys: TEN_KEYS,
         },
         CountRow {
-            case: "an eleventh tag is refused",
+            case: "an eleventh tag, added by a second batch, is carried too",
             add: &[("k10", "10")],
             remove: &[],
-            status: 400,
-            expected_keys: &["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"],
-        },
-        CountRow {
-            case: "removing one tag makes room for one",
-            add: &[("k10", "10")],
-            remove: &["k0"],
             status: 200,
-            expected_keys: &["k1", "k10", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"],
+            expected_keys: &[
+                "k00", "k01", "k02", "k03", "k04", "k05", "k06", "k07", "k08", "k09", "k10",
+            ],
         },
         CountRow {
-            case: "a batch that would still overshoot is refused whole",
+            case: "a further batch grows the set past the bound again",
             add: &[("k11", "11"), ("k12", "12")],
-            remove: &["k1"],
+            remove: &[],
+            status: 200,
+            expected_keys: &[
+                "k00", "k01", "k02", "k03", "k04", "k05", "k06", "k07", "k08", "k09", "k10",
+                "k11", "k12",
+            ],
+        },
+        CountRow {
+            case: "an AddTags list one past the bound is refused whole",
+            add: ELEVEN,
+            remove: &[],
             status: 400,
-            expected_keys: &["k1", "k10", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"],
+            expected_keys: &[
+                "k00", "k01", "k02", "k03", "k04", "k05", "k06", "k07", "k08", "k09", "k10",
+                "k11", "k12",
+            ],
+        },
+        CountRow {
+            case: "a RemoveTagKeys list past the bound deletes every key it names",
+            remove: &[
+                "k00", "k01", "k02", "k03", "k04", "k05", "k06", "k07", "k08", "k09", "k10",
+                "k11", "k12",
+            ],
+            add: &[],
+            status: 200,
+            expected_keys: &[],
+        },
+        CountRow {
+            case: "the emptied resource takes a full batch again",
+            add: TEN,
+            remove: &[],
+            status: 200,
+            expected_keys: TEN_KEYS,
+        },
+        CountRow {
+            case: "a removal naming keys the resource never carried removes the rest",
+            add: &[],
+            remove: &[
+                "k00", "k01", "k02", "k03", "k04", "k05", "k06", "k07", "k08", "k09", "absent-1",
+                "absent-2",
+            ],
+            status: 200,
+            expected_keys: &[],
         },
     ];
 
@@ -543,7 +619,7 @@ async fn a_resource_carries_at_most_the_documented_ten_tags() {
             assert_eq!(
                 changed.error_code(),
                 "InvalidInput",
-                "case {:?}: a batch past the tag maximum is InvalidInput; body {}",
+                "case {:?}: a batch past the add bound is InvalidInput; body {}",
                 row.case,
                 changed.body
             );
@@ -556,11 +632,111 @@ async fn a_resource_carries_at_most_the_documented_ten_tags() {
                 .iter()
                 .map(|key| (*key).to_string())
                 .collect::<Vec<_>>(),
-            "case {:?}: a refused batch must leave the tag set untouched; body {}",
+            "case {:?}: the tag set must be what the batch left; body {}",
             row.case,
             listed.body
         );
     }
+}
+
+#[tokio::test]
+async fn a_resources_tag_set_is_bounded_by_the_resource_quota() {
+    // The resource's own quota is what bounds the SET: batches of the per-batch
+    // maximum are served until the resource carries the quota, the batch that
+    // would overshoot it is refused WHOLE, and removing a key makes room for one
+    // again. The varying axis is how many tags the resource already carries,
+    // walked from none to the quota and past it.
+    let router = router();
+    let zone = create_zone_ok(&router, "quota.example.com", "tag-resource-quota").await;
+
+    let mut carried = 0usize;
+    while carried < MAX_TAGS_PER_RESOURCE {
+        let room = MAX_TAGS_PER_RESOURCE - carried;
+        let batch: Vec<(String, String)> = (0..room.min(MAX_TAGS_PER_BATCH_LIST))
+            .map(|at| {
+                let key = format!("q{:03}", carried + at);
+                let value = format!("v{}", carried + at);
+                (key, value)
+            })
+            .collect();
+        let pairs: Vec<(&str, &str)> = batch
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let case = format!("a batch of {} with {carried} already carried", pairs.len());
+        let changed = change_tags(&router, "hostedzone", &zone, &pairs, &[]).await;
+        assert_eq!(
+            changed.status, 200,
+            "case {case:?}: a batch inside the resource quota must be served, got {} with body \
+             {}",
+            changed.status, changed.body
+        );
+        carried += pairs.len();
+
+        let listed = list_tags(&router, "hostedzone", &zone).await;
+        assert_eq!(
+            tag_pairs(&listed).len(),
+            carried,
+            "case {case:?}: the resource must carry {carried} tag(s); body {}",
+            listed.body
+        );
+    }
+
+    // One tag past the quota is refused whole, and the set is left as it was.
+    let past = change_tags(&router, "hostedzone", &zone, &[("one-too-many", "x")], &[]).await;
+    assert_eq!(
+        past.status, 400,
+        "a tag past the resource quota must be refused, got {} with body {}",
+        past.status, past.body
+    );
+    assert_eq!(
+        past.error_code(),
+        "InvalidInput",
+        "a tag past the resource quota is InvalidInput, got {:?}; body {}",
+        past.error_code(),
+        past.body
+    );
+    let listed = list_tags(&router, "hostedzone", &zone).await;
+    assert_eq!(
+        tag_pairs(&listed).len(),
+        MAX_TAGS_PER_RESOURCE,
+        "a refused batch must leave the tag set as it was; body {}",
+        listed.body
+    );
+    assert!(
+        !tag_keys(&listed).contains(&"one-too-many".to_string()),
+        "a refused batch must add none of its tags; body {}",
+        listed.body
+    );
+
+    // Removing a key in the same batch makes room for the new one, so the
+    // quota bounds the SET rather than refusing the request's shape.
+    let swapped = change_tags(
+        &router,
+        "hostedzone",
+        &zone,
+        &[("one-too-many", "x")],
+        &["q000"],
+    )
+    .await;
+    assert_eq!(
+        swapped.status, 200,
+        "a batch that frees a slot must be served, got {} with body {}",
+        swapped.status, swapped.body
+    );
+    let listed = list_tags(&router, "hostedzone", &zone).await;
+    let keys = tag_keys(&listed);
+    assert_eq!(
+        keys.len(),
+        MAX_TAGS_PER_RESOURCE,
+        "the resource must still carry the quota; body {}",
+        listed.body
+    );
+    assert!(
+        keys.contains(&"one-too-many".to_string()) && !keys.contains(&"q000".to_string()),
+        "the freed slot must hold the new tag; body {}",
+        listed.body
+    );
 }
 
 /// One row of the refusal table.
@@ -635,6 +811,21 @@ async fn a_tag_request_against_an_unknown_resource_is_refused() {
                 .to_string(),
             status: 400,
             code: "",
+        },
+        RefusalRow {
+            // The removal list is held to no count, so an empty one reaches the
+            // handler: it names no key to delete, which — with no AddTags
+            // beside it — is the same request for no change as naming neither
+            // list.
+            case: "a batch carrying an empty RemoveTagKeys list",
+            method: "POST",
+            uri: "/2013-04-01/tags/hostedzone/{zone}",
+            body: "<ChangeTagsForResourceRequest \
+                   xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+                   <RemoveTagKeys></RemoveTagKeys></ChangeTagsForResourceRequest>"
+                .to_string(),
+            status: 400,
+            code: "InvalidInput",
         },
     ];
 
