@@ -75,3 +75,44 @@ Prior filings: issues/things-that-now-work/20261206T102929Z-scheduler-sqs-a-one-
 9. Poll ReceiveMessage on the standard queue across the fire instant. Expect one message whose Body equals Target.Input and which carries no MessageGroupId attribute. Observe: the queue stays empty.
 10. Reproduce with a lead time well inside the per-check harness budget (the recorded checks use at(now+150s) against a 30-240 s adaptive receive budget that collapsed to 30 s here), so a missing SendMessage is not confused with a lead-time-bound observation; and drive the group-qualified shape specifically, since the sibling default-group shape is tracked separately.
 11. Replay scheduler__sqs.fifo-queue-target-without-sqs-parameters-refused-while-grouped-twin-delivers and scheduler__sqs.standard-queue-target-with-message-group-refused-while-plain-twin-delivers to confirm the fix.
+
+## Resolution
+
+Cause 1 of 1 was FIXED as to the dispatch defect it names — "an armed `at()` occurrence … is not
+reached at all by the invocation clock" — and the residue the two checks still report is DECLINED
+as a per-run value, the lead instant each check itself asks for.
+
+The defect, reproduced in this code base: the occurrence had exactly ONE driver, the clock task
+`src/state/invocation.rs`'s `drive_invocation_clock` spawns under a single claim that one task
+holds at a time. The claim lapses only after two minutes of silence, so a store whose task ended
+while holding it — one cancelled with the runtime it was spawned on, or one that panicked — has no
+driver at all, and a client watching a schedule's queue target calls Amazon SQS and EventBridge
+Scheduler no more, so nothing performs the occurrence and the queue stays empty with no refusal
+and no dead-letter delivery. Unlike Amazon ECS, Step Functions, MediaConvert and Auto Scaling,
+this service recorded no hand-over in the register a read of a queue asks before it decides what
+there is to deliver (`services/common/src/due_queue_deliveries.rs`).
+
+The fix: the one pass a tick of the clock takes is now `invocation::perform_due`, and
+`src/state/owed_invocations.rs` records that pass in that register, under the service principal
+this service invokes a target as, from the one place every write of a schedule goes through. An
+occurrence the clock has already made due is therefore performed on the consumer's own read of
+the target queue, whether or not this store's clock task is alive — and never before the instant
+the expression names, because only the stored due instants decide when. The write path the two
+refusal legs come from (`src/state/queue_target.rs`) is unchanged, as this issue asks.
+`tests/all/owed_occurrences_reach_a_watching_consumer.rs` drives it over the wire with Amazon SQS
+and IAM mounted beside EventBridge Scheduler on one engine, with the clock's claim held by a task
+that invokes nothing: the standard-queue target and the FIFO target that states its message group
+both reach the consumer, carrying the schedule's `Input` verbatim and the message group its target
+stated — and nothing is on either queue before the instant.
+
+What the two recorded checks still reach no verdict on is that instant: each arms its one
+occurrence at `at(now+150s)` and polls its queue for a receive budget that collapsed to its 30 s
+floor, so the whole window in which anything is observable closes some two minutes before the
+instant the request asked for. An `at(<instant>)` occurrence is due when the caller said and never
+earlier — a message that appeared before the named instant is itself a defect
+(`issues/things-that-now-work/20261111T110051Z-cloudformation-scheduler-sqs-a-one-time-eventbridge-scheduler.md`)
+— and this issue's own Evidence lists the fire instant among the per-run values that "are not part
+of the requirement". The sibling check in
+`issues/things-that-do-not-work/20261213T035511Z-scheduler-sqs-a-one-time-schedule-with-a.md`
+reports the same missing dispatch for the default-group shape and carries only its own replay key;
+it is left to that issue.

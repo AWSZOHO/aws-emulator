@@ -23,7 +23,9 @@
 //! What the control plane persists is only half of this service: a schedule is
 //! also INVOKED. Which instants one runs at lives in [`occurrence`], and the clock
 //! that performs them — and the hand-over that reaches each target — in
-//! [`invocation`], which the operations that write a schedule arm. What becomes of
+//! [`invocation`], which the operations that write a schedule arm. How what that
+//! clock has already made due is performed for a consumer who watches the TARGET and
+//! calls this service no more is [`owed_invocations`]. What becomes of
 //! an invocation that did not reach its target — the attempts its
 //! retry policy admits, and the dead-letter route the last of them takes — is
 //! [`dead_letter`]. A target that names an API OPERATION rather than a resource — a
@@ -75,6 +77,7 @@ mod event_bridge_target;
 mod kinesis_stream;
 mod kms_key;
 mod occurrence;
+mod owed_invocations;
 mod queue_target;
 mod reported_timestamps;
 mod sagemaker_pipeline;

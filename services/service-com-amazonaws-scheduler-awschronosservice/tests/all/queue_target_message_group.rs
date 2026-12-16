@@ -925,7 +925,7 @@ async fn a_queue_target_delivers_beside_the_twin_its_queue_refused() {
 /// deduplication enabled" (`smithy_query(query="shape",
 /// shape="com.amazonaws.scheduler#SqsParameters")`), because a schedule's target states no
 /// deduplication id of its own.
-async fn given_target_queue(
+pub(crate) async fn given_target_queue(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,

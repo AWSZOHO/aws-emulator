@@ -20,6 +20,14 @@
 //! instant — the instant is stored and the clock performs what it has already
 //! made due.
 //!
+//! That task is not the only thing that performs what the clock owes. A client watching
+//! a schedule's target calls that target's own service and this one no more, so what the
+//! clock has already made due is performed for the consumer's own read of a queue a
+//! schedule targets as well ([`super::owed_invocations`]). Both drivers take the one pass
+//! [`perform_due`] is, so a store whose clock task is not running — one whose claim is
+//! held by a task that ended, or that was cancelled with the runtime it was spawned on —
+//! still reaches the occurrences it owes.
+//!
 //! ## Which schedule is on a clock
 //!
 //! One whose `State` is `ENABLED` — "specifies whether the schedule is enabled or
@@ -420,7 +428,12 @@ impl Invocations {
     /// Claim the single clock for this store, answering the generation the caller's
     /// clock runs under — `None` when a clock is really running, which is what
     /// keeps one clock per store however many calls ask.
-    fn claim(&mut self, now: SystemTime) -> Option<u64> {
+    ///
+    /// `pub`, because what reaches a due occurrence depends on WHICH state this one clock
+    /// is in, and the only way to put a store in a given one is to take the claim: a suite
+    /// that drives a store whose clock is held by a task performing nothing takes it here
+    /// and holds it with [`Self::set_running`].
+    pub fn claim(&mut self, now: SystemTime) -> Option<u64> {
         if let Some((_, ticked)) = self.clock {
             let lapsed = now
                 .duration_since(ticked)
@@ -460,7 +473,10 @@ impl Invocations {
     /// Hold the task the clock just started, stopping whichever task the claim it
     /// took was held by: at most one clock task is alive per store, and it can
     /// always be stopped.
-    fn set_running(&mut self, running: ::tokio::task::JoinHandle<()>) {
+    ///
+    /// `pub` for the same reason [`Self::claim`] is: the task a claim is held by is half of
+    /// which state this one clock is in.
+    pub fn set_running(&mut self, running: ::tokio::task::JoinHandle<()>) {
         if let Some(previous) = self.running.replace(running) {
             previous.abort();
         }
@@ -799,6 +815,11 @@ pub fn drive_invocation_clock<Eng: Send + Sync + 'static>(
     let Some(state) = service_state(&**engine) else {
         return;
     };
+    // How this store hands over what its clock has already made due, recorded BEFORE the
+    // claim is asked for: the record is what reaches a due occurrence while no clock of
+    // this store is running, so it is kept current by every write whether or not this
+    // call goes on to start a clock ([`super::owed_invocations`]).
+    super::owed_invocations::record_owed_invocations(engine);
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         return;
     };
@@ -819,36 +840,54 @@ pub fn drive_invocation_clock<Eng: Send + Sync + 'static>(
                 return;
             };
             let now = SystemTime::now();
-            let (firing, retrying) = {
-                let mut store = state.lock();
-                if !store.invocations.ticked(generation, now) {
-                    return;
-                }
-                // Every group removal the clock already owed is materialised
-                // first, so a schedule whose group has gone is not invoked.
-                store.settle(now);
-                let schedulable = schedulable(&store);
-                let firing = store.invocations.take_due(&schedulable, now);
-                (firing, store.invocations.take_due_attempts(now))
-            };
-            for occurrence in firing {
-                invoke(&state, &callback, &metrics, &occurrence).await;
+            if !state.lock().invocations.ticked(generation, now) {
+                return;
             }
-            // A further attempt of an invocation is made after this tick's own
-            // occurrences, so a target that keeps refusing never holds up the
-            // schedules whose occurrences are due beside it.
-            for pending in retrying {
-                attempt(&state, &callback, &metrics, pending).await;
-            }
-            // A schedule's action is applied only AFTER the occurrences of this
-            // tick have been handed to their targets: a schedule completes "after
-            // the schedule completes invoking the target", so its last invocation
-            // is made and only then is the action acted on.
-            apply_action_after_completion(&mut state.lock(), SystemTime::now());
+            perform_due(&state, &callback, &metrics, now).await;
         }
         state.lock().invocations.release(generation);
     });
     claimed.lock().invocations.set_running(running);
+}
+
+/// ONE PASS of this store's clock: perform everything it has already made due at `now`.
+///
+/// The whole of what a tick does once it has recorded itself, and the one list of steps
+/// BOTH drivers of this store take — the clock task above, and the hand-over a consumer's
+/// own read of a target queue asks for ([`super::owed_invocations`]) — so no step of it
+/// can be taken for one and not the other.
+///
+/// It decides WHEN nothing: only the stored due instants do, so an occurrence whose
+/// instant is still ahead is not performed by either driver, and a pass with nothing due
+/// invokes nothing.
+pub(super) async fn perform_due(
+    state: &::engine::ServiceState<ComAmazonawsSchedulerAwschronosserviceState>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    metrics: &ScheduleMetrics,
+    now: SystemTime,
+) {
+    let (firing, retrying) = {
+        let mut store = state.lock();
+        // Every group removal the clock already owed is materialised first, so a
+        // schedule whose group has gone is not invoked.
+        store.settle(now);
+        let schedulable = schedulable(&store);
+        let firing = store.invocations.take_due(&schedulable, now);
+        (firing, store.invocations.take_due_attempts(now))
+    };
+    for occurrence in firing {
+        invoke(state, callback, metrics, &occurrence).await;
+    }
+    // A further attempt of an invocation is made after this pass's own occurrences, so a
+    // target that keeps refusing never holds up the schedules whose occurrences are due
+    // beside it.
+    for pending in retrying {
+        attempt(state, callback, metrics, pending).await;
+    }
+    // A schedule's action is applied only AFTER the occurrences of this pass have been
+    // handed to their targets: a schedule completes "after the schedule completes invoking
+    // the target", so its last invocation is made and only then is the action acted on.
+    apply_action_after_completion(&mut state.lock(), SystemTime::now());
 }
 
 /// Perform ONE occurrence: hand the schedule's target the rendered input, acting as

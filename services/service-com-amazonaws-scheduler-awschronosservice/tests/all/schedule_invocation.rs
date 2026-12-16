@@ -58,7 +58,13 @@ const SCHEDULER_PRINCIPAL: &str = "scheduler.amazonaws.com";
 /// The emulator: EventBridge Scheduler, the service its targets live in, and IAM,
 /// on ONE engine — the shape `core/router/src/lib.rs` mounts them in.
 pub(crate) fn emulator() -> MultiServiceRouter {
-    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    emulator_on(&Arc::new(engine::InMemoryEngine::new()))
+}
+
+/// The same emulator over an engine the CALLER holds, for a suite that reads or drives the
+/// store beside the requests it makes: one engine, mounted once, however a suite reaches it.
+pub(crate) fn emulator_on(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
+    let engine = Arc::clone(engine);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(
