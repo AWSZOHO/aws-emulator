@@ -165,19 +165,26 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
             SystemTime::now(),
         ) {
             cognito_user_pools::Decision::Authorized(authorized) => {
-                report.steps.push(format!(
-                    "Authorizer {name} accepted the presented identity token",
-                    name = authorizer.name
-                ));
+                report
+                    .steps
+                    .push(accepted_identity_token_line(&authorizer.name));
                 report.decided = true;
                 report.claims = Some(authorized.claims);
                 report
             }
             cognito_user_pools::Decision::Refused(refusal, reason) => {
-                // WHY the presented value is not a token this authorizer accepts is about
-                // the credential rather than about the api, so it is traced and not logged:
-                // the log states that the request was unauthorized
-                // ([`Simulation::unauthorized_identity`]).
+                // The authorizer EVALUATED the presented identity token and did not accept it,
+                // which is its verdict about this request and is stated as the same event its
+                // acceptance is stated as: a developer reading the log of a simulated
+                // execution sees which step of the walk the request stopped at, on either
+                // outcome, rather than only on the one that passed.
+                //
+                // WHY the presented value is not a token this authorizer accepts is about the
+                // credential rather than about the api, so that part is traced and not logged:
+                // the verdict reaches the log, the reading of the caller's value does not.
+                report
+                    .steps
+                    .push(unaccepted_identity_token_line(&authorizer.name));
                 ::tracing::debug!(
                     authorizer = %authorizer.name,
                     %reason,
@@ -322,6 +329,27 @@ pub(crate) async fn simulated<Eng: Send + Sync + 'static>(
         }
     }
     report
+}
+
+/// The execution-log event stating that the authorizer `authorizer_name` ACCEPTED the
+/// identity token the request presented: its verdict about this request, which is what the
+/// step of the authorizer walk the simulation reached is read from.
+///
+/// Names the authorizer and nothing of the value presented to it.
+fn accepted_identity_token_line(authorizer_name: &str) -> String {
+    format!("Authorizer {authorizer_name} accepted the presented identity token")
+}
+
+/// The same event for the OTHER verdict: the authorizer evaluated the presented identity
+/// token and did NOT accept it.
+///
+/// The pair is written here, beside each other, because the two are one event of the
+/// authorizer walk with two outcomes — a log that states one and stays silent about the other
+/// tells a developer which step was reached only when it passed. Carries no reading of the
+/// caller's value, exactly as its sibling carries none: the verdict is the authorizer's, what
+/// was wrong with the presented value is about that value.
+fn unaccepted_identity_token_line(authorizer_name: &str) -> String {
+    format!("Authorizer {authorizer_name} did not accept the presented identity token")
 }
 
 /// The value the simulated request carries for the header `name`, compared

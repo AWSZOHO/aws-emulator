@@ -79,6 +79,18 @@ pub fn mint_client_certificate_key_pair() -> Option<::rcgen::KeyPair> {
 /// authenticates an API Gateway stage rather than a host. Its serial number is drawn for it
 /// ([`drawn_serial_number`]), so no two issued certificates share one.
 ///
+/// It is issued as what it IS: an END-ENTITY certificate whose declared purpose is CLIENT
+/// authentication. The member is "the PEM-encoded public key of the client certificate, which
+/// can be used to configure certificate authentication in the integration endpoint", so the
+/// backend installs this certificate and then admits a TLS handshake that presents the
+/// matching key — and a server configured for client authentication rejects a presented
+/// certificate whose extensions do not permit that use. The certificate therefore carries the
+/// extensions that say exactly that and no more: it certifies no other certificate
+/// (`basicConstraints` CA:FALSE, RFC 5280 section 4.2.1.9), its key is constrained to the uses
+/// a client certificate is presented under ([`CLIENT_CERTIFICATE_KEY_USAGES`], section
+/// 4.2.1.3) and TLS client authentication is the purpose it declares (`extendedKeyUsage`
+/// `id-kp-clientAuth`, section 4.2.1.12).
+///
 /// The validity the material bears is the RECORD's own window: `not_before` is the instant
 /// `created_date` names and `not_after` the instant `expiration_date` names, to the second,
 /// rather than a bound rounded to the day either falls on. The two timestamps the same
@@ -113,9 +125,29 @@ pub fn mint_client_certificate_pem(
     params.not_before = not_before;
     params.not_after = not_after;
     params.serial_number = Some(drawn_serial_number());
+    // What the certificate is FOR, stated in the certificate (see the doc comment above): an
+    // end entity that certifies nothing else, a key restricted to the uses a presented client
+    // certificate is put to, and TLS client authentication as its extended purpose.
+    params.is_ca = ::rcgen::IsCa::ExplicitNoCa;
+    params.key_usages = CLIENT_CERTIFICATE_KEY_USAGES.to_vec();
+    params.extended_key_usages = vec![::rcgen::ExtendedKeyUsagePurpose::ClientAuth];
     let issued = params.self_signed(key_pair).ok()?;
     Some(encode_pem(CERTIFICATE_PEM_TAG, issued.der().as_ref()))
 }
+
+/// What the key of a generated client certificate may be used for, as its `keyUsage`
+/// extension states it (RFC 5280 section 4.2.1.3).
+///
+/// The two bits a certificate presented in a TLS client handshake is put to: the client SIGNS
+/// the handshake transcript with the private half (`digitalSignature`), and the key is used to
+/// establish the session key where the negotiated suite transports it under the certified
+/// public key (`keyEncipherment`). Nothing else is asserted — the certificate signs no
+/// certificate and no revocation list, which is what [`::rcgen::IsCa::ExplicitNoCa`] beside it
+/// says of the same certificate.
+const CLIENT_CERTIFICATE_KEY_USAGES: &[::rcgen::KeyUsagePurpose] = &[
+    ::rcgen::KeyUsagePurpose::DigitalSignature,
+    ::rcgen::KeyUsagePurpose::KeyEncipherment,
+];
 
 /// How many octets the serial number of a generated certificate carries: the most an X.509
 /// serial number may be — "conforming CAs MUST NOT use serialNumber values longer than 20
@@ -321,6 +353,107 @@ mod tests {
                     .contains(&id),
                 "case {case}: expected the record named in the subject, got {:?}",
                 certificate.tbs_certificate.subject.to_string()
+            );
+        }
+    }
+
+    /// The object identifiers of the extensions an issued client certificate states its own
+    /// use in (RFC 5280 sections 4.2.1.3, 4.2.1.9 and 4.2.1.12), and of the purpose the
+    /// extended one declares (section 4.2.1.12, `id-kp-clientAuth`).
+    const KEY_USAGE_OID: &str = "2.5.29.15";
+    const BASIC_CONSTRAINTS_OID: &str = "2.5.29.19";
+    const EXTENDED_KEY_USAGE_OID: &str = "2.5.29.37";
+    const CLIENT_AUTH_OID: &str = "1.3.6.1.5.5.7.3.2";
+
+    /// The extension of `certificate` under `oid`, or `None` where it carries none.
+    fn extension<'a>(
+        certificate: &'a ::x509_cert::Certificate,
+        oid: &str,
+    ) -> Option<&'a ::x509_cert::ext::Extension> {
+        certificate
+            .tbs_certificate
+            .extensions
+            .as_ref()?
+            .iter()
+            .find(|extension| extension.extn_id.to_string() == oid)
+    }
+
+    /// RULE: a certificate issued to authenticate a CLIENT states that use in the certificate
+    /// — it certifies nothing else (`basicConstraints` CA:FALSE), its key carries the usages a
+    /// presented client certificate is put to, and TLS client authentication is the purpose its
+    /// `extendedKeyUsage` declares — so a backend configured for client authentication admits
+    /// the handshake that presents it.
+    #[test]
+    fn the_issued_material_states_the_client_authentication_it_is_issued_for() {
+        let key_pair = mint_client_certificate_key_pair().expect("a key pair");
+        let created_date = ::aws_smithy_types::DateTime::from_secs(1_797_077_412);
+        let expiration_date = client_certificate_expiration(created_date);
+
+        // Rows differ along the record the certificate is issued for — the shortest and the
+        // longest id this control plane mints, and a second issue for the same record — because
+        // what the certificate is FOR is the same for every record it is issued to.
+        for (case, id) in [
+            ("a record of the minted id width", "aa11bb"),
+            ("another record", "zz99yy"),
+            ("the same record issued again", "aa11bb"),
+        ] {
+            let pem = mint_client_certificate_pem(&key_pair, id, created_date, expiration_date)
+                .unwrap_or_else(|| panic!("case {case}: the material must issue"));
+            let certificate = parsed(&pem);
+
+            let constraints = extension(&certificate, BASIC_CONSTRAINTS_OID)
+                .unwrap_or_else(|| panic!("case {case}: expected a basicConstraints extension"));
+            let constraints = ::x509_cert::ext::pkix::BasicConstraints::from_der(
+                constraints.extn_value.as_bytes(),
+            )
+            .unwrap_or_else(|error| panic!("case {case}: expected basicConstraints, got {error}"));
+            assert!(
+                !constraints.ca,
+                "case {case}: expected an end-entity certificate (CA:FALSE), got ca={}",
+                constraints.ca
+            );
+
+            let usage = extension(&certificate, KEY_USAGE_OID)
+                .unwrap_or_else(|| panic!("case {case}: expected a keyUsage extension"));
+            let usage =
+                ::x509_cert::ext::pkix::KeyUsage::from_der(usage.extn_value.as_bytes())
+                    .unwrap_or_else(|error| {
+                        panic!("case {case}: expected a keyUsage, got {error}")
+                    });
+            for (purpose, asserted) in [
+                ("digitalSignature", usage.digital_signature()),
+                ("keyEncipherment", usage.key_encipherment()),
+            ] {
+                assert!(
+                    asserted,
+                    "case {case}: expected the key usable for {purpose}, got {usage:?}"
+                );
+            }
+            for (purpose, asserted) in [
+                ("keyCertSign", usage.key_cert_sign()),
+                ("cRLSign", usage.crl_sign()),
+            ] {
+                assert!(
+                    !asserted,
+                    "case {case}: expected a key asserting no {purpose}, got {usage:?}"
+                );
+            }
+
+            let extended = extension(&certificate, EXTENDED_KEY_USAGE_OID).unwrap_or_else(|| {
+                panic!("case {case}: expected an extendedKeyUsage extension")
+            });
+            let extended = ::x509_cert::ext::pkix::ExtendedKeyUsage::from_der(
+                extended.extn_value.as_bytes(),
+            )
+            .unwrap_or_else(|error| {
+                panic!("case {case}: expected an extendedKeyUsage, got {error}")
+            });
+            let purposes: Vec<String> = extended.0.iter().map(|oid| oid.to_string()).collect();
+            assert_eq!(
+                purposes,
+                vec![CLIENT_AUTH_OID.to_string()],
+                "case {case}: expected TLS client authentication as the only declared purpose, \
+                 got {purposes:?}"
             );
         }
     }
