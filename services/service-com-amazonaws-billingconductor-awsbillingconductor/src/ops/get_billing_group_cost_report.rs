@@ -3,20 +3,22 @@
 //! @op GetBillingGroupCostReport
 //!
 //! IMPLEMENTED: this operation reports the margin summary of ONE billing group over the
-//! billing periods the request's range covers — the actual Amazon Web Services charges of
-//! the group, the pro forma charges computed from the custom line items the store holds
-//! for it, and the margin between them — broken down by the attributes `GroupBy` names.
-//! Every group of that breakdown the request itself enumerates — the billing group as a
-//! whole when `GroupBy` names nothing, each billing period of the range when it names
-//! `BILLING_PERIOD` — is a row, carrying the summary it has whether or not the group holds
-//! a charge there; only the products charges are presented under, which no request
-//! enumerates, are read off the stored charges.
+//! billing periods of the request's range the group was BILLING in — the actual Amazon Web
+//! Services charges of the group, the pro forma charges computed from the custom line
+//! items the store holds for it, and the margin between them — broken down by the
+//! attributes `GroupBy` names. Every group of that breakdown the request itself
+//! enumerates — the billing group as a whole when `GroupBy` names nothing, each of those
+//! billing periods when it names `BILLING_PERIOD` — is a row, carrying the summary it has
+//! whether or not the group holds a charge there; only the products charges are presented
+//! under, which no request enumerates, are read off the stored charges.
 //! Each row names its own group in the attributes of that breakdown, a billing period
 //! among them reported by month name and year (`crate::state::reported_billing_period`)
 //! rather than in the `YYYY-MM` form the wire names a period with.
-//! The subject is a group that was billing in one of those periods, so a group a delete
-//! has since removed is still reported on for the periods before that delete took effect
-//! (`crate::state::billing_groups_in`).
+//! The subject is a group that was billing in a period of the range, and the periods
+//! reported on are exactly those — the ones the period-scoped reads report the group in
+//! (`crate::state::billing_groups_in`) — so a group a delete has since removed is still
+//! reported on for the periods before that delete took effect, and for no period from it
+//! on, while a range covering none of them references a resource that doesn't exist.
 //! The group, that breakdown and those periods together name the sequence a page is cut
 //! out of, so all three travel in the scope of the `NextToken` a truncated page mints.
 //! It writes nothing. This file is the ONLY file to touch for this operation.
@@ -299,13 +301,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::ComAmazonawsBillingconductorAwsbillingconductorState::billing_group_billing_in`,
         // the same rule `crate::state::billing_groups_in` answers for a whole period): a
         // stored group bills from the period it was created in on, and a group a delete
-        // has removed up to the period that delete was made in. A range that covers none
-        // of those periods asks only about periods that held no such group — the same
-        // answer whether or not the store still holds the group.
-        if !billing_periods
+        // has removed up to the period that delete was made in. The report is OF that
+        // group, so the periods it covers are the periods of the range the group was
+        // billing in and no others — exactly the periods the period-scoped listings report
+        // the group in — and that one question is asked of every period of the range
+        // rather than of the range as a whole: a period the group was not billing in held
+        // no such group, so it is no part of the summary, carries no row of a breakdown by
+        // billing period and lends no charge to a row that spans periods. A range that
+        // covers none of those periods asks only about periods that held no such group,
+        // which is the same answer whether or not the store still holds the group.
+        let reported_periods: Vec<&str> = billing_periods
             .iter()
-            .any(|period| state.billing_group_billing_in(&group_arn, period))
-        {
+            .filter(|period| state.billing_group_billing_in(&group_arn, period))
+            .map(String::as_str)
+            .collect();
+        if reported_periods.is_empty() {
             return Err(no_such_billing_group(&group_arn));
         }
 
@@ -341,13 +351,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an answer about, so it is reported carrying that answer — a zero amount of this
         // service being reported as the amount it is rather than withheld
         // (`crate::state::METERED_AWS_COST`). A request that asks for no breakdown is
-        // asking about the billing group itself over the whole range, which is ONE row;
-        // a breakdown by billing period is asking about each period of the range, which
-        // the range enumerates (`crate::state::billing_periods_in_range`), so every one of
-        // them is a row whether or not the group has a charge in it. The products charges
-        // are presented under are the one attribute a request does NOT enumerate — nothing
-        // bounds the products a group might be charged for — so a breakdown that names
-        // `PRODUCT_NAME` has the rows the stored charges name and no others.
+        // asking about the billing group itself over the periods it is reported for, which
+        // is ONE row; a breakdown by billing period is asking about each of those periods,
+        // so every one of them is a row whether or not the group has a charge in it — and
+        // only those, since a period the group was not billing in is no period of this
+        // report at all. The products charges are presented under are the one attribute a
+        // request does NOT enumerate — nothing bounds the products a group might be charged
+        // for — so a breakdown that names `PRODUCT_NAME` has the rows the stored charges
+        // name and no others.
         //
         // Each row names its group in the `Attributes` of the breakdown, with the value a
         // report REPORTS that attribute as: a product under the name the charges are
@@ -359,7 +370,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut rows: BTreeMap<String, ReportRow> = BTreeMap::new();
         if !by_product_name {
             if by_billing_period {
-                for billing_period in &billing_periods {
+                for billing_period in &reported_periods {
                     rows.insert(
                         row_key(Some(billing_period), None),
                         ReportRow {
@@ -375,12 +386,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 rows.insert(row_key(None, None), ReportRow::default());
             }
         }
-        for billing_period in &billing_periods {
+        for billing_period in &reported_periods {
             for (product_name, charge) in
                 state.proforma_custom_line_item_charges(&group.arn, billing_period)
             {
                 let key = row_key(
-                    by_billing_period.then_some(billing_period.as_str()),
+                    by_billing_period.then_some(billing_period),
                     by_product_name.then_some(product_name.as_str()),
                 );
                 let row = rows.entry(key).or_insert_with(|| ReportRow {
@@ -436,8 +447,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // into another's keyspace. The attributes travel as the SET they are, in canonical
         // order: naming the same attributes in another order, or naming one twice, reports
         // the same rows under the same keys, so such a request resumes the same sequence.
-        // The periods travel as the canonical months the range enumerates, so the two
-        // spellings a bound may take name the one sequence.
+        // The periods travel as the canonical months the RANGE the request named
+        // enumerates, so the two spellings a bound may take name the one sequence while a
+        // range the request did not name is another sequence, whichever of its periods the
+        // group turned out to be billing in.
         let mut breakdown: Vec<&str> = group_by.clone();
         breakdown.sort_unstable();
         let breakdown = breakdown.join(SCOPE_VALUE_SEPARATOR);

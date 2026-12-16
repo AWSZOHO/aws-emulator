@@ -120,8 +120,16 @@ fn percentage_charge() -> Value {
     json!({ "Type": "CREDIT", "Percentage": { "PercentageValue": 12.5 } })
 }
 
-/// A live emulator holding only this service.
+/// How far back the billing groups of this suite were created. A billing group bills only
+/// from the period it was created in on, and these cases read the bills of periods before
+/// the current one, so each group is backdated to a period before every one of them — which
+/// no request can ask for, since a create happens now.
+const GROUP_CREATED_MONTHS_BACK: i64 = 13;
+
+/// A live emulator holding only this service, with the engine kept so a group can be
+/// backdated to a period the wire could only create it in now.
 struct Emulator {
+    engine: Arc<engine::InMemoryEngine>,
     router: MultiServiceRouter,
 }
 
@@ -137,8 +145,8 @@ impl Emulator {
             .lock()
             .payer_account_id = Some(::engine::emulator_account_id().to_string());
         let mut router = MultiServiceRouter::new();
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { engine, router }
     }
 
     /// Send a JSON body to one of this service's routes and return the status and the
@@ -187,7 +195,13 @@ impl Emulator {
             status, 200,
             "case billing group {name:?}: expected HTTP 200, got {status} with {body}"
         );
-        member_str(&body, "Arn", &format!("billing group {name:?}"))
+        let arn = member_str(&body, "Arn", &format!("billing group {name:?}"));
+        crate::billing_group_cost_report_row_period_scope::created_in(
+            &self.engine,
+            &arn,
+            &period(-GROUP_CREATED_MONTHS_BACK),
+        );
+        arn
     }
 
     /// Create a custom line item of `charge`, applying over `create_range` — or, where the

@@ -17,10 +17,13 @@
 //! one saw.
 //!
 //! Every group of that breakdown the request itself enumerates is a row: the billing group
-//! as a whole when `GroupBy` names nothing, and each billing period the range covers when
-//! it names `BILLING_PERIOD` — reported with its all-zero amounts where the group holds no
-//! charge there. The products the charges are presented under are the one attribute nothing
-//! enumerates, so that breakdown has the rows the stored charges name.
+//! as a whole when `GroupBy` names nothing, and each billing period the range covers that
+//! the group was billing in when it names `BILLING_PERIOD` — reported with its all-zero
+//! amounts where the group holds no charge there (which periods those are is owned by
+//! `tests/all/billing_group_cost_report_row_period_scope.rs`, so every group here is
+//! backdated to a period before the ranges it is read over). The products the charges are
+//! presented under are the one attribute nothing enumerates, so that breakdown has the rows
+//! the stored charges name.
 //!
 //! The rows span what the rule generalises over rather than one call: the charge kind of
 //! an item (flat / percentage / a percentage of a percentage / a percentage of the
@@ -61,8 +64,19 @@ const PARTITION_CURRENCY: &str = "USD";
 /// without pinning the rendering.
 const TOLERANCE: f64 = 1e-6;
 
-/// A live emulator holding only this service.
+/// How far back the billing groups of this suite were created. A billing group bills only
+/// from the period it was created in on, and these tables read reports over periods before
+/// the current one, so each group is backdated to a period before every one of them — which
+/// no request can ask for, since a create happens now. Which periods a report is served and
+/// reports rows for at all is owned by
+/// `tests/all/billing_group_cost_report_period_scope.rs` and
+/// `tests/all/billing_group_cost_report_row_period_scope.rs`.
+const GROUP_CREATED_MONTHS_BACK: i64 = 13;
+
+/// A live emulator holding only this service, with the engine kept so a group can be
+/// backdated to a period the wire could only create it in now.
 struct Emulator {
+    engine: Arc<engine::InMemoryEngine>,
     router: MultiServiceRouter,
 }
 
@@ -81,8 +95,8 @@ impl Emulator {
             .lock()
             .payer_account_id = Some(::engine::emulator_account_id().to_string());
         let mut router = MultiServiceRouter::new();
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { engine, router }
     }
 
     /// Send a JSON body to one of this service's routes with the method the model binds
@@ -132,7 +146,13 @@ impl Emulator {
             status, 200,
             "case billing group {name:?}: expected HTTP 200, got {status} with {body}"
         );
-        arn_of(&body, &format!("billing group {name:?}"))
+        let arn = arn_of(&body, &format!("billing group {name:?}"));
+        crate::billing_group_cost_report_row_period_scope::created_in(
+            &self.engine,
+            &arn,
+            &period(-GROUP_CREATED_MONTHS_BACK),
+        );
+        arn
     }
 
     /// Create a custom line item from the members `request` carries, filling in the ones
@@ -1175,8 +1195,10 @@ fn flat_item(charge_type: &str, value: f64, start: Option<&str>, end: Option<&st
 /// RULE: every group of the requested breakdown whose members the REQUEST itself enumerates
 /// is a row of the margin summary, carrying the summary it has whether or not the billing
 /// group holds a charge there — so a breakdown by billing period reports one row per period
-/// of the range, a period with no custom line item in effect being the row whose amounts are
-/// all zero, and those rows add up to the one row the same range answers with no breakdown.
+/// of the range the group was billing in (every period of the range here, the group having
+/// been created before all of them), a period with no custom line item in effect being the
+/// row whose amounts are all zero, and those rows add up to the one row the same range
+/// answers with no breakdown.
 ///
 /// The rows span what the rule generalises over: how many periods the range covers (one,
 /// two, three, the published maximum of twelve), where the periods carrying a charge fall in
