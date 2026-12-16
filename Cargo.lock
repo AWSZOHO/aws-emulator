@@ -21288,6 +21288,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "http",
+ "ipnet",
  "serde_json",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-secretsmanager-secretsmanager",

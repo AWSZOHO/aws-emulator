@@ -18,17 +18,25 @@
 //!   is also the address family the cluster's own endpoints are published on, so the two
 //!   cannot disagree;
 //! * `scaleDownIdleTimeInSeconds` (the CLUSTER's) — "Default: `600`";
-//! * `defaultPurgeTimeInDays` — "The default value for `defaultPurgeTimeInDays` is `-1`";
+//! * `accounting.mode` — "The default value for `mode` is `NONE`", on a member its structure
+//!   declares `@required`, so a cluster that configured no accounting still REPORTS the
+//!   structure carrying that mode;
+//! * `slurmRest.mode` — worded identically, and `@required` the same way;
+//! * `defaultPurgeTimeInDays` — "The default value for `defaultPurgeTimeInDays` is `-1`", a
+//!   member of an accounting configuration somebody asked for;
 //! * `allocationStrategy` — "If you don't provide this option, it defaults to price capacity
 //!   optimized";
 //! * `purchaseOption` — "If you don't provide this option, it defaults to On-Demand".
 //!
+//! Because the two `mode` members are documented that way, EVERY cluster reports a
+//! `slurmConfiguration` — its idle time and both daemon modes — whether or not the request
+//! that created it named one: a client reads the cluster's effective Slurm settings off the
+//! cluster rather than assuming them. The values the two modes ADMIT are pinned in
+//! `cluster_update_and_endpoints/accounting_purge_time.rs`, which this suite does not repeat.
+//!
 //! A compute node group's `scaleDownIdleTimeInSeconds` documents no value of its own — "If
 //! not specified, the cluster-level setting applies" — so it is the member pinned ABSENT
-//! here. `mode` on accounting and on the Slurm REST API is documented the same way and was
-//! already applied; the values the two members ADMIT are pinned in
-//! `cluster_update_and_endpoints/accounting_purge_time.rs`, which this suite does not
-//! repeat.
+//! here.
 //!
 //! Driven over the awsJson1_0 wire through the same router the emulator serves from, on the
 //! harness [`crate::cluster_lifecycle`] builds. Nothing here waits on the wall clock: a
@@ -99,12 +107,26 @@ struct ClusterCase {
     slurm: Option<Value>,
     /// The `networking.networkType` every read must report.
     network_type: &'static str,
-    /// The `slurmConfiguration.scaleDownIdleTimeInSeconds` every read must report, or `None`
-    /// when the cluster holds no Slurm configuration at all.
-    scale_down: Option<i64>,
-    /// The `slurmConfiguration.accounting.defaultPurgeTimeInDays` every read must report, or
-    /// `None` when the cluster holds no accounting configuration.
-    purge_time: Option<i64>,
+    /// The `slurmConfiguration.scaleDownIdleTimeInSeconds` every read must report. Every
+    /// cluster reports one: the member documents the value the service applies.
+    scale_down: i64,
+    /// The whole `slurmConfiguration.accounting` structure every read must report.
+    accounting: Value,
+    /// The whole `slurmConfiguration.slurmRest` structure every read must report.
+    slurm_rest: Value,
+}
+
+/// The accounting configuration a cluster whose request named none reports: its `@required`
+/// `mode` carrying the value that member documents, and nothing else — `defaultPurgeTimeInDays`
+/// belongs to a configuration somebody asked for.
+fn documented_accounting() -> Value {
+    json!({"mode": "NONE"})
+}
+
+/// The Slurm REST API configuration a cluster whose request named none reports, read the same
+/// way as [`documented_accounting`].
+fn documented_slurm_rest() -> Value {
+    json!({"mode": "NONE"})
 }
 
 /// The `networking` member, with `networkType` named only when `network_type` is `Some`.
@@ -129,72 +151,96 @@ fn cases() -> Vec<ClusterCase> {
             networking: networking(None),
             slurm: None,
             network_type: DOCUMENTED_NETWORK_TYPE,
-            scale_down: None,
-            purge_time: None,
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: documented_accounting(),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "the documented address family named explicitly",
             networking: networking(Some("IPV4")),
             slurm: None,
             network_type: "IPV4",
-            scale_down: None,
-            purge_time: None,
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: documented_accounting(),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "the other address family named explicitly",
             networking: networking(Some("IPV6")),
             slurm: None,
             network_type: "IPV6",
-            scale_down: None,
-            purge_time: None,
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: documented_accounting(),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "a Slurm configuration that names nothing",
             networking: networking(None),
             slurm: Some(json!({})),
             network_type: DOCUMENTED_NETWORK_TYPE,
-            scale_down: Some(DOCUMENTED_SCALE_DOWN_SECONDS),
-            purge_time: None,
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: documented_accounting(),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "accounting enabled, no purge time named",
             networking: networking(None),
             slurm: Some(json!({"accounting": {"mode": "STANDARD"}})),
             network_type: DOCUMENTED_NETWORK_TYPE,
-            scale_down: Some(DOCUMENTED_SCALE_DOWN_SECONDS),
-            purge_time: Some(DOCUMENTED_PURGE_TIME_IN_DAYS),
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: json!({
+                "mode": "STANDARD",
+                "defaultPurgeTimeInDays": DOCUMENTED_PURGE_TIME_IN_DAYS,
+            }),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "accounting off, no purge time named",
             networking: networking(Some("IPV6")),
             slurm: Some(json!({"accounting": {"mode": "NONE"}})),
             network_type: "IPV6",
-            scale_down: Some(DOCUMENTED_SCALE_DOWN_SECONDS),
-            purge_time: Some(DOCUMENTED_PURGE_TIME_IN_DAYS),
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: json!({
+                "mode": "NONE",
+                "defaultPurgeTimeInDays": DOCUMENTED_PURGE_TIME_IN_DAYS,
+            }),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "the Slurm REST API named, nothing else",
             networking: networking(None),
             slurm: Some(json!({"slurmRest": {"mode": "STANDARD"}})),
             network_type: DOCUMENTED_NETWORK_TYPE,
-            scale_down: Some(DOCUMENTED_SCALE_DOWN_SECONDS),
-            purge_time: None,
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: documented_accounting(),
+            slurm_rest: json!({"mode": "STANDARD"}),
+        },
+        ClusterCase {
+            case: "the Slurm REST API turned off explicitly",
+            networking: networking(None),
+            slurm: Some(json!({"slurmRest": {"mode": "NONE"}})),
+            network_type: DOCUMENTED_NETWORK_TYPE,
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: documented_accounting(),
+            slurm_rest: json!({"mode": "NONE"}),
         },
         ClusterCase {
             case: "the idle time at its published minimum",
             networking: networking(None),
             slurm: Some(json!({"scaleDownIdleTimeInSeconds": SCALE_DOWN_PUBLISHED_MIN})),
             network_type: DOCUMENTED_NETWORK_TYPE,
-            scale_down: Some(SCALE_DOWN_PUBLISHED_MIN),
-            purge_time: None,
+            scale_down: SCALE_DOWN_PUBLISHED_MIN,
+            accounting: documented_accounting(),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "the idle time at its published maximum",
             networking: networking(None),
             slurm: Some(json!({"scaleDownIdleTimeInSeconds": SCALE_DOWN_PUBLISHED_MAX})),
             network_type: DOCUMENTED_NETWORK_TYPE,
-            scale_down: Some(SCALE_DOWN_PUBLISHED_MAX),
-            purge_time: None,
+            scale_down: SCALE_DOWN_PUBLISHED_MAX,
+            accounting: documented_accounting(),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "both Slurm members named",
@@ -204,8 +250,9 @@ fn cases() -> Vec<ClusterCase> {
                 "accounting": {"mode": "STANDARD", "defaultPurgeTimeInDays": 45},
             })),
             network_type: "IPV4",
-            scale_down: Some(900),
-            purge_time: Some(45),
+            scale_down: 900,
+            accounting: json!({"mode": "STANDARD", "defaultPurgeTimeInDays": 45}),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "the purge time named as the value it documents",
@@ -214,8 +261,12 @@ fn cases() -> Vec<ClusterCase> {
                 "accounting": {"mode": "STANDARD", "defaultPurgeTimeInDays": -1},
             })),
             network_type: DOCUMENTED_NETWORK_TYPE,
-            scale_down: Some(DOCUMENTED_SCALE_DOWN_SECONDS),
-            purge_time: Some(DOCUMENTED_PURGE_TIME_IN_DAYS),
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: json!({
+                "mode": "STANDARD",
+                "defaultPurgeTimeInDays": DOCUMENTED_PURGE_TIME_IN_DAYS,
+            }),
+            slurm_rest: documented_slurm_rest(),
         },
         ClusterCase {
             case: "the purge time at its published maximum",
@@ -224,8 +275,9 @@ fn cases() -> Vec<ClusterCase> {
                 "accounting": {"mode": "STANDARD", "defaultPurgeTimeInDays": 10_000},
             })),
             network_type: DOCUMENTED_NETWORK_TYPE,
-            scale_down: Some(DOCUMENTED_SCALE_DOWN_SECONDS),
-            purge_time: Some(10_000),
+            scale_down: DOCUMENTED_SCALE_DOWN_SECONDS,
+            accounting: json!({"mode": "STANDARD", "defaultPurgeTimeInDays": 10_000}),
+            slurm_rest: documented_slurm_rest(),
         },
     ]
 }
@@ -253,29 +305,22 @@ fn assert_documented_members(source: &str, cluster: &Value, row: &ClusterCase) {
         "case {case:?} ({source}): expected networkType {:?}, got {cluster}",
         row.network_type
     );
-    match row.scale_down {
-        Some(expected) => assert_eq!(
-            cluster["slurmConfiguration"]["scaleDownIdleTimeInSeconds"],
-            json!(expected),
-            "case {case:?} ({source}): expected scaleDownIdleTimeInSeconds {expected}, got \
-             {cluster}"
-        ),
-        None => assert!(
-            cluster["slurmConfiguration"].is_null(),
-            "case {case:?} ({source}): expected no slurmConfiguration at all, got {cluster}"
-        ),
-    }
-    match row.purge_time {
-        Some(expected) => assert_eq!(
-            cluster["slurmConfiguration"]["accounting"]["defaultPurgeTimeInDays"],
-            json!(expected),
-            "case {case:?} ({source}): expected defaultPurgeTimeInDays {expected}, got {cluster}"
-        ),
-        None => assert!(
-            cluster["slurmConfiguration"]["accounting"].is_null(),
-            "case {case:?} ({source}): expected no accounting configuration, got {cluster}"
-        ),
-    }
+    assert_eq!(
+        cluster["slurmConfiguration"]["scaleDownIdleTimeInSeconds"],
+        json!(row.scale_down),
+        "case {case:?} ({source}): expected scaleDownIdleTimeInSeconds {}, got {cluster}",
+        row.scale_down
+    );
+    assert_eq!(
+        cluster["slurmConfiguration"]["accounting"], row.accounting,
+        "case {case:?} ({source}): expected accounting {}, got {cluster}",
+        row.accounting
+    );
+    assert_eq!(
+        cluster["slurmConfiguration"]["slurmRest"], row.slurm_rest,
+        "case {case:?} ({source}): expected slurmRest {}, got {cluster}",
+        row.slurm_rest
+    );
 }
 
 /// The address family the cluster's published endpoints are on agrees with the
@@ -458,7 +503,7 @@ async fn an_idle_time_outside_the_members_published_range_is_refused_on_both_pat
     }
 
     // Not one of the refused calls wrote anything: the only cluster stored is the setup's,
-    // and it carries no Slurm configuration because its create named none.
+    // and it still carries exactly the Slurm members its create left on it.
     let (status, read) = call(
         &router,
         "GetCluster",
@@ -466,10 +511,7 @@ async fn an_idle_time_outside_the_members_published_range_is_refused_on_both_pat
     )
     .await;
     assert_eq!(status, 200, "GetCluster got {status} with {read}");
-    assert!(
-        read["cluster"]["slurmConfiguration"].is_null(),
-        "expected the refused calls to have stored no Slurm configuration, got {read}"
-    );
+    assert_documented_members("GetCluster after the refusals", &read["cluster"], &cases()[0]);
 }
 
 /// The Slurm configuration `GetCluster` reports for `identifier`, once the change the
@@ -489,8 +531,9 @@ async fn an_update_leaves_every_documented_slurm_member_set() {
     let router = emulator();
     let name = "defaults-update-host";
 
-    // A cluster created with no Slurm configuration at all holds none, so the update below is
-    // what brings one into being: the documented members are set by whichever call writes it.
+    // A cluster created with no Slurm configuration at all already reports the members its
+    // model documents as set, so each update below is read against those: a member the
+    // request names replaces the stored one, every other documented member stays set.
     let (status, created) = call(
         &router,
         "CreateCluster",
@@ -498,14 +541,11 @@ async fn an_update_leaves_every_documented_slurm_member_set() {
     )
     .await;
     assert_eq!(status, 200, "case setup: got {status} with {created}");
-    assert!(
-        created["cluster"]["slurmConfiguration"].is_null(),
-        "case setup: expected no Slurm configuration, got {created}"
-    );
+    assert_documented_members("CreateCluster", &created["cluster"], &cases()[0]);
 
     // Each row updates one member and states what the whole configuration must then be: the
     // member the request named, and every documented member, whether named or not.
-    let rows: [(&str, Value, Value); 4] = [
+    let rows: [(&str, Value, Value); 5] = [
         (
             "accounting turned on by the update",
             json!({"accounting": {"mode": "STANDARD"}}),
@@ -515,6 +555,7 @@ async fn an_update_leaves_every_documented_slurm_member_set() {
                     "mode": "STANDARD",
                     "defaultPurgeTimeInDays": DOCUMENTED_PURGE_TIME_IN_DAYS,
                 },
+                "slurmRest": {"mode": "NONE"},
             }),
         ),
         (
@@ -526,6 +567,7 @@ async fn an_update_leaves_every_documented_slurm_member_set() {
                     "mode": "STANDARD",
                     "defaultPurgeTimeInDays": DOCUMENTED_PURGE_TIME_IN_DAYS,
                 },
+                "slurmRest": {"mode": "NONE"},
             }),
         ),
         (
@@ -537,6 +579,7 @@ async fn an_update_leaves_every_documented_slurm_member_set() {
                     "mode": "NONE",
                     "defaultPurgeTimeInDays": DOCUMENTED_PURGE_TIME_IN_DAYS,
                 },
+                "slurmRest": {"mode": "NONE"},
             }),
         ),
         (
@@ -545,6 +588,16 @@ async fn an_update_leaves_every_documented_slurm_member_set() {
             json!({
                 "scaleDownIdleTimeInSeconds": 1_200,
                 "accounting": {"mode": "STANDARD", "defaultPurgeTimeInDays": 30},
+                "slurmRest": {"mode": "NONE"},
+            }),
+        ),
+        (
+            "the Slurm REST API turned on by the update",
+            json!({"slurmRest": {"mode": "STANDARD"}}),
+            json!({
+                "scaleDownIdleTimeInSeconds": 1_200,
+                "accounting": {"mode": "STANDARD", "defaultPurgeTimeInDays": 30},
+                "slurmRest": {"mode": "STANDARD"},
             }),
         ),
     ];

@@ -227,8 +227,10 @@ pub fn surrender(record: &mut ClusterRecord) -> Vec<String> {
 /// where a cluster's keys live.
 ///
 /// A cluster whose create carried no `slurmConfiguration` at all still has a cluster secret, so
-/// the configuration it reports the key through is created here, carrying the key and nothing
-/// else — none of the members a request would have named.
+/// a configuration it could report the key through is created here if the record somehow holds
+/// none — carrying the key and the members the model documents as set
+/// ([`super::documented_slurm_defaults`]), which is what every stored cluster reports, and none
+/// of the members a request would have named.
 ///
 /// A member the record ALREADY carries is left exactly as it is, and the key that was generated
 /// for it is answered instead: the secret a cluster holds is the cluster's key, so nothing moves
@@ -241,9 +243,9 @@ pub fn record(record: &mut ClusterRecord, minted: Minted) -> Vec<String> {
         return Vec::new();
     }
     let mut unused = Vec::new();
-    let slurm = record
-        .slurm_configuration
-        .get_or_insert_with(ClusterSlurmConfiguration::default);
+    let slurm = record.slurm_configuration.get_or_insert_with(|| {
+        super::documented_slurm_defaults(ClusterSlurmConfiguration::default())
+    });
     if let Some(auth_key) = minted.auth_key {
         if slurm.auth_key.is_none() {
             slurm.auth_key = Some(auth_key);

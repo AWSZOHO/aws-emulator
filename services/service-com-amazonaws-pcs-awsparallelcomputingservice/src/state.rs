@@ -412,8 +412,16 @@ pub struct ClusterRecord {
     pub size: String,
     /// The control-plane networking the request asked for.
     pub networking: Networking,
-    /// Slurm options, when the request carried any.
+    /// The cluster's Slurm options. Always set on a stored cluster: the members PCS
+    /// documents a value for are the ones a client reads the cluster's effective Slurm
+    /// settings off ([`documented_slurm_defaults`]), so they are carried whether or not the
+    /// request that created the cluster named any of them.
     pub slurm_configuration: Option<ClusterSlurmConfiguration>,
+    /// The address ranges EC2 reports for the subnet this cluster's control-plane interface
+    /// was placed in, resolved when the cluster was created
+    /// ([`ec2_subnets::ControlPlaneSubnet`]). It is what the addresses the cluster publishes
+    /// its scheduler endpoints on are taken out of ([`ClusterRecord::endpoint`]).
+    pub control_plane_subnet: ec2_subnets::ControlPlaneSubnet,
     /// Scheduler endpoints, published once the cluster has finished provisioning (see
     /// [`ClusterRecord::scheduler_endpoints`]). Empty while it is still `CREATING`.
     pub endpoints: Vec<Endpoint>,
@@ -787,6 +795,13 @@ impl ClusterRecord {
 
     /// One endpoint of this cluster's control plane, on the address family its
     /// `networking.networkType` asks for.
+    ///
+    /// The address is one the subnet PCS placed the cluster's control-plane interface in can
+    /// assign: "the list of subnet IDs where PCS creates an Elastic Network Interface (ENI)"
+    /// (`NetworkingRequest$subnetIds`) is where that interface lives, so the endpoint's
+    /// "private IP address" (`Endpoint$privateIpAddress`) is taken out of that subnet's own
+    /// range ([`ec2_subnets::control_plane_ipv4`]). All of this cluster's daemons answer on
+    /// the one interface, each on its own port, so they share that address.
     fn endpoint(&self, endpoint_type: &str, port: &str) -> Endpoint {
         let ipv6 = self.networking.network_type.as_deref() == Some(NETWORK_TYPE_IPV6);
         Endpoint {
@@ -796,12 +811,13 @@ impl ClusterRecord {
             private_ip_address: if ipv6 {
                 String::new()
             } else {
-                control_plane_ipv4(self.seq)
+                ec2_subnets::control_plane_ipv4(&self.control_plane_subnet, self.seq)
             },
             // PCS runs the cluster controller in a service-owned account and reaches it
             // over the caller's subnets, so no public address is reported.
             public_ip_address: None,
-            ipv6_address: ipv6.then(|| control_plane_ipv6(self.seq)),
+            ipv6_address: ipv6
+                .then(|| ec2_subnets::control_plane_ipv6(&self.control_plane_subnet, self.seq)),
             port: port.to_string(),
         }
     }
@@ -1424,26 +1440,6 @@ pub fn now_date_time() -> DateTime {
 /// `None` for an empty list, so an absent member stays absent on the wire.
 fn non_empty<T: Clone>(items: &[T]) -> Option<Vec<T>> {
     (!items.is_empty()).then(|| items.to_vec())
-}
-
-/// The private IPv4 address the cluster created `seq`th reports its control plane on.
-///
-/// PCS puts the cluster controller's elastic network interface in one of the caller's
-/// subnets, so the real address is whichever one that VPC assigns. The emulator
-/// provisions no interface, so it reports an address from the RFC 1918 `10.0.0.0/16`
-/// block derived from the creation sequence: distinct per cluster, stable across reads,
-/// and never a host or broadcast byte.
-fn control_plane_ipv4(seq: u64) -> String {
-    let host = seq % 254 + 1;
-    let subnet = (seq / 254) % 256;
-    format!("10.0.{subnet}.{host}")
-}
-
-/// The IPv6 address the cluster created `seq`th reports its control plane on, for a
-/// cluster whose `networkType` is IPv6. From the `fd00::/8` unique-local range, for the
-/// same reason [`control_plane_ipv4`] uses RFC 1918 space.
-fn control_plane_ipv6(seq: u64) -> String {
-    format!("fd00::{seq:x}")
 }
 
 /// Apply the transition this service owes one record, if it is DUE; `true` means the
@@ -2380,10 +2376,46 @@ pub fn stored_spot_options(requested: SpotOptions) -> SpotOptions {
     }
 }
 
+/// Every member of a cluster's Slurm configuration whose own documentation states the value
+/// PCS applies when the request names none, written onto `stored`.
+///
+/// THE RULE is [`documented_default`]'s, applied to a member whose documented value is a
+/// STRUCTURE the service reports rather than a scalar: `Accounting$mode` and
+/// `SlurmRest$mode` are both `@required` members of their structures and both document "The
+/// default value for `mode` is `NONE`", so a cluster that configured neither daemon still
+/// REPORTS each structure carrying that mode — a client reads whether Slurm accounting and
+/// the Slurm REST API are on off the cluster rather than having to assume it. The structure
+/// the service synthesises carries its required member and nothing else: a member of it that
+/// documents a value of its own (`Accounting$defaultPurgeTimeInDays`) belongs to an
+/// accounting configuration somebody asked for, exactly as
+/// [`stored_spot_options`] states for a structure nobody asked for.
+///
+/// The ONE place a cluster's documented Slurm members are written, so the create path, the
+/// update path and the key-recording path cannot disagree about what a cluster reports.
+pub fn documented_slurm_defaults(
+    mut stored: ClusterSlurmConfiguration,
+) -> ClusterSlurmConfiguration {
+    // "Default: 600" (`ClusterSlurmConfiguration$scaleDownIdleTimeInSeconds`).
+    stored.scale_down_idle_time_in_seconds = documented_default(
+        stored.scale_down_idle_time_in_seconds,
+        DEFAULT_SCALE_DOWN_IDLE_TIME_IN_SECONDS,
+    );
+    // "The default value for mode is NONE" (`Accounting$mode`, `@required`).
+    stored.accounting = Some(stored.accounting.unwrap_or_else(|| Accounting {
+        default_purge_time_in_days: None,
+        mode: MODE_NONE.to_string(),
+    }));
+    // "The default value for mode is NONE" (`SlurmRest$mode`, `@required`).
+    stored.slurm_rest = Some(stored.slurm_rest.unwrap_or_else(|| SlurmRest {
+        mode: MODE_NONE.to_string(),
+    }));
+    stored
+}
+
 /// The stored Slurm configuration an `UpdateCluster` leaves behind: a member the request
 /// carries replaces the stored one, a member it omits leaves the stored one alone — and a
 /// member the model documents as set carries its documented value either way
-/// ([`documented_default`]).
+/// ([`documented_default`], [`documented_slurm_defaults`]).
 pub fn apply_slurm_update(
     stored: Option<ClusterSlurmConfiguration>,
     update: UpdateClusterSlurmConfigurationRequest,
@@ -2432,14 +2464,10 @@ pub fn apply_slurm_update(
                 .unwrap_or_else(|| MODE_NONE.to_string()),
         });
     }
-    // "Default: 600" (`UpdateClusterSlurmConfigurationRequest$scaleDownIdleTimeInSeconds`):
-    // a cluster that holds a Slurm configuration holds this member set, whether this update
-    // named it, a previous one did, or none ever did.
-    merged.scale_down_idle_time_in_seconds = documented_default(
-        merged.scale_down_idle_time_in_seconds,
-        DEFAULT_SCALE_DOWN_IDLE_TIME_IN_SECONDS,
-    );
-    merged
+    // Every member the model documents as set carries its documented value, whether this
+    // update named it, a previous one did, or none ever did
+    // ([`documented_slurm_defaults`]).
+    documented_slurm_defaults(merged)
 }
 
 /// The per-group `scaleDownIdleTimeInSeconds` override a request leaves behind — the ONE
@@ -2815,13 +2843,8 @@ impl From<SlurmRestRequest> for SlurmRest {
 
 impl From<ClusterSlurmConfigurationRequest> for ClusterSlurmConfiguration {
     fn from(request: ClusterSlurmConfigurationRequest) -> Self {
-        Self {
-            // "Default: 600"
-            // (`ClusterSlurmConfigurationRequest$scaleDownIdleTimeInSeconds`).
-            scale_down_idle_time_in_seconds: documented_default(
-                request.scale_down_idle_time_in_seconds,
-                DEFAULT_SCALE_DOWN_IDLE_TIME_IN_SECONDS,
-            ),
+        documented_slurm_defaults(Self {
+            scale_down_idle_time_in_seconds: request.scale_down_idle_time_in_seconds,
             slurm_custom_settings: request.slurm_custom_settings,
             slurmdbd_custom_settings: request.slurmdbd_custom_settings,
             cgroup_custom_settings: request.cgroup_custom_settings,
@@ -2834,7 +2857,7 @@ impl From<ClusterSlurmConfigurationRequest> for ClusterSlurmConfiguration {
             jwt_auth: None,
             accounting: request.accounting.map(Accounting::from),
             slurm_rest: request.slurm_rest.map(SlurmRest::from),
-        }
+        })
     }
 }
 

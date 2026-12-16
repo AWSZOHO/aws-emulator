@@ -308,15 +308,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // transport, so no socket is opened and no host name is resolved, and the Region they
         // are addressed in is read as a Region LABEL before it can reach the endpoint
         // authority (see `crate::state::ec2_client`).
-        if let Some(refusal) = crate::state::ec2_subnets::violation(
+        //
+        // What the subnet hop RESOLVES is also what the cluster publishes its scheduler
+        // endpoints on: the interface PCS creates lives in that subnet, so the address it
+        // answers on comes out of the range EC2 reports for it
+        // (`crate::state::ec2_subnets::control_plane_placement`).
+        let control_plane_subnet = match crate::state::ec2_subnets::control_plane_placement(
             ctx,
             &region,
             input.networking.subnet_ids.as_deref().unwrap_or_default(),
         )
         .await
         {
-            return Err(CreateClusterErrorModeled::ValidationException(refusal).into());
-        }
+            Ok(resolved) => resolved,
+            Err(refusal) => {
+                return Err(CreateClusterErrorModeled::ValidationException(refusal).into())
+            }
+        };
         if let Some(refusal) = crate::state::ec2_security_groups::violation(
             ctx,
             &region,
@@ -418,7 +426,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 scheduler: input.scheduler.into(),
                 size: input.size,
                 networking: input.networking.into(),
-                slurm_configuration: input.slurm_configuration.map(Into::into),
+                // Every cluster carries a Slurm configuration, whether or not the request
+                // named one: its documented members are what the cluster REPORTS its
+                // effective Slurm settings by (`crate::state::documented_slurm_defaults`).
+                slurm_configuration: Some(input.slurm_configuration.unwrap_or_default().into()),
+                control_plane_subnet,
                 endpoints: Vec::new(),
                 error_info: Vec::new(),
                 tags: input.tags.unwrap_or_default(),

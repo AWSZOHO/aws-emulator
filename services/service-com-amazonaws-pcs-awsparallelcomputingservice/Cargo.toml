@@ -41,6 +41,11 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # reports them by (`src/state/cluster_secrets.rs`). Only the generated client is needed — the
 # emulator supplies the transport.
 aws-sdk-secretsmanager = { version = "1", default-features = false }
+# `ipnet`: the ONE reading of a subnet's CIDR block — which addresses the subnet PCS placed a
+# cluster's control-plane interface in can assign, so the address the cluster publishes its
+# scheduler endpoints on lies inside the range EC2 reports for that subnet
+# (`src/state/ec2_subnets.rs`).
+ipnet = "2"
 # The entropy behind the `ClientRequestToken` that stakes one secret version, so the version
 # a cluster reports for a key is unique to the call that created it
 # (`src/state/cluster_secrets.rs`).

@@ -64,6 +64,12 @@ mod security_group_membership;
 #[path = "subnet_placement/settle_precedes_the_placement_read.rs"]
 mod settle_precedes_the_placement_read;
 
+// WHICH address a cluster publishes its scheduler endpoints on — one the subnet it was placed
+// in can assign — declared the same way: the range that address comes out of is the subnet
+// owner's fact, so it is driven on this suite's harness.
+#[path = "subnet_placement/control_plane_endpoint_address.rs"]
+mod control_plane_endpoint_address;
+
 /// The region every case signs for, matching the scope `crate::cluster_lifecycle` signs
 /// with: the Region a request is signed for is the one its subnets are resolved in.
 const REGION: &str = "us-east-1";
