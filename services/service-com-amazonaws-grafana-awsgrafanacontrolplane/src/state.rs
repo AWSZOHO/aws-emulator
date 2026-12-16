@@ -10,7 +10,10 @@
 //! (`WorkspaceDescription` and `WorkspaceSummary`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
+
+use regex::Regex;
 
 use crate::ops::types::{
     AuthenticationDescription, AuthenticationSummary, AwsSsoAuthentication, ConflictException,
@@ -1828,6 +1831,66 @@ pub fn workspace_id_in_arn(arn: &str) -> Option<&str> {
     let resource = resource.strip_prefix('/').unwrap_or(resource);
     let (resource_type, id) = resource.split_once('/')?;
     (resource_type == WORKSPACE_ARN_RESOURCE_TYPE && is_workspace_id(id)).then_some(id)
+}
+
+/// The FORM a workspace description has, as `CreateWorkspaceRequest$workspaceDescription`
+/// documents it: "Pattern: `^[\p{L}\p{Z}\p{N}\p{P}]{0,2048}$`"
+/// (`smithy_query(query="doc",shape="CreateWorkspaceRequest",member="workspaceDescription")`)
+/// — letters, separators, numbers and punctuation, and nothing else.
+///
+/// The model states that form in the MEMBER'S DOCUMENTATION and the target shape
+/// `Description` carries no `@pattern` trait, so the request boundary has no constraint to
+/// check and admits any string inside `@length(min: 0, max: 2048)`. This constant is the one
+/// statement of the form in this crate: it is what [`is_workspace_description`] decides by
+/// and what the refusal for a value outside it quotes.
+pub const WORKSPACE_DESCRIPTION_PATTERN: &str =
+    concat!("^", r"[\p{L}\p{Z}\p{N}\p{P}]", "{0,2048}$");
+
+/// The ONE character a value of the documented form is built out of: the same class
+/// [`WORKSPACE_DESCRIPTION_PATTERN`] repeats, matched one character at a time.
+///
+/// The documented form is that class repeated up to the member's own `@length` maximum, and
+/// the maximum is what the request boundary already enforces from the modelled constraint,
+/// so what is left for this crate to decide is whether every character of the value is IN
+/// the class. Matching the class itself keeps the compiled program the size of one class
+/// rather than one copy of it per admitted character.
+const WORKSPACE_DESCRIPTION_CHARACTER: &str = concat!("^", r"[\p{L}\p{Z}\p{N}\p{P}]", "$");
+
+/// Whether `candidate` is a description of the documented form
+/// ([`WORKSPACE_DESCRIPTION_PATTERN`]).
+///
+/// Decided with the maintained regex engine over the class that form is built from, so what
+/// is enforced is the expression the refusal quotes rather than a second restatement of the
+/// form as code. The expression comes from this module and never from a request, so whether
+/// it compiles is decided by this file alone and is the same on every call; it is compiled
+/// once and reused.
+pub fn is_workspace_description(candidate: &str) -> bool {
+    static COMPILED: OnceLock<Regex> = OnceLock::new();
+    let character = COMPILED.get_or_init(|| {
+        Regex::new(WORKSPACE_DESCRIPTION_CHARACTER)
+            .expect("the documented workspace-description form compiles")
+    });
+    candidate
+        .chars()
+        .all(|letter| character.is_match(letter.encode_utf8(&mut [0u8; 4])))
+}
+
+/// The modelled `ValidationException` for a `workspaceDescription` outside the form its own
+/// documentation states, or `None` when the member is absent or of that form.
+///
+/// A description outside the form is a member value the operation cannot honour, so it is
+/// refused rather than stored for `DescribeWorkspace` and `ListWorkspaces` to report it
+/// back: the store holds only descriptions a caller could have been given by the service.
+/// The refusal is the one this service states for a value outside the pattern its member is
+/// constrained to ([`value_outside_pattern`]), naming the member the value arrived in and
+/// quoting the form, exactly as the other prose-only form this crate enforces does.
+pub fn description_outside_pattern(
+    member: &str,
+    description: Option<&str>,
+) -> Option<ValidationException> {
+    let description = description?;
+    (!is_workspace_description(description))
+        .then(|| value_outside_pattern(member, WORKSPACE_DESCRIPTION_PATTERN))
 }
 
 /// The modelled `ValidationException` for a request that would leave

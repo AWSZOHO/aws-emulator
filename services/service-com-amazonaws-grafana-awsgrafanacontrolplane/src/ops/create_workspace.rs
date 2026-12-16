@@ -316,6 +316,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `workspaceDescription` states the FORM its value has in the member's own
+        // documentation ("Pattern: ^[\p{L}\p{Z}\p{N}\p{P}]{0,2048}$") while the target
+        // shape `Description` carries no `@pattern` trait, so the request walk has no
+        // constraint to check and admits every value within the member's length: the form
+        // is this handler's to enforce, and a value outside it is refused rather than
+        // stored for `DescribeWorkspace` and `ListWorkspaces` to report back.
+        if let Some(refusal) = crate::state::description_outside_pattern(
+            "workspaceDescription",
+            input.workspace_description.as_deref(),
+        ) {
+            return Err(CreateWorkspaceErrorModeled::ValidationException(refusal).into());
+        }
+
         // The request-boundary validator refuses a modelled constraint on a member,
         // but does not walk a MAP's key and value constraints, so `TagKey` and
         // `TagValue` are enforced here — the same check the other writer of this
