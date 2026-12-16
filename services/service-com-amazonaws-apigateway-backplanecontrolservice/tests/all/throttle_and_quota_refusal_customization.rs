@@ -588,7 +588,9 @@ async fn an_uncustomized_type_keeps_its_default_answer_beside_the_customized_one
     // header.
     let unmapped = invoke(&gateway, &api, "GET", &format!("/{STAGE}/nowhere"), &[]).await;
     let (status, message) = MISSING_AUTHENTICATION_TOKEN;
-    let default_body = format!("{{\"message\":\"{message}\"}}");
+    // The default body of this response type, which the endpoint terminates with a single
+    // newline; a customized template's rendering above carries none.
+    let default_body = format!("{{\"message\":\"{message}\"}}\n");
     assert_eq!(
         (unmapped.status, unmapped.body.as_str()),
         (status, default_body.as_str()),

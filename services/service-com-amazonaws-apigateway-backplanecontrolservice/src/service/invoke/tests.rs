@@ -402,19 +402,21 @@ fn a_substituted_gateway_context_value_is_never_scanned_for_another_reference() 
     }
 }
 
-/// RULE: the default body of a gateway response is the rendered document and NOTHING after
-/// it — the bytes end with the document's last byte, so a client that compares, hashes or
-/// reads `Content-Length` off a refusal sees the document's own length, whichever of the two
-/// serializations the response type carries.
+/// RULE: the default body of a gateway response is the rendered document and the terminator
+/// its own response type carries — one `\n` after the document for the types the endpoint
+/// terminates ([`NEWLINE_TERMINATED_RESPONSE_TYPES`]) and nothing at all after it for every
+/// other — so a client that compares, hashes or reads `Content-Length` off a refusal sees the
+/// bytes the endpoint sends for that type, whichever of the two serializations it carries.
 ///
 /// Rows span every dimension the rule generalises over: the compact rendering of a response
 /// type's own default template and the envelope the service serializes itself
 /// (`SERVICE_SERIALIZED_RESPONSE_TYPES`), a class the gateway sets a sentence for and one it
 /// sets none for (JSON `null`), both members a refusal carries its sentence under, a sentence
-/// whose text is read off the request, and the one refusal the endpoint states with a text
-/// media type, whose body is the sentence itself.
+/// whose text is read off the request, the one refusal the endpoint states with a text
+/// media type, whose body is the sentence itself, and the one type whose default body the
+/// endpoint terminates.
 #[test]
-fn a_default_gateway_response_body_is_the_rendered_document_and_nothing_after_it() {
+fn a_default_gateway_response_body_is_the_rendered_document_and_its_own_terminator() {
     /// One row: what the refusal is, the refusal itself, and the bytes it owes.
     struct Body {
         case: &'static str,
@@ -428,9 +430,11 @@ fn a_default_gateway_response_body_is_the_rendered_document_and_nothing_after_it
             expected: r#"{"message":"Forbidden"}"#.to_string(),
         },
         Body {
+            // The one response type whose own default body the endpoint TERMINATES: its
+            // bytes are the document plus a single `\n`.
             case: "a route the deployment holds no method for",
             refusal: MISSING_AUTHENTICATION_TOKEN,
-            expected: r#"{"message":"Missing Authentication Token"}"#.to_string(),
+            expected: "{\"message\":\"Missing Authentication Token\"}\n".to_string(),
         },
         Body {
             case: "a key-required method reached with no key",
@@ -527,10 +531,14 @@ fn a_default_gateway_response_body_is_the_rendered_document_and_nothing_after_it
             "case {:?}: expected {:?}, got {text:?}",
             row.case, row.expected
         );
+        // Nothing but the one terminator the row's own bytes state follows the document: a
+        // second newline, a space or a carriage return would be whitespace this endpoint
+        // never sends.
+        let terminator = if row.expected.ends_with('\n') { "\n" } else { "" };
         assert_eq!(
-            text.trim_end(),
-            text,
-            "case {:?}: expected nothing after the document, got {text:?}",
+            &text[text.trim_end().len()..],
+            terminator,
+            "case {:?}: expected {terminator:?} after the document, got {text:?}",
             row.case
         );
     }
@@ -766,13 +774,15 @@ fn served_body(case: &str, sent: &RtResponse) -> String {
         .unwrap_or_else(|_| panic!("case {case:?}: the body must be UTF-8, got {body:?}"))
 }
 
-/// RULE: the body a gateway-response refusal is served with is the rendered document and
-/// nothing after it — the serializer appends no line terminator to the body of a refusal of
-/// ANY class — and the `Content-Length` the answer announces is that body's own byte length.
+/// RULE: the body a gateway-response refusal is served with is the rendered document and the
+/// terminator its own response type carries — a single `\n` after the DEFAULT body of the one
+/// type the endpoint terminates, nothing after the default body of any other class, and
+/// nothing after a developer's own template whatever class it customizes — and the
+/// `Content-Length` the answer announces is that body's own byte length.
 ///
 /// The tables above span the classes a refusal has been observed in; these rows span the WHOLE
-/// set a stage answers a refusal through, so no class can keep an ending of its own. They are
-/// every value of the modelled gateway response type
+/// set a stage answers a refusal through, so no other class can take an ending of its own.
+/// They are every value of the modelled gateway response type
 /// (`smithy_query(query="shape", shape="com.amazonaws.apigateway#GatewayResponseType")`, read
 /// off [`crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES`] rather than written out here) plus
 /// the class the EDGE answers through that the enum names no value for
@@ -781,13 +791,18 @@ fn served_body(case: &str, sent: &RtResponse) -> String {
 /// sets none — the `{"message":null}` both authorizer classes carry — and a developer's
 /// customization of that very type, whose own document has to reach the caller byte for byte.
 #[test]
-fn every_refusal_class_is_served_as_the_rendered_document_and_nothing_after_it() {
+fn every_refusal_class_is_served_as_the_rendered_document_and_its_own_terminator() {
     // A customization naming the response type that fired and nothing the CALL decides, so
     // the document it renders to is known for every row.
     const CUSTOM_TEMPLATE: &str = r#"{"served":"$context.error.responseType"}"#;
     // The sentence the "class that sets one" rows carry: one of the fixed wordings this
     // endpoint answers a refusal with, so the rendered document is an ordinary one.
     const SENTENCE: &str = "Forbidden";
+    // The response types whose own DEFAULT body the endpoint terminates with a newline, as
+    // the recorded refusal of a method reached with no credential at all shows it. Written
+    // out here rather than read off the serializer's own table, so this table states
+    // independently which of the classes carries a terminator and which carries none.
+    const TERMINATED: [&str; 1] = ["MISSING_AUTHENTICATION_TOKEN"];
 
     for response_type in crate::ops::types::GATEWAY_RESPONSE_TYPE_VALUES
         .iter()
@@ -808,10 +823,15 @@ fn every_refusal_class_is_served_as_the_rendered_document_and_nothing_after_it()
             let case = format!("{response_type}, {form}");
             let sent = refusal_response(None, refusal.clone());
             let served = served_body(&case, &sent);
+            let tail = if TERMINATED.contains(&response_type) {
+                "\n"
+            } else {
+                ""
+            };
             assert_eq!(
-                served.trim_end(),
-                served,
-                "case {case:?}: expected nothing after the rendered document, got {served:?}"
+                &served[served.trim_end().len()..],
+                tail,
+                "case {case:?}: expected {tail:?} after the rendered document, got {served:?}"
             );
             // The same class under the developer's own customization of it: the body is that
             // template's rendering exactly, with nothing appended to it either.

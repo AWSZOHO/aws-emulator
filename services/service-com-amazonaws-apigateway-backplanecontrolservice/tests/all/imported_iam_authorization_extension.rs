@@ -294,7 +294,9 @@ async fn the_imported_authorization_is_enforced_by_the_deployed_stage() {
             path: "/guarded",
             headers: &[],
             status: 403,
-            body: r#"{"message":"Missing Authentication Token"}"#,
+            // The default body of this response type, which the endpoint terminates with a
+            // single newline.
+            body: "{\"message\":\"Missing Authentication Token\"}\n",
         },
         Leg {
             case: "the same method reached with a SigV4 credential",

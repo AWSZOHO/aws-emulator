@@ -183,12 +183,16 @@ pub(super) const FORBIDDEN: GatewayRefusal = GatewayRefusal {
 /// `{"message":"Missing Authentication Token"}` with `403`, which is what API Gateway
 /// answers for a route it cannot place and for an `AWS_IAM` method reached unsigned.
 pub(super) const MISSING_AUTHENTICATION_TOKEN: GatewayRefusal = GatewayRefusal {
-    response_type: "MISSING_AUTHENTICATION_TOKEN",
+    response_type: MISSING_AUTHENTICATION_TOKEN_TYPE,
     message: Some(Cow::Borrowed("Missing Authentication Token")),
     error_type: Some("MissingAuthenticationTokenException"),
     validation_detail: Cow::Borrowed(""),
     message_member: MESSAGE_MEMBER,
 };
+
+/// The gateway response type a request the endpoint could place no credential or no route for
+/// is answered through; see [`MISSING_AUTHENTICATION_TOKEN`].
+pub(super) const MISSING_AUTHENTICATION_TOKEN_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
 
 /// The method requires an API key and the request presented none this API's records
 /// associate with this stage: `403` `{"message":"Forbidden"}` through `INVALID_API_KEY`.
@@ -453,6 +457,25 @@ pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 5] = [
     // call's own performance.
     DEFAULT_5XX,
 ];
+
+/// The gateway response types whose own DEFAULT body API Gateway TERMINATES with a single
+/// newline.
+///
+/// A gateway response body is the bytes the endpoint sends, and the endpoint does not write
+/// every one of them the same way: the body it renders from a developer's own
+/// `responseTemplates` is that template rendered and nothing after it, and so is the default
+/// body of all but the response type below, whose uncustomized body the endpoint writes with a
+/// terminating `\n` after the closing brace. A client comparing or hashing the refusal sees
+/// the bytes the service sends, so the terminator is part of the rendering rather than
+/// something a reader is expected to trim.
+///
+/// One list, read by [`default_refusal_body`] beside
+/// [`SERVICE_SERIALIZED_RESPONSE_TYPES`], so which types are terminated is stated once.
+pub(super) const NEWLINE_TERMINATED_RESPONSE_TYPES: [&str; 1] = [MISSING_AUTHENTICATION_TOKEN_TYPE];
+
+/// The line terminator [`NEWLINE_TERMINATED_RESPONSE_TYPES`] appends to the default body of
+/// the types it names.
+pub(super) const DEFAULT_BODY_TERMINATOR: &str = "\n";
 
 /// The gateway response type an over-sized payload is refused through; see
 /// [`request_too_large`].
@@ -1115,8 +1138,10 @@ fn mapped_gateway_parameter(value: &str, call: Option<&TemplateInputs>) -> Optio
 /// what API Gateway sends: the bodies the service serializes itself carry a space after the
 /// separator ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]),
 /// while the ones its GATEWAY-RESPONSE template renders carry none, so a client comparing or
-/// hashing the payload sees the bytes the service sends. Neither rendering is terminated:
-/// the body is the rendered document and nothing after it.
+/// hashing the payload sees the bytes the service sends. The TERMINATOR is part of it too:
+/// the default body of a response type the endpoint terminates
+/// ([`NEWLINE_TERMINATED_RESPONSE_TYPES`]) carries one `\n` after the rendered document, and
+/// every other default body is the document and nothing after it.
 /// The member name is written as a JSON string and the sentence is quoted the way that
 /// serializer quotes one ([`serialized_sentence`]).
 pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
@@ -1134,7 +1159,12 @@ pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
     // The message as the response type's own default template renders it, so a class the
     // gateway sets none for answers the JSON `null` that template produces.
     let message = refusal.quoted_message();
-    format!("{{{member}:{message}}}").into_bytes()
+    let terminator = if NEWLINE_TERMINATED_RESPONSE_TYPES.contains(&refusal.response_type) {
+        DEFAULT_BODY_TERMINATOR
+    } else {
+        ""
+    };
+    format!("{{{member}:{message}}}{terminator}").into_bytes()
 }
 
 /// One sentence under one member, serialized the way API Gateway serializes a body it

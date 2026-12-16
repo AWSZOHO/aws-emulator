@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! How a gateway-response body ENDS on the wire: which answers of the `execute-api` data plane
+//! carry a line terminator after the rendered document and which carry nothing at all.
+//!
+//! THE RULE UNDER TEST, one level above any one api:
+//!
+//! > The body of a refusal is the rendered document plus the terminator its own gateway
+//! > RESPONSE TYPE carries: the uncustomized body of the response type a request the endpoint
+//! > could place no credential or no route for is answered through is sent with a single `\n`
+//! > after the document, and every other body the plane sends — the uncustomized body of any
+//! > other response type, a body a developer's own `responseTemplates` rendered, and an
+//! > integration's own answer — is sent as the document and nothing after it. The
+//! > `Content-Length` the answer announces is the body's own byte count either way, so a
+//! > client that compares the bytes, hashes them or reads the length off the response sees
+//! > what the endpoint sent.
+//!
+//! Why it matters: a refusal body is a requirement, and a client that compares it byte for
+//! byte, appends to it, or trusts the length it announced cannot normalise the difference
+//! away — the terminator belongs to one response type's own default rendering and to no other
+//! answer, so stripping or appending one across the plane is wrong in both directions.
+//!
+//! The rows span what the rule generalises over: HOW the terminated refusal is earned (an
+//! `AWS_IAM` method reached with no credential at all, and a route the deployment holds no
+//! method for), the OTHER default bodies a 403 of the same stage carries (a key-required
+//! method reached with no key, a stage the api does not hold), the answer of a method that is
+//! SERVED, and — across three apis standing the same routes up — what the api declares for the
+//! terminated response type: nothing, a `PutGatewayResponse` carrying a response template of
+//! its own, and one carrying a status code ALONE, which leaves the type's own default body in
+//! force under a status the developer chose.
+
+use bytes::Bytes;
+use serde_json::{json, Value};
+
+use crate::execute_api_data_plane::{
+    deploy, integration_response, json_template, method_response, mock_resource, put_integration,
+    put_method,
+};
+use crate::rest_api_lifecycle::{create_api, resource_under, Gateway};
+use crate::stage_edge_admission::{invoke_bytes, Answered};
+
+/// The stage every api of this suite is deployed to.
+const STAGE: &str = "term";
+
+/// The gateway response type a request the endpoint could place no credential or no route for
+/// is answered through, which is the one type whose own DEFAULT body the endpoint terminates.
+const TERMINATED_TYPE: &str = "MISSING_AUTHENTICATION_TOKEN";
+
+/// The document that response type's own default template renders, and the terminator the
+/// endpoint writes after it. Recorded behaviour of the `execute-api` data plane, which no
+/// Smithy model covers (`smithy_query(query="shape",
+/// shape="com.amazonaws.apigateway#GatewayResponseType")` carries the type's values only, and
+/// nothing of any body).
+const TERMINATED_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
+const TERMINATOR: &str = "\n";
+
+/// The document the endpoint answers the OTHER 403s of this suite with — a key-required method
+/// reached with no key (`INVALID_API_KEY`) and a stage the api does not hold (`ACCESS_DENIED`)
+/// — under the same compact rendering and with nothing after it.
+const FORBIDDEN_DOCUMENT: &str = "{\"message\":\"Forbidden\"}";
+
+/// The body the served `MOCK` routes answer from their own response template.
+const SERVED_DOCUMENT: &str = "{\"served\":\"open\"}";
+
+/// The document a developer's own response template for the terminated type renders, which
+/// reaches the caller as the template wrote it.
+const CUSTOM_DOCUMENT: &str = "{\"refused\":\"no route\"}";
+
+/// The status codes the two customizations answer the terminated type under: a developer's own
+/// choice either way, so the two are told apart by more than their bodies.
+const TEMPLATED_STATUS: u16 = 404;
+const STATUS_ONLY_STATUS: u16 = 451;
+
+/// The status the terminated type carries where the api declares none of its own, as the
+/// Developer Guide's gateway response table lists it for this type.
+const DEFAULT_STATUS: u16 = 403;
+
+/// What an api of this suite declares for [`TERMINATED_TYPE`].
+#[derive(Debug, Clone, Copy)]
+enum Declared {
+    /// Nothing: the type keeps its own default body and status.
+    Nothing,
+    /// A `responseTemplates` entry of its own, under a status of its own.
+    Template,
+    /// A status code ALONE, which leaves the type's own default body in force.
+    StatusOnly,
+}
+
+impl Declared {
+    /// A spelling of this declaration for the api's name, which differs per api.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "plain",
+            Self::Template => "templated",
+            Self::StatusOnly => "status-only",
+        }
+    }
+
+    /// The `PutGatewayResponse` body this declaration stores, or `None` for the api that
+    /// declares nothing.
+    fn customization(self) -> Option<Value> {
+        match self {
+            Self::Nothing => None,
+            Self::Template => Some(json!({
+                "statusCode": TEMPLATED_STATUS.to_string(),
+                "responseTemplates": { "application/json": CUSTOM_DOCUMENT },
+            })),
+            Self::StatusOnly => Some(json!({ "statusCode": STATUS_ONLY_STATUS.to_string() })),
+        }
+    }
+
+    /// The status and body the terminated refusals earn under this declaration.
+    fn refusal(self) -> (u16, String) {
+        match self {
+            Self::Nothing => (
+                DEFAULT_STATUS,
+                format!("{TERMINATED_DOCUMENT}{TERMINATOR}"),
+            ),
+            // A developer's own template is rendered and NOTHING is appended to it.
+            Self::Template => (TEMPLATED_STATUS, CUSTOM_DOCUMENT.to_string()),
+            // A status alone leaves the type's own default body in force, terminator and all.
+            Self::StatusOnly => (
+                STATUS_ONLY_STATUS,
+                format!("{TERMINATED_DOCUMENT}{TERMINATOR}"),
+            ),
+        }
+    }
+}
+
+/// What a row expects.
+enum Answer {
+    /// The refusal of the terminated response type, whose status and body the api's own
+    /// declaration decides ([`Declared::refusal`]).
+    TerminatedType,
+    /// A status and a body of this row's own, which no declaration of the terminated type
+    /// changes.
+    Fixed(u16, &'static str),
+}
+
+/// One request this suite sends to a deployed stage.
+struct Row {
+    case: &'static str,
+    verb: &'static str,
+    /// The path within the stage.
+    path: &'static str,
+    answer: Answer,
+}
+
+const ROWS: &[Row] = &[
+    Row {
+        case: "the AWS_IAM method reached with no credential at all",
+        verb: "GET",
+        path: "signed",
+        answer: Answer::TerminatedType,
+    },
+    Row {
+        case: "a route the deployment holds no method for",
+        verb: "GET",
+        path: "nowhere",
+        answer: Answer::TerminatedType,
+    },
+    Row {
+        case: "a key-required method reached with no key",
+        verb: "GET",
+        path: "keyed",
+        answer: Answer::Fixed(403, FORBIDDEN_DOCUMENT),
+    },
+    Row {
+        case: "the open method of the same deployment",
+        verb: "GET",
+        path: "open",
+        answer: Answer::Fixed(200, SERVED_DOCUMENT),
+    },
+];
+
+#[tokio::test]
+async fn a_default_gateway_response_body_carries_its_own_types_terminator() {
+    let gateway = Gateway::new();
+    for declared in [Declared::Nothing, Declared::Template, Declared::StatusOnly] {
+        let api = deployed_api(&gateway, declared).await;
+        for row in ROWS {
+            let case = format!("{} under a {} api", row.case, declared.name());
+            let (status, expected) = match row.answer {
+                Answer::TerminatedType => declared.refusal(),
+                Answer::Fixed(status, body) => (status, body.to_string()),
+            };
+            let answered = invoke_bytes(
+                &gateway,
+                &api,
+                row.verb,
+                &format!("/{STAGE}/{}", row.path),
+                &[],
+                Bytes::new(),
+            )
+            .await;
+            assert_framed(&case, &answered, status, &expected);
+        }
+
+        // A stage the api does not hold is refused with the api's records unread, so no
+        // declaration of the terminated type reaches it: the same answer under all three.
+        let answered = invoke_bytes(
+            &gateway,
+            &api,
+            "GET",
+            "/undeployed/open",
+            &[],
+            Bytes::new(),
+        )
+        .await;
+        assert_framed(
+            &format!("a stage the api does not hold, under a {} api", declared.name()),
+            &answered,
+            403,
+            FORBIDDEN_DOCUMENT,
+        );
+    }
+}
+
+/// Assert the status, the body byte for byte, and that the length the answer ANNOUNCES is that
+/// body's own byte count — which a terminator left out of the count would understate and one
+/// appended to a body that carries none would overstate.
+fn assert_framed(case: &str, answered: &Answered, status: u16, body: &str) {
+    assert_eq!(
+        answered.status, status,
+        "case {case:?}: expected HTTP {status}, got {} with {:?}",
+        answered.status,
+        answered.text()
+    );
+    assert_eq!(
+        answered.body,
+        body.as_bytes(),
+        "case {case:?}: expected the body {body:?} byte for byte, got {:?}",
+        answered.text()
+    );
+    assert_eq!(
+        answered.header("content-length"),
+        Some(body.len().to_string().as_str()),
+        "case {case:?}: expected the announced length {}, got {:?}",
+        body.len(),
+        answered.header("content-length")
+    );
+}
+
+/// An api carrying the three routes the rows address — the `AWS_IAM` method, the key-required
+/// method and the open one — with `declared` stored for the terminated response type BEFORE
+/// the api is deployed, so the stage serves that declaration.
+async fn deployed_api(gateway: &Gateway, declared: Declared) -> String {
+    let (api, root) = create_api(
+        gateway,
+        &format!("gateway-response-terminator-{}", declared.name()),
+    )
+    .await;
+    // The served route: a `MOCK` integration, the one type that needs no backend.
+    mock_resource(
+        gateway,
+        &api,
+        &root,
+        "open",
+        "GET",
+        "200",
+        json_template(SERVED_DOCUMENT),
+    )
+    .await;
+    guarded_route(
+        gateway,
+        &api,
+        &root,
+        "signed",
+        json!({ "authorizationType": "AWS_IAM" }),
+    )
+    .await;
+    guarded_route(
+        gateway,
+        &api,
+        &root,
+        "keyed",
+        json!({ "authorizationType": "NONE", "apiKeyRequired": true }),
+    )
+    .await;
+    if let Some(customization) = declared.customization() {
+        let answer = gateway
+            .call(
+                "PUT",
+                &format!("/restapis/{api}/gatewayresponses/{TERMINATED_TYPE}"),
+                Some(customization),
+            )
+            .await;
+        assert_eq!(
+            answer.status, 201,
+            "case PutGatewayResponse({TERMINATED_TYPE}, {}): expected 201, got {} with {:?}",
+            declared.name(),
+            answer.status,
+            answer.body
+        );
+    }
+    deploy(gateway, &api, STAGE).await;
+    api
+}
+
+/// A `GET` under `root` whose method carries `request` — the authorization or the key
+/// requirement the row's refusal comes from — behind a `MOCK` integration that would answer
+/// [`SERVED_DOCUMENT`] if the gate let the call through, so a row that is refused is refused
+/// by the gate rather than by a method that answers nothing.
+async fn guarded_route(gateway: &Gateway, api: &str, root: &str, route: &str, request: Value) {
+    let resource = resource_under(gateway, api, root, route).await;
+    put_method(gateway, api, &resource, "GET", request).await;
+    put_integration(gateway, api, &resource, "GET", json!({ "type": "MOCK" })).await;
+    method_response(gateway, api, &resource, "GET", "200", json!({})).await;
+    integration_response(
+        gateway,
+        api,
+        &resource,
+        "GET",
+        "200",
+        json!({ "responseTemplates": json_template(SERVED_DOCUMENT) }),
+    )
+    .await;
+}
