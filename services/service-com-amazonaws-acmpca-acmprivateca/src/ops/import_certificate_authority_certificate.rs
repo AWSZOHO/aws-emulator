@@ -255,14 +255,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(bytes) => pem_certificate_chain(bytes)?,
         };
         let chain = encode_chain(&presented_chain)?;
-        // Which extensions a CA certificate and its chain may mark CRITICAL is a property of
-        // those bodies alone, and what it decides is whether the certificate is one this
-        // service reads at all rather than whether it is THIS CA's
-        // ([`crate::state::marks_a_disallowed_extension_critical`]): an extension marked
-        // critical that Amazon Web Services Private CA does not allow to be marked critical
-        // is an invalid field of the certificate, which is what the modelled
+        // How a CA certificate and its chain may state an extension's CRITICALITY is a
+        // property of those bodies alone, and what it decides is whether the certificate is
+        // one this service reads at all rather than whether it is THIS CA's
+        // ([`crate::state::breaks_a_critical_extension_rule`]): an extension marked critical
+        // that Amazon Web Services Private CA does not allow to be marked critical, and
+        // equally a basic-constraints extension carried without the mark the same list
+        // REQUIRES of it, is an invalid field of the certificate, which is what the modelled
         // malformed-certificate failure answers.
-        if crate::state::marks_a_disallowed_extension_critical(&presented, &presented_chain) {
+        if crate::state::breaks_a_critical_extension_rule(&presented, &presented_chain) {
             return Err(malformed_certificate());
         }
         // Whether the certificate chains up to the chain presented with it is a question

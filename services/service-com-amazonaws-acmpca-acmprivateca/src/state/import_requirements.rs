@@ -22,7 +22,10 @@
 //! * Only the extensions the operation lists may be marked critical in the certificate or in
 //!   any certificate of its chain ([`EXTENSIONS_ALLOWED_CRITICAL`]), and Amazon Web Services
 //!   Private CA "will also reject any other extension marked as critical not contained on
-//!   the preceding list of allowed extensions".
+//!   the preceding list of allowed extensions". An entry of that list that does not merely
+//!   permit the mark but requires it ([`EXTENSIONS_REQUIRED_CRITICAL`]) is rejected the other
+//!   way round as well: carried without the mark
+//!   ([`breaks_a_critical_extension_rule`]).
 //!
 //! Who signed a certificate is read off the certificate's own issuer name: it is the
 //! authority the certificate NAMES as having issued it, compared as the entity it names
@@ -43,7 +46,9 @@ use super::*;
 /// subject key identifier and subject information access. Every other extension — the four
 /// the same documentation names (authority information access, CRL distribution points,
 /// freshest CRL, policy constraints) and any extension at all outside this list — is
-/// rejected when it is marked critical.
+/// rejected when it is marked critical. The one entry the list qualifies — basic constraints,
+/// "must be marked critical" — is also required to carry the mark
+/// ([`EXTENSIONS_REQUIRED_CRITICAL`]).
 pub const EXTENSIONS_ALLOWED_CRITICAL: &[ObjectIdentifier] = &[
     oid::AUTHORITY_KEY_IDENTIFIER,
     oid::BASIC_CONSTRAINTS,
@@ -59,6 +64,17 @@ pub const EXTENSIONS_ALLOWED_CRITICAL: &[ObjectIdentifier] = &[
     oid::SUBJECT_KEY_IDENTIFIER,
     oid::SUBJECT_INFORMATION_ACCESS,
 ];
+
+/// The extensions of that same published list whose entry REQUIRES the critical mark rather
+/// than merely permitting it — basic constraints, the one entry the list qualifies with
+/// "must be marked critical".
+///
+/// An extension here is judged in both directions: marked critical it is allowed (it is one
+/// of [`EXTENSIONS_ALLOWED_CRITICAL`]), and carried WITHOUT the mark it is rejected, in the
+/// imported CA certificate and in every certificate of its chain alike. A certificate that
+/// does not carry the extension at all states nothing about it and is judged on its other
+/// extensions only.
+pub const EXTENSIONS_REQUIRED_CRITICAL: &[ObjectIdentifier] = &[oid::BASIC_CONSTRAINTS];
 
 /// Whether `certificate` is self-signed: it names its own subject as its issuer, so no other
 /// authority stands above it and the certificate is a trust anchor.
@@ -86,30 +102,36 @@ pub fn chain_carries(certificate: &Certificate, chain: &[Certificate]) -> bool {
         .any(|link| link.to_der().is_ok_and(|link| link == imported))
 }
 
-/// Whether `certificate`, or any certificate of `chain`, marks an extension critical that is
-/// not one of the extensions allowed to be marked critical
-/// ([`EXTENSIONS_ALLOWED_CRITICAL`]).
+/// Whether `certificate`, or any certificate of `chain`, states an extension's criticality
+/// otherwise than the operation's published list allows: an extension marked critical that is
+/// not one of [`EXTENSIONS_ALLOWED_CRITICAL`], or one of [`EXTENSIONS_REQUIRED_CRITICAL`]
+/// carried without the mark.
 ///
-/// A certificate that carries the same extension without marking it critical says the same
-/// thing to a relying party that recognises it, so only the CRITICAL mark is judged.
-pub fn marks_a_disallowed_extension_critical(
+/// What is judged is the CRITICAL mark alone, which is the only thing the published list
+/// says anything about: an extension the list neither names nor requires says the same thing
+/// to a relying party that recognises it whether or not it is marked, so it is not read.
+pub fn breaks_a_critical_extension_rule(
     certificate: &Certificate,
     chain: &[Certificate],
 ) -> bool {
     ::std::iter::once(certificate)
         .chain(chain)
-        .any(disallowed_critical_extension)
+        .any(breaks_a_critical_extension_rule_itself)
 }
 
-/// Whether one certificate marks an extension critical that may not be.
-fn disallowed_critical_extension(certificate: &Certificate) -> bool {
+/// Whether ONE certificate states an extension's criticality otherwise than the list allows.
+fn breaks_a_critical_extension_rule_itself(certificate: &Certificate) -> bool {
     certificate
         .tbs_certificate
         .extensions
         .iter()
         .flatten()
         .any(|extension| {
-            extension.critical && !EXTENSIONS_ALLOWED_CRITICAL.contains(&extension.extn_id)
+            if extension.critical {
+                !EXTENSIONS_ALLOWED_CRITICAL.contains(&extension.extn_id)
+            } else {
+                EXTENSIONS_REQUIRED_CRITICAL.contains(&extension.extn_id)
+            }
         })
 }
 

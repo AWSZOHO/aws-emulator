@@ -30,7 +30,8 @@
 //! * only the extensions that documentation lists may be marked CRITICAL in the imported
 //!   certificate or in any certificate of its chain, Private CA rejecting "any other
 //!   extension marked as critical not contained on the preceding list of allowed
-//!   extensions".
+//!   extensions" — and the one entry of that list it qualifies, basic constraints ("must be
+//!   marked critical"), is refused the other way round too: carried without the mark.
 //!
 //! The authorities are built here, out of a real key pair and real signatures, so a chain
 //! this suite presents is a path whose signatures a verifier accepts or rejects on their own
@@ -601,6 +602,34 @@ fn extension(oid: &str, critical: bool) -> Extensions {
     }]
 }
 
+/// The extensions `carried` names, one per identifier and in the order they are named, each
+/// marked critical or not: what a row presenting a certificate that carries more than one
+/// extension is built from.
+fn carrying(carried: &[(&str, bool)]) -> Extensions {
+    carried
+        .iter()
+        .flat_map(|(oid, critical)| extension(oid, *critical))
+        .collect()
+}
+
+/// The same extensions, with the critical mark the published list REQUIRES of basic
+/// constraints set wherever the certificate carries that extension.
+///
+/// What tells a row refused for the missing mark from the certificate the same CA then takes:
+/// the identifiers, the values and the order are the ones the refused certificate carried.
+fn marked_where_required(extensions: Extensions) -> Extensions {
+    let required = ObjectIdentifier::new(BASIC_CONSTRAINTS).expect("an object identifier");
+    extensions
+        .into_iter()
+        .map(|mut extension| {
+            if extension.extn_id == required {
+                extension.critical = true;
+            }
+            extension
+        })
+        .collect()
+}
+
 /// A self-signed CA certificate over the subject and public key `csr` published, carrying
 /// `extensions`.
 fn self_signed_carrying(csr: &str, extensions: Option<Extensions>) -> String {
@@ -1031,6 +1060,154 @@ async fn only_the_listed_extensions_may_be_marked_critical_in_the_chain() {
         &arn,
         &allowed.certificate_for(&csr),
         Some(&format!("{}{}", allowed.chain(), root.chain())),
+    )
+    .await;
+}
+
+/// The one entry of that published list the documentation qualifies — basic constraints,
+/// "must be marked critical" — is a REQUIREMENT and not only a permission: a certificate
+/// presented for import that carries the extension WITHOUT the critical mark is refused as
+/// malformed, while an extension the list only permits to be critical is taken either way,
+/// and a certificate that carries no basic constraints at all states nothing about them.
+#[tokio::test]
+async fn a_basic_constraints_extension_the_certificate_carries_must_be_marked_critical() {
+    let emulator = Emulator::new();
+
+    // (the case, the extensions the presented certificate carries, the sentence the import is
+    // refused with — none for a row that is taken)
+    let rows: Vec<(&'static str, Option<Extensions>, Option<&'static str>)> = vec![
+        (
+            "basic constraints marked critical",
+            Some(extension(BASIC_CONSTRAINTS, true)),
+            None,
+        ),
+        (
+            "basic constraints left non-critical",
+            Some(extension(BASIC_CONSTRAINTS, false)),
+            Some(MALFORMED_CERTIFICATE_MESSAGE),
+        ),
+        (
+            "basic constraints left non-critical beside a critical key usage",
+            Some(carrying(&[(KEY_USAGE, true), (BASIC_CONSTRAINTS, false)])),
+            Some(MALFORMED_CERTIFICATE_MESSAGE),
+        ),
+        (
+            "basic constraints left non-critical under non-critical CRL distribution points",
+            Some(carrying(&[
+                (BASIC_CONSTRAINTS, false),
+                (CRL_DISTRIBUTION_POINTS, false),
+            ])),
+            Some(MALFORMED_CERTIFICATE_MESSAGE),
+        ),
+        (
+            "key usage left non-critical",
+            Some(extension(KEY_USAGE, false)),
+            None,
+        ),
+        (
+            "name constraints left non-critical",
+            Some(extension(NAME_CONSTRAINTS, false)),
+            None,
+        ),
+        (
+            "subject information access left non-critical",
+            Some(extension(SUBJECT_INFORMATION_ACCESS, false)),
+            None,
+        ),
+        (
+            "critical basic constraints beside a non-critical subject information access",
+            Some(carrying(&[
+                (BASIC_CONSTRAINTS, true),
+                (SUBJECT_INFORMATION_ACCESS, false),
+            ])),
+            None,
+        ),
+        ("no extension at all", None, None),
+    ];
+
+    let mut authorities: Vec<String> = Vec::with_capacity(rows.len());
+    for (index, (case, _, _)) in rows.iter().enumerate() {
+        authorities
+            .push(create_ca(&emulator, case, &format!("must-be-critical-{index}"), Kind::Root).await);
+    }
+    for ((case, _, _), arn) in rows.iter().zip(&authorities) {
+        poll_for_status(&emulator, case, arn, "PENDING_CERTIFICATE").await;
+    }
+
+    for ((case, extensions, refusal), arn) in rows.iter().zip(&authorities) {
+        let csr = published_csr(&emulator, case, arn).await;
+        let certificate = self_signed_carrying(&csr, extensions.clone());
+        match refusal {
+            Some(message) => {
+                refused_import(
+                    &emulator,
+                    case,
+                    arn,
+                    &certificate,
+                    None,
+                    "MalformedCertificateException",
+                    message,
+                )
+                .await;
+                // The SAME extensions, with the mark the list requires of basic constraints
+                // set, the same CA takes: what the rule is about is that one critical mark.
+                accepted_import(
+                    &emulator,
+                    case,
+                    arn,
+                    &self_signed_carrying(&csr, extensions.clone().map(marked_where_required)),
+                    None,
+                )
+                .await;
+            }
+            None => accepted_import(&emulator, case, arn, &certificate, None).await,
+        }
+    }
+}
+
+/// The same requirement over the CHAIN: a certificate of the chain that carries basic
+/// constraints without the critical mark is refused, although the certificate being imported
+/// carries the extension marked as the list requires.
+#[tokio::test]
+async fn a_basic_constraints_extension_a_chain_carries_must_be_marked_critical() {
+    let emulator = Emulator::new();
+
+    // A path of two whose INTERMEDIATE carries basic constraints without the mark, and the
+    // same path whose intermediate marks that extension critical.
+    let root = Authority::new("mandatory-critical-root");
+    let unmarked = Authority::issued_by_carrying(
+        &root,
+        "unmarked-intermediate",
+        Some(extension(BASIC_CONSTRAINTS, false)),
+    );
+    let marked = Authority::issued_by_carrying(
+        &root,
+        "marked-intermediate",
+        Some(extension(BASIC_CONSTRAINTS, true)),
+    );
+
+    let case = "a chain whose intermediate leaves basic constraints non-critical";
+    let arn = create_ca(&emulator, case, "mandatory-critical-chain", Kind::Subordinate).await;
+    poll_for_status(&emulator, case, &arn, "PENDING_CERTIFICATE").await;
+    let csr = published_csr(&emulator, case, &arn).await;
+    refused_import(
+        &emulator,
+        case,
+        &arn,
+        &unmarked.certificate_for_carrying(&csr, Some(extension(BASIC_CONSTRAINTS, true))),
+        Some(&format!("{}{}", unmarked.chain(), root.chain())),
+        "MalformedCertificateException",
+        MALFORMED_CERTIFICATE_MESSAGE,
+    )
+    .await;
+
+    // The same path, whose intermediate marks that extension critical, activates the CA.
+    accepted_import(
+        &emulator,
+        case,
+        &arn,
+        &marked.certificate_for_carrying(&csr, Some(extension(BASIC_CONSTRAINTS, true))),
+        Some(&format!("{}{}", marked.chain(), root.chain())),
     )
     .await;
 }
