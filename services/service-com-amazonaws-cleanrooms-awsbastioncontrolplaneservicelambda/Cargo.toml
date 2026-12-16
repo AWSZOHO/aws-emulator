@@ -67,6 +67,11 @@ sqlparser = { version = "0.59", features = ["visitor"] }
 # CSV result object is written back as the same format, so both are read and written by
 # the maintained reader/writer for it rather than by a splitter written here.
 csv = "1.4"
+# `chrono`: an access budget is bounded by a CALENDAR period (day, week, month), and the
+# boundaries of a calendar month are the calendar's rather than a fixed number of seconds,
+# so they are computed with the maintained date implementation this workspace already
+# carries instead of arithmetic written here (`crate::state::privacy_budgets`).
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # `parquet`: a result configuration whose `resultFormat` is PARQUET asks for the columnar
 # Parquet format, so the object a query writes for it is written by the Apache
 # implementation of that format — the same one this workspace already writes such objects

@@ -209,6 +209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store
             .privacy_budget_template_order
             .retain(|id| id != &template.id);
+        // The budget this template opened goes with it: a budget is what a template
+        // configures, so there is nothing left to report it from once the template is gone.
+        store.close_privacy_budget(&template.id);
         // The uniqueness entry goes with it, so the collaboration can hold a new template
         // of this budget type afterwards.
         store

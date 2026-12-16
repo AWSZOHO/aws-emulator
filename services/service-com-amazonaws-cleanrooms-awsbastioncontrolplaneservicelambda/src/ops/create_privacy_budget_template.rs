@@ -326,6 +326,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             id.clone(),
         );
+        // The template DEFINES a privacy budget of the collaboration, so creating it opens
+        // that budget: it is the budget the collaboration-scoped and membership-scoped
+        // privacy budget listings report from this instant on, with an identity and a
+        // creator of its own and the utility these parameters configure
+        // (`crate::state::privacy_budgets`).
+        store.open_privacy_budget(&id, st::caller_account_id(), created_at);
 
         let Some(privacy_budget_template) = store.privacy_budget_templates.get(&id).cloned() else {
             return Err(CreatePrivacyBudgetTemplateErrorModeled::InternalServerException(

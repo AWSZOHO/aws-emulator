@@ -1128,20 +1128,11 @@ mod tests {
         tags: Vec<(&'static str, &'static str)>,
     }
 
-    /// Whether `id` has the form the model's `IdNamespaceAssociationIdentifier` declares
-    /// (`smithy_query(query="shape",shape="IdNamespaceAssociation")`, member `id`:
-    /// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).
-    fn is_model_uuid(id: &str) -> bool {
-        let groups: Vec<&str> = id.split('-').collect();
-        groups.len() == 5
-            && groups
-                .iter()
-                .zip([8usize, 4, 4, 4, 12])
-                .all(|(group, length)| {
-                    group.len() == length
-                        && group.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-                })
-    }
+    /// The form the model's `IdNamespaceAssociationIdentifier` declares
+    /// (`smithy_query(query="shape",shape="IdNamespaceAssociation")`, member `id`) is the
+    /// `UUID` form every identifier of this service carries, so the one harness check for
+    /// it is used here rather than a second copy.
+    use crate::state::test_emulator::is_model_uuid;
 
     /// RULE: a create persists ONE record holding what the caller sent (the name, the
     /// optional description and ID mapping configuration, the input reference configuration

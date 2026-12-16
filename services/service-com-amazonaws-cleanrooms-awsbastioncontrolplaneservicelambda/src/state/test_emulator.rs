@@ -149,3 +149,18 @@ pub(crate) fn error_message(body: &Value) -> String {
 pub(crate) fn at<'a>(body: &'a Value, pointer: &str) -> &'a str {
     body.pointer(pointer).and_then(Value::as_str).unwrap_or("<absent>")
 }
+
+/// Whether `id` has the form the model's `UUID` shape declares — lowercase hex in five
+/// groups of 8-4-4-4-12, the pattern every identifier this service mints carries
+/// (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).
+pub(crate) fn is_model_uuid(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8usize, 4, 4, 4, 12])
+            .all(|(group, length)| {
+                group.len() == length
+                    && group.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            })
+}

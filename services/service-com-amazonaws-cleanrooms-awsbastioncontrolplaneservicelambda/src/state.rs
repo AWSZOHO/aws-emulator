@@ -41,7 +41,10 @@
 //! one of its members is absolute — plus the
 //! `privacy_budget_template_by_collaboration` index, keyed by the collaboration AND the
 //! budget type, that makes "one template per `PrivacyBudgetType`" a lookup rather than a
-//! scan.
+//! scan. The privacy BUDGET each of those templates opened is stored beside them, keyed by
+//! the template that configures it (`privacy_budgets`), because a budget carries an
+//! identity and instants of its own while what it is worth follows that template's
+//! parameters — see [`privacy_budgets`].
 //!
 //! A configured table association is stored the same way, under the membership it was
 //! created for, with `configured_table_association_by_name` as the index that makes a
@@ -162,6 +165,11 @@ pub use collaboration_privacy_budget_templates::*;
 /// the stored template and the relations its collaboration holds.
 mod analysis_template_validations;
 pub use analysis_template_validations::*;
+
+/// The privacy BUDGETS a collaboration holds: the budget each of its privacy budget
+/// templates opened, and what that template's parameters make it worth.
+mod privacy_budgets;
+pub use privacy_budgets::*;
 
 /// The in-process emulator this crate's unit tests drive their requests through: one
 /// harness, so no two of them build a router differently.
@@ -930,6 +938,12 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     /// Privacy budget template ids in creation order — the order a list operation
     /// pages in.
     pub privacy_budget_template_order: Vec<String>,
+    /// The privacy budget each privacy budget template OPENED, keyed by that template's
+    /// id. A template configures the budget of one `PrivacyBudgetType` of one
+    /// collaboration, so the template is what a listing and a delete both resolve a budget
+    /// through; what the budget is WORTH is derived from the template's parameters rather
+    /// than copied here. See [`privacy_budgets`].
+    pub privacy_budgets: HashMap<String, PrivacyBudgetRecord>,
     /// `(collaboration id, privacyBudgetType) -> privacy budget template id`: the index
     /// that makes "a collaboration holds at most one privacy budget template of a given
     /// budget type" computable instead of guessed.
@@ -1768,7 +1782,13 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             merge_privacy_budget_template_parameters(&mut template.parameters, parameters);
         }
         template.update_time = at;
-        Some(template)
+        // The parameters are what CONFIGURE the budget this template opened, so a change to
+        // them is a change to that budget: its `updateTime` — "the most recent time at which
+        // the privacy budget was updated" — moves with the template's.
+        if let Some(budget) = self.privacy_budgets.get_mut(template_id) {
+            budget.update_time = at;
+        }
+        self.privacy_budget_templates.get(template_id)
     }
 
     /// Whether this store holds a resource under `resource_arn`.

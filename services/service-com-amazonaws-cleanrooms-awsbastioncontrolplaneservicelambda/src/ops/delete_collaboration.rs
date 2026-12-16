@@ -221,6 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store
                     .privacy_budget_template_order
                     .retain(|id| id != &template_id);
+                // The budget each template opened goes with it, for the same reason the
+                // template itself does: it is a budget OF this collaboration.
+                store.close_privacy_budget(&template_id);
             }
             // Neither do the configured table associations of this collaboration's
             // memberships: an association "links a configured table with a
