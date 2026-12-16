@@ -655,6 +655,53 @@ impl PostgresSession {
             None => Ok(answer),
         }
     }
+
+    /// End the session the way a driver's own `close()` ends one: send `Terminate` and read
+    /// what the server answers it with, which is the END of the stream.
+    ///
+    /// Answers how the stream ended, as the client saw it ([`SessionEnd`]) — a closing client
+    /// WAITS for its peer, so what the server does here is what decides whether that client's
+    /// close returns.
+    pub(crate) async fn terminate(mut self) -> SessionEnd {
+        postgres_send(&mut self.conn, b'X', &[]).await;
+        session_end(&mut self.conn).await
+    }
+}
+
+/// How a client's connection ENDED, as the client reading it saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SessionEnd {
+    /// The stream ended, cleanly: end-of-file. On a TLS session that is the server's
+    /// `close_notify` followed by the close — the orderly end TLS states, and the one a client
+    /// stack that waits for its peer's notify is waiting for.
+    Closed,
+    /// The connection went away WITHOUT that orderly end: the transport was reset, or a TLS
+    /// stream stopped without its `close_notify`, which is what the error names.
+    Severed(String),
+    /// The server sent another message instead of ending the stream.
+    StillOpen(u8),
+}
+
+/// How long a client waits for its peer to end the connection it closed. Generous next to
+/// anything this emulator does on that path; nothing here asserts how long it took.
+const SESSION_CLOSE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Read `conn` until it ends, and answer HOW it ended.
+pub(crate) async fn session_end(conn: &mut Client) -> SessionEnd {
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(SESSION_CLOSE_DEADLINE, conn.read(&mut byte))
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the server must end the connection of a client that closed it, which it had \
+                 not done after {SESSION_CLOSE_DEADLINE:?}"
+            )
+        });
+    match read {
+        Ok(0) => SessionEnd::Closed,
+        Ok(_) => SessionEnd::StillOpen(byte[0]),
+        Err(error) => SessionEnd::Severed(error.to_string()),
+    }
 }
 
 /// Write one PostgreSQL message.
@@ -902,6 +949,13 @@ pub(crate) async fn mysql_login_on(
 }
 
 impl MySqlSession {
+    /// End the session the way a driver's own `close()` ends one: `COM_QUIT`, and then the END
+    /// of the stream the server answers it with ([`SessionEnd`]).
+    pub(crate) async fn quit(mut self) -> SessionEnd {
+        mysql_write(&mut self.conn, 0, &[0x01]).await;
+        session_end(&mut self.conn).await
+    }
+
     /// Run one statement through `COM_QUERY` and read everything the server answers.
     pub(crate) async fn query(&mut self, sql: &str) -> Result<Rows, Refusal> {
         let answered = self.query_bytes(sql.as_bytes()).await?;

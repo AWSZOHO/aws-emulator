@@ -70,6 +70,10 @@ pub(crate) const POLL_DEADLINE: Duration = Duration::from_secs(60);
 /// How long it waits between looks while polling.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// How long a session waits for the server to close the connection it terminated. Generous
+/// next to anything this emulator does on that path, and nothing asserts on how long it took.
+const CLOSE_DEADLINE: Duration = Duration::from_secs(30);
+
 /// What one call answered.
 struct Answer {
     status: u16,
@@ -375,6 +379,39 @@ impl Session {
             Some(refusal) => Err(refusal),
             None => Ok(said),
         }
+    }
+
+    /// End the session the way a client's `close()` ends one: `Terminate`, and then the
+    /// end-of-file the server answers it with.
+    ///
+    /// "The client terminates" is the one orderly end of a PostgreSQL connection the protocol
+    /// states, and the server closes the socket on it — which is what a driver's own close
+    /// waits for, so a server that leaves the connection open blocks the client that closed it.
+    /// The wait has a generous deadline: nothing here asserts how long the close took, only
+    /// that it happens.
+    pub(crate) async fn terminate(mut self, case: &str) {
+        self.send(b'X', &[]).await;
+        let mut byte = [0u8; 1];
+        let read = tokio::time::timeout(CLOSE_DEADLINE, self.conn.read(&mut byte))
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "case {case:?}: the server must close the connection of a client that \
+                     terminated, which it had not done after {CLOSE_DEADLINE:?}"
+                )
+            })
+            .unwrap_or_else(|error| {
+                // A connection reset is the connection being gone as well, which is the state
+                // this wait is for.
+                if error.kind() == std::io::ErrorKind::ConnectionReset {
+                    return 0;
+                }
+                panic!("case {case:?}: reading the closed connection answers, got {error}")
+            });
+        assert_eq!(
+            read, 0,
+            "case {case:?}: expected end-of-file after Terminate, got the byte {byte:?}"
+        );
     }
 
     /// Write one protocol message: its type byte, its length and its body.

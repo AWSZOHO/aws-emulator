@@ -22,7 +22,10 @@
 //! 4. the command phase: `COM_QUERY`, `COM_PING`, `COM_INIT_DB`, `COM_QUIT`. A command
 //!    this server does not serve is answered with the protocol's own "unknown command"
 //!    error, never with a fabricated success. The session ends when the client quits or
-//!    when the engine's run ends under it (a reboot, a stop).
+//!    when the engine's run ends under it (a reboot, a stop);
+//! 5. the connection is SHUT DOWN and closed, however the session ended — which on a session
+//!    upgraded at step 2 is the TLS `close_notify` the protocol ends with, the message the
+//!    client's own close waits for.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -118,9 +121,18 @@ impl ::emulator_server::NativeHandler for MySqlWire {
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let context = self.context.clone();
         Box::pin(async move {
+            let mut conn = conn;
             // An I/O error is the client's connection going away, which ends the session
             // and nothing else.
-            let _ = serve_session(context, conn).await;
+            let _ = serve_session(context, &mut conn).await;
+            // The ORDERLY end of the connection, whatever ended the session: what is still
+            // buffered is written and the stream is SHUT DOWN before it is dropped. On a
+            // session the handshake upgraded to TLS that shutdown is the `close_notify` the
+            // protocol ends a connection with, which is what the client's own close waits for
+            // its peer to send: a stream dropped without it ends as a truncation rather than
+            // as a close, and a client stack that reads the difference is left waiting on a
+            // connection it has already finished with.
+            let _ = conn.shutdown().await;
         })
     }
 }
@@ -150,16 +162,19 @@ impl Drop for Session {
 }
 
 /// One connection, from the greeting to its last packet.
+///
+/// The connection is BORROWED: the stream the session ends on is the one the caller shuts
+/// down, which on a session the handshake upgraded to TLS is the upgraded stream rather than
+/// the plaintext one it started as.
 async fn serve_session(
     context: SessionContext,
-    conn: ::emulator_server::ListenerConn,
+    conn: &mut ::emulator_server::ListenerConn,
 ) -> std::io::Result<()> {
-    let mut conn = conn;
     let connection_id = context.take_connection_id();
     let Some(served) = context.session_facts().await else {
         // No database behind this listener any more: the protocol's own "server shutting
         // down" is the honest answer, sent as the first packet the client reads.
-        return write_error(&mut conn, 0, 1053, "08S01", "Server shutdown in progress").await;
+        return write_error(conn, 0, 1053, "08S01", "Server shutdown in progress").await;
     };
     let wire_session::ServedSession {
         facts,
@@ -169,11 +184,11 @@ async fn serve_session(
 
     // 1. The greeting, in the clear.
     let greeting = greeting_packet(&facts.server_version, connection_id, &nonce);
-    write_packet(&mut conn, 0, &greeting).await?;
+    write_packet(conn, 0, &greeting).await?;
 
     // 2. The handshake response, with the TLS upgrade in the middle when the client asks
     //    for one.
-    let (sequence, response) = read_packet(&mut conn).await?.ok_or_else(closed)?;
+    let (sequence, response) = read_packet(conn).await?.ok_or_else(closed)?;
     let mut sequence = sequence;
     let mut client_capabilities = u32::from_le_bytes([
         *response.first().unwrap_or(&0),
@@ -184,12 +199,17 @@ async fn serve_session(
     let mut tls: Option<TlsFacts> = None;
     let login = if client_capabilities & CLIENT_SSL != 0 && response.len() <= 36 {
         let record = HandshakeRecord::default();
+        // The handshake runs on the connection ITSELF, so it is taken out of the caller's
+        // place for the one statement that wraps it and the upgraded stream is put back
+        // there: everything after this, the session's own close included, is spoken on the
+        // upgraded stream.
+        let plaintext = std::mem::replace(conn, wire_session::no_connection());
         let tapped: ::emulator_server::ListenerConn =
-            Box::new(HandshakeTap::new(conn, record.clone()));
+            Box::new(HandshakeTap::new(plaintext, record.clone()));
         let (upgraded, _alpn) = context.upgrader.accept(tapped, None).await?;
-        conn = upgraded;
+        *conn = upgraded;
         tls = Some(record.negotiated());
-        let (next, response) = read_packet(&mut conn).await?.ok_or_else(closed)?;
+        let (next, response) = read_packet(conn).await?.ok_or_else(closed)?;
         sequence = next;
         client_capabilities = u32::from_le_bytes([
             *response.first().unwrap_or(&0),
@@ -206,7 +226,7 @@ async fn serve_session(
     if let Err(refusal) = wire_session::precheck(&facts, tls.is_some()) {
         wire_session::record_refused_login(&facts, &refusal);
         let (number, state, message) = refusal_sentence(&refusal, &facts, &login.user, tls.is_some());
-        return write_error(&mut conn, sequence.wrapping_add(1), number, state, &message).await;
+        return write_error(conn, sequence.wrapping_add(1), number, state, &message).await;
     }
     // IAM database authentication on a MySQL engine is an AUTHENTICATION PLUGIN on the
     // account (`IDENTIFIED WITH AWSAuthenticationPlugin`): such an account holds no password
@@ -222,12 +242,12 @@ async fn serve_session(
     let token = match tls.is_some() && iam.expects_a_token(&login.user) {
         true => {
             write_packet(
-                &mut conn,
+                conn,
                 sequence.wrapping_add(1),
                 &auth_switch_packet(CLEARTEXT_AUTH_PLUGIN),
             )
             .await?;
-            let (next, answered) = read_packet(&mut conn).await?.ok_or_else(closed)?;
+            let (next, answered) = read_packet(conn).await?.ok_or_else(closed)?;
             sequence = next;
             // The cleartext plugin sends the credential NUL-terminated, as the protocol's
             // own string<NUL> framing has it.
@@ -260,7 +280,7 @@ async fn serve_session(
             wire_session::record_refused_login(&facts, &refusal);
             let (number, state, message) =
                 refusal_sentence(&refusal, &facts, &login.user, tls.is_some());
-            return write_error(&mut conn, sequence.wrapping_add(1), number, state, &message)
+            return write_error(conn, sequence.wrapping_add(1), number, state, &message)
                 .await;
         }
     };
@@ -302,7 +322,7 @@ async fn serve_session(
     if let Some(limit) = session_facts.runtime.numeric_parameter("max_connections") {
         if context.sessions.open_count() as u64 >= limit {
             return write_error(
-                &mut conn,
+                conn,
                 sequence.wrapping_add(1),
                 1040,
                 "08004",
@@ -333,7 +353,7 @@ async fn serve_session(
     });
     let deprecate_eof = client_capabilities & CLIENT_DEPRECATE_EOF != 0;
     write_ok(
-        &mut conn,
+        conn,
         sequence.wrapping_add(1),
         &database_handle,
         &session_facts,
@@ -355,7 +375,7 @@ async fn serve_session(
             // closes.
             _ = generation.changed() => {
                 let _ = write_error(
-                    &mut conn,
+                    conn,
                     1,
                     1053,
                     "08S01",
@@ -364,7 +384,7 @@ async fn serve_session(
                 .await;
                 return Ok(());
             }
-            packet = read_packet(&mut conn) => packet?,
+            packet = read_packet(conn) => packet?,
         };
         let Some((sequence, payload)) = packet else {
             return Ok(());
@@ -387,7 +407,7 @@ async fn serve_session(
                 if server_statements::database_exists(&database_handle, &session_facts, &named) {
                     session_facts.database = named;
                     write_ok(
-                        &mut conn,
+                        conn,
                         sequence.wrapping_add(1),
                         &database_handle,
                         &session_facts,
@@ -397,7 +417,7 @@ async fn serve_session(
                     .await?;
                 } else {
                     write_error(
-                        &mut conn,
+                        conn,
                         sequence.wrapping_add(1),
                         1049,
                         "42000",
@@ -413,7 +433,7 @@ async fn serve_session(
                 // them that is no character ([`super::mysql_statement_bytes`]).
                 let sql = super::mysql_statement_bytes::statement_text(argument);
                 serve_query(
-                    &mut conn,
+                    conn,
                     sequence.wrapping_add(1),
                     &context,
                     &database_handle,
@@ -433,7 +453,7 @@ async fn serve_session(
             // COM_PING.
             0x0e => {
                 write_ok(
-                    &mut conn,
+                    conn,
                     sequence.wrapping_add(1),
                     &database_handle,
                     &session_facts,
@@ -447,7 +467,7 @@ async fn serve_session(
             // protocol has an error for exactly that.
             other => {
                 write_error(
-                    &mut conn,
+                    conn,
                     sequence.wrapping_add(1),
                     1047,
                     "08S01",

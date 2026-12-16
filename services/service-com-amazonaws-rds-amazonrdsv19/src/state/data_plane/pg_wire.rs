@@ -21,7 +21,10 @@
 //!    severity `FATAL` and the SQLSTATE of the refusal, and closes;
 //! 4. the simple (`Q`) and extended (`P`/`B`/`D`/`E`/`S`) query protocols, until the
 //!    client terminates or the engine's run ends under it (a reboot, a stop), which this
-//!    server reports as PostgreSQL reports a restart: `57P01`, and the connection closes.
+//!    server reports as PostgreSQL reports a restart: `57P01`, and the connection closes;
+//! 5. the connection is SHUT DOWN and closed, however the session ended — which on a session
+//!    upgraded at step 1 is the TLS `close_notify` the protocol ends with, the message the
+//!    client's own close waits for.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -81,9 +84,18 @@ impl ::emulator_server::NativeHandler for PostgresWire {
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let context = self.context.clone();
         Box::pin(async move {
+            let mut conn = conn;
             // An I/O error is the client's connection going away, which ends the session
             // and nothing else.
-            let _ = serve_session(context, conn).await;
+            let _ = serve_session(context, &mut conn).await;
+            // The ORDERLY end of the connection, whatever ended the session: what is still
+            // buffered is written and the stream is SHUT DOWN before it is dropped. On a
+            // session the wire upgraded to TLS that shutdown is the `close_notify` the
+            // protocol ends a connection with, which is what the client's own close waits for
+            // its peer to send: a stream dropped without it ends as a truncation rather than
+            // as a close, and a client stack that reads the difference is left waiting on a
+            // connection it has already finished with.
+            let _ = conn.shutdown().await;
         })
     }
 }
@@ -124,16 +136,19 @@ impl Drop for Session {
 }
 
 /// One connection, from its first byte to its last.
+///
+/// The connection is BORROWED: the stream the session ends on is the one the caller shuts
+/// down, which on a session this function upgraded to TLS is the upgraded stream rather than
+/// the plaintext one it started as.
 async fn serve_session(
     context: SessionContext,
-    conn: ::emulator_server::ListenerConn,
+    conn: &mut ::emulator_server::ListenerConn,
 ) -> std::io::Result<()> {
-    let mut conn = conn;
     let mut tls: Option<TlsFacts> = None;
 
     // 1. The requests that come before a startup message.
     let startup = loop {
-        let body = read_startup(&mut conn).await?;
+        let body = read_startup(conn).await?;
         let code = i32::from_be_bytes([
             *body.first().unwrap_or(&0),
             *body.get(1).unwrap_or(&0),
@@ -146,10 +161,15 @@ async fn serve_session(
                     conn.write_all(b"S").await?;
                     conn.flush().await?;
                     let record = HandshakeRecord::default();
+                    // The handshake runs on the connection ITSELF, so it is taken out of the
+                    // caller's place for the one statement that wraps it and the upgraded
+                    // stream is put back there: everything after this, the session's own close
+                    // included, is spoken on the upgraded stream.
+                    let plaintext = std::mem::replace(conn, wire_session::no_connection());
                     let tapped: ::emulator_server::ListenerConn =
-                        Box::new(HandshakeTap::new(conn, record.clone()));
+                        Box::new(HandshakeTap::new(plaintext, record.clone()));
                     let (upgraded, _alpn) = context.upgrader.accept(tapped, None).await?;
-                    conn = upgraded;
+                    *conn = upgraded;
                     tls = Some(record.negotiated());
                     continue;
                 }
@@ -167,7 +187,7 @@ async fn serve_session(
                 CANCEL_REQUEST_CODE => return Ok(()),
                 _ => {
                     return fatal(
-                        &mut conn,
+                        conn,
                         "0A000",
                         &format!("unsupported startup request {code}"),
                     )
@@ -179,7 +199,7 @@ async fn serve_session(
             let major = code >> 16;
             let minor = code & 0xffff;
             return fatal(
-                &mut conn,
+                conn,
                 "0A000",
                 &format!(
                     "unsupported frontend protocol {major}.{minor}: server supports 3.0"
@@ -195,7 +215,7 @@ async fn serve_session(
     //    one database and served from another.
     let Some(served) = context.session_facts().await else {
         return fatal(
-            &mut conn,
+            conn,
             "57P03",
             "the database system is starting up",
         )
@@ -219,17 +239,17 @@ async fn serve_session(
     if let Err(refusal) = wire_session::precheck(&facts, tls.is_some()) {
         wire_session::record_refused_login(&facts, &refusal);
         let (code, message) = refusal_sentence(&refusal, &facts, &user, database.as_deref());
-        return fatal(&mut conn, code, &message).await;
+        return fatal(conn, code, &message).await;
     }
     // AuthenticationCleartextPassword: the password travels on the session, which the
     // instance's own parameter group is what decides may be in the clear.
-    send(&mut conn, b'R', &3i32.to_be_bytes()).await?;
+    send(conn, b'R', &3i32.to_be_bytes()).await?;
     conn.flush().await?;
-    let password = match read_message(&mut conn).await? {
+    let password = match read_message(conn).await? {
         Some((b'p', body)) => cstring(&body, 0).0,
         _ => {
             return fatal(
-                &mut conn,
+                conn,
                 "28P01",
                 &format!("password authentication failed for user \"{user}\""),
             )
@@ -256,7 +276,7 @@ async fn serve_session(
         Err(refusal) => {
             wire_session::record_refused_login(&facts, &refusal);
             let (code, message) = refusal_sentence(&refusal, &facts, &user, database.as_deref());
-            return fatal(&mut conn, code, &message).await;
+            return fatal(conn, code, &message).await;
         }
     };
 
@@ -320,11 +340,11 @@ async fn serve_session(
             .numeric_parameter("reserved_connections")
             .unwrap_or(DEFAULT_RESERVED_CONNECTIONS);
         if open >= limit {
-            return fatal(&mut conn, "53300", "sorry, too many clients already").await;
+            return fatal(conn, "53300", "sorry, too many clients already").await;
         }
         if open.saturating_add(reserved) >= limit {
             return fatal(
-                &mut conn,
+                conn,
                 "53300",
                 "remaining connection slots are reserved for non-replication superuser \
                  connections",
@@ -333,7 +353,7 @@ async fn serve_session(
         }
         if privileged > 0 && open.saturating_add(reserved).saturating_add(privileged) >= limit {
             return fatal(
-                &mut conn,
+                conn,
                 "53300",
                 "remaining connection slots are reserved for roles with privileges of the \
                  \"pg_use_reserved_connections\" role",
@@ -368,7 +388,7 @@ async fn serve_session(
     });
     register_session(&database_handle, &session_facts).await;
 
-    send(&mut conn, b'R', &0i32.to_be_bytes()).await?;
+    send(conn, b'R', &0i32.to_be_bytes()).await?;
     for (name, value) in [
         ("server_version", session_facts.server_version.clone()),
         ("server_encoding", "UTF8".to_string()),
@@ -388,7 +408,7 @@ async fn serve_session(
         let mut body = Vec::new();
         put_cstring(&mut body, name);
         put_cstring(&mut body, &value);
-        send(&mut conn, b'S', &body).await?;
+        send(conn, b'S', &body).await?;
     }
     let mut key_data = Vec::new();
     let session_pid = i32::try_from(session_facts.connection_id).unwrap_or(i32::MAX);
@@ -396,8 +416,8 @@ async fn serve_session(
     // The cancel key: a session's own id, which is all this server has to identify it
     // by, since it cancels nothing (see the cancel request above).
     key_data.extend_from_slice(&session_pid.to_be_bytes());
-    send(&mut conn, b'K', &key_data).await?;
-    ready(&mut conn, &database_handle, session_facts.connection_id, false).await?;
+    send(conn, b'K', &key_data).await?;
+    ready(conn, &database_handle, session_facts.connection_id, false).await?;
 
     // 5. The query protocols.
     let mut generation = context.generation.clone();
@@ -422,7 +442,7 @@ async fn serve_session(
             // which PostgreSQL reports exactly this way before closing the socket.
             _ = generation.changed() => {
                 let _ = fatal(
-                    &mut conn,
+                    conn,
                     "57P01",
                     "terminating connection due to administrator command",
                 )
@@ -436,14 +456,14 @@ async fn serve_session(
             // ends a session without a commit.
             () = idle_in_transaction_due(idle_limit) => {
                 let _ = fatal(
-                    &mut conn,
+                    conn,
                     "25P03",
                     "terminating connection due to idle-in-transaction timeout",
                 )
                 .await;
                 return Ok(());
             }
-            message = read_message(&mut conn) => message?,
+            message = read_message(conn) => message?,
         };
         let Some((kind, body)) = message else {
             return Ok(());
@@ -455,7 +475,7 @@ async fn serve_session(
             b'Q' => {
                 let (sql, _) = cstring(&body, 0);
                 failed_in_transaction = run_simple_query(
-                    &mut conn,
+                    conn,
                     &context,
                     &database_handle,
                     &mut session_facts,
@@ -463,7 +483,7 @@ async fn serve_session(
                 )
                 .await?;
                 ready(
-                    &mut conn,
+                    conn,
                     &database_handle,
                     session_facts.connection_id,
                     failed_in_transaction,
@@ -476,7 +496,7 @@ async fn serve_session(
                 let (sql, at) = cstring(&body, at);
                 if prepared.len() >= MAX_PREPARED_STATEMENTS {
                     error_response(
-                        &mut conn,
+                        conn,
                         "ERROR",
                         "53400",
                         &format!(
@@ -493,7 +513,7 @@ async fn serve_session(
                         parameter_types: declared_parameter_types(&body, at),
                     },
                 );
-                send(&mut conn, b'1', &[]).await?;
+                send(conn, b'1', &[]).await?;
             }
             // Bind.
             b'B' => {
@@ -503,7 +523,7 @@ async fn serve_session(
                     Ok(portal) => {
                         if portals.len() >= MAX_PREPARED_STATEMENTS {
                             error_response(
-                                &mut conn,
+                                conn,
                                 "ERROR",
                                 "53400",
                                 &format!(
@@ -514,11 +534,11 @@ async fn serve_session(
                             continue;
                         }
                         portals.insert(portal_name, portal);
-                        send(&mut conn, b'2', &[]).await?;
+                        send(conn, b'2', &[]).await?;
                     }
                     Err(error) => {
                         failed_in_transaction = true;
-                        engine_error_response(&mut conn, &error).await?;
+                        engine_error_response(conn, &error).await?;
                     }
                 }
             }
@@ -531,7 +551,7 @@ async fn serve_session(
                     // reports none, which tells the client to send them as text.
                     let mut body = Vec::new();
                     body.extend_from_slice(&0i16.to_be_bytes());
-                    send(&mut conn, b't', &body).await?;
+                    send(conn, b't', &body).await?;
                 }
                 let sql = match what {
                     b'P' => portals
@@ -555,9 +575,9 @@ async fn serve_session(
                         )
                         .await;
                         if columns.is_empty() {
-                            send(&mut conn, b'n', &[]).await?;
+                            send(conn, b'n', &[]).await?;
                         } else {
-                            row_description(&mut conn, &columns, &[]).await?;
+                            row_description(conn, &columns, &[]).await?;
                             // The row description belongs to one query cycle: having
                             // answered it here, the execute below does not repeat it.
                             if let Some(portal) = portals.get_mut(&name) {
@@ -567,7 +587,7 @@ async fn serve_session(
                     }
                     None => {
                         error_response(
-                            &mut conn,
+                            conn,
                             "ERROR",
                             "34000",
                             &format!("portal \"{name}\" does not exist"),
@@ -588,7 +608,7 @@ async fn serve_session(
                         // in a simple query.
                         if let Some(target) = copy_target(&session_facts, &statement) {
                             if !serve_copy_in(
-                                &mut conn,
+                                conn,
                                 &context,
                                 &database_handle,
                                 &session_facts,
@@ -603,7 +623,7 @@ async fn serve_session(
                         // And a `COPY … TO STDOUT` streams its rows the same way here.
                         if let Some(source) = copy_out_source(&session_facts, &statement) {
                             if !serve_copy_out(
-                                &mut conn,
+                                conn,
                                 &database_handle,
                                 &session_facts,
                                 source,
@@ -624,18 +644,18 @@ async fn serve_session(
                         .await;
                         match outcome {
                             Ok(answer) => {
-                                write_answer(&mut conn, &answer, !described).await?;
+                                write_answer(conn, &answer, !described).await?;
                             }
                             Err(error) => {
                                 failed_in_transaction = true;
-                                engine_error_response(&mut conn, &error).await?;
+                                engine_error_response(conn, &error).await?;
                             }
                         }
                     }
                     None => {
                         failed_in_transaction = true;
                         error_response(
-                            &mut conn,
+                            conn,
                             "ERROR",
                             "34000",
                             &format!("portal \"{name}\" does not exist"),
@@ -653,7 +673,7 @@ async fn serve_session(
                 } else {
                     prepared.remove(&name);
                 }
-                send(&mut conn, b'3', &[]).await?;
+                send(conn, b'3', &[]).await?;
             }
             // Sync.
             b'S' => {
@@ -661,7 +681,7 @@ async fn serve_session(
                     failed_in_transaction = false;
                 }
                 ready(
-                    &mut conn,
+                    conn,
                     &database_handle,
                     session_facts.connection_id,
                     failed_in_transaction,
@@ -674,7 +694,7 @@ async fn serve_session(
             }
             other => {
                 return fatal(
-                    &mut conn,
+                    conn,
                     "08P01",
                     &format!("unsupported frontend message type '{}'", other as char),
                 )

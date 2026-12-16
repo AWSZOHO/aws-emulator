@@ -31,6 +31,13 @@
 //! parameter's allowed values without case and stores the casing the request sent, and the
 //! engine behind the endpoint reads the value the same way — so the group below fills while
 //! `DescribeDBParameters` echoes `ALL` back verbatim.
+//!
+//! The second suite here follows the SAME estate through the rest of what a client that uses
+//! this export as its only view of the engine's log drives: the absence after the type is
+//! disabled read the way such a client reads it — a search for the marker of each statement
+//! AND the newest instant the group's streams report — and then the teardown, where the
+//! instance's delete reaches `DBInstanceNotFound`, releases the DB parameter group it carried,
+//! and leaves the log group for the client's own `DeleteLogGroup`.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -394,6 +401,356 @@ async fn poll_for(router: &MultiServiceRouter, case: &str, marker: &str) -> Vec<
         }
         tokio::time::sleep(LOOK).await;
     }
+}
+
+/// The statements run while the export is OFF, spanning the same classes `log_statement=all`
+/// covers: what the group does NOT take while the type is off is bounded by the statement's
+/// class no more than what it takes while the type is on.
+const WHILE_DISABLED_ROWS: &[Row] = &[
+    Row {
+        case: "a read run while the export is off",
+        statement: "SELECT 'emu-marker-off-read' AS marker",
+        marker: "emu-marker-off-read",
+        served: true,
+    },
+    Row {
+        case: "a message the engine raised while the export is off",
+        statement: "DO $$ BEGIN RAISE LOG 'emu-marker-off-raised'; END $$",
+        marker: "emu-marker-off-raised",
+        served: true,
+    },
+    Row {
+        case: "a data-definition statement run while the export is off",
+        statement: "CREATE TABLE emu_marker_off_ddl (id int)",
+        marker: "emu_marker_off_ddl",
+        served: true,
+    },
+    Row {
+        case: "a statement the engine refuses while the export is off",
+        statement: "SELECT * FROM emu_marker_off_absent_relation",
+        marker: "emu_marker_off_absent_relation",
+        served: false,
+    },
+];
+
+/// The marker delivered BEFORE the type is disabled, which is what sets the instant the reads
+/// below watch for movement.
+const MARKER_BEFORE_THE_BOUNDARY: &str = "emu-marker-before-the-boundary";
+
+/// The marker delivered after the type is enabled again, whose arrival makes the absence of
+/// every row above an answer rather than a wait.
+const MARKER_PAST_THE_BOUNDARY: &str = "emu-marker-past-the-boundary";
+
+/// How many times the group is read while the type is off. The absence is read again and again
+/// rather than once, so a delivery this service makes later than the statement that caused it
+/// is still seen; nothing asserts how long the reads took or how many there were.
+const ABSENCE_READS: usize = 8;
+
+/// The `awsQueryError` code a DB parameter group's delete is refused with while a DB instance
+/// still carries it — `DeleteDBParameterGroup`'s "Can't be associated with any DB instances" —
+/// and the one a read of a group that has been deleted is refused with.
+const PARAMETER_GROUP_IN_USE: &str = "InvalidDBParameterGroupState";
+const PARAMETER_GROUP_NOT_FOUND: &str = "DBParameterGroupNotFound";
+
+/// The `awsQueryError` code a read of a DB instance that has been deleted is refused with.
+const INSTANCE_NOT_FOUND: &str = "DBInstanceNotFound";
+
+/// The events the instance's group holds for one marker, SEARCHED for the way a client looks
+/// for a line it caused: the marker as a quoted string, the form
+/// `FilterLogEvents$filterPattern` matches a single term with. Empty while the group holds no
+/// such line — and empty for a group CloudWatch Logs does not hold at all, which is the group
+/// of an export nothing has been delivered into.
+async fn searched(
+    router: &MultiServiceRouter,
+    case: &str,
+    marker: &str,
+) -> Vec<(String, String)> {
+    if !holds_group(router, case).await {
+        return Vec::new();
+    }
+    filtered_events(router, case, &log_group(), Some(&format!("\"{marker}\""))).await
+}
+
+/// The newest `lastEventTimestamp` across the streams of the instance's group — what a client
+/// watching the group for movement reads — or `None` while CloudWatch Logs holds no such group
+/// or no stream of it has taken an event.
+async fn newest_event_instant(router: &MultiServiceRouter, case: &str) -> Option<i64> {
+    if !holds_group(router, case).await {
+        return None;
+    }
+    let answered = logs(
+        router,
+        "DescribeLogStreams",
+        json!({ "logGroupName": log_group() }),
+        case,
+    )
+    .await;
+    answered["logStreams"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|stream| stream["lastEventTimestamp"].as_i64())
+        .max()
+}
+
+/// Make the call again and again until it is SERVED, asserting every refusal in between is the
+/// one state fault `refused_with` names — the loop a client teardown writes around a delete
+/// that the resource it waits on releases.
+async fn served_once_released(
+    router: &MultiServiceRouter,
+    case: &str,
+    action: &str,
+    members: &[(&str, &str)],
+    refused_with: &str,
+) {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let (status, body) = rds(router, action, members).await;
+        if status == 200 {
+            return;
+        }
+        assert!(
+            body.contains(refused_with),
+            "case {case:?}: while {action} is refused it must be refused {refused_with}, got \
+             HTTP {status} with {body}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {action} must be accepted once what held it is gone, last answer \
+             HTTP {status}: {body}"
+        );
+        tokio::time::sleep(LOOK).await;
+    }
+}
+
+/// A DB instance whose export was turned OFF delivers nothing the engine writes from then on —
+/// neither a new event nor a newer instant on any stream of its group — and the estate a client
+/// built around it tears down: the instance's delete reaches the modelled `DBInstanceNotFound`,
+/// which releases the DB parameter group it carried, and the log group the export created
+/// outlives the instance until its own delete removes it.
+///
+/// This is the whole second half of what a client that uses the export as its only view of the
+/// engine's log drives: the sibling test above pins the delivery boundary from the group's
+/// EVENTS, and what only this one reaches is the instant a watcher of the streams reads, the
+/// orderly end of the session, and the teardown each of those clients finishes with.
+#[test]
+fn a_disabled_export_moves_no_stream_and_the_estate_a_client_built_tears_down() {
+    std::thread::Builder::new()
+        .name("rds-instance-log-export-boundary".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(engine);
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a current-thread runtime");
+            runtime.block_on(async {
+                const CASE: &str = "an instance whose export is turned off under a session";
+                group_logging_every_statement(&router, CASE).await;
+                let (address, port) = available_instance(&router, CASE).await;
+                export_postgresql(&router, CASE, true).await;
+                let mut session = Session::open(CASE, &address, port).await;
+
+                // One line delivered while the type is ON: it creates the group and sets the
+                // instant the reads below watch.
+                session
+                    .query(
+                        CASE,
+                        &format!("SELECT '{MARKER_BEFORE_THE_BOUNDARY}' AS marker"),
+                    )
+                    .await
+                    .unwrap_or_else(|refusal| {
+                        panic!("case {CASE:?}: the engine serves the statement, got {refusal:?}")
+                    });
+                poll_for(&router, CASE, MARKER_BEFORE_THE_BOUNDARY).await;
+                // The read a client searching the group for its own marker makes: the term as
+                // a quoted string, which is what `FilterLogEvents$filterPattern` matches one
+                // term with.
+                let matched = searched(&router, CASE, MARKER_BEFORE_THE_BOUNDARY).await;
+                assert!(
+                    matched
+                        .iter()
+                        .any(|(_, message)| message.contains(MARKER_BEFORE_THE_BOUNDARY)),
+                    "case {CASE:?}: the delivered line must be found by a search for its own \
+                     marker, got {matched:?}"
+                );
+                let before = newest_event_instant(&router, CASE).await.unwrap_or_else(|| {
+                    panic!(
+                        "case {CASE:?}: a delivered line sets the instant its stream reports as \
+                         its last event"
+                    )
+                });
+
+                // The type is turned off, and the same session goes on running statements of
+                // every class the engine logs.
+                export_postgresql(&router, CASE, false).await;
+                for row in WHILE_DISABLED_ROWS {
+                    let answer = session.query(row.case, row.statement).await;
+                    assert_eq!(
+                        answer.is_ok(),
+                        row.served,
+                        "case {:?}: the engine must {} this statement whatever the export \
+                         carries, got {answer:?}",
+                        row.case,
+                        match row.served {
+                            true => "serve",
+                            false => "refuse",
+                        }
+                    );
+                }
+
+                // Read after read: no line of those statements is in the group, and no stream of
+                // it reports a newer event than the one delivered before the boundary.
+                for read in 1..=ABSENCE_READS {
+                    let events = delivered(&router, CASE).await;
+                    for row in WHILE_DISABLED_ROWS {
+                        assert!(
+                            !events
+                                .iter()
+                                .any(|(_, message)| message.contains(row.marker)),
+                            "case {:?}: a statement run while the export is off delivers \
+                             nothing, got {events:?} on read {read}",
+                            row.case
+                        );
+                    }
+                    for row in WHILE_DISABLED_ROWS {
+                        let matched = searched(&router, CASE, row.marker).await;
+                        assert!(
+                            matched.is_empty(),
+                            "case {:?}: a search for the marker of a statement run while the \
+                             export is off finds nothing, got {matched:?} on read {read}",
+                            row.case
+                        );
+                    }
+                    let newest = newest_event_instant(&router, CASE).await;
+                    assert_eq!(
+                        newest,
+                        Some(before),
+                        "case {CASE:?}: expected the group's newest event instant to stay \
+                         {before} while the type is off, got {newest:?} on read {read}"
+                    );
+                    tokio::time::sleep(LOOK).await;
+                }
+
+                // Enabled again: delivery resumes, which is what makes the absence above an
+                // answer, and the instant a watcher reads moves on with it.
+                export_postgresql(&router, CASE, true).await;
+                session
+                    .query(CASE, &format!("SELECT '{MARKER_PAST_THE_BOUNDARY}' AS marker"))
+                    .await
+                    .unwrap_or_else(|refusal| {
+                        panic!("case {CASE:?}: the engine serves the statement, got {refusal:?}")
+                    });
+                poll_for(&router, CASE, MARKER_PAST_THE_BOUNDARY).await;
+                let after = newest_event_instant(&router, CASE).await;
+                assert!(
+                    after.is_some_and(|instant| instant >= before),
+                    "case {CASE:?}: expected the group's newest event instant to move on from \
+                     {before} once delivery resumed, got {after:?}"
+                );
+
+                // The orderly end of the session, as a driver's own close drives it: the
+                // transaction it had open is ended and the client terminates, and the server
+                // answers each in turn and closes the connection.
+                for statement in ["BEGIN", "SELECT 'emu-marker-in-transaction' AS marker", "ROLLBACK"] {
+                    session.query(CASE, statement).await.unwrap_or_else(|refusal| {
+                        panic!(
+                            "case {CASE:?}: the server answers {statement:?} of the transaction \
+                             a closing client ends, got {refusal:?}"
+                        )
+                    });
+                }
+                session.terminate(CASE).await;
+
+                // The teardown. The delete is accepted at once and the instance leaves the
+                // store when the removal the clock owes falls due, so a client polls for it to
+                // be gone.
+                served(
+                    &router,
+                    CASE,
+                    "DeleteDBInstance",
+                    &[
+                        ("DBInstanceIdentifier", INSTANCE),
+                        ("SkipFinalSnapshot", "true"),
+                        ("DeleteAutomatedBackups", "true"),
+                    ],
+                )
+                .await;
+                let deadline = Instant::now() + DEADLINE;
+                loop {
+                    let (status, body) = rds(
+                        &router,
+                        "DescribeDBInstances",
+                        &[("DBInstanceIdentifier", INSTANCE)],
+                    )
+                    .await;
+                    if status != 200 {
+                        assert!(
+                            body.contains(INSTANCE_NOT_FOUND),
+                            "case {CASE:?}: the deleted instance must be answered \
+                             {INSTANCE_NOT_FOUND}, got HTTP {status} with {body}"
+                        );
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < deadline,
+                        "case {CASE:?}: the deleted instance must disappear from \
+                         DescribeDBInstances, last answer {body}"
+                    );
+                    tokio::time::sleep(LOOK).await;
+                }
+
+                // And the parameter group the instance carried is released by that removal: the
+                // delete a client retries while it is refused for the group being in use is
+                // accepted, and every refusal in between is that one state fault.
+                served_once_released(
+                    &router,
+                    CASE,
+                    "DeleteDBParameterGroup",
+                    &[("DBParameterGroupName", PARAMETER_GROUP)],
+                    PARAMETER_GROUP_IN_USE,
+                )
+                .await;
+                let (status, body) = rds(
+                    &router,
+                    "DescribeDBParameters",
+                    &[("DBParameterGroupName", PARAMETER_GROUP)],
+                )
+                .await;
+                assert!(
+                    status != 200 && body.contains(PARAMETER_GROUP_NOT_FOUND),
+                    "case {CASE:?}: the deleted parameter group must be answered \
+                     {PARAMETER_GROUP_NOT_FOUND}, got HTTP {status} with {body}"
+                );
+
+                // The log group of the export is CloudWatch Logs' own resource: it outlived the
+                // instance, and it is the client's own delete that removes it.
+                assert!(
+                    holds_group(&router, CASE).await,
+                    "case {CASE:?}: the export's log group outlives the instance whose log it \
+                     took, got no group {}",
+                    log_group()
+                );
+                logs(
+                    &router,
+                    "DeleteLogGroup",
+                    json!({ "logGroupName": log_group() }),
+                    CASE,
+                )
+                .await;
+                assert!(
+                    !holds_group(&router, CASE).await,
+                    "case {CASE:?}: the deleted log group must be gone, got {} still held",
+                    log_group()
+                );
+            });
+        })
+        .expect("a thread with the boot stack")
+        .join()
+        .expect("the suite thread");
 }
 
 /// The export starts when the log type is enabled, stops when it is disabled, and resumes when

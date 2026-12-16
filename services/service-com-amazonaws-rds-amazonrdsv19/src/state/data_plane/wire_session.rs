@@ -2277,6 +2277,20 @@ pub fn off_the_async_worker(work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// A stream that stands in for a connection for the one statement the in-band TLS upgrade
+/// takes it out of its place in: it reads as ended and discards whatever is written to it.
+///
+/// Nothing is ever spoken on it — the upgraded stream takes its place in the same statement —
+/// so what a session reads and writes is always the stream the client is on, and the stream
+/// the session is SHUT DOWN on at the end is the upgraded one.
+#[must_use]
+pub fn no_connection() -> ::emulator_server::ListenerConn {
+    Box::new(::tokio::io::join(
+        ::tokio::io::empty(),
+        ::tokio::io::sink(),
+    ))
+}
+
 /// Run one statement for a session: a server command answered from this emulator's own
 /// state, or a statement handed to the SQL engine with the session's values substituted
 /// into it.
