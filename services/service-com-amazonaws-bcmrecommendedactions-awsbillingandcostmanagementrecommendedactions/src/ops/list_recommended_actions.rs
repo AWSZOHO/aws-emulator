@@ -176,7 +176,6 @@ use super::types::*;
 use crate::state::{member_strings, FilterName, MatchOption, PageTokenKey, StoredAction};
 use aws_smithy_schema_server::constraints;
 use base64::Engine as _;
-use sha2::Digest;
 use smithy_server_runtime::{Violation, ViolationKind};
 use std::collections::BTreeSet;
 
@@ -843,6 +842,14 @@ fn compile_filters(
 ///
 /// `maxResults` is NOT part of it: a token names a position in the selection, and the
 /// page size is a per-call hint the caller may change or omit while paginating.
+///
+/// WHAT identifies the selection is this service's own (the canonical encoding below);
+/// how that text is reduced to a fixed-width stand-in is the workspace's one reading of
+/// the scope a cursor belongs to ([`service_common::page_tokens::scope_digest`]), so
+/// every scoped cursor in the tree digests its scope alike. The WIDTH this service
+/// carries it at is its own ([`TOKEN_FINGERPRINT_LEN`]): the leading characters of that
+/// digest, which name the selection as exactly up to the chance two scopes agree in
+/// that many characters.
 fn query_fingerprint(filters: &[CompiledFilter]) -> String {
     let mut parts: Vec<String> = filters.iter().map(CompiledFilter::canonical).collect();
     parts.sort();
@@ -852,8 +859,7 @@ fn query_fingerprint(filters: &[CompiledFilter]) -> String {
     for part in &parts {
         push_component(&mut canonical, part);
     }
-    let digest = hex::encode(sha2::Sha256::digest(canonical.as_bytes()));
-    digest[..TOKEN_FINGERPRINT_LEN].to_string()
+    service_common::page_tokens::scope_digest(&canonical)[..TOKEN_FINGERPRINT_LEN].to_string()
 }
 
 /// The opaque token that resumes this query at `offset`: the position that names,

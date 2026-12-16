@@ -2890,6 +2890,149 @@ async fn a_token_whose_authenticator_this_store_did_not_compute_names_no_positio
     );
 }
 
+/// How many leading characters of the POSITION a minted `nextToken` carries name the
+/// SELECTION it was issued over: the 32 hexadecimal characters this service carries
+/// that stand-in at, the rest of the position being the offset digits.
+const FINGERPRINT_CHARS: usize = 32;
+
+/// How many hexadecimal digits of the position are the resume OFFSET: the token
+/// renders each of those digits as the two characters it spells a byte in
+/// ([`OFFSET_CHARS`]).
+const OFFSET_DIGITS: usize = OFFSET_CHARS / 2;
+
+/// The stand-in a minted token carries for the selection it was issued over.
+///
+/// A token renders, in hex, the authenticator followed by the position it was
+/// computed over; the position is itself hex TEXT — the selection's stand-in, then
+/// the offset — so the stand-in is the leading characters of the decoded position.
+fn selection_fingerprint(case: &str, token: &str) -> String {
+    let position = hex::decode(&token[AUTHENTICATOR_CHARS..]).unwrap_or_else(|error| {
+        panic!("case {case:?}: a minted token renders bytes in hex ({error}), got {token}")
+    });
+    let position = String::from_utf8(position).unwrap_or_else(|error| {
+        panic!("case {case:?}: a position is hex text ({error}), got {token}")
+    });
+    assert_eq!(
+        position.len(),
+        FINGERPRINT_CHARS + OFFSET_DIGITS,
+        "case {case:?}: expected a position of {} characters, got {position:?}",
+        FINGERPRINT_CHARS + OFFSET_DIGITS
+    );
+    position[..FINGERPRINT_CHARS].to_string()
+}
+
+/// THE RULE: the stand-in a continuation token carries for the sequence it names is
+/// the workspace's ONE scope digest — the SHA-256 of the scope text rendered in
+/// lowercase hexadecimal (`service_common::page_tokens::scope_digest`) — carried at
+/// the width this service has room for, so this listing names the selection a token
+/// belongs to exactly as every other scoped cursor in the tree does.
+///
+/// Each row states the scope text of its selection independently of the handler, from
+/// the canonical encoding the operation documents: `filters=`, then every component
+/// length-prefixed as `<byte length>:<bytes>` — the filter count, then each filter
+/// (itself the key, the match option, the value count and the values) as one
+/// component — with the filters reduced to a sorted, de-duplicated SET and each
+/// filter's values likewise. So what is asserted is the digest's INPUT bytes as well
+/// as its rendering, and the token a selection mints keeps its exact value.
+///
+/// The rows differ along what the rule generalises over: how many filters a selection
+/// ANDs (none, one, two) and how many values each tests, the key and the match option
+/// (the model's whole `FilterName` and `MatchOption` sets,
+/// `smithy_query(query="shape", shape="FilterName,MatchOption")`), the order and
+/// repetition the filters and the values are written in, and the characters a value
+/// carries — one spelling a component of the encoding itself, and a multi-byte one,
+/// whose component is prefixed by its BYTE length.
+#[tokio::test]
+async fn a_tokens_selection_fingerprint_is_the_shared_scope_digest() {
+    let emulator = Emulator::empty();
+    emulator.seed(fixture());
+
+    // (case, the request's `filter` member — `null` for a request that names none,
+    // the scope text that selection is)
+    let rows: Vec<(&str, Value, &str)> = vec![
+        ("no filter at all", Value::Null, "filters=1:0"),
+        (
+            "one filter over one value",
+            json!({"actions": [
+                {"key": "FEATURE", "matchOption": "EQUALS", "values": ["BUDGETS"]},
+            ]}),
+            "filters=1:129:7:FEATURE6:EQUALS1:17:BUDGETS",
+        ),
+        (
+            "one filter whose values are written unsorted and repeated",
+            json!({"actions": [
+                {"key": "FEATURE", "matchOption": "EQUALS",
+                 "values": ["PAYMENTS", "BUDGETS", "PAYMENTS"]},
+            ]}),
+            "filters=1:139:7:FEATURE6:EQUALS1:27:BUDGETS8:PAYMENTS",
+        ),
+        (
+            "one excluding filter",
+            json!({"actions": [
+                {"key": "SEVERITY", "matchOption": "NOT_EQUALS", "values": ["CRITICAL"]},
+            ]}),
+            "filters=1:136:8:SEVERITY10:NOT_EQUALS1:18:CRITICAL",
+        ),
+        (
+            "two filters written in reverse order with one of them repeated",
+            json!({"actions": [
+                {"key": "SEVERITY", "matchOption": "NOT_EQUALS", "values": ["INFO"]},
+                {"key": "FEATURE", "matchOption": "EQUALS", "values": ["BUDGETS"]},
+                {"key": "SEVERITY", "matchOption": "NOT_EQUALS", "values": ["INFO"]},
+            ]}),
+            "filters=1:229:7:FEATURE6:EQUALS1:17:BUDGETS32:8:SEVERITY10:NOT_EQUALS1:14:INFO",
+        ),
+        (
+            "a value spelling a component of the encoding itself",
+            json!({"actions": [
+                {"key": "TYPE", "matchOption": "NOT_EQUALS", "values": ["7:FEATURE"]},
+            ]}),
+            "filters=1:133:4:TYPE10:NOT_EQUALS1:19:7:FEATURE",
+        ),
+        (
+            "a value carrying a multi-byte character",
+            json!({"actions": [
+                {"key": "TYPE", "matchOption": "NOT_EQUALS", "values": ["é"]},
+            ]}),
+            "filters=1:126:4:TYPE10:NOT_EQUALS1:12:é",
+        ),
+    ];
+
+    // Which scope each fingerprint was seen for, so two different sequences cannot
+    // share one stand-in.
+    let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+    for (case, filter, scope) in rows {
+        // One record a page, so every selection below (each keeps at least two of the
+        // fixture's records) leaves a record unreported and hands back a token.
+        let mut request = json!({"maxResults": 1});
+        if !filter.is_null() {
+            request["filter"] = filter;
+        }
+        let token = minted_token(&emulator, case, &request).await;
+        let fingerprint = selection_fingerprint(case, &token);
+
+        let expected = &service_common::page_tokens::scope_digest(scope)[..FINGERPRINT_CHARS];
+        assert_eq!(
+            fingerprint, expected,
+            "case {case:?}: expected the shared digest of {scope:?} ({expected}), \
+             got {fingerprint}"
+        );
+        assert!(
+            fingerprint
+                .chars()
+                .all(|character| character.is_ascii_hexdigit() && !character.is_ascii_uppercase()),
+            "case {case:?}: expected lowercase hexadecimal, got {fingerprint}"
+        );
+        if let Some(other) = seen.insert(fingerprint.clone(), scope) {
+            assert_eq!(
+                other, scope,
+                "case {case:?}: expected a stand-in no other selection carries, got \
+                 {fingerprint}, which also names {other:?}"
+            );
+        }
+    }
+}
+
 /// WHO may read the inventory, over the same awsJson1_0 wire path the cases above
 /// drive — so what is asserted is what a client holding those credentials sees.
 ///
