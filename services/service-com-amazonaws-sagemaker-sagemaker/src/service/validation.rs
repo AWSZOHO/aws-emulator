@@ -1744,4 +1744,40 @@ mod tests {
             stated.message
         );
     }
+
+    /// A listing never DROPS a value the member admits: for every row of
+    /// [`STATED_VALUE_SETS`] — not only the ones a case above names — the values this
+    /// service states hold every value the model declares for that enum, so a value the
+    /// schema admits is never missing from the set a refusal lists.
+    ///
+    /// Each row's model half IS the generated constant, so the row keeps being FOUND
+    /// whatever the model declares; what a re-rendered model can silently change is the
+    /// hand-written half, which is why the relation between the two is asserted over the
+    /// whole table rather than per row.
+    ///
+    /// The framework's own contract allows a service half to hold FEWER values than the
+    /// model declares, for a service whose published set lags its schema
+    /// (`services/common/src/validation_message.rs`'s `StatedEnumValueSets`). Every row of
+    /// THIS service is a superset by policy — each one's own doc says so, naming the
+    /// recorded listing it was read off — so a model that gains a value for one of these
+    /// enums is resolved by extending that row (or by documenting a lag AWS itself shows),
+    /// never by loosening the assertion below.
+    #[test]
+    fn every_stated_listing_holds_every_value_its_enum_declares() {
+        for (declared, held) in STATED_VALUE_SETS {
+            let given: Vec<String> = declared.iter().map(|value| (*value).to_string()).collect();
+            let found = stated_enum_value_set(&given, STATED_VALUE_SETS).unwrap_or_else(|| {
+                panic!("expected the row for {declared:?} to be found by its own model values")
+            });
+            let missing: Vec<&&str> = declared
+                .iter()
+                .filter(|value| !found.contains(value))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "case {declared:?}: the listing drops the modelled values {missing:?}, \
+                 holding {held:?}"
+            );
+        }
+    }
 }

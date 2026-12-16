@@ -3293,6 +3293,7 @@ pub struct PartnerAppConfig {
     pub arguments: Option<std::collections::HashMap<String, String>>,
     pub assigned_group_patterns: Option<Vec<String>>,
     pub role_group_assignments: Option<Vec<RoleGroupAssignment>>,
+    pub event_bridge_configuration: Option<PartnerAppEventBridgeConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#RoleGroupAssignment")]
@@ -3300,6 +3301,12 @@ pub struct PartnerAppConfig {
 pub struct RoleGroupAssignment {
     pub role_name: String,
     pub group_patterns: Vec<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#PartnerAppEventBridgeConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct PartnerAppEventBridgeConfiguration {
+    pub event_bus_name: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.sagemaker#IdcConfigInput")]
