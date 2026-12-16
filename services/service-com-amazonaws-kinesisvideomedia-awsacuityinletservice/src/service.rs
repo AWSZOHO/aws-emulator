@@ -92,6 +92,42 @@
 //! front end resolves only the identifiers of the stream its own address was announced
 //! for, so a session naming any other stream is refused as the unresolvable stream it is,
 //! exactly as one naming an identifier the registry holds nothing for ([`put_media`]).
+//!
+//! ## The request a response names
+//!
+//! Every response this endpoint sends names the request it answered, in the response field
+//! AWS carries a call's correlation id in — the value an SDK surfaces as the call's response
+//! metadata and the one a caller quotes when it reports a problem, which this API's own
+//! documentation names beside the error-type field as what an error carries "in addition to
+//! the HTTP status code and the response body" — "if you want to report an issue to AWS, the
+//! support team can better diagnose the problem if given the Request Id".
+//!
+//! The field is spelled the way this emulator's own error rendering spells its field names,
+//! which is where an SDK reads a call's id from and so where a client of this endpoint reads
+//! it: exactly the choice the ingest plane's error-type field already makes for the other
+//! half of that same note, whose documentation spells the pair without the `n` the wire
+//! carries ([`put_media`]). Field names are case-insensitive, so the transport may case the
+//! bytes however it likes.
+//!
+//! The id itself is minted per response by the shared writer every emulated service reports
+//! through (`service_common::query_error_envelope::with_request_id_header`), and it is wired
+//! at every layer an answer of this service can come out of, so none of them can answer
+//! without naming its request:
+//!
+//! - the operations [`Service::override_operation`] hands the router — the ingest plane and
+//!   the unrouted-address answer, each wrapped in
+//!   [`RequestIdReportingOperation::header`], and [`RequestIdHeaderOperation`] for the
+//!   modelled read route, which covers a success, a modelled error and a constraint refusal
+//!   raised while the operation was being served;
+//! - [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
+//!   [`Service::definition`] hands back, which covers a response NO operation produced: a
+//!   routing failure, a transport failure detected up front, and a pre-dispatch refusal;
+//! - the two answers [`Service::override_routing_error`] words itself, reported with the
+//!   same writer.
+//!
+//! Nothing else about a response changes: the status, the other fields and every byte of the
+//! body stay as the layer that rendered them wrote them, and a response that already names
+//! its request keeps the id it has.
 
 pub mod addressing;
 pub mod authorization;
@@ -101,8 +137,12 @@ pub mod read_plane;
 pub mod validation;
 pub mod wrong_endpoint;
 
+use ::service_common::query_error_envelope::{
+    with_request_id_header, RequestIdEnvelopeDefinition, RequestIdHeaderOperation,
+    RequestIdReportingOperation,
+};
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -152,20 +192,34 @@ fn can_handle_parts(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with its three framework-level error renderers wrapped so a
+    /// response no operation of this service produced still names the request it answers
+    /// (see the module docs). Identity, the protocol and the operations are the generated
+    /// entry's, untouched.
+    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
     /// Serves the ingest plane — `POST /putMedia`, the producer half of a stream. Held
     /// on the service because [`Service::override_operation`] hands the router a BORROW
     /// of one of its own operations, and it owns the shared engine so a fragment it
     /// takes lands in the same store `GetMedia` reads.
-    ingest: put_media::PutMediaIngest<Eng>,
+    ///
+    /// Wrapped so every answer of that plane — an acknowledgement stream as much as a
+    /// refusal it words itself — names the request it answered; the plane itself is
+    /// reachable through the wrapper, because the seam asks it whether the request's own
+    /// address is the one it is announced at before handing it over.
+    ingest: RequestIdReportingOperation<put_media::PutMediaIngest<Eng>>,
+    /// Serves the modelled read route exactly as the generated routing table would, and
+    /// names the request its answer belongs to. Held, not built per request:
+    /// [`Service::override_operation`] hands back a borrow of it.
+    read: RequestIdHeaderOperation,
     /// The shared engine, held beside the entry so the seams below can read this store —
     /// which is where the addresses the control plane announced for this stream's planes
     /// live ([`read_plane`]).
     engine: Arc<Eng>,
     /// What a modelled read call that reached an address which does not serve the read
     /// plane is answered with. Stateless, and held rather than built per request because
-    /// the seam answers a reference borrowed from `&self`.
-    unrouted_on_other_address: unknown_operation::UnknownOperation,
+    /// the seam answers a reference borrowed from `&self`; wrapped for the same reason the
+    /// ingest plane is.
+    unrouted_on_other_address: RequestIdReportingOperation<unknown_operation::UnknownOperation>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -174,10 +228,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            ingest: put_media::PutMediaIngest::new(Arc::clone(&engine)),
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            ingest: RequestIdReportingOperation::header(put_media::PutMediaIngest::new(Arc::clone(
+                &engine,
+            ))),
+            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
+                Arc::clone(&engine),
+            )),
+            read: RequestIdHeaderOperation,
             engine,
-            unrouted_on_other_address: unknown_operation::UnknownOperation,
+            unrouted_on_other_address: RequestIdReportingOperation::header(
+                unknown_operation::UnknownOperation,
+            ),
         }
     }
 }
@@ -186,7 +247,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
         // The model-derived half of this service — identity, protocol, routing
         // table, and the default error renderers — lives in the generated entry.
-        // The router reads it through this one accessor. Do not edit the entry.
+        // The router reads it through this one accessor. Do not edit the entry: what is
+        // handed back is the shared `RequestIdEnvelopeDefinition`, which reads identity,
+        // the protocol and the routing table straight off that entry and names the request
+        // on the three error renderers (see the module docs).
         &self.entry
     }
 
@@ -228,7 +292,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // to this emulator's control-plane front door, or to the read plane's address,
         // reached an endpoint that binds no operation for the path, so no operation is named
         // for it and `override_routing_error` below answers it as the unrouted path it is.
-        if put_media::claims_request(req) && self.ingest.serves_the_addressed_plane(req) {
+        if put_media::claims_request(req) && self.ingest.inner().serves_the_addressed_plane(req) {
             return Some(&self.ingest as &dyn ErasedOperation);
         }
         // And the modelled read route is bound on the READ plane's own address: a call for
@@ -244,7 +308,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return Some(&self.unrouted_on_other_address as &dyn ErasedOperation);
         }
-        None
+        // NOT a re-route: the modelled read route is served by the operation this service's
+        // own routing table names for it, through the shared `RequestIdHeaderOperation` —
+        // the one place every answer of that route passes, so it cannot answer without
+        // naming the request it answered. A request the table does not answer declines here
+        // exactly as it would there, leaving the routing-error path below (which names the
+        // request itself) unchanged.
+        self.entry
+            .routes(req)
+            .then_some(&self.read as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -276,15 +348,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // unknown operation rather than as this service's own 501
         // ([`put_media::unrouted_address_response`]). Nothing is read from the request,
         // so nothing is ingested.
+        //
+        // Both answers are reported with the same writer every other response of this
+        // service is, because a routing failure is a response a client correlates on exactly
+        // as it does a modelled one (see the module docs).
         if put_media::claims_request(req) {
-            return Some(put_media::unrouted_address_response());
+            return Some(with_request_id_header(put_media::unrouted_address_response()));
         }
         // And every other request this service claimed and could name no modelled
         // operation for — one of its routes under a method its model does not bind — is
         // the same unroutable request, answered in the same envelope. The framework's
         // `rest` default (`501 NotImplemented`) is a status no endpoint of this family
         // answers.
-        Some(unknown_operation::unknown_operation_response())
+        Some(with_request_id_header(
+            unknown_operation::unknown_operation_response(),
+        ))
     }
 
     fn override_framework_error(
