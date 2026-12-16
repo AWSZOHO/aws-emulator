@@ -27,11 +27,20 @@
 //! Lambda carrying the version that service published rather than a stand-in nothing
 //! resolves.
 //!
-//! A published version cannot be CHANGED: its code and configuration are the snapshot the
-//! publish took, and Lambda publishes no call that edits one. So there is no update arm for
-//! the members of the publish — the declaration a deployment changes is reported as not
-//! applied rather than as a success nothing carried out — and nothing of the snapshot can
-//! have drifted from its declaration either.
+//! A published version's SNAPSHOT cannot be changed: its code and configuration are what the
+//! publish froze, and Lambda publishes no call that edits one. So every member the publish
+//! itself is made of is create-only ([`CREATE_ONLY_PROPERTIES`]) — a declaration restating one
+//! asks for a DIFFERENT version, which CloudFormation REPLACES by publishing one, exactly as it
+//! replaces a layer version ([`super::lambda_layer_version`]) — and nothing of that snapshot
+//! can have drifted from its declaration either.
+//!
+//! The two properties that are CALLS OF THEIR OWN are the exception, and the reason this type
+//! has an update arm at all: each is a call a client makes on a version that ALREADY EXISTS, so
+//! a declaration restating one is applied by making that call again on the version the stack
+//! published ([`update`]) rather than by cutting a version the declaration never asked for. A
+//! configuration AWS Lambda refuses — a runtime management mode pinning a runtime version
+//! without naming one — is that service's refusal of the call, which is what the resource fails
+//! with, and the version is left exactly as it was.
 
 use std::collections::BTreeMap;
 
@@ -41,7 +50,13 @@ use super::{call_rest_json, lambda_declaration, percent_encoded, Created, Refusa
 use crate::state::StoredResource;
 
 /// The resource type this module provisions.
-pub(super) const LAMBDA_VERSION: &str = "AWS::Lambda::Version";
+///
+/// Reached from outside this module by the two catalogues the type's IDENTITY is keyed in:
+/// the one that says the identifier in force is the one AWS Lambda minted
+/// ([`crate::state::template::identity_is_service_assigned`]) and the one that says which of
+/// its properties a published version cannot take a new value for
+/// ([`CREATE_ONLY_PROPERTIES`]).
+pub(in crate::state) const LAMBDA_VERSION: &str = "AWS::Lambda::Version";
 
 /// The SigV4 signing name of the service that owns it, which is what routes the in-process
 /// call to AWS Lambda's own handlers.
@@ -89,6 +104,22 @@ const VERSION_PROPERTIES: &[&str] = &[
     "RuntimePolicy",
 ];
 
+/// The properties of the type a published version cannot take a NEW VALUE for while it goes
+/// on existing, so a declaration stating one of them differently asks for a DIFFERENT version
+/// — which CloudFormation replaces by publishing one
+/// ([`crate::state::template::replacement_properties`]).
+///
+/// The three the PUBLISH itself is made of: the function the version is cut FROM, the
+/// description of the cut and the code digest it is pinned to. Each is a member of
+/// `PublishVersion` and of no other call about a version, so nothing changes it on a version
+/// that exists and a declaration restating one asks for a version cut afresh.
+///
+/// The two properties that are CALLS OF THEIR OWN are deliberately not here: each is a call
+/// made ON a version that already exists, so a declaration restating one asks for the SAME
+/// version configured differently and is applied by making that call again ([`update`]).
+pub(in crate::state) const CREATE_ONLY_PROPERTIES: &[&str] =
+    &["CodeSha256", "Description", FUNCTION_NAME_PROPERTY];
+
 /// The properties that ARE `PublishVersion`'s own body members under the same name, so the
 /// declared value travels into the request as written.
 const PUBLISH_MEMBERS: &[&str] = &["CodeSha256", "Description"];
@@ -107,6 +138,14 @@ pub(super) async fn create(
 ) -> Result<Created, Refusal> {
     refuse_unmapped_properties(resource)?;
     let function = declared_function(resource)?;
+    // Publishing freezes the function's current code and configuration, and the two properties
+    // below are written ON that function, so each of these calls is a modification of it —
+    // which AWS Lambda refuses while the modification before it is still being applied. So
+    // this arm waits for that service to report the function settled before it asks, exactly
+    // as the arm that changes the function itself waits around its own calls
+    // ([`super::lambda_function::await_settled`]): a resource this deployment was perfectly
+    // able to publish is never failed on a window another call of the same deployment opened.
+    super::lambda_function::await_settled(ctx, region, &function).await;
     let mut request = Map::new();
     for member in PUBLISH_MEMBERS {
         if let Some(value) = declared(resource, member) {
@@ -149,6 +188,78 @@ pub(super) async fn create(
     Ok(Created {
         physical_resource_id: Some(arn),
         attributes,
+    })
+}
+
+/// Apply a CHANGED declaration to the version the stack already published, through the Lambda
+/// calls those properties ARE ([`configure`]) — the calls a client makes on a published version
+/// for the same change.
+///
+/// What reaches here is only a property that is a call of its own: the members the publish
+/// itself froze are create-only, so a declaration restating one of them asks for a different
+/// version and the deployment REPLACES this resource rather than reaching this arm
+/// ([`CREATE_ONLY_PROPERTIES`]).
+///
+/// `Err` is AWS LAMBDA's own refusal of one of those calls — a runtime management mode that
+/// pins a runtime version without naming one, a version of another runtime, a concurrency the
+/// account has no room for — which is what the resource fails with, leaving the version
+/// configured exactly as it was. The version's identity does not move: the ARN the publish
+/// answered is still this resource's physical id.
+pub(super) async fn update(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared_properties: &Value,
+) -> Result<Created, Refusal> {
+    let asked = StoredResource {
+        properties: declared_properties.clone(),
+        ..resource.clone()
+    };
+    refuse_unmapped_properties(&asked)?;
+    let (function, version) = addressed(resource)?;
+    // Each of those calls MODIFIES the function the version was cut from, which AWS Lambda
+    // refuses while the modification before it is still being applied, so this arm waits for
+    // that service to report the function settled exactly as the create does
+    // ([`super::lambda_function::await_settled`]).
+    super::lambda_function::await_settled(ctx, region, &function).await;
+    configure(ctx, region, &asked, &function, &version).await?;
+    let mut attributes: BTreeMap<String, String> = super::super::template::arn_attributes(
+        &resource.resource_type,
+        &resource.physical_resource_id,
+    )
+    .into_iter()
+    .collect();
+    attributes.insert(VERSION_MEMBER.to_string(), version);
+    attributes.insert(
+        FUNCTION_ARN_MEMBER.to_string(),
+        resource.physical_resource_id.clone(),
+    );
+    Ok(Created::attributes(attributes))
+}
+
+/// The function and the version number every call made ON the published version is addressed
+/// by, read from the ARN the publish ANSWERED — this resource's physical id, which is AWS
+/// Lambda's own identifier for the version, so the two can never disagree about which version
+/// is meant.
+///
+/// A record whose physical id is no published version's ARN names no version those calls could
+/// be made on — a publish that never answered — and is refused rather than sent to a call that
+/// cannot be addressed.
+fn addressed(resource: &StoredResource) -> Result<(String, String), Refusal> {
+    ::service_com_amazonaws_lambda_awsgirapiservice::state::parse_function_reference(
+        &resource.physical_resource_id,
+    )
+    .and_then(|reference| {
+        reference
+            .qualifier
+            .map(|version| (reference.name, version))
+    })
+    .ok_or_else(|| Refusal {
+        code: "InvalidRequest".to_string(),
+        message: format!(
+            "{} is known by {}, which is no published version of a function",
+            resource.resource_type, resource.physical_resource_id
+        ),
     })
 }
 
@@ -224,8 +335,13 @@ async fn configure(
         .await?;
     }
     // "RuntimePolicy … the runtime management configuration of a function's version"
-    // (`PutRuntimeManagementConfig`), whose members the property states.
+    // (`PutRuntimeManagementConfig`), whose members the property states. Which runtime version
+    // the function runs on is part of its deployed configuration, so this call MODIFIES the
+    // function and is made only once AWS Lambda reports the modification before it — the
+    // publish above, or the concurrency written just now — applied
+    // ([`super::lambda_function::await_settled`]).
     if let Some(Value::Object(declared)) = declared(resource, RUNTIME_POLICY_PROPERTY) {
+        super::lambda_function::await_settled(ctx, region, function).await;
         call_rest_json(
             ctx,
             LAMBDA_SIGNING_NAME,
@@ -445,5 +561,70 @@ mod tests {
             "case {:?}: expected a refusal naming the unpublished property, got {refused:?}",
             "RetentionPolicy"
         );
+    }
+
+    /// One case of the table below: what it is about, the identifier the record is known by,
+    /// and the function and version the calls on the published version are addressed by — or
+    /// `None` where that identifier names no published version at all.
+    type AddressedCase = (
+        &'static str,
+        &'static str,
+        Option<(&'static str, &'static str)>,
+    );
+
+    /// Every member the publish itself is made of is one a published version cannot take a new
+    /// value for, so a declaration restating one asks for a DIFFERENT version — while the two
+    /// properties that are calls of their own are not, because each is a call made ON the
+    /// version that exists, and the version every such call is addressed by is read from the
+    /// ARN the publish answered.
+    #[test]
+    fn a_published_version_takes_no_new_value_for_the_publish_s_own_members() {
+        for member in PUBLISH_MEMBERS.iter().chain([&FUNCTION_NAME_PROPERTY]) {
+            assert!(
+                CREATE_ONLY_PROPERTIES.contains(member),
+                "case {member:?}: expected the member the publish is made of to be create-only \
+                 for {LAMBDA_VERSION}, got none"
+            );
+        }
+        for property in [PROVISIONED_CONCURRENCY_PROPERTY, RUNTIME_POLICY_PROPERTY] {
+            assert!(
+                !CREATE_ONLY_PROPERTIES.contains(&property),
+                "case {property:?}: expected the property that is a call of its own not to be \
+                 create-only, got it among them"
+            );
+        }
+        let cases: &[AddressedCase] = &[
+            (
+                "the ARN a publish answered",
+                "arn:aws:lambda:us-east-1:000000000000:function:orders:7",
+                Some(("orders", "7")),
+            ),
+            (
+                "a version of a function whose name carries no qualifier",
+                "arn:aws:lambda:us-east-1:000000000000:function:orders",
+                None,
+            ),
+            ("no identifier at all", "", None),
+        ];
+        for (case, physical_resource_id, expected) in cases {
+            let resource = StoredResource {
+                physical_resource_id: (*physical_resource_id).to_string(),
+                ..version(serde_json::json!({ "FunctionName": "orders" }))
+            };
+            let addressed = addressed(&resource);
+            match expected {
+                Some((function, version)) => assert_eq!(
+                    addressed.as_ref().ok(),
+                    Some(&((*function).to_string(), (*version).to_string())),
+                    "case {case:?}: expected the calls on the version to address \
+                     {function:?}:{version:?}, got {addressed:?}"
+                ),
+                None => assert!(
+                    addressed.is_err(),
+                    "case {case:?}: expected a refusal rather than a call that cannot be \
+                     addressed, got {addressed:?}"
+                ),
+            }
+        }
     }
 }

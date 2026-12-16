@@ -1437,6 +1437,21 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioning::lambda_layer_version::LAMBDA_LAYER_VERSION => {
             crate::state::provisioning::lambda_layer_version::CREATE_ONLY_PROPERTIES
         }
+        // A FUNCTION VERSION is the same case for the members the PUBLISH itself is made of:
+        // `PublishVersion` "creates a version from the current code and configuration of a
+        // function" and AWS Lambda publishes no call that edits the snapshot it took, so the
+        // function it is cut from, the description of the cut and the code digest it is pinned
+        // to are create-only and a declaration restating one of them asks for a DIFFERENT
+        // version — which CloudFormation replaces by publishing one
+        // ([`crate::state::provisioning::lambda_version`]). The type's other two properties are
+        // NOT among them: each is a call a client makes on a version that already exists, so
+        // restating one is a change to the version the stack published and is applied by making
+        // that call again ([`crate::state::provisioning::lambda_version::update`]). (The type
+        // declares no name of its own, so [`name_is_create_only`] has nothing to catch here,
+        // and the replacement's identity is the ARN the publish answers.)
+        crate::state::provisioning::lambda_version::LAMBDA_VERSION => {
+            crate::state::provisioning::lambda_version::CREATE_ONLY_PROPERTIES
+        }
         // An event bus is created FOR a partner source or for nothing, and EventBridge
         // publishes no call that re-points one: `EventSourceName` is a member of
         // `CreateEventBus` and of no member of `UpdateEventBus`, so a declaration restating it

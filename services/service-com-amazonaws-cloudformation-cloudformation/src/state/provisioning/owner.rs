@@ -1204,11 +1204,14 @@ impl Owner {
             Self::LambdaAlias => lambda_alias::update(ctx, region, resource, declared)
                 .await
                 .map(Some),
-            // A published version cannot be CHANGED: its code and configuration are the
-            // snapshot the publish took, and Lambda publishes no call that edits one — so a
-            // changed declaration is reported as not applied rather than as a success that
-            // dropped the caller's change.
-            Self::LambdaVersion => Ok(None),
+            // The two properties of a published version that are calls of their own are
+            // applied by making those calls again on the version the stack published; the
+            // members the publish itself froze are create-only, so a declaration restating one
+            // of them replaces the resource rather than reaching this arm
+            // ([`lambda_version::update`]).
+            Self::LambdaVersion => lambda_version::update(ctx, region, resource, declared)
+                .await
+                .map(Some),
             Self::LambdaEventSourceMapping => {
                 lambda_event_source_mapping::update(ctx, region, resource, declared).await
             }

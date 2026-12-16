@@ -640,7 +640,14 @@ async fn configure(
 /// Returns as soon as the function is settled, and gives up after [`SETTLE_CHECKS`]
 /// checks. A refusal of the READ ends the wait the same way: it says nothing about whether
 /// the function is settled, and the call that follows is what reports Lambda's answer.
-async fn await_settled(
+///
+/// Visible to the Lambda arms BESIDE this one, because a function is modified by calls they
+/// make too: publishing a version of a function and writing that version's runtime management
+/// configuration are both modifications of it ([`super::lambda_version`]), and AWS Lambda
+/// refuses each inside the window an earlier modification of the same function opened. One
+/// wait, so every arm that modifies a function asks the same question of that service rather
+/// than each guessing at how long a modification takes.
+pub(super) async fn await_settled(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     name: &str,

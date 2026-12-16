@@ -435,7 +435,9 @@ mod lambda_permission;
 /// ([`lambda_scalars`]).
 mod lambda_scalars;
 use lambda_scalars::lambda_declaration;
-mod lambda_version;
+/// `AWS::Lambda::Version`: the function version a stack declares, published in AWS Lambda
+/// itself. Visible for the reason [`lambda_event_source_mapping`] is ([`lambda_version`]).
+pub(super) mod lambda_version;
 /// The resources of ONE level of a stack's dependency relation, asked about together, so a
 /// stack operation costs about one coming-up window per LEVEL rather than one per resource
 /// ([`level_readiness`]).
