@@ -47,11 +47,11 @@ use crate::private_ca_lifecycle::{blob, csr_pem, root_ca_request, string, wait_f
 use crate::resource_policy::error_message;
 
 /// The bucket every report in this suite is deposited in.
-const BUCKET: &str = "acme-audit-reports";
+pub(crate) const BUCKET: &str = "acme-audit-reports";
 
 /// A second bucket the account holds, so a row can vary the bucket a repeat request names
 /// without varying whether that bucket exists.
-const OTHER_BUCKET: &str = "acme-audit-reports-elsewhere";
+pub(crate) const OTHER_BUCKET: &str = "acme-audit-reports-elsewhere";
 
 /// Call `operation` requiring the modelled error `code` with HTTP 400, and answer the
 /// sentence it carries.
@@ -72,7 +72,10 @@ fn report_request(arn: &str, format: &str) -> Value {
 }
 
 /// The same, for a named bucket.
-fn report_request_to(arn: &str, bucket: &str, format: &str) -> Value {
+///
+/// `pub(crate)` so a sibling suite about the same operation words its requests through this
+/// one helper rather than growing a second copy of it.
+pub(crate) fn report_request_to(arn: &str, bucket: &str, format: &str) -> Value {
     json!({
         "CertificateAuthorityArn": arn,
         "S3BucketName": bucket,
@@ -82,7 +85,7 @@ fn report_request_to(arn: &str, bucket: &str, format: &str) -> Value {
 
 /// The CA's id: the last segment of its ARN, which is the folder its reports are written
 /// under.
-fn certificate_authority_id(arn: &str) -> String {
+pub(crate) fn certificate_authority_id(arn: &str) -> String {
     arn.rsplit_once('/')
         .map(|(_, id)| id.to_string())
         .unwrap_or_default()
@@ -204,7 +207,7 @@ async fn a_ca_that_cannot_have_issued_certificates_reports_no_audit_information(
 
 /// An active CA holding two issued certificates, one of them revoked: every use of its key
 /// a report then lists.
-async fn audited_ca(
+pub(crate) async fn audited_ca(
     emulator: &Emulator,
     case: &str,
     common_name: &str,
@@ -730,7 +733,12 @@ async fn produces_a_report(emulator: &Emulator, case: &str, arn: &str, format: &
 
 /// How many objects `bucket` holds under `prefix`, read through S3's own `ListObjectsV2` —
 /// which is what says whether a refused report deposited anything.
-async fn objects_under(emulator: &Emulator, case: &str, bucket: &str, prefix: &str) -> usize {
+pub(crate) async fn objects_under(
+    emulator: &Emulator,
+    case: &str,
+    bucket: &str,
+    prefix: &str,
+) -> usize {
     let (status, body) = emulator
         .s3(
             "GET",

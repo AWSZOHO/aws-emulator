@@ -68,7 +68,7 @@ pub const AUDIT_REPORT_PATH: &str = "audit-report";
 ///
 /// Every report is held in memory for the life of the process, and a caller may ask for one
 /// per call, so the per-CA store is bounded: past the bound the CA's OLDEST report record is
-/// dropped ([`CertificateAuthorityRecord::record_audit_report`]). The objects already
+/// dropped ([`CertificateAuthorityRecord::claim_audit_report`]). The objects already
 /// deposited in the bucket are untouched by that — what is dropped is this service's record
 /// of them, which is what `DescribeCertificateAuthorityAuditReport` reads.
 pub const MAX_AUDIT_REPORTS_PER_CA: usize = 64;
@@ -307,9 +307,62 @@ impl CertificateAuthorityRecord {
             .is_some_and(|last| audit_report_interval_open(last, now))
     }
 
+    /// Claim this CA's next audit report at `now`, in the `format` asked for and bound for
+    /// `bucket`: the minted `AuditReportId` and the object-storage write that carries the
+    /// report, or `None` when the interval this CA's last report opened is still open.
+    ///
+    /// "You can generate a maximum of one report every 30 minutes."
+    /// (`CreateCertificateAuthorityAuditReport` docs.) What bars a report is one this CA has
+    /// already had accepted, so the acceptance that bars the next one is recorded by the same
+    /// holder of the store that judged the interval, in this one step: a request judged
+    /// between a judgement and a later record would be judged against a CA that had not
+    /// recorded the report it had just accepted, and both would be served inside one interval.
+    /// A claim that is not made mints nothing and records nothing, and one that is made is
+    /// taken back out by [`withdraw_audit_report`](Self::withdraw_audit_report) when the
+    /// report it was made for turns out not to be one this CA produces.
+    pub fn claim_audit_report(
+        &mut self,
+        certificate_authority_id: &str,
+        bucket: &str,
+        format: &str,
+        now: SystemTime,
+    ) -> Option<(String, AuditReportDeposit)> {
+        if self.in_audit_report_interval(now) {
+            return None;
+        }
+        let report_id = mint_resource_id();
+        let deposit = AuditReportDeposit {
+            bucket: bucket.to_string(),
+            key: audit_report_key(certificate_authority_id, &report_id, format),
+            content_type: audit_report_content_type(format),
+            body: audit_report_body(self, format),
+        };
+        self.record_audit_report(AuditReportRecord {
+            id: report_id.clone(),
+            s3_bucket_name: deposit.bucket.clone(),
+            s3_key: deposit.key.clone(),
+            created_at: now,
+            // Producing the report completes on the clock, so a caller that describes it
+            // straight away still sees it being created.
+            completes_at: now + SETTLE_AFTER,
+        });
+        Some((report_id, deposit))
+    }
+
+    /// Take the record of the report `id` names back out, answering whether this CA held one.
+    ///
+    /// What withdraws a claim whose report could not be produced: the interval that claim
+    /// closed is open again, so a call that is refused after claiming leaves the CA's reports,
+    /// and the answer the next request gets, exactly as they were.
+    pub fn withdraw_audit_report(&mut self, id: &str) -> bool {
+        let held = self.audit_reports.len();
+        self.audit_reports.retain(|report| report.id != id);
+        self.audit_reports.len() != held
+    }
+
     /// Keep the record of `report`, dropping the oldest ones past
     /// [`MAX_AUDIT_REPORTS_PER_CA`] so one CA's reports cannot grow without bound.
-    pub fn record_audit_report(&mut self, report: AuditReportRecord) {
+    fn record_audit_report(&mut self, report: AuditReportRecord) {
         self.audit_reports.push(report);
         while self.audit_reports.len() > MAX_AUDIT_REPORTS_PER_CA {
             self.audit_reports.remove(0);

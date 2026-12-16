@@ -134,7 +134,11 @@ impl From<CreateCertificateAuthorityAuditReportErrorModeled> for CreateCertifica
 /// minutes." — is enforced per CA: a CA that had a report accepted less than
 /// [`crate::state::AUDIT_REPORT_INTERVAL`] ago is answered the modelled
 /// `RequestInProgressException`, and nothing is minted, deposited or recorded for the
-/// refused call.
+/// refused call. The interval is judged and the report that closes it recorded under ONE
+/// acquisition of the store ([`crate::state::CertificateAuthorityRecord::claim_audit_report`]),
+/// so a request that arrives while this one is still depositing is refused rather than
+/// served: the claim is what the next request is judged against, whether or not the first
+/// call has returned.
 pub struct CreateCertificateAuthorityAuditReport<Eng> {
     engine: ::std::sync::Arc<Eng>,
 }
@@ -187,9 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        // The report is built while the store is held and deposited once the guard has been
-        // released, as every other write this service makes to object storage is.
-        let (report_id, deposit) = self.build_report(&arn, &parsed.id, &input, now)?;
+        // The report is CLAIMED while the store is held and deposited once the guard has been
+        // released, as every other write this service makes to object storage is. Claiming it
+        // is what closes the published interval for every other request, including one that
+        // arrives while this one is depositing; a call refused below withdraws its claim, so
+        // the interval is closed by exactly the reports this CA produced.
+        let (report_id, deposit) = self.claim_report(&arn, &parsed.id, &input, now)?;
 
         // The bucket is resolved against object storage BEFORE the report is written to it,
         // the way a CRL configuration's bucket is resolved before a CA is created with it
@@ -197,6 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered as the absent resource it is — the one sentence this service words that
         // fault with — rather than by a write that fails.
         if crate::state::bucket_absent(ctx, &region, &deposit.bucket).await {
+            self.withdraw_claim(&arn, &report_id, now);
             return Err(
                 CreateCertificateAuthorityAuditReportErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -208,12 +216,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The report's `S3Key` is the key of an object that is THERE: the deposit is made
-        // before the report is recorded, so a bucket that will not take it is answered as
+        // before the key is answered, so a bucket that will not take it is answered as
         // the failed request it is rather than with a key nothing is at. The bucket was
         // resolved just above, so what is left here is object storage refusing the write
         // for a reason this service knows nothing more about than the model's own sentence
         // for it.
         if !crate::state::deposit_audit_report(ctx, &region, &deposit).await {
+            self.withdraw_claim(&arn, &report_id, now);
             return Err(
                 CreateCertificateAuthorityAuditReportErrorModeled::RequestFailedException(
                     RequestFailedException {
@@ -225,15 +234,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The store is taken a second time to record the report, because the deposit above
+        // The store is taken a second time to judge the CA again, because the deposit above
         // holds no lock while it calls another service. A CA permanently deleted inside that
         // window is reported as the absent resource it now is, and a CA that stopped
         // reaching its audit information inside it is answered the state refusal the same
-        // request would have been answered had that change landed first: the report is
-        // recorded only for a CA that reaches what it signed at the instant it is recorded,
-        // so nothing is ever written to what a withdrawn authority holds. The object already
+        // request would have been answered had that change landed first: the claim stands only
+        // for a CA that reaches what it signed at the instant the report is answered, so
+        // nothing is ever reported for what a withdrawn authority holds. The object already
         // deposited is left where it is either way: there is no call that takes an object
-        // back out, and a report nothing records is a report no describe answers.
+        // back out, and a report whose claim is withdrawn is a report no describe answers.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(store_unavailable());
         };
@@ -242,17 +251,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ca_not_found());
         };
         if reaches_no_audit_information(record) {
+            record.withdraw_audit_report(&report_id);
             return Err(not_in_state_to_have_issued(&arn));
         }
-        record.record_audit_report(crate::state::AuditReportRecord {
-            id: report_id.clone(),
-            s3_bucket_name: deposit.bucket,
-            s3_key: deposit.key.clone(),
-            created_at: now,
-            // Producing the report completes on the clock, so a caller that describes it
-            // straight away still sees it being created.
-            completes_at: now + crate::state::SETTLE_AFTER,
-        });
 
         Ok(CreateCertificateAuthorityAuditReportOutput {
             audit_report_id: Some(report_id),
@@ -264,13 +265,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
     CreateCertificateAuthorityAuditReport<Eng>
 {
-    /// The report this request asks for: its minted id, and the object-storage write that
-    /// carries it.
+    /// The report this request asks for, claimed on the CA that produces it: its minted id,
+    /// and the object-storage write that carries it.
     ///
     /// Everything that reads the store happens here, so this service's lock is taken and
     /// released inside one synchronous call and no handler holds it while calling another
-    /// service.
-    fn build_report(
+    /// service — and everything the interval is judged by is decided and written under that
+    /// one acquisition, so no request slips between the judgement and the record it is
+    /// judged against.
+    fn claim_report(
         &self,
         arn: &str,
         certificate_authority_id: &str,
@@ -294,10 +297,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
         // docs.) The interval belongs to the CA, so what decides is when THIS CA last had a
         // report accepted ([`crate::state::AUDIT_REPORT_INTERVAL`]): inside it, the report
         // this service is already producing is the one the caller gets, and the second
-        // request is the one already in progress. Refused HERE, before an id is minted and
-        // before anything is written, so a refused call leaves the bucket and the CA's
-        // reports exactly as they were.
-        if record.in_audit_report_interval(now) {
+        // request is the one already in progress. The claim judges that interval AND records
+        // the acceptance that closes it under this one guard, so the interval is closed from
+        // the instant this request is accepted rather than from the instant it returns, and
+        // a refused request mints nothing and records nothing; a call refused after claiming
+        // withdraws its claim, so either way the bucket and the CA's reports are left exactly
+        // as they were.
+        let Some((report_id, deposit)) = record.claim_audit_report(
+            certificate_authority_id,
+            &input.s3_bucket_name,
+            input.audit_report_response_format.as_str(),
+            now,
+        ) else {
             return Err(
                 CreateCertificateAuthorityAuditReportErrorModeled::RequestInProgressException(
                     RequestInProgressException {
@@ -308,17 +319,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                 )
                 .into(),
             );
-        }
-
-        let format = input.audit_report_response_format.as_str();
-        let report_id = crate::state::mint_resource_id();
-        let deposit = crate::state::AuditReportDeposit {
-            bucket: input.s3_bucket_name.clone(),
-            key: crate::state::audit_report_key(certificate_authority_id, &report_id, format),
-            content_type: crate::state::audit_report_content_type(format),
-            body: crate::state::audit_report_body(record, format),
         };
         Ok((report_id, deposit))
+    }
+
+    /// Withdraw the claim `report_id` names from the CA `arn`, for a call that claimed its
+    /// report and is then refused: the record the claim wrote is taken back out, so the
+    /// interval it closed is open again and the CA reports only the reports it produced.
+    ///
+    /// A CA that is no longer there took its reports with it, and a claim that is no longer
+    /// recorded is already withdrawn, so there is nothing for either case to answer: the
+    /// refusal the caller gets is decided by its own fault, not by this.
+    fn withdraw_claim(&self, arn: &str, report_id: &str, now: ::std::time::SystemTime) {
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return;
+        };
+        let mut state = state.lock();
+        if let Some(record) = state.certificate_authority_mut(arn, now) {
+            record.withdraw_audit_report(report_id);
+        }
     }
 }
 
@@ -336,8 +355,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
 /// [`crate::state::CertificateAuthorityRecord::serves_no_certificate`]'s other callers refuse
 /// a request for one of a CA's certificates by.
 ///
-/// Written once because the report's state is read twice — when the report is built and
-/// again when it is recorded — and both readings judge the CA by this one rule.
+/// Written once because the CA's state is read twice — when the report is claimed and again
+/// when the claim is confirmed — and both readings judge the CA by this one rule.
 fn reaches_no_audit_information(record: &crate::state::CertificateAuthorityRecord) -> bool {
     record.serves_no_certificate() || record.ca_certificate_pem.is_none()
 }
