@@ -102,12 +102,15 @@ pub struct ListingRecommendationsSummary {
     pub entity_revision: Option<String>,
 }
 
-// `Entity` is declared by hand, in
-// `crate::service::types_local::boundary_judged_shapes`: both its members are judged by a
-// HANDLER rather than by the boundary walk, which this file cannot record because it is
-// rendered afresh from the snapshot. Re-exported here so every module rendered against
-// the snapshot resolves it through `types/mod.rs` as before.
-pub use crate::service::types_local::boundary_judged_shapes::Entity;
+// `Entity` and `Sort` are declared by hand in
+// `crate::service::types_local::boundary_judged_shapes` and re-exported here, so
+// `use super::types::*` in a handler resolves them exactly as it resolves a rendered
+// shape. They carry `skip_validation` for the members this service judges in a HANDLER
+// (`Entity$Type`, `Entity$Identifier`, `Sort$SortBy`), which the model snapshot this file
+// is rendered from carries no record of — that module states which members and why. A
+// refresh that renders its own declaration of either shape here is dropped in favour of
+// this re-export, so the crate keeps ONE `Entity` and ONE `Sort`.
+pub use crate::service::types_local::boundary_judged_shapes::{Entity, Sort};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#Filter")]
 #[derive(Debug, Clone, Default)]
@@ -115,10 +118,6 @@ pub struct Filter {
     pub name: Option<String>,
     pub value_list: Option<Vec<String>>,
 }
-
-// `Sort` is declared by hand, beside `Entity` and for the same reason: `Sort$SortBy` is
-// judged by a HANDLER, against the attributes the list being called orders by.
-pub use crate::service::types_local::boundary_judged_shapes::Sort;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#Tag")]
 #[derive(Debug, Clone, Default)]
@@ -235,6 +234,22 @@ pub const OFFER_TARGETING_STRING_VALUES: &[&str] = &["BuyerAccounts", "CountryCo
 
 /// The values `OwnershipType` accepts on the wire.
 pub const OWNERSHIP_TYPE_VALUES: &[&str] = &["SELF", "SHARED"];
+
+
+/// The values `PrincipalOfferAcceptanceStrategyString` accepts on the wire.
+pub const PRINCIPAL_OFFER_ACCEPTANCE_STRATEGY_STRING_VALUES: &[&str] = &["AutoAcceptance"];
+
+
+/// The values `PrincipalOfferSortBy` accepts on the wire.
+pub const PRINCIPAL_OFFER_SORT_BY_VALUES: &[&str] = &["AcceptanceStrategy", "AvailabilityEndDate", "BuyerAccounts", "EntityId", "LastModifiedDate", "Name", "ReleaseDate", "State", "TargetAgreementId", "TargetAgreementIntent"];
+
+
+/// The values `PrincipalOfferStateString` accepts on the wire.
+pub const PRINCIPAL_OFFER_STATE_STRING_VALUES: &[&str] = &["Draft", "Released"];
+
+
+/// The values `PrincipalOfferTargetAgreementIntentString` accepts on the wire.
+pub const PRINCIPAL_OFFER_TARGET_AGREEMENT_INTENT_STRING_VALUES: &[&str] = &["Amend"];
 
 
 /// The values `RecommendationSeverity` accepts on the wire.

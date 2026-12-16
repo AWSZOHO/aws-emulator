@@ -11,11 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-marketplacecatalog-awsmpseymour.json");
 
-// `skip_validation` names `Catalog`, `MaxResults` and `NextToken` for the reasons given on
-// `ListAssessmentsInput`, plus `EntityType`: the types this catalog HAS are a set this
-// service publishes in words (`crate::state::ENTITY_TYPES`), which the modelled `@pattern`
-// — any letters-only word — cannot state, so a value naming no type of it is refused by
-// the handler with the modelled `ValidationException` and its 422.
+// `skip_validation` names `Catalog`, `MaxResults` and `NextToken` for the reasons given
+// on `ListChangeSetsInput`, plus `EntityType`: the types this catalog HAS are a SET the
+// model names in prose and in the per-type shapes it declares
+// (`crate::state::ENTITY_TYPES`), which `EntityType`'s `@pattern` cannot state, so a value
+// naming no type of that set is refused by the handler with the modelled
+// `ValidationException` and its 422 rather than by a pre-dispatch walk that can only carry
+// the protocol's own status.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.marketplacecatalog#ListEntitiesRequest",
     skip_validation = ["Catalog", "EntityType", "MaxResults", "NextToken"]
@@ -41,6 +43,7 @@ pub enum EntityTypeFilters {
     SaaSProductFilters(SaaSProductFilters),
     AmiProductFilters(AmiProductFilters),
     OfferFilters(OfferFilters),
+    PrincipalOfferFilters(PrincipalOfferFilters),
     ContainerProductFilters(ContainerProductFilters),
     ResaleAuthorizationFilters(ResaleAuthorizationFilters),
     MachineLearningProductFilters(MachineLearningProductFilters),
@@ -301,6 +304,103 @@ pub struct OfferTargetAgreementIntentFilter {
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#OfferCreatedBySourceFilter")]
 #[derive(Debug, Clone, Default)]
 pub struct OfferCreatedBySourceFilter {
+    pub value_list: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferFilters")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferFilters {
+    pub entity_id: Option<PrincipalOfferEntityIdFilter>,
+    pub name: Option<PrincipalOfferNameFilter>,
+    pub release_date: Option<PrincipalOfferReleaseDateFilter>,
+    pub availability_end_date: Option<PrincipalOfferAvailabilityEndDateFilter>,
+    pub buyer_accounts: Option<PrincipalOfferBuyerAccountsFilter>,
+    pub state: Option<PrincipalOfferStateFilter>,
+    pub last_modified_date: Option<PrincipalOfferLastModifiedDateFilter>,
+    pub target_agreement_id: Option<PrincipalOfferTargetAgreementIdFilter>,
+    pub target_agreement_intent: Option<PrincipalOfferTargetAgreementIntentFilter>,
+    pub acceptance_strategy: Option<PrincipalOfferAcceptanceStrategyFilter>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferEntityIdFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferEntityIdFilter {
+    pub value_list: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferNameFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferNameFilter {
+    pub value_list: Option<Vec<String>>,
+    pub wild_card_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferReleaseDateFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferReleaseDateFilter {
+    pub date_range: Option<PrincipalOfferReleaseDateFilterDateRange>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferReleaseDateFilterDateRange")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferReleaseDateFilterDateRange {
+    pub after_value: Option<String>,
+    pub before_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferAvailabilityEndDateFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferAvailabilityEndDateFilter {
+    pub date_range: Option<PrincipalOfferAvailabilityEndDateFilterDateRange>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferAvailabilityEndDateFilterDateRange")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferAvailabilityEndDateFilterDateRange {
+    pub after_value: Option<String>,
+    pub before_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferBuyerAccountsFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferBuyerAccountsFilter {
+    pub wild_card_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferStateFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferStateFilter {
+    pub value_list: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferLastModifiedDateFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferLastModifiedDateFilter {
+    pub date_range: Option<PrincipalOfferLastModifiedDateFilterDateRange>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferLastModifiedDateFilterDateRange")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferLastModifiedDateFilterDateRange {
+    pub after_value: Option<String>,
+    pub before_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferTargetAgreementIdFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferTargetAgreementIdFilter {
+    pub value_list: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferTargetAgreementIntentFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferTargetAgreementIntentFilter {
+    pub value_list: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferAcceptanceStrategyFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferAcceptanceStrategyFilter {
     pub value_list: Option<Vec<String>>,
 }
 
@@ -712,6 +812,7 @@ pub enum EntityTypeSort {
     SaaSProductSort(SaaSProductSort),
     AmiProductSort(AmiProductSort),
     OfferSort(OfferSort),
+    PrincipalOfferSort(PrincipalOfferSort),
     ContainerProductSort(ContainerProductSort),
     ResaleAuthorizationSort(ResaleAuthorizationSort),
     MachineLearningProductSort(MachineLearningProductSort),
@@ -744,6 +845,13 @@ pub struct AmiProductSort {
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#OfferSort")]
 #[derive(Debug, Clone, Default)]
 pub struct OfferSort {
+    pub sort_by: Option<String>,
+    pub sort_order: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferSort")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferSort {
     pub sort_by: Option<String>,
     pub sort_order: Option<String>,
 }
@@ -811,6 +919,7 @@ pub struct EntitySummary {
     pub data_product_summary: Option<DataProductSummary>,
     pub saa_s_product_summary: Option<SaaSProductSummary>,
     pub offer_summary: Option<OfferSummary>,
+    pub principal_offer_summary: Option<PrincipalOfferSummary>,
     pub resale_authorization_summary: Option<ResaleAuthorizationSummary>,
     pub machine_learning_product_summary: Option<MachineLearningProductSummary>,
     pub offer_set_summary: Option<OfferSetSummary>,
@@ -862,6 +971,19 @@ pub struct OfferSummary {
     pub target_agreement_id: Option<String>,
     pub target_agreement_intent: Option<String>,
     pub created_by_source: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#PrincipalOfferSummary")]
+#[derive(Debug, Clone, Default)]
+pub struct PrincipalOfferSummary {
+    pub name: Option<String>,
+    pub release_date: Option<String>,
+    pub availability_end_date: Option<String>,
+    pub buyer_accounts: Option<Vec<String>>,
+    pub state: Option<String>,
+    pub target_agreement_id: Option<String>,
+    pub target_agreement_intent: Option<String>,
+    pub acceptance_strategy: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacecatalog#ResaleAuthorizationSummary")]

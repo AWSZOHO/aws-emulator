@@ -39,8 +39,8 @@ const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
 
 /// Every entity type under test and the attributes the model declares it sorts on.
 ///
-/// The first nine are the types whose own `*SortBy` enum the model declares, each row that
-/// enum's values; `Seller` and `Solution` are types this catalog serves
+/// The first eleven are the types whose own `*SortBy` enum the model declares, each row
+/// that enum's values; `Seller` and `Solution` are types this catalog serves
 /// (`ListEntitiesRequest$EntityType`'s documented values) that the model declares no sort
 /// shape for, so they carry only the two attributes `Sort$SortBy` publishes for every
 /// type.
@@ -102,6 +102,21 @@ const MODELLED_SORT_BY: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "PrincipalOffer",
+        &[
+            "EntityId",
+            "Name",
+            "ReleaseDate",
+            "AvailabilityEndDate",
+            "BuyerAccounts",
+            "State",
+            "LastModifiedDate",
+            "TargetAgreementId",
+            "TargetAgreementIntent",
+            "AcceptanceStrategy",
+        ],
+    ),
+    (
         "ResaleAuthorization",
         &[
             "EntityId",
@@ -130,6 +145,17 @@ const MODELLED_SORT_BY: &[(&str, &[&str])] = &[
             "Visibility",
             "LastModifiedDate",
             "DeliveryOptionTypes",
+        ],
+    ),
+    (
+        "SubsidiaryAuthorization",
+        &[
+            "EntityId",
+            "Status",
+            "ResourceId",
+            "SubsidiaryAccountId",
+            "CreatedDate",
+            "LastModifiedDate",
         ],
     ),
     ("Seller", &["EntityId", "LastModifiedDate"]),

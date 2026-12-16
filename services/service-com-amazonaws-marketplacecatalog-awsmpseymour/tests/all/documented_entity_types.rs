@@ -35,8 +35,8 @@ const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
 /// (`smithy_query(query="doc", shape="ListEntitiesRequest", member="EntityType")`,
 /// verbatim: "Valid values are: AmiProduct, ContainerProduct, DataProduct, SaaSProduct,
 /// ProcurementPolicy, Experience, Audience, BrandingSettings, Offer, OfferSet, Seller,
-/// ResaleAuthorization, Solution").
-const DOCUMENTED_ENTITY_TYPES: [&str; 13] = [
+/// ResaleAuthorization, Solution, SubsidiaryAuthorization").
+const DOCUMENTED_ENTITY_TYPES: [&str; 14] = [
     "AmiProduct",
     "ContainerProduct",
     "DataProduct",
@@ -50,16 +50,19 @@ const DOCUMENTED_ENTITY_TYPES: [&str; 13] = [
     "Seller",
     "ResaleAuthorization",
     "Solution",
+    "SubsidiaryAuthorization",
 ];
 
 /// The entity types the model names only through the per-type shapes it declares for them
 /// (`EntitySummary$MachineLearningProductSummary`,
-/// `EntitySummary$ExpressPrivateOfferConfigurationSummary` and the matching
+/// `EntitySummary$ExpressPrivateOfferConfigurationSummary`,
+/// `EntitySummary$PrincipalOfferSummary` and the matching
 /// `EntityTypeFilters` / `EntityTypeSort` members), which
 /// [`DOCUMENTED_ENTITY_TYPES`] leaves out.
-const SHAPE_ONLY_ENTITY_TYPES: [&str; 2] = [
+const SHAPE_ONLY_ENTITY_TYPES: [&str; 3] = [
     "MachineLearningProduct",
     "ExpressPrivateOfferConfiguration",
+    "PrincipalOffer",
 ];
 
 /// The per-type summary member of `EntitySummary` a type carries, for the types the model
@@ -73,7 +76,9 @@ const SUMMARY_MEMBERS: &[(&str, &str)] = &[
     ("MachineLearningProduct", "MachineLearningProductSummary"),
     ("Offer", "OfferSummary"),
     ("OfferSet", "OfferSetSummary"),
+    ("PrincipalOffer", "PrincipalOfferSummary"),
     ("ResaleAuthorization", "ResaleAuthorizationSummary"),
+    ("SubsidiaryAuthorization", "SubsidiaryAuthorizationSummary"),
     (
         "ExpressPrivateOfferConfiguration",
         "ExpressPrivateOfferConfigurationSummary",

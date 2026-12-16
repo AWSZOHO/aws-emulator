@@ -632,6 +632,35 @@ fn type_criteria(filters: &EntityTypeFilters) -> (&'static str, Vec<EntityCriter
             values!(&mut criteria, "CreatedBySource", asked.created_by_source);
             "Offer"
         }
+        EntityTypeFilters::PrincipalOfferFilters(asked) => {
+            values!(&mut criteria, "EntityId", asked.entity_id);
+            text!(&mut criteria, "Name", asked.name);
+            range!(&mut criteria, "ReleaseDate", asked.release_date);
+            range!(
+                &mut criteria,
+                "AvailabilityEndDate",
+                asked.availability_end_date
+            );
+            wild_card!(&mut criteria, "BuyerAccounts", asked.buyer_accounts);
+            values!(&mut criteria, "State", asked.state);
+            range!(&mut criteria, "LastModifiedDate", asked.last_modified_date);
+            values!(
+                &mut criteria,
+                "TargetAgreementId",
+                asked.target_agreement_id
+            );
+            values!(
+                &mut criteria,
+                "TargetAgreementIntent",
+                asked.target_agreement_intent
+            );
+            values!(
+                &mut criteria,
+                "AcceptanceStrategy",
+                asked.acceptance_strategy
+            );
+            "PrincipalOffer"
+        }
         EntityTypeFilters::OfferSetFilters(asked) => {
             values!(&mut criteria, "EntityId", asked.entity_id);
             values!(&mut criteria, "Name", asked.name);
@@ -749,6 +778,11 @@ fn type_sort(sort: &EntityTypeSort) -> (&'static str, Option<&str>, Option<&str>
         ),
         EntityTypeSort::OfferSort(asked) => (
             "Offer",
+            asked.sort_by.as_deref(),
+            asked.sort_order.as_deref(),
+        ),
+        EntityTypeSort::PrincipalOfferSort(asked) => (
+            "PrincipalOffer",
             asked.sort_by.as_deref(),
             asked.sort_order.as_deref(),
         ),

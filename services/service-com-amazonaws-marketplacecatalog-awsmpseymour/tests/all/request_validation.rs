@@ -98,8 +98,8 @@ const RESOURCE_POLICY_DOCUMENT: &str = "{\"Version\":\"2012-10-17\",\"Statement\
 /// `EntitySummary`'s per-type summary members with the `Summary` suffix dropped
 /// (`smithy_query(query="shape", shape="EntitySummary")`, the same set the
 /// `EntityTypeFilters` union names with `Filters` dropped), which adds
-/// `MachineLearningProduct` and `ExpressPrivateOfferConfiguration`.
-const MODELLED_ENTITY_TYPES: [&str; 15] = [
+/// `MachineLearningProduct`, `ExpressPrivateOfferConfiguration` and `PrincipalOffer`.
+const MODELLED_ENTITY_TYPES: [&str; 17] = [
     "AmiProduct",
     "Audience",
     "BrandingSettings",
@@ -110,11 +110,13 @@ const MODELLED_ENTITY_TYPES: [&str; 15] = [
     "MachineLearningProduct",
     "Offer",
     "OfferSet",
+    "PrincipalOffer",
     "ProcurementPolicy",
     "ResaleAuthorization",
     "SaaSProduct",
     "Seller",
     "Solution",
+    "SubsidiaryAuthorization",
 ];
 
 /// How long after the start a change set has certainly reached `SUCCEEDED`.
