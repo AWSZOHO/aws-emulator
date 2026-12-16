@@ -227,9 +227,11 @@ async fn start_reports_a_minted_identifier_and_the_standardized_address() {
     let rows: [(&str, Value); 5] = [
         ("already standardized", us_address()),
         (
-            // `country` is `@length(min: 2, max: 3)`, so a padded country code is
-            // refused at the request boundary before any handler runs: this row pads
-            // the members whose bounds a padded value stays inside.
+            // `country` is `@length(min: 2, max: 3)`, so a padding that takes it past
+            // three characters is refused at the request boundary before any handler
+            // runs: this row pads the members a padded value stays inside the bounds
+            // of. A padding `country`'s own bound admits is a row of
+            // `the_canonical_address_stays_inside_every_member_s_modelled_length`.
             "padded",
             address("  2121 Cooperative Way ", " Ashburn ", " 20147 ", "us"),
         ),
@@ -303,6 +305,105 @@ async fn start_reports_a_minted_identifier_and_the_standardized_address() {
                 .contains(&text(&read["metadata"], "status").as_str()),
             "case {case:?}: expected a modelled SearchStatus, got {:?}",
             text(&read["metadata"], "status")
+        );
+    }
+}
+
+/// Every member of the address a search reports is a value the member it travels on
+/// can hold: the standardisation normalises a member only where the normalised form
+/// stays inside that member's own modelled `@length`, so a value it cannot normalise is
+/// reported as it was sent rather than off-shape.
+///
+/// The rows differ along the padding a member's own bound admits: `country` is modelled
+/// `@length(min: 2, max: 3)`, so a two- or three-character value whose text is ONE
+/// character is a well-formed request whose collapsed form would fall below the
+/// member's floor, while a padding the collapse leaves inside the floor is normalised
+/// as every other member's is. What the start reports is what the search RUNS on, so
+/// each row is asserted on the response, on the metadata the read reports and on every
+/// result the settled search carries.
+#[tokio::test]
+async fn the_canonical_address_stays_inside_every_member_s_modelled_length() {
+    // The length each `Address` member is modelled with
+    // (`smithy_query(shape="Address")`), which is what a canonical member has to stay
+    // inside.
+    const BOUNDS: [(&str, usize, usize); 5] = [
+        ("street", 1, 256),
+        ("locality", 1, 128),
+        ("region", 1, 128),
+        ("postalCode", 1, 32),
+        ("country", 2, 3),
+    ];
+    let emulator = Emulator::new();
+    let rows: [(&str, Value); 4] = [
+        (
+            "a country padded to three characters",
+            address("2121 Cooperative Way", "Ashburn", "20147", " u "),
+        ),
+        (
+            "a country padded to two characters",
+            address("2121 Cooperative Way", "Ashburn", "20147", "\tu"),
+        ),
+        (
+            "a padding the country's floor admits",
+            address("  2121 Cooperative Way ", " Ashburn ", " 20147 ", " us"),
+        ),
+        (
+            "a three-letter country, padded",
+            address("2121   Cooperative\tWay", "Ashburn", "20147", "usa"),
+        ),
+    ];
+    for (case, sent) in rows {
+        let started = start_in(
+            &emulator,
+            DEFAULT_SIGNING_REGION,
+            start_request(sent.clone(), None, None),
+        )
+        .await;
+        let canonical = started["canonicalAddress"].clone();
+        for (member, min, max) in BOUNDS {
+            let value = text(&canonical, member);
+            let length = value.chars().count();
+            assert!(
+                length >= min && length <= max,
+                "case {case:?}: expected {member} inside its modelled length {min}..{max}, got {value:?} of {length} characters"
+            );
+        }
+
+        // The read reports "the standardized Address that was searched": the same value
+        // the start handed back, and the same value every result names.
+        let id = text(&started, "id");
+        let (status, read) = get_in(&emulator, DEFAULT_SIGNING_REGION, &id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from the read, got {status} with {read:?}"
+        );
+        assert_eq!(
+            read["metadata"]["address"], canonical,
+            "case {case:?}: expected the read to report the address the search runs on, got {:?}",
+            read["metadata"]["address"]
+        );
+    }
+
+    // One row carried all the way to a settled search, so the value every result
+    // reports is asserted too and not only the one the two addresses carry.
+    let started = start_in(
+        &emulator,
+        DEFAULT_SIGNING_REGION,
+        start_request(
+            address("2121 Cooperative Way", "Ashburn", "20147", " u "),
+            None,
+            None,
+        ),
+    )
+    .await;
+    let id = text(&started, "id");
+    let canonical = started["canonicalAddress"].clone();
+    let (settled, _) = settle(&emulator, DEFAULT_SIGNING_REGION, &id).await;
+    for result in results(&settled) {
+        assert_eq!(
+            result["canonicalAddress"], canonical,
+            "case \"settled\": expected every result to name the address the search runs on, got {:?}",
+            result["canonicalAddress"]
         );
     }
 }

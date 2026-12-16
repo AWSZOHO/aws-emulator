@@ -236,20 +236,71 @@ pub fn new_search_id() -> String {
     super::new_shared_id()
 }
 
+/// The length one `Address` member may hold, as the model states it for that member
+/// (`smithy_query(shape="Address")`).
+///
+/// Every member of the canonical address travels back on the member it came from, so
+/// the standardisation is bounded by the member's OWN `@length`, not by a floor shared
+/// across the structure: `street`, `locality`, `region` and `postalCode` carry
+/// `@length(min: 1)`, `addressNumber` states no minimum, and `country` carries
+/// `@length(min: 2, max: 3)`.
+#[derive(Debug, Clone, Copy)]
+struct MemberLength {
+    /// The member's `@length(min:)`, zero where it states none.
+    min: usize,
+    /// The member's `@length(max:)`.
+    max: usize,
+}
+
+impl MemberLength {
+    /// Whether `value` is inside these bounds, counted in the characters a modelled
+    /// string length counts.
+    fn holds(self, value: &str) -> bool {
+        let length = value.chars().count();
+        length >= self.min && length <= self.max
+    }
+}
+
+/// `Address$street`: `@length(min: 1, max: 256)`.
+const STREET_LENGTH: MemberLength = MemberLength { min: 1, max: 256 };
+
+/// `Address$addressNumber`: `@length(max: 64)`, with no minimum.
+const ADDRESS_NUMBER_LENGTH: MemberLength = MemberLength { min: 0, max: 64 };
+
+/// `Address$locality`: `@length(min: 1, max: 128)`.
+const LOCALITY_LENGTH: MemberLength = MemberLength { min: 1, max: 128 };
+
+/// `Address$region`: `@length(min: 1, max: 128)`.
+const REGION_LENGTH: MemberLength = MemberLength { min: 1, max: 128 };
+
+/// `Address$postalCode`: `@length(min: 1, max: 32)`.
+const POSTAL_CODE_LENGTH: MemberLength = MemberLength { min: 1, max: 32 };
+
+/// `Address$country`: `@length(min: 2, max: 3)` — "the ISO 3166 two-letter or
+/// three-letter country code".
+const COUNTRY_LENGTH: MemberLength = MemberLength { min: 2, max: 3 };
+
+/// Every run of whitespace in `value` collapsed to a single space, with the
+/// surrounding whitespace dropped.
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Normalise one free-text member of an address: the surrounding whitespace dropped
 /// and every internal run of it collapsed to a single space.
 ///
-/// A member whose text is nothing BUT whitespace keeps what it came with: `Address`
-/// gives `street`, `locality`, `region` and `postalCode` a `@length(min: 1)`, so a
-/// canonical form must not be the empty string — a standardisation that put a value
-/// outside its own member's bounds would hand back an address the operations that take
-/// one would refuse.
-fn canonical_text(value: &str) -> String {
-    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        value.to_string()
-    } else {
+/// Applied only where the normalised form stays inside `length`, the bounds the member
+/// it travels on carries — otherwise the member keeps what it came with. A member whose
+/// text is nothing BUT whitespace is the first case of that (its collapsed form is the
+/// empty string, below every `@length(min: 1)` member's floor), and a member whose floor
+/// is higher is the same case: a standardisation that put a value outside its own
+/// member's bounds would hand back an address the operations that take one would refuse.
+fn canonical_text(value: &str, length: MemberLength) -> String {
+    let collapsed = collapse_whitespace(value);
+    if length.holds(&collapsed) {
         collapsed
+    } else {
+        value.to_string()
     }
 }
 
@@ -257,17 +308,16 @@ fn canonical_text(value: &str) -> String {
 /// ISO 3166-1 code) and `postalCode` — which are published in upper case, so the
 /// canonical form folds the case as well.
 ///
-/// A case folding that would change the value's LENGTH is not applied (upper-casing
-/// is not length-preserving in every script), for the reason [`canonical_text`] keeps
-/// an all-whitespace value: the canonical address stays inside the bounds its own
-/// members carry.
-fn canonical_code(value: &str) -> String {
-    let collapsed = canonical_text(value);
-    let folded = collapsed.to_uppercase();
-    if folded.chars().count() == collapsed.chars().count() {
+/// Bounded by the same rule, which is why the folding is conditional: upper-casing is
+/// not length-preserving in every script, so a folded form outside the member's bounds
+/// is not applied, and nor is the whitespace collapse underneath it — the canonical
+/// address stays inside the bounds its own members carry.
+fn canonical_code(value: &str, length: MemberLength) -> String {
+    let folded = collapse_whitespace(value).to_uppercase();
+    if length.holds(&folded) {
         folded
     } else {
-        collapsed
+        canonical_text(value, length)
     }
 }
 
@@ -277,20 +327,22 @@ fn canonical_code(value: &str) -> String {
 /// address the metadata reports and the address each partner's result reports are the
 /// same value rather than three standardisations. What it does is spelled out by
 /// [`canonical_text`] and [`canonical_code`]: whitespace normalised everywhere, case
-/// folded on the two members that carry codes, and nothing invented — no member is
-/// re-spelled, re-ordered or filled in from another, because a standardisation that
-/// guessed at what a caller meant would report an address nobody searched.
+/// folded on the two members that carry codes, each only where the normalised form
+/// stays inside the length that member is modelled with, and nothing invented — no
+/// member is re-spelled, re-ordered or filled in from another, because a
+/// standardisation that guessed at what a caller meant would report an address nobody
+/// searched.
 pub fn canonical_address(address: &Address) -> Address {
     Address {
-        street: canonical_text(&address.street),
+        street: canonical_text(&address.street, STREET_LENGTH),
         address_number: address
             .address_number
             .as_deref()
-            .map(canonical_text),
-        locality: canonical_text(&address.locality),
-        region: canonical_text(&address.region),
-        postal_code: canonical_code(&address.postal_code),
-        country: canonical_code(&address.country),
+            .map(|number| canonical_text(number, ADDRESS_NUMBER_LENGTH)),
+        locality: canonical_text(&address.locality, LOCALITY_LENGTH),
+        region: canonical_text(&address.region, REGION_LENGTH),
+        postal_code: canonical_code(&address.postal_code, POSTAL_CODE_LENGTH),
+        country: canonical_code(&address.country, COUNTRY_LENGTH),
     }
 }
 
@@ -741,6 +793,132 @@ mod tests {
             );
             // Standardising twice changes nothing: the form the search runs on is the
             // form a result reports, so it has to be a fixed point.
+            assert!(
+                address_eq(&canonical, &canonical_address(&canonical)),
+                "case {case:?}: expected the standardized address to be a fixed point, got {canonical:?} then {:?}",
+                canonical_address(&canonical)
+            );
+        }
+    }
+
+    /// One address, with every member spelled as a row spells it.
+    fn full_address(
+        street: &str,
+        address_number: Option<&str>,
+        locality: &str,
+        region: &str,
+        postal_code: &str,
+        country: &str,
+    ) -> Address {
+        Address {
+            street: street.to_string(),
+            address_number: address_number.map(ToString::to_string),
+            locality: locality.to_string(),
+            region: region.to_string(),
+            postal_code: postal_code.to_string(),
+            country: country.to_string(),
+        }
+    }
+
+    /// The standardisation never hands a member back outside the length its OWN model
+    /// gives it: where the normalised form would leave that member's bounds, the member
+    /// keeps the value it was sent.
+    ///
+    /// The rows differ along which member's bound the normalisation would cross and in
+    /// which direction: the floor of `country` (`@length(min: 2, max: 3)`), which a
+    /// three-character value whose text is one character crosses by collapsing; the
+    /// floor of the `@length(min: 1)` members, crossed only by text that is nothing but
+    /// whitespace; the floor of `addressNumber`, which the model sets at none, so its
+    /// normalisation always applies; and the CEILING of a code member, crossed by a
+    /// case folding that is not length-preserving. Rows the bounds leave alone are
+    /// there too, so a row cannot pass by the rule simply never applying.
+    #[test]
+    fn canonical_address_keeps_every_member_inside_its_modelled_length() {
+        // 32 characters, the ceiling of `postalCode`, each of which upper-cases to TWO
+        // characters, and two of them for the ceiling of `country`.
+        let wide_code = "ß".repeat(POSTAL_CODE_LENGTH.max);
+        let short_code = "ß".repeat(COUNTRY_LENGTH.min);
+        let rows: [(&str, Address, Address); 7] = [
+            (
+                "already standardized",
+                full_address("2121 Cooperative Way", Some("2121"), "Ashburn", "VA", "20147", "US"),
+                full_address("2121 Cooperative Way", Some("2121"), "Ashburn", "VA", "20147", "US"),
+            ),
+            (
+                "padded, inside every floor",
+                full_address("  2121 Cooperative Way ", Some(" 2121 "), " Ashburn ", " VA ", " 20147 ", " us"),
+                full_address("2121 Cooperative Way", Some("2121"), "Ashburn", "VA", "20147", "US"),
+            ),
+            (
+                "a country whose collapse would fall below its floor",
+                full_address("2121 Cooperative Way", None, "Ashburn", "VA", "20147", " u "),
+                full_address("2121 Cooperative Way", None, "Ashburn", "VA", "20147", " u "),
+            ),
+            (
+                "the same, padded with other whitespace",
+                full_address("2121 Cooperative Way", None, "Ashburn", "VA", "20147", "\tu\n"),
+                full_address("2121 Cooperative Way", None, "Ashburn", "VA", "20147", "\tu\n"),
+            ),
+            (
+                "free text that is nothing but whitespace",
+                full_address("   ", Some("  "), " ", "\t", "  ", "US"),
+                full_address("   ", Some(""), " ", "\t", "  ", "US"),
+            ),
+            (
+                "a fold that would cross a code's ceiling",
+                full_address("2121 Cooperative Way", None, "Ashburn", "VA", &wide_code, &short_code),
+                full_address("2121 Cooperative Way", None, "Ashburn", "VA", &wide_code, &short_code),
+            ),
+            (
+                "lower-case codes the fold leaves inside their bounds",
+                full_address("10 Downing St", None, "London", "England", "sw1a 2aa", "gbr"),
+                full_address("10 Downing St", None, "London", "England", "SW1A 2AA", "GBR"),
+            ),
+        ];
+        for (case, sent, expected) in rows {
+            let canonical = canonical_address(&sent);
+            for (member, length, value, expected) in [
+                ("street", STREET_LENGTH, &canonical.street, &expected.street),
+                ("locality", LOCALITY_LENGTH, &canonical.locality, &expected.locality),
+                ("region", REGION_LENGTH, &canonical.region, &expected.region),
+                (
+                    "postalCode",
+                    POSTAL_CODE_LENGTH,
+                    &canonical.postal_code,
+                    &expected.postal_code,
+                ),
+                ("country", COUNTRY_LENGTH, &canonical.country, &expected.country),
+            ] {
+                assert!(
+                    length.holds(value),
+                    "case {case:?}: expected {member} inside its modelled length {}..{}, got {value:?} of {} characters",
+                    length.min,
+                    length.max,
+                    value.chars().count()
+                );
+                assert_eq!(
+                    value, expected,
+                    "case {case:?}: expected {member} to standardize to {expected:?}, got {value:?}"
+                );
+            }
+            let number = canonical.address_number.clone();
+            if let Some(number) = number.as_deref() {
+                assert!(
+                    ADDRESS_NUMBER_LENGTH.holds(number),
+                    "case {case:?}: expected addressNumber inside its modelled length {}..{}, got {number:?} of {} characters",
+                    ADDRESS_NUMBER_LENGTH.min,
+                    ADDRESS_NUMBER_LENGTH.max,
+                    number.chars().count()
+                );
+            }
+            assert_eq!(
+                number, expected.address_number,
+                "case {case:?}: expected addressNumber to standardize to {:?}, got {number:?}",
+                expected.address_number
+            );
+            // The form the search runs on is the form both reporting operations report,
+            // so standardising it again has to change nothing — a member kept as it was
+            // sent included.
             assert!(
                 address_eq(&canonical, &canonical_address(&canonical)),
                 "case {case:?}: expected the standardized address to be a fixed point, got {canonical:?} then {:?}",
