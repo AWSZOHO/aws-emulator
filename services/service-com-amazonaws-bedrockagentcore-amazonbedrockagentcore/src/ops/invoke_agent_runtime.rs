@@ -97,13 +97,13 @@
 //! * `accept` (MimeType, len 1..256) — The desired MIME type for the response from the agent
 //!   runtime. This tells the agent runtime what format to use for the response data. Common
 //!   values include application/json for JSON data.
-//! * `accountId` (String) — The identifier of the Amazon Web Services account for the agent
-//!   runtime resource. This parameter is required when you specify an agent ID instead of the
-//!   full ARN for agentRuntimeArn.
+//! * `accountId` (String, pattern ^[0-9]{12}$) — The identifier of the Amazon Web Services
+//!   account for the agent runtime resource. This parameter is required when you specify an
+//!   agent ID instead of the full ARN for agentRuntimeArn.
 //! * `agentRuntimeArn` (String) **required** — The identifier of the agent runtime to invoke.
 //!   You can specify either the full Amazon Web Services Resource Name (ARN) or the agent ID.
 //!   If you use the agent ID, you must also provide the accountId query parameter.
-//! * `baggage` (String) — Additional context information for distributed tracing.
+//! * `baggage` (String, len ..8192) — Additional context information for distributed tracing.
 //! * `contentType` (MimeType, len 1..256) — The MIME type of the input data in the payload.
 //!   This tells the agent runtime how to interpret the payload data. Common values include
 //!   application/json for JSON data.
@@ -125,9 +125,10 @@
 //! * `runtimeSessionId` (SessionType, len 33..256, @idempotencyToken) — The identifier of the
 //!   runtime session.
 //! * `runtimeUserId` (StringType, len 1..1024) — The identifier of the runtime user.
-//! * `traceId` (String) — The trace identifier for request tracking.
-//! * `traceParent` (String) — The parent trace information for distributed tracing.
-//! * `traceState` (String) — The trace state information for distributed tracing.
+//! * `traceId` (String, len ..128) — The trace identifier for request tracking.
+//! * `traceParent` (String, len ..128) — The parent trace information for distributed
+//!   tracing.
+//! * `traceState` (String, len ..512) — The trace state information for distributed tracing.
 //!
 //! ## Output
 //!
