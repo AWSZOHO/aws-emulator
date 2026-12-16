@@ -480,6 +480,56 @@ impl ContainerOutput {
     }
 }
 
+/// Deliver LINES a container wrote to its log driver from code that is not itself asynchronous.
+///
+/// "The `awslogs` log driver sends container logs to Amazon CloudWatch Logs": every line the
+/// container's process wrote is delivered, whatever made it write — so this is the one place the
+/// writes a container makes OUTSIDE its own session's delivery loop cross to the driver, which is
+/// what the server a container's program is writes while it answers a request
+/// ([`super::container_servers`]).
+///
+/// The delivery is the driver's own call to the log service, which is asynchronous, so WHERE it
+/// is carried out depends on what is driving the caller:
+///
+/// * on one of this emulator's asynchronous runtimes the call is handed to that runtime, so the
+///   request being answered is answered as it arrives and takes none of its caller's time back;
+/// * OFF any runtime — the thread a container's own program runs on, which is where a request
+///   from another container's program is served — the lines are delivered HERE, before this
+///   returns. The thread is the program's own and is already given over to answering this
+///   request, so waiting on it costs this emulator nothing else; what must not happen is the
+///   lines being dropped, because the container really wrote them.
+pub fn deliver_written_lines(
+    output: &Arc<ContainerOutput>,
+    lines: Vec<(String, ContainerStream)>,
+) {
+    if lines.is_empty() {
+        return;
+    }
+    let output = Arc::clone(output);
+    let delivery = async move {
+        for (line, stream) in lines {
+            output.write_line(&line, stream).await;
+        }
+    };
+    if let Ok(runtime) = ::tokio::runtime::Handle::try_current() {
+        runtime.spawn(delivery);
+        return;
+    }
+    // A runtime of this thread's own, for the duration of the delivery: the client the driver
+    // calls through routes in process and is configured to retry nothing and time nothing out
+    // ([`logs_client`]), so the clock is all it is handed.
+    match ::tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    {
+        Ok(runtime) => runtime.block_on(delivery),
+        Err(error) => ::tracing::warn!(
+            %error,
+            "a container's output could not be delivered: no runtime could be stood up for it"
+        ),
+    }
+}
+
 /// Where the lines a session writes are COLLECTED when they go to the caller carrying that
 /// session rather than to a log driver ([`ContainerOutput::collecting`]).
 ///
@@ -580,4 +630,92 @@ fn logs_client(
         )
         .build();
     ::aws_sdk_cloudwatchlogs::Client::from_conf(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How long the case that delivers from an asynchronous runtime looks for the lines before it
+    /// gives up: the delivery is handed to that runtime there, so the condition is looked for
+    /// rather than waited out — generously, because nothing here is about how long it took.
+    const DELIVERY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+    const DELIVERY_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+    /// The lines one container wrote while it was answering a request, on both of its streams.
+    fn written() -> Vec<(String, ContainerStream)> {
+        vec![
+            (
+                "the first line it wrote".to_string(),
+                ContainerStream::StandardOutput,
+            ),
+            (
+                "the second line it wrote".to_string(),
+                ContainerStream::StandardError,
+            ),
+        ]
+    }
+
+    /// RULE: every line a container wrote is delivered to its output, whatever is driving the code
+    /// that hands them over — the request a container's own program serves is answered on that
+    /// program's own thread, off any asynchronous runtime of this emulator, and the lines its
+    /// handler wrote there are the container's just as much as the ones its session delivered.
+    ///
+    /// The two cases are the two drives there are: off a runtime altogether, and on one.
+    #[test]
+    fn every_line_a_container_wrote_is_delivered_whatever_drives_the_delivery() {
+        // Off any runtime: the lines are delivered before the call returns, because there is
+        // nothing to hand them to and the container really wrote them.
+        let collected = Arc::new(CollectedOutput::default());
+        let output = Arc::new(ContainerOutput::collecting(Arc::clone(&collected)));
+        deliver_written_lines(&output, written());
+        let delivered = collected.take();
+        assert_eq!(
+            delivered,
+            vec![
+                "the first line it wrote".to_string(),
+                "the second line it wrote".to_string(),
+            ],
+            "case \"off any runtime\": expected both lines delivered before the call returned, \
+             got {delivered:?}"
+        );
+
+        // On one: the delivery is handed to that runtime, so the lines arrive without the caller
+        // waiting for them.
+        let runtime = ::tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a runtime to deliver on");
+        let collected = Arc::new(CollectedOutput::default());
+        let delivered = runtime.block_on(async {
+            let output = Arc::new(ContainerOutput::collecting(Arc::clone(&collected)));
+            deliver_written_lines(&output, written());
+            let deadline = ::std::time::Instant::now() + DELIVERY_DEADLINE;
+            loop {
+                let delivered = collected.take();
+                if delivered.len() == 2 || ::std::time::Instant::now() >= deadline {
+                    break delivered;
+                }
+                ::tokio::time::sleep(DELIVERY_POLL).await;
+            }
+        });
+        assert_eq!(
+            delivered,
+            vec![
+                "the first line it wrote".to_string(),
+                "the second line it wrote".to_string(),
+            ],
+            "case \"on an asynchronous runtime\": expected both lines delivered, got {delivered:?}"
+        );
+
+        // Nothing to deliver is nothing delivered, on either drive.
+        let collected = Arc::new(CollectedOutput::default());
+        let output = Arc::new(ContainerOutput::collecting(Arc::clone(&collected)));
+        deliver_written_lines(&output, Vec::new());
+        let delivered = collected.take();
+        assert!(
+            delivered.is_empty(),
+            "case \"no lines at all\": expected nothing delivered, got {delivered:?}"
+        );
+    }
 }

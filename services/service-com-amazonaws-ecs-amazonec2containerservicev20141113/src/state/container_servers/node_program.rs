@@ -454,10 +454,11 @@ impl ContainerNodeServer {
     /// Deliver what one run wrote to the container's log driver, line by line, on the stream the
     /// program wrote each on.
     ///
-    /// The delivery is the driver's own call to the log service, which is asynchronous, so it is
-    /// handed to the runtime serving this request rather than waited for here: a request is
-    /// answered as it arrives and takes none of its caller's time back. A request answered
-    /// outside any runtime delivers nothing — there is nothing to hand the call to.
+    /// Delivered through the ONE crossing this crate has for the writes a container makes outside
+    /// its own session's delivery loop ([`super::super::deliver_written_lines`]), so a line the
+    /// handler wrote reaches the container's stream whether the request was served on one of this
+    /// emulator's runtimes or on the thread of another container's own program — which is where a
+    /// request from such a program is served.
     fn deliver(&self, run: &NodeRun) {
         let mut lines: Vec<(String, super::super::ContainerStream)> = run
             .stdout
@@ -483,18 +484,7 @@ impl ContainerNodeServer {
                 super::super::ContainerStream::StandardError,
             ));
         }
-        if lines.is_empty() {
-            return;
-        }
-        let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let output = Arc::clone(&self.output);
-        runtime.spawn(async move {
-            for (line, stream) in lines {
-                output.write_line(&line, stream).await;
-            }
-        });
+        super::super::deliver_written_lines(&self.output, lines);
     }
 }
 

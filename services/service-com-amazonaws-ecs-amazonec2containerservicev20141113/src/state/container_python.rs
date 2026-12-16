@@ -456,13 +456,14 @@ impl GuestPlace {
 
     /// Take a place, WAITING up to `wait` for one to come free.
     ///
-    /// Which run waits is which run something is waiting FOR. A container's own program is
+    /// Which run waits how long is what something is waiting FOR. A container's own program is
     /// STARTED by the agent, which starts it as soon as this process can run it: a container
     /// whose start found every interpreter busy is a container that starts a moment later, not
-    /// one that runs nothing — so that run waits. A run ANSWERING a request waits for none: the
-    /// client is holding a connection open for the answer, so a request this process could not
-    /// run at all is answered by nothing rather than held ([`GUEST_PLACE_WAIT`] is what a start
-    /// waits, and a run answering a request passes a zero wait).
+    /// one that runs nothing ([`GUEST_PLACE_WAIT`]). A run ANSWERING a request has a client
+    /// holding a connection open for the answer, so it waits far less — but it does WAIT
+    /// ([`SERVED_PLACE_WAIT`]): the container's server is listening whatever else this process
+    /// is running, so a request that arrived while every interpreter was busy is a request
+    /// answered a moment later rather than one answered as though nothing were there.
     ///
     /// Called on the blocking thread the run itself happens on, never on an asynchronous
     /// worker.
@@ -490,6 +491,18 @@ impl GuestPlace {
 /// finds none claims nothing about its container.
 const GUEST_PLACE_WAIT: Duration = Duration::from_secs(60);
 const GUEST_PLACE_POLL: Duration = Duration::from_millis(25);
+
+/// How long a run ANSWERING a request to a server one of these programs is listening with waits
+/// for such a place.
+///
+/// THIS NUMBER IS THE EMULATOR'S, for the same reason: the places are this process's own. It is
+/// far shorter than a start's, because a client is holding a connection open for the answer — but
+/// it is not nothing: the container's server is listening whether or not this process has an
+/// interpreter free at that instant, so a request that arrives while they are all busy is
+/// answered once one comes free rather than reported as a request nothing was listening for.
+/// Well under the host time one such run may take ([`GUEST_HOST_CEILING`], which the caller
+/// clamps besides), so a request that waits this long and still finds no place claims nothing.
+const SERVED_PLACE_WAIT: Duration = Duration::from_secs(10);
 
 impl Drop for GuestPlace {
     fn drop(&mut self) {
@@ -774,11 +787,12 @@ pub fn perform_guest_python(
 ) -> GuestPythonOutcome {
     // Nothing is run at all while this process is already running as many guest programs as it
     // may and none comes free in time: no status is claimed for a program that was never
-    // started. A run performing the container's own program WAITS for a place, because the
-    // agent starts a container as soon as this process can run it; a run answering a request
-    // waits for none ([`GuestPlace::taken_within`]).
+    // started. A run performing the container's own program waits as long as a START waits,
+    // because the agent starts a container as soon as this process can run it; a run ANSWERING a
+    // request waits the far shorter span a client holding a connection open waits
+    // ([`GuestPlace::taken_within`]).
     let Some(place) = GuestPlace::taken_within(if run.request.is_some() {
-        Duration::ZERO
+        SERVED_PLACE_WAIT.min(run.host_ceiling)
     } else {
         GUEST_PLACE_WAIT.min(run.host_ceiling)
     }) else {

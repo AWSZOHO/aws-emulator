@@ -45,8 +45,10 @@
 //! One request runs one guest program, under the bounds every guest program of a container is
 //! held to ([`super::super::container_python`]): the places this process runs interpreters in,
 //! the host time one run may take, its step budget, its memory and its answer ceiling. A
-//! request that finds no place runs nothing, which is a request the container answered nothing
-//! for rather than one this emulator invented an answer to. The run is taken OFF the
+//! request that arrives while every place is taken WAITS a short span for one, because the
+//! container's server is listening whatever else this process is running; one that still finds
+//! none runs nothing, which is a request the container answered nothing for rather than one this
+//! emulator invented an answer to. The run is taken OFF the
 //! asynchronous worker that is serving the request
 //! ([`::service_common::posix_shell_session::answered_off_the_runtime`]), so every other task of
 //! this emulator keeps being served while a handler computes. Nothing here opens a socket,
@@ -361,10 +363,11 @@ impl ContainerPythonServer {
     /// Deliver what one request's run wrote to the container's log driver, line by line, on the
     /// stream the program wrote each on.
     ///
-    /// The delivery is the driver's own call to the log service, which is asynchronous, so it is
-    /// handed to the runtime serving this request rather than waited for here: a request is
-    /// answered as it arrives and takes none of its caller's time back. A request answered
-    /// outside any runtime delivers nothing — there is nothing to hand the call to.
+    /// Delivered through the ONE crossing this crate has for the writes a container makes outside
+    /// its own session's delivery loop ([`super::super::deliver_written_lines`]), so a line the
+    /// handler wrote reaches the container's stream whether the request was served on one of this
+    /// emulator's runtimes or on the thread of another container's own program — which is where a
+    /// request from such a program is served.
     fn deliver(&self, written: Vec<(bool, String)>) {
         let lines: Vec<(String, super::super::ContainerStream)> = written
             .iter()
@@ -379,18 +382,7 @@ impl ContainerPythonServer {
                     .collect::<Vec<_>>()
             })
             .collect();
-        if lines.is_empty() {
-            return;
-        }
-        let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let output = Arc::clone(&self.output);
-        runtime.spawn(async move {
-            for (line, stream) in lines {
-                output.write_line(&line, stream).await;
-            }
-        });
+        super::super::deliver_written_lines(&self.output, lines);
     }
 }
 
