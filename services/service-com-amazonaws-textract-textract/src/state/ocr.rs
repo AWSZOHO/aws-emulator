@@ -519,6 +519,17 @@ const CUT_COST_DIVIDED: f32 = 0.07;
 /// round capital inside an amount or a date ([`settle_stems`]).
 const NUMBER_MARKS: &[char] = &['.', ',', '/', '-', ':', '$', '%'];
 
+/// How many marks the ink named FIGURES outright a word must carry for the word itself — rather
+/// than the two marks standing either side of one in doubt — to say that a mark cut from a
+/// figure's own letterform is that figure ([`settle_stems`]).
+///
+/// Three, and a word carrying a mark a NUMBER is written with ([`NUMBER_MARKS`]) says it
+/// whatever it carries beside it: an amount, a date, a time or a reference is set in three
+/// figures or more, or punctuated as the number it is, while two figures around one letter are
+/// as much a model, a grade or a part number as a number — so there the ink's own reading of
+/// that letter stands.
+const FIGURES_OF_A_NUMBER: usize = 3;
+
 /// How much better the pieces of a cut run must account for its ink than the whole run
 /// does, per unit of that ink, for the cut to be taken: the mean match of the pieces must
 /// beat the whole's by this much.
@@ -3492,6 +3503,24 @@ fn line_face(marks: &[Settled]) -> Option<usize> {
 /// its `S` — is read as the figure where the word it stands in is a NUMBER, since every
 /// character of a number is a figure. Which of the two it is anywhere else is the ink's to
 /// say, off the width the face sets each of them at ([`glyphs::set_apart`]).
+///
+/// Which CLASS a letterform belongs to is the one question a mark's own ink cannot answer, so
+/// inside a word the line settles as a NUMBER the class is the WORD's — not the side of a hair
+/// of agreement the comparison that named the mark came down on. Two marks are read that way,
+/// and both are read as the figure of the letterform the ink named rather than as some other
+/// character:
+///
+/// * one named as a bare stem, whichever of them the face's own cut of it came nearest: the
+///   capital i, the small l and the figure one are the one letterform, and inside a number
+///   that letterform is the figure one;
+/// * one standing in a CELL of that number — between two marks the ink named figures
+///   outright, with nothing between them and it — whose letterform the face cuts a figure
+///   from as well ([`glyphs::figure_cut_from`]), where the word is written as a number on
+///   more than those two marks ([`FIGURES_OF_A_NUMBER`]). A mark that OPENS a word, or that
+///   ends one, is not in a cell of its number, and two figures around one letter are no
+///   number: what lies beyond such a mark was never measured, so the ink's own reading of it
+///   stands and a token that sets letters against figures — a part number, a plate, a model —
+///   is read as it was drawn.
 fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(char, f32)> {
     let mut named: Vec<(char, f32)> = separated
         .iter()
@@ -3550,6 +3579,11 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
         // numbers and tokens that mix the two, so what a figure among letters is, is the ink's
         // to say ([`glyphs::set_apart`]) and the word has nothing to add to it.
         //
+        // The ink naming a mark a letter OUTRIGHT settles no more about its class than a hair
+        // of agreement does: what either of them measures is the LETTERFORM, and which class a
+        // letterform belongs to is the question the word answers ([`class_of`] below) — for a
+        // mark named as a bare stem, and for one standing in a CELL of the word's number.
+        //
         // A mark whose shape left WHICH CHARACTER it is open is not one of these: a bare stem is
         // the capital i, the small l and the figure one at once, and which of the three it is,
         // is what the pass below reads off the word — a question about the letterform and not
@@ -3559,16 +3593,56 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
                 !open[other] && alike[other].is_none() && which(named[other].0)
             })
         };
+        // Whether the ink named this mark a FIGURE outright: what says the word it stands in
+        // is a number at all, and what a neighbouring cell of that number is told by.
+        let a_figure =
+            |at: usize| !open[at] && alike[at].is_none() && named[at].0.is_ascii_digit();
+        // Whether the word is written as a NUMBER on more than the two marks standing either
+        // side of one in doubt: it carries a mark a number is written with ([`NUMBER_MARKS`]),
+        // or [`FIGURES_OF_A_NUMBER`] marks the ink named figures outright.
+        let written_as_a_number = word.clone().filter(|other| a_figure(*other)).count()
+            >= FIGURES_OF_A_NUMBER
+            || word.clone().any(|other| {
+                !open[other]
+                    && alike[other].is_none()
+                    && NUMBER_MARKS.contains(&named[other].0)
+            });
+        // Which figure the WORD has to settle this mark as, where the ink left its class to
+        // the word: see the rule above. `None` for a mark whose class the ink itself settled.
+        let class_of = |at: usize| -> Option<char> {
+            if glyphs::STEMS.contains(&named[at].0) {
+                return Some('1');
+            }
+            // In a CELL of the number: between two marks the ink named figures outright, with
+            // nothing between them and it (every mark of a word past its first is joined to
+            // the one before it, which is what made the word one word).
+            let in_a_cell = written_as_a_number
+                && at > word.start
+                && at + 1 < word.end
+                && a_figure(at - 1)
+                && a_figure(at + 1);
+            in_a_cell
+                .then(|| glyphs::figure_cut_from(named[at].0))
+                .flatten()
+        };
+        let class_settled: Vec<Option<char>> = word.clone().map(class_of).collect();
         let a_number = (holds(&|ch: char| ch.is_ascii_digit())
             || holds(&|ch: char| NUMBER_MARKS.contains(&ch)))
             && word.clone().all(|other| {
                 open[other]
                     || alike[other].is_some()
+                    || class_settled[other - word.start].is_some()
                     || named[other].0.is_ascii_digit()
                     || NUMBER_MARKS.contains(&named[other].0)
             });
         if a_number {
             for at in word.clone() {
+                // The class the word settled, for a mark whose letterform the ink named and
+                // whose class it could not.
+                if let Some(figure) = class_settled[at - word.start] {
+                    named[at].0 = figure;
+                    continue;
+                }
                 if open[at] {
                     continue;
                 }

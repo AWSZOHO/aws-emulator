@@ -3076,6 +3076,20 @@ pub(super) fn one_letterform(one: char, other: char) -> Option<(char, char)> {
         })
 }
 
+/// The FIGURE a face cuts from the same letterform as `letter` ([`CUT_FROM_ONE_LETTERFORM`]),
+/// where `letter` is a letter it cuts one from at all.
+///
+/// What it is FOR: which CLASS a letterform belongs to is the one question a mark's own ink
+/// cannot answer ([`Alike`]), so a mark standing in a word of FIGURES is read as the figure of
+/// the letterform the ink named ([`super::settle_stems`]) — whichever side of a hair of
+/// agreement the comparison that named it came down on.
+pub(super) fn figure_cut_from(letter: char) -> Option<char> {
+    CUT_FROM_ONE_LETTERFORM
+        .iter()
+        .find(|(_, cut)| *cut == letter)
+        .map(|(figure, _)| *figure)
+}
+
 /// Whether `one` and `other` are the same character, or a figure and the letter that face cuts
 /// it from ([`CUT_FROM_ONE_LETTERFORM`]) — with the bare [`STEMS`] left out either way.
 fn cut_from(one: char, other: char) -> bool {
