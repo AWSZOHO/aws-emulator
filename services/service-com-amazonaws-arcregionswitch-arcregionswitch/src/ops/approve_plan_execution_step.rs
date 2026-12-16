@@ -5,19 +5,18 @@
 //! Decides the manual-approval step a plan execution is waiting on, and answers with the
 //! empty response the model declares.
 //!
-//! An `approve` releases the step — it reports `completed`, the execution moves to
-//! `inProgress`, and the clock owes it the next step after
-//! [`crate::state::EXECUTION_START_SPAN`] — while a `decline` stops the execution:
-//! the step is `canceled`, the execution is `canceled` and the plan is released. An
-//! execution an operator paused with `UpdatePlanExecution(pause)` keeps its pause: the
-//! decision is recorded on the step and the operator's `resume` is what drives the
-//! workflow on from it. Only the
-//! step the execution is actually waiting on can be decided; any other step of it is the
+//! Which `StepStatus` each decision records on the step, what the execution reports once
+//! it is recorded, and what the clock is then owed, are ONE rule, stated where the code
+//! that applies it lives:
+//! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::apply_approval`], the
+//! whole transition this handler and the clock's own progression share. This module states
+//! it by reference rather than restating it, so the two cannot drift apart.
+//!
+//! What this handler owns is which requests reach that transition at all. Only the step
+//! the execution is actually waiting on can be decided; any other step of it is the
 //! modelled `IllegalStateException` (HTTP 400), and a step the execution does not run at
 //! all, or an execution this plan never started, is the modelled
-//! `ResourceNotFoundException` (HTTP 404). The whole transition lives in
-//! [`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::apply_approval`], so
-//! this handler and the clock's own progression cannot disagree about it.
+//! `ResourceNotFoundException` (HTTP 404).
 //!
 //! A plan that holds no ongoing execution at all has nothing to decide: that is the
 //! modelled `ResourceNotFoundException` too, and its message names the plan the request
