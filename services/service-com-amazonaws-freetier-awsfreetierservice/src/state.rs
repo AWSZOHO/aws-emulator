@@ -69,6 +69,19 @@ pub const ACTIVITY_STATUS_EXPIRING: &str = "EXPIRING";
 /// (`shared_types::CURRENCY_CODE_VALUES`).
 pub const CURRENCY_USD: &str = "USD";
 
+/// `MatchOption` values, from the model's enum of the same name
+/// (`shared_types::MATCH_OPTION_VALUES`). Which of them compares HOW is stated
+/// once, by [`DimensionValue::matches`].
+pub const MATCH_EQUALS: &str = "EQUALS";
+/// See [`MATCH_EQUALS`].
+pub const MATCH_STARTS_WITH: &str = "STARTS_WITH";
+/// See [`MATCH_EQUALS`].
+pub const MATCH_ENDS_WITH: &str = "ENDS_WITH";
+/// See [`MATCH_EQUALS`].
+pub const MATCH_CONTAINS: &str = "CONTAINS";
+/// See [`MATCH_EQUALS`].
+pub const MATCH_GREATER_THAN_OR_EQUAL: &str = "GREATER_THAN_OR_EQUAL";
+
 /// The page size the model declares for `maxResults` on both paginated
 /// operations (`@default: 10`).
 pub const DEFAULT_MAX_RESULTS: i32 = 10;
@@ -380,6 +393,49 @@ impl DimensionValue {
             Self::Number(_) => DimensionKind::Number,
         }
     }
+
+    /// Whether this record value matches the filter value `wanted` under one
+    /// `MatchOption`.
+    ///
+    /// This crate's one statement of which match option compares HOW: text by
+    /// prefix ([`MATCH_STARTS_WITH`]), suffix ([`MATCH_ENDS_WITH`]), inner run
+    /// ([`MATCH_CONTAINS`]) or the whole value ([`MATCH_EQUALS`]), and a
+    /// magnitude by order ([`MATCH_GREATER_THAN_OR_EQUAL`]) or by equality,
+    /// which for a magnitude means the two numbers differ by less than a
+    /// double's step. `GetFreeTierUsage` evaluates every `Dimensions`
+    /// comparison through it, and the suites that pin those comparisons call it
+    /// here instead of restating the mapping — the counterpart, for the
+    /// COMPARISON, of what [`Self::dimension_value`]'s owner states for the
+    /// VALUE compared.
+    ///
+    /// `wanted` is one element of `Values` in the form its dimension compares
+    /// in ([`dimension_probe`]), so a value is read as a magnitude in one place
+    /// too. The caller has already refused every option the dimension's kind
+    /// cannot be compared by, so the remaining text option is `EQUALS`, as is
+    /// the remaining magnitude one.
+    ///
+    /// Which kind of value a dimension takes is a property of its key alone
+    /// ([`dimension_kind`]), and a record's value and the values compared
+    /// against it are read from the same key, so the two kinds disagreeing is
+    /// a comparison no request states — and one nothing matches.
+    pub fn matches(&self, wanted: &Self, option: &str) -> bool {
+        match (self, wanted) {
+            (Self::Text(value), Self::Text(wanted)) => match option {
+                MATCH_STARTS_WITH => value.starts_with(wanted),
+                MATCH_ENDS_WITH => value.ends_with(wanted),
+                MATCH_CONTAINS => value.contains(wanted),
+                _ => value == wanted,
+            },
+            (Self::Number(value), Self::Number(wanted)) => {
+                if option == MATCH_GREATER_THAN_OR_EQUAL {
+                    value >= wanted
+                } else {
+                    (value - wanted).abs() < f64::EPSILON
+                }
+            }
+            (Self::Text(_), Self::Number(_)) | (Self::Number(_), Self::Text(_)) => false,
+        }
+    }
 }
 
 /// Whether a `Dimension` compares text or magnitudes.
@@ -401,6 +457,39 @@ pub fn dimension_kind(key: &str) -> Option<DimensionKind> {
     UsageRecord::default()
         .dimension_value(key)
         .map(|value| value.kind())
+}
+
+/// What one element of a filter's `Values` compares as on a dimension whose
+/// values are `kind`, or `None` when it names nothing that dimension compares.
+///
+/// This crate's one reading of a value a filter compares records against: text
+/// as written, and a magnitude as the number the value names
+/// ([`magnitude_probe`]). The reading a comparison needs depends on the
+/// dimension alone, so it is settled before any record is read, and the value it
+/// yields is what [`DimensionValue::matches`] then compares records against.
+pub fn dimension_probe(kind: DimensionKind, value: &str) -> Option<DimensionValue> {
+    match kind {
+        DimensionKind::Text => Some(DimensionValue::Text(value.to_string())),
+        DimensionKind::Number => magnitude_probe(value).map(DimensionValue::Number),
+    }
+}
+
+/// The magnitude a filter value names, or `None` when it names none.
+///
+/// This crate's one reading of a magnitude from a filter value: the number the
+/// value spells, ignoring the whitespace around it, and only when that number is
+/// FINITE. The float syntax also spells the non-finite values (`NaN`, `inf`,
+/// `infinity`, signed or not, in any case), and an exponent too large for a
+/// `f64` reads as one too, and none of them names a magnitude a record's value
+/// could be compared against: a comparison against one would be decided by its
+/// own form rather than by the record — false for every record, or true for
+/// every record — so a value naming one is refused rather than compared.
+pub fn magnitude_probe(value: &str) -> Option<f64> {
+    value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|magnitude: &f64| magnitude.is_finite())
 }
 
 /// Per-service state for com-amazonaws-freetier-awsfreetierservice. A handler reaches it through [`service_state`].

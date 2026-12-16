@@ -349,13 +349,11 @@ fn deeper_than_the_depth_bound() -> String {
     format!("An expression must not nest more than {MAX_FILTER_DEPTH} levels")
 }
 
-/// `MatchOption` values, from the model's enum of the same name
-/// (`shared_types::MATCH_OPTION_VALUES`).
-const MATCH_EQUALS: &str = "EQUALS";
-const MATCH_STARTS_WITH: &str = "STARTS_WITH";
-const MATCH_ENDS_WITH: &str = "ENDS_WITH";
-const MATCH_CONTAINS: &str = "CONTAINS";
-const MATCH_GREATER_THAN_OR_EQUAL: &str = "GREATER_THAN_OR_EQUAL";
+/// The two `MatchOption` values this operation words a refusal about, read off
+/// the module that states the whole value set and how each of its options
+/// compares ([`crate::state::DimensionValue::matches`]), so neither the option
+/// names nor the comparison is spelled twice.
+use crate::state::{MATCH_EQUALS, MATCH_GREATER_THAN_OR_EQUAL};
 
 /// The stored record as the modelled `FreeTierUsage`.
 fn render(record: &crate::state::UsageRecord) -> FreeTierUsage {
@@ -416,16 +414,10 @@ struct CheckedComparison<'a> {
     key: &'a str,
     /// The single option `MatchOptions` carries.
     option: &'a str,
-    /// What `Values` compares against.
-    wanted: CheckedValues<'a>,
-}
-
-/// The `Values` of one comparison in the form the dimension's kind compares
-/// them in (`crate::state::DimensionKind`): text as written, and a numeric
-/// dimension's values as the finite magnitudes they name.
-enum CheckedValues<'a> {
-    Text(&'a [String]),
-    Magnitudes(Vec<f64>),
+    /// What `Values` compares against, each element in the form its dimension
+    /// compares in (`crate::state::dimension_probe`): text as written, and a
+    /// numeric dimension's values as the finite magnitudes they name.
+    wanted: Vec<crate::state::DimensionValue>,
 }
 
 /// Check that `filter` is an expression the service can evaluate, decoding it
@@ -585,42 +577,34 @@ fn check_dimension<'a>(
         return Err(validation(KNOWN_DIMENSION));
     };
 
-    let wanted = match kind {
+    match kind {
         crate::state::DimensionKind::Text => {
             if option == MATCH_GREATER_THAN_OR_EQUAL {
                 return Err(validation(magnitude_option_needs_numbers()));
             }
-            CheckedValues::Text(dimensions.values.as_slice())
         }
         crate::state::DimensionKind::Number => {
             if option != MATCH_EQUALS && option != MATCH_GREATER_THAN_OR_EQUAL {
                 return Err(validation(numbers_compare_by_magnitude()));
             }
-            let mut magnitudes = Vec::with_capacity(dimensions.values.len());
-            for wanted in &dimensions.values {
-                // A value names a magnitude only when it reads as a FINITE
-                // number: the float syntax also spells the non-finite values
-                // (`NaN`, `inf`, `infinity`, signed or not, in any case) and an
-                // exponent too large for a `f64` reads as one too, and none of
-                // them names a magnitude a record's percentage could be
-                // compared against. Letting one through would defer the
-                // refusal to a comparison that is decided by its own form
-                // rather than by the record — false for every record, or true
-                // for every record — which is the empty page (or the
-                // unfiltered one) this branch exists instead of.
-                let Some(magnitude) = wanted
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|magnitude: &f64| magnitude.is_finite())
-                else {
-                    return Err(validation(NUMERIC_VALUES_ONLY));
-                };
-                magnitudes.push(magnitude);
-            }
-            CheckedValues::Magnitudes(magnitudes)
         }
-    };
+    }
+
+    // Each of `Values` in the form this dimension compares in, read by the one
+    // function that states that reading (`crate::state::dimension_probe`): a
+    // value the reading cannot make sense of names nothing the dimension
+    // compares — on the numeric dimension, anything but one FINITE number — and
+    // is refused here rather than compared. Letting one through would defer the
+    // refusal to a comparison that is decided by its own form rather than by
+    // the record — false for every record, or true for every record — which is
+    // the empty page (or the unfiltered one) this clause exists instead of.
+    let mut wanted = Vec::with_capacity(dimensions.values.len());
+    for value in &dimensions.values {
+        let Some(probe) = crate::state::dimension_probe(kind, value) else {
+            return Err(validation(NUMERIC_VALUES_ONLY));
+        };
+        wanted.push(probe);
+    }
 
     Ok(CheckedComparison {
         key,
@@ -657,47 +641,22 @@ fn matches_expression(record: &crate::state::UsageRecord, filter: &CheckedExpres
 /// results all match at least one of the specified values",
 /// `DimensionValues$Values`) under the single match option `MatchOptions`
 /// carries — both taken from [`CheckedComparison`], which [`check_dimension`]
-/// decoded before any record was read.
+/// decoded before any record was read. WHICH option compares how is the crate's
+/// one statement of it ([`crate::state::DimensionValue::matches`]), asked for
+/// here rather than restated: a dimension the record carries no value for has
+/// nothing to compare, so it matches nothing.
 fn matches_dimension(
     record: &crate::state::UsageRecord,
     comparison: &CheckedComparison<'_>,
 ) -> bool {
-    match (record.dimension_value(comparison.key), &comparison.wanted) {
-        // The dimension names no member of a usage record, so this record has
-        // no value to compare.
-        (None, _) => false,
-        (Some(crate::state::DimensionValue::Text(text)), CheckedValues::Text(values)) => values
-            .iter()
-            .any(|wanted| matches_text(&text, wanted, comparison.option)),
-        (
-            Some(crate::state::DimensionValue::Number(number)),
-            CheckedValues::Magnitudes(magnitudes),
-        ) => magnitudes.iter().any(|wanted| {
-            if comparison.option == MATCH_GREATER_THAN_OR_EQUAL {
-                number >= *wanted
-            } else {
-                (number - wanted).abs() < f64::EPSILON
-            }
-        }),
-        // Which kind of value a dimension takes is a property of its key alone
-        // (`crate::state::dimension_kind`), and the record's value and the
-        // checked values were both read from the same key, so the two are
-        // always of the same kind.
-        (Some(crate::state::DimensionValue::Text(_)), CheckedValues::Magnitudes(_))
-        | (Some(crate::state::DimensionValue::Number(_)), CheckedValues::Text(_)) => false,
-    }
-}
-
-/// Whether a text dimension's value matches `wanted` under one match option.
-fn matches_text(value: &str, wanted: &str, option: &str) -> bool {
-    match option {
-        MATCH_STARTS_WITH => value.starts_with(wanted),
-        MATCH_ENDS_WITH => value.ends_with(wanted),
-        MATCH_CONTAINS => value.contains(wanted),
-        // EQUALS is the remaining option; the caller has already refused every
-        // value the enum does not declare, and the one it refuses for text.
-        _ => value == wanted,
-    }
+    record
+        .dimension_value(comparison.key)
+        .is_some_and(|value| {
+            comparison
+                .wanted
+                .iter()
+                .any(|wanted| value.matches(wanted, comparison.option))
+        })
 }
 
 /// Refuse the request with this operation's own modelled `ValidationException`

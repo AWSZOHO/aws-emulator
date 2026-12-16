@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_freetier_awsfreetierservice::state::{
-    ComAmazonawsFreetierAwsfreetierserviceState, DimensionValue, UsageRecord,
-    ACTIVITY_STATUS_COMPLETED, ACTIVITY_STATUS_IN_PROGRESS, PLAN_STATUS_ACTIVE,
+    dimension_kind, dimension_probe, ComAmazonawsFreetierAwsfreetierserviceState, DimensionValue,
+    UsageRecord, ACTIVITY_STATUS_COMPLETED, ACTIVITY_STATUS_IN_PROGRESS, PLAN_STATUS_ACTIVE,
     PLAN_STATUS_EXPIRED, PLAN_TYPE_FREE, PLAN_TYPE_PAID,
 };
 use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
@@ -1048,44 +1048,37 @@ pub(crate) fn reported_record(record: &Value) -> UsageRecord {
     }
 }
 
-/// The value one `Dimension` takes on a reported record, asked of the crate
-/// through [`reported_record`]: `Ok` for the dimensions whose value is text,
-/// `Err` for the one whose value is a magnitude.
-pub(crate) fn dimension_of(record: &Value, key: &str) -> Result<String, f64> {
-    match reported_record(record).dimension_value(key) {
-        Some(DimensionValue::Text(value)) => Ok(value),
-        Some(DimensionValue::Number(magnitude)) => Err(magnitude),
-        None => panic!("{key} is not a modelled Dimension"),
-    }
-}
-
 /// The records a `Dimensions` filter must select, computed from the reported
 /// records by the rule the model documents: a record matches when its value for
 /// the dimension matches at least one of `Values` under the single match option.
+///
+/// WHICH option compares how, and what each of `Values` compares as, are ASKED
+/// of the crate ([`DimensionValue::matches`] and `dimension_probe`, the crate's
+/// one statement of each) rather than restated here, so this expectation follows
+/// the comparison the handler evaluates instead of pinning it against a
+/// reimplementation of itself.
 pub(crate) fn expected_for_dimension(
     records: &[Value],
     key: &str,
     option: &str,
     values: &[&str],
 ) -> BTreeSet<String> {
+    let kind = dimension_kind(key).unwrap_or_else(|| panic!("{key} is not a modelled Dimension"));
+    let probes: Vec<DimensionValue> = values
+        .iter()
+        .map(|wanted| {
+            dimension_probe(kind, wanted).unwrap_or_else(|| {
+                panic!("case {key} {option} {wanted:?}: the probe must be a value {key} compares")
+            })
+        })
+        .collect();
     records
         .iter()
-        .filter(|record| match dimension_of(record, key) {
-            Ok(value) => values.iter().any(|wanted| match option {
-                "EQUALS" => value == *wanted,
-                "STARTS_WITH" => value.starts_with(wanted),
-                "ENDS_WITH" => value.ends_with(wanted),
-                "CONTAINS" => value.contains(wanted),
-                other => panic!("{other} does not apply to a text dimension"),
-            }),
-            Err(number) => values.iter().any(|wanted| {
-                let wanted: f64 = wanted.parse().expect("a numeric probe value");
-                match option {
-                    "EQUALS" => (number - wanted).abs() < f64::EPSILON,
-                    "GREATER_THAN_OR_EQUAL" => number >= wanted,
-                    other => panic!("{other} does not apply to a numeric dimension"),
-                }
-            }),
+        .filter(|record| {
+            let value = reported_record(record)
+                .dimension_value(key)
+                .unwrap_or_else(|| panic!("{key} is not a modelled Dimension"));
+            probes.iter().any(|probe| value.matches(probe, option))
         })
         .map(usage_key)
         .collect()

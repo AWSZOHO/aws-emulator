@@ -341,7 +341,8 @@ fn magnitude_probes(magnitude: f64) -> Vec<(&'static str, String, bool)> {
 /// with the probes differing in form along what the comparison generalises over
 /// — the whole value, a prefix, a suffix, an inner run, and for the numeric
 /// dimension a magnitude under each option that applies to one. The expectation
-/// is ASKED of the crate (`crate::free_tier::dimension_of`) rather than
+/// is ASKED of the crate (`crate::free_tier::expected_for_dimension`, which
+/// evaluates `crate::state::DimensionValue::matches`) rather than
 /// recomputed here, so a change to either statement moves both sides together.
 #[tokio::test]
 async fn every_dimension_filters_by_the_value_the_crate_states_for_it() {

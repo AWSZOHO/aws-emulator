@@ -32,7 +32,15 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::free_tier::{call, error_code, harness, ok, reported_record, text, MAX_VALUE_LENGTH};
+use service_com_amazonaws_freetier_awsfreetierservice::ops::types::MATCH_OPTION_VALUES;
+use service_com_amazonaws_freetier_awsfreetierservice::state::{
+    DimensionValue, MATCH_CONTAINS, MATCH_ENDS_WITH, MATCH_STARTS_WITH,
+};
+
+use crate::free_tier::{
+    admitted_value, call, error_code, expected_for_dimension, harness, ok, reported_record, text,
+    MAX_VALUE_LENGTH,
+};
 
 /// The `Dimension` whose record value is a magnitude, and the two match options
 /// that compare magnitudes.
@@ -43,6 +51,10 @@ const GREATER_THAN_OR_EQUAL: &str = "GREATER_THAN_OR_EQUAL";
 /// A `Dimension` whose record value is text, for the rows about the option
 /// array rather than about magnitudes.
 const SERVICE: &str = "SERVICE";
+
+/// A second `Dimension` whose record value is text, so a row can compare one
+/// dimension against several values at once.
+const REGION: &str = "REGION";
 
 /// A usage record's identity, for comparing sets of records.
 fn record_key(record: &Value) -> String {
@@ -70,6 +82,19 @@ async fn all_records(router: &MultiServiceRouter) -> Vec<Value> {
 /// evaluates rather than a copy of it.
 fn percentage(record: &Value) -> f64 {
     reported_record(record).usage_percentage()
+}
+
+/// The records a magnitude comparison must select, asked of the crate's own
+/// statement of how each match option compares
+/// (`crate::state::DimensionValue::matches`) so this suite pins the handler
+/// against the rule it evaluates rather than against a copy of it.
+fn expected_for_magnitude(records: &[Value], option: &str, magnitude: f64) -> BTreeSet<String> {
+    let probe = DimensionValue::Number(magnitude);
+    records
+        .iter()
+        .filter(|record| DimensionValue::Number(percentage(record)).matches(&probe, option))
+        .map(record_key)
+        .collect()
 }
 
 /// The records a filter selects, by identity.
@@ -183,18 +208,7 @@ async fn one_magnitude_selects_the_same_records_however_it_is_spelled() {
             // The rule's own expectation, over the records the service reports:
             // a record matches when its percentage compares to the magnitude
             // under this option.
-            let expected: BTreeSet<String> = records
-                .iter()
-                .filter(|record| {
-                    let value = percentage(record);
-                    if option == GREATER_THAN_OR_EQUAL {
-                        value >= magnitude
-                    } else {
-                        (value - magnitude).abs() < f64::EPSILON
-                    }
-                })
-                .map(record_key)
-                .collect();
+            let expected = expected_for_magnitude(&records, option, magnitude);
 
             for spelling in spellings(magnitude) {
                 let case = format!("{USAGE_PERCENTAGE} {option} {spelling:?}");
@@ -443,18 +457,7 @@ async fn a_finite_magnitude_is_still_read_however_extreme() {
             "case {spelling:?}: the probe must name a finite magnitude, got {magnitude}"
         );
         for option in [EQUALS, GREATER_THAN_OR_EQUAL] {
-            let expected: BTreeSet<String> = records
-                .iter()
-                .filter(|record| {
-                    let value = percentage(record);
-                    if option == GREATER_THAN_OR_EQUAL {
-                        value >= magnitude
-                    } else {
-                        (value - magnitude).abs() < f64::EPSILON
-                    }
-                })
-                .map(record_key)
-                .collect();
+            let expected = expected_for_magnitude(&records, option, magnitude);
             let filter = comparison(USAGE_PERCENTAGE, &[option], &[spelling.to_string()]);
             let got = selected(&router, &filter).await;
             assert_eq!(
@@ -504,4 +507,192 @@ async fn whitespace_is_ignored_only_where_a_value_names_a_magnitude() {
              matches, got {got:?}"
         );
     }
+}
+
+/// The first `count` characters of `value`, its last `count`, and `count` of
+/// its characters from the second one on — a whole value, a prefix, a suffix
+/// and an inner run, each cut from a value the service itself reported.
+fn prefix(value: &str, count: usize) -> String {
+    value.chars().take(count).collect()
+}
+
+/// See [`prefix`].
+fn suffix(value: &str, count: usize) -> String {
+    let kept = value.chars().count().saturating_sub(count);
+    value.chars().skip(kept).collect()
+}
+
+/// See [`prefix`].
+fn inner(value: &str, count: usize) -> String {
+    value.chars().skip(1).take(count).collect()
+}
+
+/// RULE: which match option compares how — and what "equal" means for the one
+/// dimension whose value is a magnitude — is ONE statement of the crate's
+/// (`crate::state::DimensionValue::matches`, over the value
+/// `crate::state::dimension_probe` reads for each of `Values`), and
+/// `GetFreeTierUsage` selects by exactly that statement, whichever half of the
+/// comparison a dimension falls on.
+///
+/// The rows differ along what the statement generalises over: the kind of value
+/// the dimension takes (text and magnitude), the option (every one the model
+/// declares, each on a dimension it applies to), the form of the probe (the
+/// whole value, a prefix, a suffix, an inner run, a value nothing holds, and a
+/// magnitude spelled plainly, padded and in scientific form) and how many values
+/// one comparison carries. Both sides of each row are the crate's: the
+/// expectation asks `crate::free_tier::expected_for_dimension`, which evaluates
+/// that one statement, and the selection is what the operation answers over the
+/// wire — so a row pins the handler against the rule it evaluates rather than
+/// against a copy of it. A padded magnitude is among the rows because reading a
+/// value as a magnitude ignores the whitespace around it wherever that reading
+/// happens.
+#[tokio::test]
+async fn every_match_option_selects_by_the_one_comparison_the_crate_states() {
+    let (router, _engine) = harness();
+    let records = all_records(&router).await;
+    assert!(
+        records.len() > 1,
+        "case setup: the account must hold several usage records for a comparison to narrow, \
+         got {}",
+        records.len()
+    );
+
+    let first = &records[0];
+    let service = text(first, "service");
+    let region = text(first, "region");
+    let other_region = records
+        .iter()
+        .map(|record| text(record, "region"))
+        .find(|candidate| *candidate != region)
+        .unwrap_or_else(|| region.clone());
+    let magnitude = percentage(first);
+    let plain = format!("{magnitude}");
+    let scientific = format!("{magnitude:e}");
+
+    // (the case, the dimension, the option, the values compared against)
+    let rows: Vec<(&str, &str, &str, Vec<String>)> = vec![
+        ("the whole text value", SERVICE, EQUALS, vec![service.clone()]),
+        (
+            "a prefix of a text value",
+            SERVICE,
+            MATCH_STARTS_WITH,
+            vec![prefix(&service, 3)],
+        ),
+        (
+            "a suffix of a text value",
+            SERVICE,
+            MATCH_ENDS_WITH,
+            vec![suffix(&service, 3)],
+        ),
+        (
+            "an inner run of a text value",
+            SERVICE,
+            MATCH_CONTAINS,
+            vec![inner(&service, 3)],
+        ),
+        (
+            "a text value nothing holds",
+            SERVICE,
+            EQUALS,
+            vec!["NoSuchService".to_string()],
+        ),
+        (
+            "a padded text value",
+            SERVICE,
+            EQUALS,
+            vec![format!(" {service}")],
+        ),
+        (
+            "two text values at once",
+            REGION,
+            EQUALS,
+            vec![region.clone(), other_region.clone()],
+        ),
+        (
+            "a magnitude every record reaches",
+            USAGE_PERCENTAGE,
+            GREATER_THAN_OR_EQUAL,
+            vec!["0".to_string()],
+        ),
+        (
+            "the same magnitude padded",
+            USAGE_PERCENTAGE,
+            GREATER_THAN_OR_EQUAL,
+            vec![" 0 ".to_string()],
+        ),
+        (
+            "a magnitude no record reaches",
+            USAGE_PERCENTAGE,
+            GREATER_THAN_OR_EQUAL,
+            vec!["1e9".to_string()],
+        ),
+        (
+            "a record's own percentage",
+            USAGE_PERCENTAGE,
+            EQUALS,
+            vec![plain.clone()],
+        ),
+        (
+            "that percentage padded",
+            USAGE_PERCENTAGE,
+            EQUALS,
+            vec![format!(" {plain} ")],
+        ),
+        (
+            "that percentage in scientific form",
+            USAGE_PERCENTAGE,
+            EQUALS,
+            vec![scientific.clone()],
+        ),
+        (
+            "a percentage beside one nothing holds",
+            USAGE_PERCENTAGE,
+            EQUALS,
+            vec![plain.clone(), "-1".to_string()],
+        ),
+    ];
+
+    let mut options: BTreeSet<&str> = BTreeSet::new();
+    let mut selecting = 0_usize;
+    let mut empty = 0_usize;
+    for (case, key, option, values) in rows {
+        // Every probe stays inside the modelled bounds of one `Value`
+        // (`crate::free_tier::admitted_value`), so each row is a value the
+        // service accepts and then has to compare.
+        for value in &values {
+            assert!(
+                admitted_value(value),
+                "case {case:?}: the probe must be a value the model admits, got {value:?}"
+            );
+        }
+        let probes: Vec<&str> = values.iter().map(String::as_str).collect();
+        let expected = expected_for_dimension(&records, key, option, &probes);
+        let got = selected(&router, &comparison(key, &[option], &values)).await;
+        assert_eq!(
+            got, expected,
+            "case {case:?} ({key} {option} {values:?}): expected {expected:?}, got {got:?}"
+        );
+
+        options.insert(option);
+        if got.is_empty() {
+            empty += 1;
+        } else {
+            selecting += 1;
+        }
+    }
+
+    // The rows span the class the statement generalises over: every modelled
+    // `MatchOption` (`shared_types::MATCH_OPTION_VALUES`), and both outcomes a
+    // comparison can have, so no row agrees only by selecting nothing.
+    let declared: BTreeSet<&str> = MATCH_OPTION_VALUES.iter().copied().collect();
+    assert_eq!(
+        options, declared,
+        "case setup: the rows must compare under every modelled MatchOption, got {options:?} of \
+         {declared:?}"
+    );
+    assert!(
+        selecting > 0 && empty > 0,
+        "case setup: the rows must cover both outcomes, got {selecting} selecting and {empty} \
+         selecting nothing"
+    );
 }
