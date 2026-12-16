@@ -528,6 +528,12 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         crate::state::provisioning::ec2_network_plumbing::EC2_PREFIX_LIST => {
             &["Arn", "OwnerId", "PrefixListId", "Version"]
         }
+        // Source: `AWS::EC2::VPNConnection`'s own "Return values" section — the connection's
+        // `VpnConnectionId`, which is the value Amazon EC2 minted and its `Ref` returns
+        // ([`crate::state::provisioning::ec2_vpn_connection`]).
+        crate::state::provisioning::ec2_vpn_connection::EC2_VPN_CONNECTION => {
+            &[crate::state::provisioning::ec2_vpn_connection::VPN_CONNECTION_ID_ATTRIBUTE]
+        }
         // Source: `AWS::EC2::IPAM`'s own "Return values" section — the IPAM's ARN and id, the
         // two default scopes it comes up with, its default resource discovery and the
         // association of it, and the two counts. Only the ID has a form a rule here can
@@ -2385,6 +2391,13 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == crate::state::provisioning::ec2_network_plumbing::EC2_PREFIX_LIST
         || resource_type
             == crate::state::provisioning::ec2_network_plumbing::EC2_SUBNET_NETWORK_ACL_ASSOCIATION
+        // A Site-to-Site VPN CONNECTION is in the same position: `CreateVpnConnection` takes
+        // no identifier for the connection it makes — the declaration states the two gateways
+        // it runs between and the type of connection — Amazon EC2 mints the `vpn-` id, and
+        // "Ref returns the VPN connection ID", so the identifier in force is the one that
+        // service answered the create with
+        // ([`crate::state::provisioning::ec2_vpn_connection`]).
+        || resource_type == crate::state::provisioning::ec2_vpn_connection::EC2_VPN_CONNECTION
         // The three Amazon VPC IPAM types are in the same position: `CreateIpam`,
         // `CreateIpamScope` and `CreateIpamPool` take no identifier for the resource they
         // make and answer the `ipam-`/`ipam-scope-`/`ipam-pool-` id that service minted, which

@@ -139,6 +139,7 @@ use super::provisioner::service_catalog_service_actions::{
 };
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
 use super::provisioning::ec2_ipam::{EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE};
+use super::provisioning::ec2_vpn_connection::EC2_VPN_CONNECTION;
 use super::provisioning::s3files_resources::{
     S3FILES_ACCESS_POINT, S3FILES_FILE_SYSTEM, S3FILES_FILE_SYSTEM_POLICY, S3FILES_MOUNT_TARGET,
 };
@@ -872,7 +873,9 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::EC2::VPCEndpointService",
     "AWS::EC2::VPCGatewayAttachment",
     "AWS::EC2::VPCPeeringConnection",
-    "AWS::EC2::VPNConnection",
+    // The Site-to-Site VPN connection a stack declares, created in Amazon EC2 itself
+    // (`super::provisioning::ec2_vpn_connection`).
+    EC2_VPN_CONNECTION,
     "AWS::EC2::VPNGateway",
     "AWS::EC2::Volume",
     "AWS::EC2::VolumeAttachment",

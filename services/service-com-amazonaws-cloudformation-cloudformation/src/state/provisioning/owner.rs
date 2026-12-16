@@ -148,6 +148,12 @@ impl Owner {
             Self::Ec2NetworkPlumbing(kind) => {
                 ec2_network_plumbing::create(ctx, region, kind, resource, propagated).await
             }
+            // A VPN CONNECTION is taggable: the type publishes a `Tags` property and the
+            // connection is a resource Amazon EC2's `CreateTags` addresses, so it carries the
+            // tags CloudFormation gives it beside its own ([`ec2_vpn_connection::create`]).
+            Self::Ec2VpnConnection => {
+                ec2_vpn_connection::create(ctx, region, resource, propagated).await
+            }
             Self::Ec2Instance => {
                 ec2_instance::create(ctx, region, resource, propagated).await
             }
@@ -523,6 +529,12 @@ impl Owner {
             Self::Ec2NetworkPlumbing(kind) => {
                 ec2_network_plumbing::readiness(ctx, region, kind, physical_resource_id).await
             }
+            // A VPN connection comes up `pending`, in which neither of its tunnels carries
+            // traffic, so that arm waits for Amazon EC2 to report it available
+            // ([`ec2_vpn_connection::readiness`]).
+            Self::Ec2VpnConnection => {
+                ec2_vpn_connection::readiness(ctx, region, physical_resource_id).await
+            }
             // `RunInstances` answers the instance `pending`, in which nothing runs on it, so
             // this arm waits for Amazon EC2 to report it `running` — and applies the one
             // declared property that call serves only on an instance that is up, which is why
@@ -823,6 +835,9 @@ impl Owner {
             // owner and version its create answered, so there is nothing left to read once one
             // is up.
             Self::Ec2NetworkPlumbing(_) => Ok(BTreeMap::new()),
+            // A VPN connection publishes its own identifier, which the create answered, so there
+            // is nothing left to read once it is up.
+            Self::Ec2VpnConnection => Ok(BTreeMap::new()),
             // An INSTANCE is the one Amazon EC2 type here with more to read once it is up:
             // its addresses and DNS names are not assigned until it is running
             // ([`ec2_instance::ready_attributes`]).
@@ -1036,6 +1051,12 @@ impl Owner {
             // which that arm waits out ([`ec2_network_plumbing::removal`]).
             Self::Ec2NetworkPlumbing(kind) => {
                 ec2_network_plumbing::removal(ctx, region, kind, physical_resource_id).await
+            }
+            // `DeleteVpnConnection` moves the connection into `deleting` rather than taking it
+            // away as it answers, so that arm waits for Amazon EC2 to report it gone
+            // ([`ec2_vpn_connection::removal`]).
+            Self::Ec2VpnConnection => {
+                ec2_vpn_connection::removal(ctx, region, physical_resource_id).await
             }
             // `TerminateInstances` moves the instance into `shutting-down`, so this arm waits
             // for Amazon EC2 to report it `terminated` ([`ec2_instance::removal`]).
@@ -1346,6 +1367,11 @@ impl Owner {
             Self::Ec2NetworkPlumbing(kind) => {
                 ec2_network_plumbing::update(kind, resource, declared)
             }
+            // A VPN connection takes only its TAG SET anew: every other property of the type is a
+            // member of the create, and the calls that restate one on a connection that exists
+            // are not applied here, so a changed declaration is reported as not applied and the
+            // connection is replaced instead ([`ec2_vpn_connection::update`]).
+            Self::Ec2VpnConnection => ec2_vpn_connection::update(resource, declared),
             // An INSTANCE takes the policies `ModifyInstanceAttribute` writes while it runs,
             // and its tags ([`ec2_instance::update`]); the properties that are part of the
             // machine it runs as are either create-only or applied by stopping the instance,
@@ -1666,6 +1692,11 @@ impl Owner {
                 ec2_network_plumbing::retag(ctx, region, kind, resource, declared, propagated)
                     .await
             }
+            // The tags of a VPN connection that already exists are reconciled through those same
+            // two calls ([`ec2_vpn_connection::retag`]).
+            Self::Ec2VpnConnection => {
+                ec2_vpn_connection::retag(ctx, region, resource, declared, propagated).await
+            }
             Self::Ec2Instance => {
                 ec2_instance::retag(ctx, region, resource, declared, propagated).await
             }
@@ -1963,6 +1994,10 @@ impl Owner {
             Self::Ec2NetworkPlumbing(kind) => {
                 ec2_network_plumbing::delete(ctx, region, kind, resource).await
             }
+            // Nor of a VPN CONNECTION: there is no snapshot call for one, so a `Snapshot`
+            // deletion policy on one deletes the connection with no snapshot invented for it
+            // ([`ec2_vpn_connection::delete`]).
+            Self::Ec2VpnConnection => ec2_vpn_connection::delete(ctx, region, resource).await,
             // Nor of an INSTANCE: `CreateImage` and `CreateSnapshot` are calls of their own
             // that this teardown does not make, so a `Snapshot` deletion policy on one
             // terminates the instance with no image or snapshot invented for it.
@@ -2227,7 +2262,10 @@ impl Owner {
             | Self::Ec2Ipam(_)
             | Self::Ec2TransitGateway(_)
             | Self::Ec2TransitGatewayRouting(_)
-            | Self::Ec2NetworkPlumbing(_) => return Ok(ActualConfiguration::Unchecked),
+            // Nor of a VPN CONNECTION: every property of the type is a member of the create that
+            // made it, so there is no arm that reports a configuration to compare.
+            | Self::Ec2NetworkPlumbing(_)
+            | Self::Ec2VpnConnection => return Ok(ActualConfiguration::Unchecked),
             // Nor of a FLOW LOG: every property of the type is a member of the create that
             // made it, so there is no arm that reports a configuration to compare.
             Self::Ec2FlowLog => return Ok(ActualConfiguration::Unchecked),
@@ -2429,6 +2467,8 @@ impl Owner {
             }
             // And so do the ones that provision its network plumbing.
             Self::Ec2NetworkPlumbing(_) => message.to_string(),
+            // And so does the one that provisions its Site-to-Site VPN connections.
+            Self::Ec2VpnConnection => message.to_string(),
             // Amazon Cognito Identity's and Amazon Cognito user pools' do the same.
             Self::CognitoIdentityPool(_) | Self::CognitoUserPool(_) => message.to_string(),
             // A nested stack is provisioned by CloudFormation itself rather than by a provider
@@ -2750,6 +2790,10 @@ pub(in crate::state) enum Owner {
     /// customer-managed prefix list. Which of them it is travels with the owner, as it does for
     /// the types above.
     Ec2NetworkPlumbing(ec2_network_plumbing::Kind),
+    /// `AWS::EC2::VPNConnection`, whose arms are [`ec2_vpn_connection`]'s: the Site-to-Site VPN
+    /// connection Amazon EC2 makes between the customer gateway the declaration names and the
+    /// one Amazon-side gateway it names.
+    Ec2VpnConnection,
     /// `AWS::ECS::TaskDefinition`, whose arms are [`ecs_task_definition`]'s: the revision
     /// Amazon ECS registers for the resource, whose ARN — revision and all — is the identity
     /// that service assigned it.
@@ -2956,6 +3000,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = ec2_network_plumbing::kind_of(resource_type) {
         return Some(Owner::Ec2NetworkPlumbing(kind));
+    }
+    if resource_type == ec2_vpn_connection::EC2_VPN_CONNECTION {
+        return Some(Owner::Ec2VpnConnection);
     }
     if resource_type == ec2_instance::EC2_INSTANCE {
         return Some(Owner::Ec2Instance);

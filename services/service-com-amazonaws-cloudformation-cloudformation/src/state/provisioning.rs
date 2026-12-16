@@ -362,6 +362,12 @@ pub(in crate::state) mod ec2_transit_gateway_routing;
 /// because the types' own NAMES live here, beside the arms that provision them (the
 /// return-value rules name the ones whose identity their creates answer).
 pub(in crate::state) mod ec2_network_plumbing;
+/// `AWS::EC2::VPNConnection`: the Site-to-Site VPN connection a stack declares, created in
+/// Amazon EC2 itself ([`ec2_vpn_connection`]). Visible to the rest of this service's state
+/// because the type's own NAME and the name of the attribute it publishes live here, beside the
+/// arms that provision it (the return-value rules name the type, whose identity its create
+/// answers).
+pub(in crate::state) mod ec2_vpn_connection;
 /// `AWS::EC2::SpotFleet`: the Spot Fleet request a stack declares, made in Amazon EC2 itself
 /// ([`ec2_spot_fleet`]).
 mod ec2_spot_fleet;

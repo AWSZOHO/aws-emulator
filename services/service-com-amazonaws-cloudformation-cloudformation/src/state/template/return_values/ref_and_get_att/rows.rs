@@ -1874,6 +1874,21 @@ pub(crate) fn return_values(
             }
             (id, attributes)
         }
+        // The Site-to-Site VPN CONNECTION, whose identity Amazon EC2 assigns the same way:
+        // `CreateVpnConnection` takes no identifier for the connection it makes and answers the
+        // `vpn-…` id it minted, which is what "Ref returns the VPN connection ID" hands back and
+        // what the type's one published attribute is. The value computed here is the stand-in a
+        // declaration is resolved against until the create answers
+        // ([`crate::state::provisioning::ec2_vpn_connection`]).
+        crate::state::provisioning::ec2_vpn_connection::EC2_VPN_CONNECTION => {
+            let id = ec2_network_identity(
+                "vpn",
+                crate::state::provisioning::ec2_vpn_connection::VPN_CONNECTION_ID_ATTRIBUTE,
+                name,
+                &mut attributes,
+            );
+            (id, attributes)
+        }
         // The ASSOCIATION that puts one route table on one subnet. Amazon EC2 mints the
         // `rtbassoc-…` id for it, which a declaration never states and no naming rule can
         // compute — so the physical id starts as the name CloudFormation computed and
