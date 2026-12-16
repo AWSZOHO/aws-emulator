@@ -28,7 +28,7 @@
 //!
 //! The role a provider manages compute as is part of what the client provisions in this
 //! account, so "IAM holds no role under that name" is an answer about the role the request
-//! named — the same answer a function's EXECUTION role gets. That
+//! named. That
 //! is the reading `state::capacity_provider::operator_role_is_unassumable` takes
 //! (`service_common::iam_role::role_is_unassumable`), beside
 //! `state::capacity_provider::operator_role_is_of_another_account` for the pass, and this
@@ -166,6 +166,39 @@ pub(crate) fn trust(effect: &str, principal: &str) -> Value {
             "Action": "sts:AssumeRole",
         }],
     })
+}
+
+/// Replace, through IAM's own `UpdateAssumeRolePolicy`, the trust policy the role `name`
+/// carries, and answer nothing: what a later resolution reads is the document IAM now holds.
+///
+/// `pub(crate)` for the same reason [`given_role`] is: a suite that drives ONE request across
+/// the change of state that decides it needs the stored document changed the way a client
+/// changes it, rather than a second role created beside the first.
+pub(crate) async fn given_trust_policy(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    trust: &Value,
+) {
+    let body = format!(
+        "Action=UpdateAssumeRolePolicy&Version=2010-05-08&RoleName={}&PolicyDocument={}",
+        form_encode(name),
+        form_encode(&trust.to_string()),
+    );
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", "iam.amazonaws.com")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(bytes::Bytes::from(body))
+        .expect("the test request must build");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let xml = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the trust policy of {name:?} must be replaced in IAM, got {status} {xml}"
+    );
 }
 
 /// The grant AWS publishes for the role a client hands Lambda as a capacity provider's

@@ -3,20 +3,19 @@
 //! The execution role a write names is resolved against IAM AT THE MOMENT OF THE WRITE.
 //!
 //! RULE: an operation that STORES the execution role a function runs as refuses the write with
-//! `InvalidParameterValueException` (HTTP 400), persisting nothing, when IAM answers that the
-//! assume this service makes cannot succeed — this account's IAM holds NO role under the name
-//! the ARN carries, or it holds one whose trust policy does not let `lambda.amazonaws.com`
-//! perform `sts:AssumeRole` on it — and serves it once IAM answers that it can. The answer is
-//! therefore a reading of IAM's records as they stand, not of the request: the SAME create,
-//! naming the SAME role, is refused before the role exists and served after it is created, with
-//! the role stored exactly as the request supplied it.
+//! `InvalidParameterValueException` (HTTP 400), persisting nothing, when IAM answers that a
+//! role it HOLDS cannot be assumed — the trust policy that stored role carries does not let
+//! `lambda.amazonaws.com` perform `sts:AssumeRole` on it — and serves it once IAM answers that
+//! it can. The answer is therefore a reading of IAM's records as they stand, not of the
+//! request: the SAME create, naming the SAME role, is refused while the document IAM holds
+//! withholds this service and served once that document admits it, with the role stored exactly
+//! as the request supplied it.
 //!
 //! What this adds to its siblings: `execution_role_refusal_envelope.rs` and
-//! `execution_role_provisioned_out_of_band.rs` drive static tables, each role either held or
-//! unheld for the whole test, and `execution_role_resolution.rs` pins what happens with no IAM
-//! to ask. None of them drives ONE request across the change of state that decides it, which is
-//! what says the refusal is computed from the records rather than from the shape of the
-//! request.
+//! `execution_role_provisioned_out_of_band.rs` drive static tables, each role's document fixed
+//! for the whole test. Neither drives ONE request across the change of state that decides it,
+//! which is what says the refusal is computed from the records rather than from the shape of
+//! the request.
 //!
 //! The rows differ along what the rule generalises over — the form of the ARN that names a role
 //! of this account: at the account root, under a one-segment path, under a nested path, over
@@ -25,19 +24,24 @@
 //! served with no record of it anywhere and no record is what makes it servable.
 //!
 //! IAM is mounted BESIDE Lambda on ONE engine, exactly as `core/router/src/lib.rs` mounts them,
-//! and each role is created through IAM's own `CreateRole`, so what the second half of each row
-//! reads is the trust document IAM persisted.
+//! and each role is created — and its trust policy later replaced — through IAM's own
+//! `CreateRole` and `UpdateAssumeRolePolicy`, so what each half of a row reads is the trust
+//! document IAM persisted.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::capacity_provider_operator_role::{given_role, router_with_iam, trust};
+use crate::capacity_provider_operator_role::{
+    given_role, given_trust_policy, router_with_iam, trust,
+};
 use crate::function_lifecycle::{
     create_function, json_call, package_bytes, zip_file, Answer, ACCOUNT,
 };
 
-/// The service principal a function's execution role has to admit.
+/// The service principal a function's execution role has to admit, and another service's,
+/// which grants this service no assume at all.
 const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
+const OTHER_PRINCIPAL: &str = "ec2.amazonaws.com";
 
 /// AWS's refusal of an execution role Lambda cannot assume: fixed text for this error class,
 /// carrying nothing of the request or of the state.
@@ -184,11 +188,11 @@ async fn assert_created_as(case: &str, router: &MultiServiceRouter, name: &str, 
 }
 
 /// RULE (above): one create, naming one role, answered by what IAM holds at the moment it is
-/// made — refused with the whole modelled envelope and nothing persisted while this account's
-/// IAM holds no such role, and served with the role stored as supplied once IAM holds it with a
-/// trust policy admitting this service.
+/// made — refused with the whole modelled envelope and nothing persisted while the document
+/// this account's IAM holds for the role withholds this service, and served with the role
+/// stored as supplied once that document admits it.
 #[tokio::test]
-async fn a_create_refused_for_an_absent_role_is_served_once_iam_holds_it() {
+async fn a_create_a_trust_policy_refuses_is_served_once_the_policy_admits_this_service() {
     let (router, _engine) = router_with_iam();
 
     for (index, row) in rows().iter().enumerate() {
@@ -209,14 +213,18 @@ async fn a_create_refused_for_an_absent_role_is_served_once_iam_holds_it() {
             continue;
         };
 
-        // Before the role exists, the create is refused and nothing is created.
+        // The client provisions the role, through IAM's own CreateRole, under the name the ARN
+        // carries — with a trust policy that names another service, so the stored document
+        // withholds the assume this service makes.
+        given_role(&router, row.case, held_as, &trust("Allow", OTHER_PRINCIPAL)).await;
+
+        // While that document stands, the create is refused and nothing is created.
         let refused = create_function(&router, &create_body(&name, &row.role_arn)).await;
         assert_not_assumable(row.case, &refused);
         assert_no_function(row.case, &router, &name).await;
 
-        // The client provisions the role, through IAM's own CreateRole, under the name the ARN
-        // carries.
-        given_role(&router, row.case, held_as, &trust("Allow", LAMBDA_PRINCIPAL)).await;
+        // The client fixes the trust policy, through IAM's own UpdateAssumeRolePolicy.
+        given_trust_policy(&router, row.case, held_as, &trust("Allow", LAMBDA_PRINCIPAL)).await;
 
         // The same create, unchanged, is now served, and the function runs as the ARN the
         // request supplied rather than as the ARN IAM minted.
@@ -224,7 +232,8 @@ async fn a_create_refused_for_an_absent_role_is_served_once_iam_holds_it() {
         assert_eq!(
             served.status,
             201,
-            "case {:?}: expected 201 from CreateFunction once the role exists, got {} {}",
+            "case {:?}: expected 201 from CreateFunction once the trust policy admits this \
+             service, got {} {}",
             row.case,
             served.status,
             String::from_utf8_lossy(&served.body)

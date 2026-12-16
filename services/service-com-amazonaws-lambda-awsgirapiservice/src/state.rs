@@ -1396,25 +1396,33 @@ pub const EXECUTION_ROLE_PRINCIPAL: &str = "lambda.amazonaws.com";
 pub const ROLE_NOT_ASSUMABLE_MESSAGE: &str =
     "The role defined for the function cannot be assumed by Lambda.";
 
-/// Whether IAM ANSWERED that `role_arn` is an execution role this service could not
-/// assume: this account's IAM holds NO role under the name the ARN carries, or it holds one
-/// whose trust policy does not let [`EXECUTION_ROLE_PRINCIPAL`] assume it.
+/// Whether IAM ANSWERED that `role_arn` is a role it HOLDS and this service could not
+/// assume: this account's IAM holds a role under the name the ARN carries, and the trust
+/// policy that STORED role carries does not let [`EXECUTION_ROLE_PRINCIPAL`] assume it.
 ///
 /// A function RUNS AS the role the caller names, and this service ASSUMES that role to run
 /// it, so every operation that STORES a function's execution role resolves it against this
-/// account's IAM before it writes: an assume this account's IAM answers cannot succeed —
-/// because there is no such role to assume, or because the role there is withholds this
-/// principal — is the operation's modelled 400 ([`ROLE_NOT_ASSUMABLE_MESSAGE`]) with nothing
-/// persisted. The two answers are one condition, which is why the sentence AWS states names
-/// neither the role nor which of them it was. IAM is reached the way any emulated service
-/// reaches another: through the in-process callback
+/// account's IAM before it writes: a stored trust document that withholds this principal is
+/// the operation's modelled 400 ([`ROLE_NOT_ASSUMABLE_MESSAGE`]) with nothing persisted. IAM
+/// is reached the way any emulated service reaches another: through the in-process callback
 /// ([`smithy_server_runtime::OperationContext::callback`]), so this crate names no other
 /// service crate.
 ///
-/// `false` — do not refuse — for every case where nothing is KNOWN about the role: a value
-/// that names no IAM role of this account (another account's IAM is not this emulator's to
-/// ask), an emulator with no IAM mounted to ask at all, and an answer this emulator could
-/// not read. A refusal has to be grounded in what IAM answered, never in a hop that failed.
+/// `false` — do not refuse — wherever nothing is KNOWN about the role, including the answer
+/// that this account's IAM holds NO role under that name. An execution role is routinely
+/// provisioned outside the client that creates the function — a client's ordinary
+/// create-then-invoke sequence names a role it never created HERE — so an absent record is
+/// evidence about this emulator's store rather than about the role the request named, and
+/// refusing on it would make the whole create surface unreachable for such a client. The
+/// other silent answers are a value that names no IAM role of this account (another
+/// account's IAM is not this emulator's to ask), an emulator with no IAM mounted to ask at
+/// all, and an answer this emulator could not read: a refusal has to be grounded in what IAM
+/// answered about a role it holds, never in a hop that failed.
+///
+/// A surface whose recorded behaviour REFUSES a role that does not exist reads the other
+/// half of the shared question instead — the operator role of a capacity provider does
+/// ([`capacity_provider::operator_role_is_unassumable`]) — which is why the choice between
+/// the two readings is made per surface and not here.
 ///
 /// The whole question — which role of this account the value names, what IAM answers
 /// about it, and whether the trust policy it carries admits a service principal — is
@@ -1426,8 +1434,13 @@ pub async fn execution_role_is_unassumable(
     region: &str,
     role_arn: &str,
 ) -> bool {
-    ::service_common::iam_role::role_is_unassumable(ctx, region, role_arn, EXECUTION_ROLE_PRINCIPAL)
-        .await
+    ::service_common::iam_role::held_role_is_unassumable(
+        ctx,
+        region,
+        role_arn,
+        EXECUTION_ROLE_PRINCIPAL,
+    )
+    .await
 }
 
 /// One layer a function's execution environment holds.

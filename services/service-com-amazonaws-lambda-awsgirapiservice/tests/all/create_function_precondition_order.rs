@@ -6,10 +6,10 @@
 //! first, then the EXECUTION ROLE the function would run as, and only then the DEPLOYMENT
 //! PACKAGE the request points at — so a request that fails two of those at once is refused
 //! for the EARLIEST one, and nothing is created. A role this account's IAM answers cannot be
-//! assumed is therefore reported as `InvalidParameterValueException` "The role defined for
-//! the function cannot be assumed by Lambda." even when the package reference the same
-//! request carries resolves to nothing, and a member outside its own constraint is reported
-//! before either.
+//! assumed — one it HOLDS whose trust policy withholds this service — is therefore reported as
+//! `InvalidParameterValueException` "The role defined for the function cannot be assumed by
+//! Lambda." even when the package reference the same request carries resolves to nothing, and
+//! a member outside its own constraint is reported before either.
 //!
 //! Why the order is contract: the role is a precondition of the FUNCTION, while an image
 //! reference or an Amazon S3 object is a precondition of its PACKAGE — a client whose role
@@ -329,10 +329,11 @@ async fn a_member_outside_its_constraint_is_refused_before_the_role() {
 
 /// RULE (the role leg of that order, over the answers IAM can give about a role): the role a
 /// create names is resolved against THIS account's IAM, and the create is refused with
-/// Lambda's fixed sentence — storing nothing — exactly when IAM ANSWERS that the assume
-/// cannot succeed: this account's IAM holds NO role under the name the ARN carries, or it
-/// holds one whose trust policy withholds the principal. Every value IAM answers nothing of
-/// the kind about is served and stored as supplied: a role of ANOTHER account, which this
+/// Lambda's fixed sentence — storing nothing — exactly when IAM ANSWERS that a role it HOLDS
+/// cannot be assumed: it holds a role under the name the ARN carries whose trust policy
+/// withholds the principal. Every value IAM answers nothing of the kind about is served and
+/// stored as supplied: a name this account's IAM holds no role under, which is how an
+/// execution role provisioned out of band reads, and a role of ANOTHER account, which this
 /// emulator's IAM is not the one to ask about.
 ///
 /// The rows differ along what IAM answers and along the form of the ARN: unheld at the
@@ -362,19 +363,19 @@ async fn a_role_iam_answers_cannot_be_assumed_is_refused_and_stores_nothing() {
         (
             "a name this account's IAM holds no role under",
             format!("arn:aws:iam::{ACCOUNT}:role/precondition-order-never-created"),
-            false,
+            true,
         ),
         (
             "an unheld role under a path",
             format!("arn:aws:iam::{ACCOUNT}:role/service-role/precondition-order-never-created"),
-            false,
+            true,
         ),
         (
             // Every character class the model's `RoleArn` pattern admits in a role name
             // (`smithy_query(query="shape", shape="RoleArn")`).
             "an unheld role name holding every admitted character class",
             format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
-            false,
+            true,
         ),
         (
             "a role this account's IAM holds, trusting another service",
