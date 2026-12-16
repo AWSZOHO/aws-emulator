@@ -53,3 +53,14 @@ Model citations from services/service-com-amazonaws-lightsail-lightsail-20161128
 2. Replay corpus simparity-wire-aws-v1 and inspect lightsail-catalog-get-bundles#task#1.
 3. By hand: call GetBundles and compare the returned list against AWS's catalog by bundleId. Every element up to index 48 matches; from index 49 onward (the large Linux/Unix bundles and all WINDOWS-platform bundles) the `price` member differs while every other member is identical — e.g. m_12xlarge_1_0 is served at 1684.0 instead of 1764.0, m_16xlarge_1_0 at 2244.0 instead of 2344.0, m_large_win_1_0 at 104.0 instead of 134.0.
 4. Confirm the scope by filtering the response to supportedPlatforms == ['WINDOWS'] — every Windows bundle's price diverges.
+
+## Resolution (partial — what was fixed, and what is still open)
+
+Fixed: the bundle catalog in `services/service-com-amazonaws-lightsail-lightsail-20161128/src/state/bundles.rs` now carries the published figure for every bundleId this report, the replay and the model give evidence for — `m_12xlarge_1_0` at 1764.0, `m_16xlarge_1_0` at 2344.0 and `m_large_win_1_0` at 134.0 — and the derivation behind the stale tail is gone: that family's Windows column is no longer computed as its Linux/Unix price plus the general-purpose family's per-vCPU licence (the recorded 16 GB Windows row is $60 above its Linux/Unix row where the general-purpose row of the same size and vCPU count is $30 above its own), and its two largest Linux/Unix rows are no longer extrapolated from the 256 GB row. Replay of `lightsail-catalog-get-bundles#task#1` confirms `$.bundles[49]`, `[50]` and `[51]` now match; the suite `tests/all/bundle_published_prices.rs` pins the rule over both families and every column.
+
+Still open, and the reason this report's replay key `lightsail|GetBundles|2xx->2xx|$.bundles[*]` has not cleared: the recorded list runs on past the rows this checkout can identify. After the fix the divergence starts at `$.bundles[52]` and continues to `[71]` and beyond, i.e.
+
+- the memory-optimized Windows rows above the 16 GB one (`m_xlarge_win_1_0` through `m_16xlarge_win_1_0`): nothing available here prices them, so they carry known-unverified placeholder figures, marked as such in that table's doc comment, to be replaced row by row as a recording prices them; and
+- the positions from `$.bundles[58]` on, where this catalog's 58 rows end and the recorded one continues: the bundleIds of those rows are named nowhere in this checkout, so the rows cannot be published yet.
+
+A later sweep that reports those bundleIds and figures should reopen this cluster with them.

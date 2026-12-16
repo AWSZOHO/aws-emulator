@@ -65,7 +65,9 @@ const GENERAL_PURPOSE_GENERATION: &str = "3_0";
 /// power 5,000, through `m_16xlarge_1_0` at 64 vCPUs, 512 GB, the table's 1,280 GB
 /// SSD and power 8,000), together with the Windows column of the same sizes. The
 /// monthly figures are the ones `crate::state`'s catalog publishes for each
-/// column.
+/// column; the ones a recorded answer prices are this family's whole Linux/Unix
+/// column ($74, $144, $294, $584, $1,174, $1,764 and $2,344 from its smallest size
+/// up) and its 16 GB Windows row at $134.
 struct MemoryPlan {
     size: &'static str,
     name: &'static str,
@@ -95,7 +97,7 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         transfer_per_month_in_gb: 5_120,
         power: 3_000,
         price: 74.0,
-        windows_price: 104.0,
+        windows_price: 134.0,
     },
     MemoryPlan {
         size: "xlarge",
@@ -149,7 +151,7 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         disk_size_in_gb: 1_280,
         transfer_per_month_in_gb: 10_240,
         power: 7_500,
-        price: 1_684.0,
+        price: 1_764.0,
         windows_price: 2_244.0,
     },
     MemoryPlan {
@@ -160,7 +162,7 @@ const MEMORY_PLANS: &[MemoryPlan] = &[
         disk_size_in_gb: 1_280,
         transfer_per_month_in_gb: 10_240,
         power: 8_000,
-        price: 2_244.0,
+        price: 2_344.0,
         windows_price: 2_984.0,
     },
 ];

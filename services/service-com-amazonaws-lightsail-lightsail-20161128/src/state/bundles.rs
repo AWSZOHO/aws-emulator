@@ -439,17 +439,30 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
 /// The monthly prices are this family's own PUBLISHED column figures, row by
 /// row, not a rate applied to a row's hardware: the plan table prices the
 /// Linux/Unix column of this family at $74 for its 16 GB row, $144 at 32 GB,
-/// $294 at 64 GB, $584 at 128 GB and $1,174 at 256 GB — a step that is neither
-/// a constant per-GB rate nor a doubling, which is why each figure is carried
-/// per entry. The Windows column adds the licence the plan table charges a plan
-/// of that vCPU count, the figure its general-purpose row of the same vCPU count
-/// carries ($30 at 2 vCPUs, $40 at 4, $80 at 8, $190 at 16, $370 at 32, $560 at
-/// 48 and $740 at 64): a Windows Server licence is charged per core, so it
-/// follows the plan's vCPU count rather than its memory. A figure reported here
-/// that a later recording prices differently is a figure to correct in this
-/// table, not in the handler — and the rows above the 256 GB one are the rows no
-/// recording has priced yet, so they carry the figure this table was first
-/// written with.
+/// $294 at 64 GB, $584 at 128 GB, $1,174 at 256 GB, $1,764 at 384 GB and $2,344
+/// at 512 GB — a step that is neither a constant per-GB rate nor a doubling,
+/// which is why each figure is carried per entry rather than extrapolated from
+/// the row below it.
+///
+/// The Windows column is published independently of the Linux/Unix one HERE too,
+/// and independently of the other family's Windows column: the plan table prices
+/// this family's 16 GB Windows row at $134, which is $60 above its Linux/Unix row
+/// where the general-purpose family's Windows row of the same size and vCPU count
+/// is $30 above its own — so neither that family's licence schedule nor any
+/// per-core, per-GB or per-plan markup of this family's Linux/Unix column
+/// reproduces it. A figure here that a recording prices differently is a figure to
+/// correct in this table, not in the handler.
+///
+/// CHOSEN, and KNOWN-UNVERIFIED, for the Windows rows above the 16 GB one: no
+/// recorded answer prices them, so they carry the figures this table was first
+/// written with — the ones the per-vCPU licence derivation above produced, which
+/// the 16 GB row shows this column is not published by. They are therefore
+/// placeholders to be REPLACED row by row as a recording prices them, never
+/// figures to re-derive from another row or column; the open report on this
+/// catalog's tail tracks them. What holds of them meanwhile is only what the
+/// column's shape requires: the published hardware of their size at a monthly
+/// figure above both their own Linux/Unix row and the Windows row below them,
+/// which is what a caller comparing plans reads off the column.
 ///
 /// Lightsail has retired none of these sizes, so every entry is active.
 pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
@@ -463,7 +476,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         power: 3_000,
         price_usd_per_month: 74.0,
         windows: Some(WindowsPlan {
-            price_usd_per_month: 104.0,
+            price_usd_per_month: 134.0,
             disk_size_in_gb: 160,
             power: 3_000,
             ipv6_only_price_usd_per_month: None,
@@ -560,7 +573,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         // which the plan above it carries too.
         transfer_gb_per_month: 10_240,
         power: 7_500,
-        price_usd_per_month: 1_684.0,
+        price_usd_per_month: 1_764.0,
         windows: Some(WindowsPlan {
             price_usd_per_month: 2_244.0,
             disk_size_in_gb: 1_280,
@@ -579,7 +592,7 @@ pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
         disk_size_in_gb: 1_280,
         transfer_gb_per_month: 10_240,
         power: 8_000,
-        price_usd_per_month: 2_244.0,
+        price_usd_per_month: 2_344.0,
         windows: Some(WindowsPlan {
             price_usd_per_month: 2_984.0,
             disk_size_in_gb: 1_280,
