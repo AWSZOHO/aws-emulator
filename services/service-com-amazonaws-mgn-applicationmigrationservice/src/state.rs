@@ -353,10 +353,11 @@ pub const NETWORK_MIGRATION_EXECUTION_QUOTA: usize = 1_000;
 /// the modelled failure, and records nothing.
 ///
 /// An account OTHER than the one the caller's credentials speak for — the linked-account
-/// path an operation's `accountID` member addresses — is never put in the set by a call
-/// signed for another account: initializing such an account needs that account's own
-/// credentials, which this emulator has no way to present. So that account keeps answering
-/// the modelled refusal however often the caller's own account is onboarded.
+/// path an operation's `accountID` member addresses — is NOT in the set, and is never put in
+/// it by a call signed for another account: initializing such an account needs that
+/// account's own credentials, which this emulator has no way to present. So that account
+/// answers the modelled refusal however often the caller's own account is onboarded, and
+/// that refusal is what a gated operation naming it reports.
 ///
 /// A set of account ids and nothing more, with the four operations this crate makes of it:
 /// [`Self::contains`], [`Self::insert`], [`Self::remove`] and [`Self::len`]. It is not a
@@ -390,7 +391,8 @@ impl InitializedAccounts {
     ///
     /// Nothing in this service's API removes an account's initialization — AWS publishes no
     /// such operation — so this serves a caller that has to put an account in the position
-    /// an account this emulator presents no credentials for is in.
+    /// an account this emulator presents no credentials for is in, the served account
+    /// included.
     pub fn remove(&mut self, account_id: &str) -> bool {
         self.0.remove(account_id)
     }
@@ -411,9 +413,9 @@ impl InitializedAccounts {
 /// Per-service state for com-amazonaws-mgn-applicationmigrationservice. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsMgnApplicationmigrationserviceState {
-    /// The accounts this service is initialized for — every account a concluded
-    /// `InitializeService` recorded an onboarding for, and no other: see
-    /// [`InitializedAccounts`]. Bounded by [`ACCOUNT_QUOTA`].
+    /// The accounts this service is initialized for — the one this emulator serves, plus
+    /// every further account a concluded `InitializeService` recorded an onboarding for:
+    /// see [`InitializedAccounts`]. Bounded by [`ACCOUNT_QUOTA`].
     pub initialized_accounts: InitializedAccounts,
     /// Every application, by `applicationID`.
     pub applications: HashMap<String, Application>,
@@ -2054,6 +2056,59 @@ pub fn application_archived(application_id: &str) -> ConflictException {
 /// a request that asks an archived application to change.
 const ARCHIVED_APPLICATION_MESSAGE: &str = "Cannot perform actions on an archived application";
 
+/// The replication type `UpdateSourceServerReplicationType` may put a source server into:
+/// the AGENTLESS one, which is what that operation documents itself as being for
+/// ("SNAPSHOT_SHIPPING should be used for agentless replication",
+/// `smithy_query(query="doc",shape="UpdateSourceServerReplicationType")`). It is one of the
+/// model's `ReplicationType` values ([`crate::ops::types::REPLICATION_TYPE_VALUES`]).
+///
+/// Putting a server back under a replication AGENT is not something an API call does — the
+/// agent is installed on the server itself — so the agent-based value is not a target this
+/// API sets, and a request naming it is refused with
+/// [`replication_type_not_valid_for_api`].
+///
+/// RECORDED behaviour, which is what this reading rests on: the operation's own prose says it
+/// "Allows you to change between the AGENT_BASED replication type and the SNAPSHOT_SHIPPING
+/// replication type", but the recorded wire refuses a request naming the agent-based type with
+/// the modelled `ConflictException` and that API's own sentence — and refuses it BEFORE the
+/// server the request names is looked up, i.e. on nothing but the type asked for. A rule keyed
+/// on the stored server's current type instead could not reach that answer at all for an id the
+/// account holds no server under, so the accepted target set is read from the request, and the
+/// prose is read as describing the pair of types the member ranges over rather than the pair of
+/// directions this API serves.
+pub const AGENTLESS_REPLICATION_TYPE: &str = "SNAPSHOT_SHIPPING";
+
+/// Whether `UpdateSourceServerReplicationType` may put a source server into
+/// `replication_type` — the accepted target set of that API, which is
+/// [`AGENTLESS_REPLICATION_TYPE`] alone.
+///
+/// A fact about the REQUEST, so the handler decides it from the request alone, ahead of
+/// looking up the source server it names.
+#[must_use]
+pub fn api_may_set_replication_type(replication_type: &str) -> bool {
+    replication_type == AGENTLESS_REPLICATION_TYPE
+}
+
+/// The modelled refusal for a request asking `api` to set a replication type that API may
+/// not set ([`api_may_set_replication_type`]).
+///
+/// The sentence is the one Application Migration Service words this conflict with; its only
+/// variable part is the API being called, which the caller named by calling it. The refusal
+/// is about the request rather than about a resource, so it names no `resourceId` and no
+/// `resourceType`: no source server has been looked up when it is answered.
+pub fn replication_type_not_valid_for_api(api: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!(
+            "API {api} not executed because server replication type is not valid for this API \
+             - see API documentation for details"
+        )),
+        code: None,
+        resource_id: None,
+        resource_type: None,
+        errors: None,
+    }
+}
+
 /// The modelled refusal when the emulator's own [`ACCOUNT_QUOTA`] is reached: the
 /// request cannot be served because this store tracks no further accounts.
 pub fn account_quota_exceeded() -> ValidationException {
@@ -2363,54 +2418,61 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 mod account_gate_tests {
     use super::*;
 
-    /// The account forms the gate is asked about: the one this emulator's own credentials
-    /// speak for, and the linked-account path an `accountID` member addresses, in each
-    /// spelling the modelled member allows (`@length` 12, `[0-9]{12,}`).
-    fn account_forms() -> Vec<(&'static str, String)> {
+    /// The LINKED-account forms the gate is asked about: the accounts an operation's
+    /// `accountID` member addresses, in spellings the modelled member allows (`@length` 12,
+    /// `[0-9]{12,}`), none of them the one this emulator's own credentials speak for.
+    fn linked_account_forms() -> Vec<(&'static str, String)> {
         vec![
-            (
-                "the account this emulator serves",
-                ::engine::emulator_account_id().to_string(),
-            ),
-            ("all-zero digits", "000000000000".to_string()),
             ("another account", "123456789012".to_string()),
             ("digits ending in zero", "999999999990".to_string()),
+            ("a single digit apart from the served one", {
+                let served = ::engine::emulator_account_id();
+                format!("{}1", &served[..served.len() - 1])
+            }),
         ]
     }
 
-    /// RULE: the account this emulator serves is onboarded from the moment the store exists,
-    /// and every OTHER account is onboarded exactly when something has recorded an
-    /// onboarding of it — so recording one account says nothing about any other, and an
-    /// account whose record is taken back out is refused again.
+    /// RULE: the one account this emulator serves is onboarded from the moment the store
+    /// exists, and every OTHER account is onboarded exactly when something has recorded an
+    /// onboarding of it — so the gate answers the served account `true` on a store nothing
+    /// has called, answers a linked account `false` until a record exists for it, and
+    /// recording one account says nothing about any other.
     #[test]
-    fn the_gate_serves_the_served_account_and_the_accounts_an_onboarding_was_recorded_for() {
+    fn the_gate_holds_the_served_account_and_every_account_an_onboarding_recorded() {
         let served = ::engine::emulator_account_id().to_string();
         let fresh = ComAmazonawsMgnApplicationmigrationserviceState::default();
         assert_eq!(
             fresh.initialized_accounts.len(),
             1,
-            "a store that has just come up holds the served account alone, got {} account(s)",
+            "a store that has just come up holds the served account and no other, got {} \
+             account(s)",
             fresh.initialized_accounts.len()
         );
-        for (case, account) in account_forms() {
-            let expected = account == served;
-            assert_eq!(
-                fresh.is_initialized(&account),
-                expected,
-                "case {case:?}: a store that has just come up must answer the gate {expected}, \
-                 got {}",
-                fresh.is_initialized(&account)
+        assert!(
+            fresh.is_initialized(&served),
+            "case \"the account this emulator serves\": a store that has just come up must \
+             answer the gate true, got false"
+        );
+        for (case, account) in linked_account_forms() {
+            assert!(
+                !fresh.is_initialized(&account),
+                "case {case:?}: an account nothing has onboarded must answer the gate false, \
+                 got true"
             );
         }
 
-        for (recorded_case, recorded) in account_forms() {
+        for (recorded_case, recorded) in linked_account_forms() {
             let mut store = ComAmazonawsMgnApplicationmigrationserviceState::default();
             assert!(
                 store.initialize_account(&recorded),
-                "case {recorded_case:?}: recording an onboarding must be accepted"
+                "case {recorded_case:?}: recording the onboarding must be accepted"
             );
-            for (case, account) in account_forms() {
-                let expected = account == recorded || account == served;
+            assert!(
+                store.is_initialized(&served),
+                "case {recorded_case:?}: the served account stays onboarded, got false"
+            );
+            for (case, account) in linked_account_forms() {
+                let expected = account == recorded;
                 assert_eq!(
                     store.is_initialized(&account),
                     expected,
@@ -2440,7 +2502,50 @@ mod account_gate_tests {
                 "case {recorded_case:?}: an account whose record was taken out must be refused \
                  again"
             );
+            // The served account's record is a membership like any other: taking it out
+            // puts that account in the position a linked account is in.
+            assert!(
+                store.initialized_accounts.remove(&served),
+                "case {recorded_case:?}: the served account's record must be removable"
+            );
+            assert!(
+                !store.is_initialized(&served),
+                "case {recorded_case:?}: the served account must be refused once its record is \
+                 out, got true"
+            );
         }
+    }
+
+    /// RULE: `UpdateSourceServerReplicationType` may set the AGENTLESS replication type and
+    /// no other value of the modelled `ReplicationType` enumeration, and the refusal for a
+    /// value outside that set names the API the caller called.
+    #[test]
+    fn only_the_agentless_replication_type_is_a_target_this_api_sets() {
+        assert!(
+            crate::ops::types::REPLICATION_TYPE_VALUES.contains(&AGENTLESS_REPLICATION_TYPE),
+            "the accepted target must be one of the modelled values {:?}, got {}",
+            crate::ops::types::REPLICATION_TYPE_VALUES,
+            AGENTLESS_REPLICATION_TYPE
+        );
+        for value in crate::ops::types::REPLICATION_TYPE_VALUES {
+            let expected = *value == AGENTLESS_REPLICATION_TYPE;
+            assert_eq!(
+                api_may_set_replication_type(value),
+                expected,
+                "case {value:?}: expected the API to accept it {expected}, got {}",
+                api_may_set_replication_type(value)
+            );
+        }
+        let refusal = replication_type_not_valid_for_api("UpdateSourceServerReplicationType");
+        assert_eq!(
+            refusal.message.as_deref(),
+            Some(
+                "API UpdateSourceServerReplicationType not executed because server replication \
+                 type is not valid for this API - see API documentation for details"
+            ),
+            "the refusal names the API being called, got {:?}",
+            refusal.message
+        );
     }
 
     /// RULE: the account keyspace is bounded ([`ACCOUNT_QUOTA`]) — an account already

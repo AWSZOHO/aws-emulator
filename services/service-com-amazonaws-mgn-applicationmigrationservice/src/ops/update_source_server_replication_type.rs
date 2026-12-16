@@ -5,6 +5,14 @@
 //! Records the replication type the request names on the source server it names, within
 //! the account it acts on, and answers that server's record as the store now holds it.
 //!
+//! The type the request asks for has to be one this API may set — the AGENTLESS one
+//! (`crate::state::api_may_set_replication_type`), this operation being how a server is
+//! moved to agentless replication; a request naming the agent-based type is refused with
+//! the modelled `ConflictException` (409). That is a fact about the REQUEST, so it is
+//! decided ahead of the ownership lookup, and the conflict therefore outranks the
+//! `ResourceNotFoundException` (404) an id the account holds no server under would be
+//! refused with.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -181,8 +189,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The account gate is evaluated ahead of the per-resource lookup, exactly as it
         // is everywhere else in this service: the modelled field constraints (the
         // `ReplicationType` value set among them) were already refused at the boundary,
-        // so a well-formed request on an uninitialized account is refused here and
-        // nowhere else.
+        // so a well-formed request on an account this service is not initialized in is
+        // refused here and nowhere else.
         if !store.is_initialized(&account) {
             crate::state::audit(
                 ctx.parts(),
@@ -194,6 +202,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdateSourceServerReplicationTypeErrorModeled::UninitializedAccountException(
                     crate::state::uninitialized_account(),
+                )
+                .into(),
+            );
+        }
+
+        // WHICH replication type this API may set is a fact about the request alone, so it
+        // is decided before the store is asked about the server the request named: a
+        // request asking for a type outside this API's accepted set is the modelled
+        // conflict whether or not the account holds that server, which is why that
+        // refusal outranks the not-found one below.
+        if !crate::state::api_may_set_replication_type(&input.replication_type) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                source_server_id,
+                "refused: ConflictException",
+            );
+            return Err(
+                UpdateSourceServerReplicationTypeErrorModeled::ConflictException(
+                    crate::state::replication_type_not_valid_for_api(Self::NAME),
                 )
                 .into(),
             );

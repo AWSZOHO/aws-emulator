@@ -13,13 +13,13 @@
 //! Idempotent — the resources an earlier call established are reported as established and
 //! the flag is a set membership, so a second call changes nothing and still answers 204.
 //!
-//! NOTHING but this call records an account (`crate::state::InitializedAccounts` comes up
-//! empty), so the account this emulator serves is uninitialized until a client onboards it
-//! here: every operation whose model declares `UninitializedAccountException` refuses that
-//! account first, ahead of its own resource work, which is the position a client keying its
-//! bootstrap on the gate starts from. A repeat of the call is idempotent: it still
-//! establishes the IAM resources and still answers the modelled `ValidationException` when
-//! it could not.
+//! The account this emulator presents credentials for is already onboarded when the store
+//! comes up (`crate::state::InitializedAccounts`), so for that account this call is the
+//! idempotent repeat described above: it still establishes the IAM resources and still
+//! answers the modelled `ValidationException` when it could not. Every operation whose
+//! model declares `UninitializedAccountException` refuses an account that is NOT onboarded
+//! first, ahead of its own resource work, which is the position a client keying its
+//! bootstrap on the gate starts from.
 //!
 //! The operation models NO `accountID` member, so it initializes the caller's own
 //! account and nothing else. A request to another operation that names a different

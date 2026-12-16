@@ -12,12 +12,12 @@
 //! (`BadRequestException`) from an uninitialized account (`UninitializedAccountException`)
 //! from a missing resource (`ResourceNotFoundException`) by the code alone.
 //!
-//! Nothing but a recorded `InitializeService` onboards an account, so a row that needs an
-//! account this service holds no initialization of states that precondition through
-//! `Mgn::withdraw_initialization`, which asserts it and also takes an onboarding back out
-//! where a row recorded one. What the gate serves once the onboarding IS recorded is
-//! `account_gate_serves_the_served_account.rs`, and that it refuses the account this emulator
-//! serves until then is `account_gate_needs_onboarding.rs`.
+//! A store comes up holding an onboarding of the account this emulator SERVES and of no
+//! other, so a row that needs an account this service holds no initialization of states that
+//! precondition through `Mgn::withdraw_initialization`, which takes that record (or one a row
+//! recorded) back out. What the gate serves for an account whose onboarding IS recorded is
+//! `account_gate_serves_the_served_account.rs`, and what it refuses for an account with no
+//! record is `account_gate_needs_onboarding.rs`.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same
 //! restJson1 deserialize → handle → serialize path a client drives.

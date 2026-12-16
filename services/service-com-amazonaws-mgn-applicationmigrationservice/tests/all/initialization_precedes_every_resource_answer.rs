@@ -13,11 +13,10 @@
 //! resource. Once the account is initialized, each of those requests is answered by the
 //! operation's own contract instead.
 //!
-//! Nothing but a recorded `InitializeService` onboards an account, the one this emulator
-//! serves included, so a store that has just come up refuses every gated request; the rows
-//! below state that precondition through the seam every suite of this target uses for it,
-//! `Mgn::withdraw_initialization`, which asserts it and takes out a record an earlier
-//! initialization left.
+//! An account this service holds no onboarding of refuses every gated request; the rows below
+//! state that precondition through the seam every suite of this target uses for it,
+//! `Mgn::withdraw_initialization`, which takes out the record a store comes up with for the
+//! account this emulator serves, or one an earlier initialization left.
 //!
 //! The rows differ along what the rule generalises over: WHICH answer the request would get on
 //! an initialized account (a created resource, a resource-not-found, a listing, a modelled

@@ -14,12 +14,12 @@
 //! onboard, the linked-account path an `accountID` member addresses, stays refused, because
 //! `InitializeService` records only the account the request was signed for.
 //!
-//! Nothing but a recorded `InitializeService` onboards an account, the one this emulator
-//! SERVES included, so a store that has just come up holds no onboarding at all; the rows
-//! below state that precondition through the seam every suite of this target uses for it,
-//! `Mgn::withdraw_initialization`, which asserts it and takes out a record an earlier
-//! initialization left. What the same gated surface is answered once the onboarding call has
-//! recorded one is `served_account_is_onboarded_from_the_start.rs`.
+//! An account this service holds no onboarding of is the position the rows below state through
+//! the seam every suite of this target uses for it, `Mgn::withdraw_initialization`, which takes
+//! out the record a store comes up with for the account this emulator SERVES (that account is
+//! onboarded from the moment the store exists, the emulator standing in for it) or that an
+//! earlier initialization left. What the same gated surface is answered for an account whose
+//! onboarding IS recorded is `served_account_is_onboarded_from_the_start.rs`.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation reads the gate (a
 //! create, a list, a describe, an update, two deletes, across waves, applications, connectors,

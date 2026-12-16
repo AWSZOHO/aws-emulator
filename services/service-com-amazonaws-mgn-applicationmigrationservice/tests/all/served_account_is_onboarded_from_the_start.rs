@@ -210,7 +210,7 @@ fn gated_calls(account: Option<&str>) -> Vec<GatedCall> {
 #[tokio::test]
 async fn every_gated_entry_point_serves_the_served_account_from_the_start() {
     // The account the request names explicitly, and the account it leaves to the signature:
-    // both are the account this emulator serves, so both are gated on the same record.
+    // both are the account this emulator serves, so both read the same record.
     for account in [None, Some(EMULATOR_ACCOUNT)] {
         for call in gated_calls(account) {
             // A fresh emulator per row: the rule is about the FIRST gated call of a store
