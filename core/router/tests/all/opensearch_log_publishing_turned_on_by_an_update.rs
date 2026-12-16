@@ -16,11 +16,11 @@
 //!   opens its test streams in that group and writes its test event there, so a client that
 //!   turned a log type on after the create sees the same proof as one that named it on the
 //!   create;
-//! * **a record a domain publishes is the JSON document the engine's own layout writes**: it
-//!   names which log it is (`type`), the level, the `component` that stated it, the cluster
-//!   and node it came from, the `message` that component stated, and the fields that log's
-//!   records carry (`took`, `took_millis`, `source`, …) — so a consumer of the group reads a
-//!   record's fields by name rather than parsing a sentence;
+//! * **a record a domain publishes is the LINE the engine's own appender writes**: it opens
+//!   with the instant, the level and the `component` that stated it, then the node it came
+//!   from, then the message that component stated — and for a slow log that message ends in
+//!   that log's own clauses (`took[…]`, `took_millis[…]`, `source[…]`, …) — so a consumer of
+//!   the group reads the line the engine's log holds;
 //! * **the records a group receives are the records of the log type its option names and no
 //!   others**: a read goes to the search slow log, a write to the indexing slow log, a change
 //!   to the indexes the cluster holds to the application log, and an index whose own
@@ -344,12 +344,16 @@ async fn delivered(
 }
 
 /// The records of `group` that are NOT the create-time or configure-time probe of a granted
-/// destination, parsed as the documents the engine's layout writes them as.
+/// destination, each as the LINE the engine's appender wrote.
 ///
 /// The probe is the service's own proof of the wiring rather than one of the work a row did,
 /// and it is excluded by the STREAM it is written to, so a record a row's own work delivered
 /// is read however it is worded.
-async fn records(router: &MultiServiceRouter, credential: &Credential, group: &str) -> Vec<Value> {
+async fn records(
+    router: &MultiServiceRouter,
+    credential: &Credential,
+    group: &str,
+) -> Vec<(String, String)> {
     use ::service_com_amazonaws_opensearch_amazonopensearchservice::state::log_probes::{
         CALLER_PROBE_STREAM, SERVICE_PROBE_STREAM,
     };
@@ -357,14 +361,6 @@ async fn records(router: &MultiServiceRouter, credential: &Credential, group: &s
         .await
         .into_iter()
         .filter(|(stream, _)| stream != CALLER_PROBE_STREAM && stream != SERVICE_PROBE_STREAM)
-        .map(|(_, message)| {
-            serde_json::from_str(&message).unwrap_or_else(|_| {
-                panic!(
-                    "case {group:?}: every record a domain publishes is a JSON document, got \
-                     {message:?}"
-                )
-            })
-        })
         .collect()
 }
 
@@ -475,12 +471,11 @@ struct Row {
     path: String,
     body: Option<Value>,
     status: u16,
-    /// The group the record must land in, and the `type` the engine's layout gives that log —
-    /// `None` for work no threshold of its index makes slow, which must leave every group as
-    /// it was.
+    /// The group the record must land in, and the `component` that states that log — `None`
+    /// for work no threshold of its index makes slow, which must leave every group as it was.
     delivered: Option<(&'static str, &'static str)>,
-    /// `(field, value)` pairs the delivered record has to carry, and the substrings its
-    /// `message` and `source` have to state.
+    /// The CLAUSES the delivered line has to carry, as `(name, value)`, and the substrings the
+    /// message it states has to hold.
     fields: Vec<(&'static str, &'static str)>,
     states: Vec<String>,
 }
@@ -489,7 +484,7 @@ struct Row {
 /// beside the same work on an index whose threshold it does not reach.
 fn rows() -> Vec<Row> {
     use ::service_com_amazonaws_opensearch_amazonopensearchservice::state::log_publishing::{
-        RECORD_TYPE_APPLICATION, RECORD_TYPE_INDEX_SLOW, RECORD_TYPE_SEARCH_SLOW,
+        INDEX_SLOWLOG_COMPONENT, SEARCH_SLOWLOG_COMPONENT,
     };
     vec![
         Row {
@@ -498,8 +493,8 @@ fn rows() -> Vec<Row> {
             path: format!("/{LOGGED}/_doc/marked?refresh=true"),
             body: Some(json!({ "marker": MARKER })),
             status: 201,
-            delivered: Some((INDEX_GROUP, RECORD_TYPE_INDEX_SLOW)),
-            fields: vec![("component", "i.i.s.index"), ("level", "WARN"), ("id", "marked")],
+            delivered: Some((INDEX_GROUP, INDEX_SLOWLOG_COMPONENT)),
+            fields: vec![("id", "marked")],
             states: vec![format!("[{LOGGED}]"), MARKER.to_string()],
         },
         Row {
@@ -518,8 +513,8 @@ fn rows() -> Vec<Row> {
             path: format!("/{LOGGED}/_search"),
             body: Some(json!({ "query": { "match_all": {} } })),
             status: 200,
-            delivered: Some((SEARCH_GROUP, RECORD_TYPE_SEARCH_SLOW)),
-            fields: vec![("component", "i.s.s.query"), ("search_type", "QUERY_THEN_FETCH")],
+            delivered: Some((SEARCH_GROUP, SEARCH_SLOWLOG_COMPONENT)),
+            fields: vec![("search_type", "QUERY_THEN_FETCH")],
             states: vec![format!("[{LOGGED}]")],
         },
         Row {
@@ -538,8 +533,8 @@ fn rows() -> Vec<Row> {
             path: format!("/{LOGGED}/_settings"),
             body: Some(json!({ "index.number_of_replicas": "0" })),
             status: 200,
-            delivered: Some((APPLICATION_GROUP, RECORD_TYPE_APPLICATION)),
-            fields: vec![("level", "INFO")],
+            delivered: Some((APPLICATION_GROUP, "o.o.c.m.MetadataUpdateSettingsService")),
+            fields: Vec::new(),
             states: vec![format!("[{LOGGED}]"), "updating index settings".to_string()],
         },
     ]
@@ -773,54 +768,65 @@ async fn publishing_turned_on_by_an_update_delivers_each_log_type_to_its_own_gro
                     "case {:?}: expected {group} to take no record, got {produced:?}",
                     row.case
                 ),
-                Some((_, record_type)) => {
+                Some((_, component)) => {
                     assert_eq!(
                         produced.len(),
                         1,
                         "case {:?}: expected one record in {group}, got {produced:?}",
                         row.case
                     );
-                    let record = &produced[0];
+                    let (stream, line) = &produced[0];
+                    // The layout's own opening, read field by field off the line: the instant,
+                    // the level, the component that stated it and the node it came from.
+                    let opened: Vec<&str> = line.trim_start_matches('[').splitn(3, "][").collect();
+                    let (instant, level, rest) = match opened.as_slice() {
+                        [instant, level, rest] => (*instant, *level, *rest),
+                        _ => panic!(
+                            "case {:?}: expected the engine's own log line, got {line:?}",
+                            row.case
+                        ),
+                    };
+                    let (stated_component, stated) = rest.split_once("] ").unwrap_or((rest, ""));
+                    // What follows the component is the node the line came from and then the
+                    // message that component stated.
+                    let (node, message) = stated.split_once(' ').unwrap_or((stated, ""));
+                    // A slow log is stated at the level whose threshold the work reached; the
+                    // cluster's own application line is stated at the engine's own.
+                    let slow = group != APPLICATION_GROUP;
                     assert_eq!(
                         (
-                            record["type"].as_str(),
-                            record["cluster.name"].as_str(),
-                            record["node.name"].as_str().is_some_and(|node| !node.is_empty()),
+                            stated_component.trim_end(),
+                            level.trim_end(),
+                            instant.contains('T') && instant.contains(','),
+                            node.trim_matches(|at| at == '[' || at == ']') == stream.as_str(),
+                            message.starts_with(&format!("[{LOGGED}]")),
                         ),
-                        (
-                            Some(record_type),
-                            Some(format!("{ACCOUNT}:{DOMAIN}").as_str()),
-                            true,
-                        ),
-                        "case {:?}: expected the {record_type} record of this cluster, got \
-                         {record}",
+                        (component, if slow { "WARN" } else { "INFO" }, true, true, true),
+                        "case {:?}: expected the {component} line of this cluster, got {line:?}",
                         row.case
                     );
                     for (field, value) in &row.fields {
-                        assert_eq!(
-                            record[*field].as_str(),
-                            Some(*value),
-                            "case {:?}: expected {field} to be {value:?}, got {record}",
+                        assert!(
+                            line.contains(&format!("{field}[{value}]")),
+                            "case {:?}: expected the clause {field}[{value}], got {line:?}",
                             row.case
                         );
                     }
-                    let rendered = record.to_string();
                     for stated in &row.states {
                         assert!(
-                            rendered.contains(stated.as_str()),
-                            "case {:?}: expected the record to state {stated:?}, got {record}",
+                            line.contains(stated.as_str()),
+                            "case {:?}: expected the record to state {stated:?}, got {line:?}",
                             row.case
                         );
                     }
                     // A slow-log record states how long the work took, which is the figure a
                     // reader of the group filters on; the application log states no duration
                     // for work it logs whatever it took.
-                    let slow = record_type != ::service_com_amazonaws_opensearch_amazonopensearchservice::state::log_publishing::RECORD_TYPE_APPLICATION;
                     assert_eq!(
-                        record["took_millis"].as_str().is_some() && record["took"].as_str().is_some(),
-                        slow,
+                        line.contains("took[") && line.contains("took_millis["),
+                        group != APPLICATION_GROUP,
                         "case {:?}: expected took/took_millis on a slow-log record only, got \
-                         {record}",
+                         {line:?}",
                         row.case
                     );
                 }

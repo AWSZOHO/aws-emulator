@@ -43,18 +43,19 @@
 //!
 //! # What one record LOOKS like
 //!
-//! One JSON document per record, which is the layout the engine writes every log it publishes
-//! in (`OpenSearchJsonLayout`, the layout its own `log4j2.properties` gives the server log and
-//! each slow log) and so the form a reader of the destination log group finds: the record's
-//! `type` — the layout's own type name, which says WHICH log it is ([`RECORD_TYPE_INDEX_SLOW`],
-//! [`RECORD_TYPE_SEARCH_SLOW`], [`RECORD_TYPE_APPLICATION`]) — the instant, the level, the
-//! `component` that stated it (the logger, abbreviated as the layout abbreviates one), the
-//! cluster and the node it came from, the `message` the logger stated, and then the fields that
-//! log's own records carry (`took`, `took_millis`, `source`, …). A reader therefore picks a
-//! record's fields out by name instead of parsing a sentence, which is what every consumer of
-//! these groups does — a metric filter counting slow queries, a dashboard over `took_millis`.
-//! The SECURITY plugin's audit records are documents of the same kind, with that plugin's own
-//! field names ([`super::audit`]).
+//! One LINE per record, as the engine's own appender writes it: the node log this service
+//! publishes is the engine's log file, and what the destination group receives is the line that
+//! file holds. The layout is the engine's own pattern
+//! (`[%d{ISO8601}][%-5p][%-25c{1.}] [%node_name]%marker %m%n`), so a line opens with the
+//! instant, the level and the `component` that stated it (the logger, abbreviated as the
+//! pattern abbreviates one), then the node it came from, then the message that component
+//! stated — and a slow log's message ends in that log's own CLAUSES, each a name with its value
+//! in brackets (`took[1.1ms], took_millis[1], type[_doc], id[7], routing[], source[{…}]`),
+//! which is how the engine states one and so what a reader of the group parses: an operator
+//! reading the line, a metric filter counting slow queries, a dashboard over `took_millis`.
+//!
+//! The SECURITY plugin's audit records are NOT of this kind: that plugin writes its records as
+//! JSON documents, so they are delivered as the documents they are ([`super::audit`]).
 //!
 //! # Where it goes
 //!
@@ -118,33 +119,25 @@ const LEVELS: [&str; 4] = ["warn", "info", "debug", "trace"];
 /// (`index.search.slowlog.query`) abbreviated as the engine's own layout abbreviates a
 /// logger's name — every element but the last cut to its first letter.
 ///
+/// `pub` because the component is what tells one published log from another in the line a
+/// group receives: it is the only part of a slow-log line that says WHICH log it is, so a
+/// reader of a destination group — and the suites that pin what each group receives — name the
+/// log by it.
+///
 /// The value an engine time-value setting carries when the level it belongs to is OFF is the
 /// state layer's own ([`super::DISABLED_TIME_VALUE`]), since the same value turns off every
 /// setting the engine reads as a time value, and the reader of such a value
 /// ([`engine_duration`]) is what states no duration for it: no operation is slow enough for
 /// a negative threshold, so a level set to it logs nothing.
-const SEARCH_SLOWLOG_COMPONENT: &str = "i.s.s.query";
+pub const SEARCH_SLOWLOG_COMPONENT: &str = "i.s.s.query";
 
 /// The same for the FETCH phase of a search, from `index.search.slowlog.fetch`
 /// ([`SEARCH_SLOWLOG_COMPONENT`]).
-const FETCH_SLOWLOG_COMPONENT: &str = "i.s.s.fetch";
+pub const FETCH_SLOWLOG_COMPONENT: &str = "i.s.s.fetch";
 
 /// The same for a slow indexing operation, from `index.indexing.slowlog.index`.
-const INDEX_SLOWLOG_COMPONENT: &str = "i.i.s.index";
+pub const INDEX_SLOWLOG_COMPONENT: &str = "i.i.s.index";
 
-/// The `type` a record of the INDEXING slow log carries — the type name the engine's own
-/// layout gives that log's appender, which is how a reader of a group tells which log a
-/// record belongs to.
-pub const RECORD_TYPE_INDEX_SLOW: &str = "index_indexing_slowlog";
-
-/// The same for the SEARCH slow log, whichever phase of the search the record is of: the
-/// engine states both phases through one appender, and the `component` is what tells them
-/// apart.
-pub const RECORD_TYPE_SEARCH_SLOW: &str = "index_search_slowlog";
-
-/// The same for the cluster's own application log — the server log the engine's `server`
-/// appender writes, which is what `ES_APPLICATION_LOGS` publishes.
-pub const RECORD_TYPE_APPLICATION: &str = "server";
 
 /// The level an application-log line for a change the cluster applied is stated at.
 const APPLICATION_LEVEL: &str = "INFO";
@@ -360,7 +353,6 @@ pub fn records(domain: &Domain, served: &[Served<'_>], at: SystemTime) -> Vec<Pu
                         setting,
                         *took,
                         LOG_TYPE_SEARCH_SLOW,
-                        RECORD_TYPE_SEARCH_SLOW,
                         component,
                         &read_fields(domain, index, *took, source),
                         &node,
@@ -379,7 +371,6 @@ pub fn records(domain: &Domain, served: &[Served<'_>], at: SystemTime) -> Vec<Pu
                 INDEX_THRESHOLD_SETTING,
                 *took,
                 LOG_TYPE_INDEX_SLOW,
-                RECORD_TYPE_INDEX_SLOW,
                 INDEX_SLOWLOG_COMPONENT,
                 &write_fields(*took, id, source),
                 &node,
@@ -393,8 +384,6 @@ pub fn records(domain: &Domain, served: &[Served<'_>], at: SystemTime) -> Vec<Pu
                         log_stream_name: node.clone(),
                         region: domain.region.clone(),
                         message: record(
-                            domain,
-                            RECORD_TYPE_APPLICATION,
                             APPLICATION_LEVEL,
                             change.logger(),
                             &node,
@@ -439,7 +428,6 @@ fn slow_record(
     threshold_setting: &str,
     took: Duration,
     log_type: &str,
-    record_type: &str,
     component: &str,
     fields: &[(&str, String)],
     node: &str,
@@ -453,8 +441,6 @@ fn slow_record(
         log_stream_name: node.to_string(),
         region: domain.region.clone(),
         message: record(
-            domain,
-            record_type,
             &level.to_uppercase(),
             component,
             node,
@@ -593,19 +579,20 @@ fn shard_count(domain: &Domain, index: &str) -> i64 {
         .unwrap_or(1)
 }
 
-/// One record, as the engine's own layout writes it: a JSON document naming which log it is,
-/// the instant, the level, the component that stated it, the cluster and node it came from,
-/// the message that component stated and the fields that log's records carry (see this
-/// module's docs).
+/// How wide the LEVEL field of the engine's layout is (`%-5p`), and how wide the abbreviated
+/// logger beside it is (`%-25c{1.}`): each is left-justified in that many columns, and a
+/// value longer than its field is written whole rather than cut.
+const LEVEL_COLUMNS: usize = 5;
+const COMPONENT_COLUMNS: usize = 25;
+
+/// One record, as the engine's own appender writes it: the LINE its layout produces —
+/// `[<instant>][<LEVEL>][<component>] [<node>] <message>` — with that log's own clauses after
+/// the message, each a name carrying its value in brackets (see this module's docs).
 ///
 /// Every value comes from the domain the work was served by, from the work itself, or from the
-/// log the record belongs to — nothing this emulator holds no value behind. The fields are
-/// rendered as the layout renders them, each as text, so a reader reads one record's fields
-/// the way it reads another's.
-#[allow(clippy::too_many_arguments)]
+/// log the record belongs to — nothing this emulator holds no value behind. A record carrying
+/// no clauses (the cluster's own application line) is the layout's line and nothing more.
 fn record(
-    domain: &Domain,
-    record_type: &str,
     level: &str,
     component: &str,
     node: &str,
@@ -613,23 +600,37 @@ fn record(
     fields: &[(&str, String)],
     at: SystemTime,
 ) -> String {
-    let mut document = ::serde_json::Map::new();
-    let mut state = |name: &str, value: &str| {
-        document.insert(name.to_string(), ::serde_json::Value::String(value.to_string()));
+    let stated: Vec<String> = fields
+        .iter()
+        .map(|(name, value)| format!("{name}[{value}]"))
+        .collect();
+    let clauses = if stated.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", stated.join(", "))
     };
-    state("type", record_type);
-    state("timestamp", &stated_time(at));
-    state("level", level);
-    state("component", component);
-    state("cluster.name", &super::cluster_name(domain));
-    state("cluster.uuid", &crate::service::domain_rest::stable_uuid(&domain.arn));
-    state("node.name", node);
-    state("node.id", node);
-    state("message", message);
-    for (name, value) in fields {
-        state(name, value);
-    }
-    ::serde_json::Value::Object(document).to_string()
+    format!(
+        "[{}][{level:<LEVEL_COLUMNS$}][{component:<COMPONENT_COLUMNS$}] [{node}] \
+         {message}{clauses}",
+        logged_time(at)
+    )
+}
+
+/// The instant a LINE of the engine's log opens with, in the form its layout writes one
+/// (`%d{ISO8601}`): the date and time to the millisecond, the fraction after a COMMA, and no
+/// zone — `2018-09-01T13:11:17,113`.
+///
+/// The calendar is the `chrono` crate's, as every other calendar reading of this store is
+/// ([`super::date_values`]), so the layout's own spelling is stated once rather than derived
+/// from another formatter's text.
+fn logged_time(at: SystemTime) -> String {
+    /// The layout's own pattern for the instant: the date, the time, and the milliseconds
+    /// after the comma the engine writes them after.
+    const LAYOUT: &str = "%Y-%m-%dT%H:%M:%S,%3f";
+
+    ::chrono::DateTime::<::chrono::Utc>::from(at)
+        .format(LAYOUT)
+        .to_string()
 }
 
 /// The instant a record states, in the ISO-8601 form every timestamp this emulator writes

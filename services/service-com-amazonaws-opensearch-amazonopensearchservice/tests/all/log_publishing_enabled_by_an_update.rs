@@ -12,11 +12,11 @@
 //!   client that turned a log type on after the create sees the same proof as one that named
 //!   it on the create — and a destination whose resource policy withholds the grant is left
 //!   holding the caller's stream alone, which is what that refusal is about;
-//! * **a record a domain publishes is the JSON document the engine's own layout writes**: it
-//!   names which log it is (`type`), the level, the `component` that stated it, the cluster and
-//!   the node it came from, the `message` that component stated and the fields that log's
-//!   records carry — so a consumer of the group reads a record's fields by name rather than
-//!   parsing a sentence.
+//! * **a record a domain publishes is the LINE the engine's own appender writes**: it opens
+//!   with the instant, the level and the `component` that stated it, then the node it came
+//!   from, then the message that component stated — and for a slow log that message ends in
+//!   that log's own clauses, each a name carrying its value in brackets — so a consumer of the
+//!   group reads the line the engine's log holds.
 //!
 //! The rows differ along what those rules generalise over: how the log type came to publish
 //! (named on the create, turned on by a later change), whether the destination the change names
@@ -33,7 +33,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::log_probes:
     CALLER_PROBE_STREAM, PROBE_MESSAGE, SERVICE_PROBE_STREAM,
 };
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::log_publishing::{
-    time_value, RECORD_TYPE_APPLICATION, RECORD_TYPE_INDEX_SLOW, RECORD_TYPE_SEARCH_SLOW,
+    time_value, INDEX_SLOWLOG_COMPONENT, SEARCH_SLOWLOG_COMPONENT,
 };
 
 use super::domain_lifecycle::{
@@ -328,8 +328,7 @@ struct Form {
     body: Option<Value>,
     status: u16,
     group: &'static str,
-    /// The `type` the engine's layout gives that log, and the `component` that stated it.
-    record_type: &'static str,
+    /// The `component` that stated the line, which is what says WHICH log it is.
     component: &'static str,
     level: &'static str,
     /// Whether a record of this log states how long the work took.
@@ -337,7 +336,7 @@ struct Form {
 }
 
 #[tokio::test]
-async fn every_published_record_is_the_document_the_engines_layout_writes() {
+async fn every_published_record_is_the_line_the_engines_appender_writes() {
     let domain = "configured-record-form";
     let (emulator, host) = with_groups(domain).await;
     let updated = emulator
@@ -386,8 +385,7 @@ async fn every_published_record_is_the_document_the_engines_layout_writes() {
             body: Some(json!({ "marker": MARKER })),
             status: 201,
             group: INDEX_GROUP,
-            record_type: RECORD_TYPE_INDEX_SLOW,
-            component: "i.i.s.index",
+            component: INDEX_SLOWLOG_COMPONENT,
             level: "WARN",
             times_the_work: true,
         },
@@ -398,8 +396,7 @@ async fn every_published_record_is_the_document_the_engines_layout_writes() {
             body: Some(json!({ "query": { "match_all": {} } })),
             status: 200,
             group: SEARCH_GROUP,
-            record_type: RECORD_TYPE_SEARCH_SLOW,
-            component: "i.s.s.query",
+            component: SEARCH_SLOWLOG_COMPONENT,
             level: "WARN",
             times_the_work: true,
         },
@@ -410,7 +407,6 @@ async fn every_published_record_is_the_document_the_engines_layout_writes() {
             body: Some(json!({ "index.number_of_replicas": "0" })),
             status: 200,
             group: APPLICATION_GROUP,
-            record_type: RECORD_TYPE_APPLICATION,
             component: "o.o.c.m.MetadataUpdateSettingsService",
             level: "INFO",
             times_the_work: false,
@@ -442,43 +438,41 @@ async fn every_published_record_is_the_document_the_engines_layout_writes() {
             row.case,
             row.group
         );
-        let record: Value = serde_json::from_str(&produced[0]).unwrap_or_else(|_| {
-            panic!(
-                "case {:?}: every record a domain publishes is a JSON document, got {:?}",
-                row.case, produced[0]
-            )
-        });
+        let line = produced[0].clone();
+        // The layout's own opening: `[<instant>][<LEVEL>][<component>] [<node>] <message>`,
+        // read field by field out of the line a reader of the group finds.
+        let opened: Vec<&str> = line
+            .trim_start_matches('[')
+            .splitn(3, "][")
+            .collect();
+        let (instant, level, rest) = match opened.as_slice() {
+            [instant, level, rest] => (*instant, *level, *rest),
+            _ => panic!(
+                "case {:?}: expected the engine's own log line, got {line:?}",
+                row.case
+            ),
+        };
+        let (component, stated) = rest.split_once("] ").unwrap_or((rest, ""));
+        // What follows the component is the node the line came from and then the message that
+        // component stated.
+        let (node, message) = stated.split_once(' ').unwrap_or((stated, ""));
         assert_eq!(
             (
-                record["type"].as_str(),
-                record["component"].as_str(),
-                record["level"].as_str(),
-                record["cluster.name"].as_str(),
-                record["node.name"].as_str().is_some_and(|node| !node.is_empty()),
-                record["node.id"].as_str() == record["node.name"].as_str(),
-                record["timestamp"].as_str().is_some_and(|at| !at.is_empty()),
-                record["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains(LOGGED)),
+                level.trim_end(),
+                component.trim_end(),
+                instant.contains('T') && instant.contains(','),
+                node.starts_with('[') && node.ends_with(']'),
+                message.starts_with(&format!("[{LOGGED}]")),
             ),
-            (
-                Some(row.record_type),
-                Some(row.component),
-                Some(row.level),
-                Some(format!("{}:{domain}", ::engine::EMULATOR_ACCOUNT_ID).as_str()),
-                true,
-                true,
-                true,
-                true,
-            ),
-            "case {:?}: expected the {} record of this cluster, got {record}",
+            (row.level, row.component, true, true, true),
+            "case {:?}: expected the {} line of this cluster, got {line:?}",
             row.case,
-            row.record_type
+            row.component
         );
         assert_eq!(
-            record["took"].as_str().is_some() && record["took_millis"].as_str().is_some(),
+            message.contains("took[") && message.contains("took_millis["),
             row.times_the_work,
-            "case {:?}: expected how long the work took on a slow-log record only, got {record}",
+            "case {:?}: expected how long the work took on a slow-log line only, got {line:?}",
             row.case
         );
     }

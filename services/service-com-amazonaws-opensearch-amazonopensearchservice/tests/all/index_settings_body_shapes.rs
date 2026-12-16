@@ -249,7 +249,7 @@ async fn every_settings_body_shape_names_the_same_setting_and_takes_effect() {
         assert!(
             produced.len() == 1
                 && produced[0].contains(index)
-                && produced[0].contains("\"took_millis\":"),
+                && produced[0].contains("took_millis["),
             "case {case:?}: expected the write to be published into {GROUP}, got {produced:?}"
         );
     }

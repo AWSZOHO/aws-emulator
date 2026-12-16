@@ -296,8 +296,8 @@ async fn each_log_type_delivers_its_own_records_to_the_group_its_option_names() 
         indexing.iter().any(|message| {
             message.contains("i.i.s.index")
                 && message.contains(INDEX)
-                && message.contains("\"id\":\"first\"")
-                && message.contains("\"took_millis\":")
+                && message.contains("id[first]")
+                && message.contains("took_millis[")
         }),
         "case \"a document written\": expected the indexing slow log to state the write, got \
          {indexing:?}"
@@ -326,7 +326,7 @@ async fn each_log_type_delivers_its_own_records_to_the_group_its_option_names() 
         search.iter().any(|message| {
             message.contains("i.s.s.query")
                 && message.contains(INDEX)
-                && message.contains("\"took_millis\":")
+                && message.contains("took_millis[")
         }),
         "case \"a search\": expected the search slow log to state the read, got {search:?}"
     );
@@ -690,7 +690,7 @@ async fn every_route_that_writes_a_document_publishes_the_indexing_slow_log_reco
             assert!(
                 message.contains("i.i.s.index")
                     && message.contains(INDEX)
-                    && message.contains("\"took_millis\":"),
+                    && message.contains("took_millis["),
                 "case {}: expected an indexing slow-log record of {INDEX}, got {message:?}",
                 row.case
             );
@@ -699,7 +699,7 @@ async fn every_route_that_writes_a_document_publishes_the_indexing_slow_log_reco
             assert!(
                 produced
                     .iter()
-                    .any(|message| message.contains(&format!("\"id\":\"{id}\""))),
+                    .any(|message| message.contains(&format!("id[{id}]"))),
                 "case {}: expected a record naming the id {id:?}, got {produced:?}",
                 row.case
             );
@@ -803,7 +803,7 @@ async fn an_index_a_write_creates_is_stated_in_the_application_log_with_the_writ
     let indexing = events(&emulator, INDEX_SLOW_GROUP).await;
     assert!(
         indexing.iter().any(|message| {
-            message.contains(AUTO_CREATED) && message.contains("\"id\":\"second\"")
+            message.contains(AUTO_CREATED) && message.contains("id[second]")
         }),
         "case \"a second write into the created index\": expected the indexing slow log to state \
          it, got {indexing:?}"
