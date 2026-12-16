@@ -245,26 +245,23 @@ pub const INVALID_NEXT_TOKEN_REASON: &str = "INVALID_NEXT_TOKEN";
 pub const NEXT_TOKEN_FIELD: &str = "NextToken";
 
 /// Why a `NextToken` was refused: the wording a paginated read lifts into its own modelled
-/// `ValidationException`, as the exception's `Message` and as its field entry's message.
+/// `ValidationException` as the exception's `Message`. The field entry's message is the
+/// one code every field-level refusal of this service carries ([`MEMBER_IS_INVALID`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NextTokenRejection {
     /// The exception's `Message`.
     pub message: &'static str,
-    /// The `ValidationExceptionField$Message` for `NextToken`.
-    pub field_message: &'static str,
 }
 
 /// The refusal of a token this service did not issue.
 pub const NEXT_TOKEN_NOT_ISSUED: NextTokenRejection = NextTokenRejection {
     message: "NextToken is not a cursor this service issued",
-    field_message: "not a cursor this service issued",
 };
 
 /// The refusal of a cursor whose offset is past the end of the result set it is replayed
 /// against.
 pub const NEXT_TOKEN_PAST_END: NextTokenRejection = NextTokenRejection {
     message: "NextToken points past the end of the result set",
-    field_message: "points past the end of the result set",
 };
 
 /// The offset one page starts at: `0` when the request carries no cursor, the offset a
@@ -400,6 +397,37 @@ pub fn validation_error_message(reason: &str, fields: &str) -> String {
     format!("Validation Error Occurred - Reason=\"{reason}\" Fields=\"{fields}\"")
 }
 
+/// The `ValidationExceptionField$Message` a member one of this service's HANDLERS
+/// validated and rejected carries.
+///
+/// The model gives `ValidationExceptionField` two required `String` members, `Name` and
+/// `Message`, and states the text of neither. This service answers a field-level
+/// validation failure the way the real service does: `Message` is this one fixed,
+/// invariant code — a value a client switches on or keys a lookup table off — with no
+/// variable part taken from the request or from state. WHICH member failed is the sibling
+/// `Name`, and WHY is the exception's own `Message` and `Reason`.
+///
+/// It is the code for every refusal a handler raises for a member whose value is not
+/// usable in the context the request puts it in: absent while another setting requires it,
+/// naming a resource of no service, unreadable, mutually exclusive with another member, or
+/// outside a rule only the handler can check. A request that breaks a rule the MODEL
+/// declares is refused at the boundary instead (`crate::service::validation`), where the
+/// framework states the constraint the value failed.
+pub const MEMBER_IS_INVALID: &str = "MEMBER_IS_INVALID";
+
+/// The `ValidationExceptionField` entry each member of `named` earns on such a refusal, in
+/// the order given — so every handler of this service states a rejected member the same
+/// way and none of them can grow prose where the code belongs.
+pub fn invalid_member_fields(named: &[&str]) -> Vec<ValidationExceptionField> {
+    named
+        .iter()
+        .map(|member| ValidationExceptionField {
+            name: (*member).to_string(),
+            message: MEMBER_IS_INVALID.to_string(),
+        })
+        .collect()
+}
+
 /// The request members that each name one KIND of event destination, in the order the
 /// event-destination operations document them.
 ///
@@ -422,22 +450,6 @@ pub fn named_event_destination_members(present: [bool; 3]) -> Vec<&'static str> 
         .filter_map(|(member, given)| given.then_some(*member))
         .collect()
 }
-
-/// The `Fields` entry each member of `named` earns on a refusal of the event-destination
-/// member set: every one of them failed the same requirement, which is that exactly one
-/// kind of destination is named.
-pub fn event_destination_fields(named: &[&str]) -> Vec<ValidationExceptionField> {
-    named
-        .iter()
-        .map(|member| ValidationExceptionField {
-            name: (*member).to_string(),
-            message: ONE_EVENT_DESTINATION_REQUIREMENT.to_string(),
-        })
-        .collect()
-}
-
-/// The requirement every `Fields` entry of such a refusal states.
-const ONE_EVENT_DESTINATION_REQUIREMENT: &str = "exactly one event destination is required";
 
 /// The message a request naming SEVERAL event destinations is refused with: it does not say
 /// where events go. Worded once, so the create and the update state it the same way.

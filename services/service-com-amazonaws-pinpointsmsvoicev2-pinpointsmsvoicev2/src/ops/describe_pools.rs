@@ -204,16 +204,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         POOL_IDS_FIELD,
                     ])),
                     reason: Some(crate::state::INVALID_PARAMETER_REASON.to_string()),
-                    fields: Some(vec![
-                        ValidationExceptionField {
-                            name: OWNER_FIELD.to_string(),
-                            message: "cannot be used together with PoolIds".to_string(),
-                        },
-                        ValidationExceptionField {
-                            name: POOL_IDS_FIELD.to_string(),
-                            message: "cannot be used together with Owner".to_string(),
-                        },
-                    ]),
+                    fields: Some(crate::state::invalid_member_fields(&[
+                        OWNER_FIELD,
+                        POOL_IDS_FIELD,
+                    ])),
                 },
             )
             .into());
@@ -286,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         reason: Some(crate::state::INVALID_NEXT_TOKEN_REASON.to_string()),
                         fields: Some(vec![ValidationExceptionField {
                             name: crate::state::NEXT_TOKEN_FIELD.to_string(),
-                            message: rejection.field_message.to_string(),
+                            message: crate::state::MEMBER_IS_INVALID.to_string(),
                         }]),
                     },
                 )

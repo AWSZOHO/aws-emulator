@@ -143,14 +143,13 @@ impl NumberPreference<'_> {
 }
 
 /// Why a `NumberPreference` was refused: the wording the operation that read it lifts into
-/// its own modelled `ValidationException`, as the exception's `Message` and as its
-/// `NumberPreference` field entry's message.
+/// its own modelled `ValidationException` as the exception's `Message`. The
+/// `NumberPreference` field entry's message is the one code every field-level refusal of
+/// this service carries ([`super::MEMBER_IS_INVALID`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NumberPreferenceRejection {
     /// The exception's `Message`.
     pub message: String,
-    /// The `ValidationExceptionField$Message` for [`NUMBER_PREFERENCE_FIELD`].
-    pub field_message: String,
 }
 
 /// The selection a request's `NumberPreference` member asks for: `None` when it names
@@ -179,11 +178,6 @@ pub fn read_number_preference(
     {
         return Err(NumberPreferenceRejection {
             message: super::invalid_parameters_message(&[NUMBER_PREFERENCE_FIELD]),
-            field_message: format!(
-                "{preference_type} accepts at most {MAX_PATTERN_FILTER_VALUES} filter value, \
-                 but {} were provided",
-                preference.filters.len()
-            ),
         });
     }
     Ok(Some(preference))

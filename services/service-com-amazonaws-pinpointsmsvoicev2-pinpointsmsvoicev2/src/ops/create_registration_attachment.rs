@@ -210,18 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ValidationException {
                         message: Some(crate::state::validation_error_message(reason, &fields)),
                         reason: Some(reason.to_string()),
-                        fields: Some(vec![
-                            ValidationExceptionField {
-                                name: ATTACHMENT_BODY_FIELD.to_string(),
-                                message: "exactly one of the two carries the document"
-                                    .to_string(),
-                            },
-                            ValidationExceptionField {
-                                name: ATTACHMENT_URL_FIELD.to_string(),
-                                message: "exactly one of the two carries the document"
-                                    .to_string(),
-                            },
-                        ]),
+                        fields: Some(crate::state::invalid_member_fields(&[
+                            ATTACHMENT_BODY_FIELD,
+                            ATTACHMENT_URL_FIELD,
+                        ])),
                     },
                 )
                 .into(),

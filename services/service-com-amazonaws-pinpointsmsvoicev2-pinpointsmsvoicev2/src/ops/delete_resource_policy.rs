@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     reason: Some("INVALID_ARN".to_string()),
                     fields: Some(vec![ValidationExceptionField {
                         name: RESOURCE_ARN_FIELD.to_string(),
-                        message: "names no resource of this service".to_string(),
+                        message: crate::state::MEMBER_IS_INVALID.to_string(),
                     }]),
                 },
             )

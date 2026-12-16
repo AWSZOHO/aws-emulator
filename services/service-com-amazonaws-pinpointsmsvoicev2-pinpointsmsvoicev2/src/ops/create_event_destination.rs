@@ -236,7 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ValidationException {
                     message: Some(crate::state::no_event_destination_message()),
                     reason: Some("MISSING_PARAMETER".to_string()),
-                    fields: Some(crate::state::event_destination_fields(
+                    fields: Some(crate::state::invalid_member_fields(
                         &crate::state::EVENT_DESTINATION_MEMBERS,
                     )),
                 },
@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ValidationException {
                     message: Some(crate::state::too_many_event_destinations_message(&named)),
                     reason: Some("PARAMETERS_CANNOT_BE_USED_TOGETHER".to_string()),
-                    fields: Some(crate::state::event_destination_fields(&named)),
+                    fields: Some(crate::state::invalid_member_fields(&named)),
                 },
             )
             .into());

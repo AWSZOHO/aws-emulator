@@ -10,7 +10,10 @@
 //!
 //! Two-way messaging and self-managed opt-outs both need a two-way channel for an incoming
 //! message to be delivered to, so a request that would leave either of them on while the pool
-//! names no channel is refused with the modelled validation reason and nothing is written.
+//! names no channel is refused with the modelled validation reason and nothing is written. The
+//! refusal states WHICH member is at fault in `ValidationExceptionField$Name` and carries the
+//! service's one field-level validation code in that entry's `Message`
+//! ([`crate::state::MEMBER_IS_INVALID`]).
 //!
 //! ## Shape of an operation
 //!
@@ -137,10 +140,6 @@ const TWO_WAY_NOT_ENABLED_REASON: &str = "TWO_WAY_NOT_ENABLED";
 /// The `ValidationExceptionField` name such a refusal reports, as this service names a
 /// request member in `Fields`: the member's name with a leading lower-case letter.
 const TWO_WAY_CHANNEL_ARN_FIELD: &str = "twoWayChannelArn";
-
-/// The requirement that `Fields` entry states.
-const TWO_WAY_CHANNEL_REQUIREMENT: &str =
-    "Member is required while two way messaging or self-managed opt-outs are enabled";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -295,10 +294,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         TWO_WAY_CHANNEL_ARN_FIELD,
                     )),
                     reason: Some(TWO_WAY_NOT_ENABLED_REASON.to_string()),
-                    fields: Some(vec![ValidationExceptionField {
-                        name: TWO_WAY_CHANNEL_ARN_FIELD.to_string(),
-                        message: TWO_WAY_CHANNEL_REQUIREMENT.to_string(),
-                    }]),
+                    fields: Some(crate::state::invalid_member_fields(&[
+                        TWO_WAY_CHANNEL_ARN_FIELD,
+                    ])),
                 },
             )
             .into());

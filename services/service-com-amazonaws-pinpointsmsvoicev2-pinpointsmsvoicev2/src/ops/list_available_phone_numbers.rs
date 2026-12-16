@@ -207,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         reason: Some(crate::state::INVALID_PARAMETER_REASON.to_string()),
                         fields: Some(vec![ValidationExceptionField {
                             name: crate::state::NUMBER_PREFERENCE_FIELD.to_string(),
-                            message: rejection.field_message,
+                            message: crate::state::MEMBER_IS_INVALID.to_string(),
                         }]),
                     },
                 )
@@ -281,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         reason: Some(crate::state::INVALID_NEXT_TOKEN_REASON.to_string()),
                         fields: Some(vec![ValidationExceptionField {
                             name: crate::state::NEXT_TOKEN_FIELD.to_string(),
-                            message: rejection.field_message.to_string(),
+                            message: crate::state::MEMBER_IS_INVALID.to_string(),
                         }]),
                     },
                 )

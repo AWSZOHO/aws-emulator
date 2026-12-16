@@ -198,10 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             COUNTRY_RULE_SET_UPDATES_FIELD,
                         )),
                         reason: Some(crate::state::INVALID_PARAMETER_REASON.to_string()),
-                        fields: Some(vec![ValidationExceptionField {
-                            name: COUNTRY_RULE_SET_UPDATES_FIELD.to_string(),
-                            message: COUNTRY_CODE_REQUIREMENT.to_string(),
-                        }]),
+                        fields: Some(crate::state::invalid_member_fields(&[
+                            COUNTRY_RULE_SET_UPDATES_FIELD,
+                        ])),
                     },
                 )
                 .into(),
@@ -264,7 +263,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The wire name of the member a refused country code belongs to, as this service's
 /// refusals name a member.
 const COUNTRY_RULE_SET_UPDATES_FIELD: &str = "countryRuleSetUpdates";
-
-/// The requirement a refused country code failed, worded as the requirement sentences the
-/// rest of this service's refusals carry (`Member must …`).
-const COUNTRY_CODE_REQUIREMENT: &str = "Member must be keyed by a two-letter ISO country code";
