@@ -102,6 +102,47 @@ pub fn effective_ssm_command_config(
         .unwrap_or_else(default_ssm_command_config)
 }
 
+/// The member of `ConnectorSsmCommandConfig` that names where SSM command output is
+/// delivered in S3, spelled as the model spells it.
+const OUTPUT_S3_BUCKET_MEMBER: &str = "outputS3BucketName";
+
+/// Whether a requested SSM command configuration is one the service stores, and the
+/// modelled refusal when it is not.
+///
+/// A connector's command configuration is a destination for the output of the commands
+/// it runs, so enabling a destination means naming it: a configuration with
+/// `s3OutputEnabled` on and no `outputS3BucketName` names no bucket to deliver to and
+/// is refused with the modelled `ValidationException` (400). `None` — nothing to refuse
+/// — for a request that carries no configuration at all, and for one whose enabled
+/// destinations are all named.
+///
+/// The ONE definition of the rule for the service, so every operation that STORES a
+/// connector's configuration (`CreateConnector` and `UpdateConnector`) holds it to the
+/// same check and no refused configuration ever reaches the store. The sentence is the
+/// fixed text the service words this refusal with: the only name in it is the model
+/// member that is missing, and the `reason` classifies it as a refusal that is not
+/// about one submitted value being malformed.
+pub fn ssm_command_config_refusal(
+    requested: Option<&ConnectorSsmCommandConfig>,
+) -> Option<ValidationException> {
+    let config = requested?;
+    let bucket_missing = config
+        .output_s3_bucket_name
+        .as_deref()
+        .is_none_or(str::is_empty);
+    if config.s3_output_enabled && bucket_missing {
+        return Some(ValidationException {
+            message: Some(format!(
+                "Connector SSM command configuration is missing {OUTPUT_S3_BUCKET_MEMBER}"
+            )),
+            code: None,
+            reason: Some(VALIDATION_OTHER.to_string()),
+            field_list: None,
+        });
+    }
+    None
+}
+
 impl ComAmazonawsMgnApplicationmigrationserviceState {
     /// Every connector of `account_id`, in creation order.
     pub fn connectors_of(&self, account_id: &str) -> Vec<&Connector> {

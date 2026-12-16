@@ -20,6 +20,11 @@
 //! shape the SERVICE models that this operation does not list, so it is widened in
 //! through `extra_errors` below.
 //!
+//! An `ssmCommandConfig` the service does not accept — one that enables a command-output
+//! destination without naming it — is refused with the modelled `ValidationException`
+//! (400) before anything is minted, by the same rule `UpdateConnector` holds its request
+//! to: see `crate::state::ssm_command_config_refusal`.
+//!
 //! The store is bounded by `crate::state::CONNECTOR_QUOTA` and refuses past it with the
 //! modelled `ValidationException` (400) — the only client refusal this operation models
 //! besides the account gate — so a caller cannot grow the emulator's heap without end.
@@ -195,6 +200,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::uninitialized_account(),
             )
             .into());
+        }
+
+        // What the request asks to store is checked before anything is minted, by the
+        // same rule `UpdateConnector` holds its request to: a configuration the service
+        // does not accept is refused rather than stored, so no read of a connector ever
+        // reports one. See `crate::state::ssm_command_config_refusal`.
+        if let Some(refusal) =
+            crate::state::ssm_command_config_refusal(input.ssm_command_config.as_ref())
+        {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.name,
+                "refused: ValidationException",
+            );
+            return Err(CreateConnectorErrorModeled::ValidationException(refusal).into());
         }
 
         // Stored sorted, so the tags a read reports are in one stable order.

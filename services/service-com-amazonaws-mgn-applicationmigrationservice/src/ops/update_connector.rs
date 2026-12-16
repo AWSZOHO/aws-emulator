@@ -6,6 +6,11 @@
 //! `ListConnectors` included, reports what this wrote. A `connectorID` the account holds
 //! no record of is the modelled `ResourceNotFoundException`.
 //!
+//! A configuration the service does not accept is refused with the modelled
+//! `ValidationException` (400) BEFORE anything is written, so the stored record — and
+//! every later read of it — keeps the configuration the service last accepted rather
+//! than one it rejected: see `crate::state::ssm_command_config_refusal`.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,6 +180,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::uninitialized_account(),
             )
             .into());
+        }
+
+        // What the request asks to store is checked BEFORE anything is written and
+        // before the connector is even resolved, so a configuration the service does not
+        // accept is refused rather than applied: the stored record — and therefore every
+        // later read of it, `ListConnectors` included — keeps the configuration the
+        // service last accepted. See `crate::state::ssm_command_config_refusal` for the
+        // rule.
+        if let Some(refusal) =
+            crate::state::ssm_command_config_refusal(input.ssm_command_config.as_ref())
+        {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.connector_id,
+                "refused: ValidationException",
+            );
+            return Err(UpdateConnectorErrorModeled::ValidationException(refusal).into());
         }
 
         let Some(connector) = store.connector_of_mut(&account, &input.connector_id) else {
