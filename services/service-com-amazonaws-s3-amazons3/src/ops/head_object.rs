@@ -816,7 +816,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             content_disposition: input
                 .response_content_disposition
                 .clone()
-                .or_else(|| object.content_disposition.clone()),
+                .or_else(|| object.content_disposition.clone())
+                // The disposition this read reports, as a response field value can carry it
+                // ([`crate::state::reported_header_value`]): the text itself wherever a field
+                // value carries it, and the encoded word that states the same text where it
+                // cannot — which is a value only a write sending raw bytes stores, or an override
+                // this request's own query carried.
+                .as_deref()
+                .map(crate::state::reported_header_value),
             content_encoding: input
                 .response_content_encoding
                 .clone()
@@ -869,10 +876,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ), the response includes this header" (`HeadObjectOutput$Expiration`): the
             // bucket's lifecycle configuration applied to THIS version, matched against
             // the tag set and size it carries right now, so a later tagging call moves the
-            // object into or out of a tag-filtered rule.
+            // object into or out of a tag-filtered rule — and, for a bucket class that dates no
+            // expiry at all, the token that class reports the member by, which is the one rule
+            // every READ of an object answers this member with
+            // ([`crate::state::Bucket::read_object_expiration_header`]).
             expiration: store
                 .bucket(&input.bucket)
-                .and_then(|bucket| bucket.object_expiration_header(&input.key, object)),
+                .and_then(|bucket| bucket.read_object_expiration_header(&input.key, object)),
             // "If the object is an archived object …, the response includes this header if
             // either the archive restoration is in progress … or an archive copy is already
             // restored" (`HeadObjectOutput$Restore`): the state of the restore

@@ -786,10 +786,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "If the object expiration is configured (see PutBucketLifecycleConfiguration), the
         // response includes this header" (`GetObjectOutput$Expiration`): the bucket's
         // lifecycle configuration applied to THIS version, matched against the tag set and
-        // size it carries right now.
+        // size it carries right now — and, for a bucket class that dates no expiry at all, the
+        // token that class reports the member by
+        // ([`crate::state::Bucket::read_object_expiration_header`] holds the rule every READ of an
+        // object answers this member with).
         let expiration = store
             .bucket(&input.bucket)
-            .and_then(|bucket| bucket.object_expiration_header(&input.key, object));
+            .and_then(|bucket| bucket.read_object_expiration_header(&input.key, object));
         let object = object.clone();
         drop(store);
 
@@ -950,7 +953,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .or_else(|| object.cache_control.clone()),
             content_disposition: input
                 .response_content_disposition
-                .or_else(|| object.content_disposition.clone()),
+                .or_else(|| object.content_disposition.clone())
+                // The disposition this read reports, as a response field value can carry it
+                // ([`crate::state::reported_header_value`]): the text itself wherever a field
+                // value carries it, and the encoded word that states the same text where it
+                // cannot — which is a value only a write sending raw bytes stores, or an override
+                // this request's own query carried.
+                .as_deref()
+                .map(crate::state::reported_header_value),
             content_encoding: input
                 .response_content_encoding
                 .or_else(|| object.content_encoding.clone()),

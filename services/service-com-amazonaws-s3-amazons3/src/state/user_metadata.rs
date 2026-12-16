@@ -174,7 +174,11 @@ fn encoded_word_text(value: &str) -> Option<String> {
 }
 
 /// `text` as the one canonical RFC 2047 encoded word of it: the `B` encoding, over UTF-8.
-fn canonical_encoded_word(text: &str) -> String {
+///
+/// `pub(super)`: the SYSTEM-metadata half of this store states a text a response field value
+/// cannot carry the same way ([`super::system_metadata`]), so the two report one text as one
+/// value.
+pub(super) fn canonical_encoded_word(text: &str) -> String {
     let encoded = ::base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
     format!(
         "{ENCODED_WORD_OPEN}{CANONICAL_CHARSET}{ENCODED_WORD_SEPARATOR}{CANONICAL_ENCODING}\
@@ -184,7 +188,9 @@ fn canonical_encoded_word(text: &str) -> String {
 
 /// Whether a response header field value can carry `byte` as itself: the visible US-ASCII
 /// characters, the space and the horizontal tab.
-fn carried_as_itself(byte: u8) -> bool {
+///
+/// `pub(super)`: see [`canonical_encoded_word`].
+pub(super) fn carried_as_itself(byte: u8) -> bool {
     matches!(byte, 0x20..=0x7e | b'\t')
 }
 

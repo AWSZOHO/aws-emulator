@@ -1489,7 +1489,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                     .unwrap_or_else(|| crate::state::DEFAULT_CONTENT_TYPE.to_string()),
             );
             object.cache_control = input.cache_control.clone();
-            object.content_disposition = input.content_disposition.clone();
+            // Read the one way every write of this service reads the disposition it was given
+            // ([`crate::state::stored_header_value`]): the member where its own binding
+            // deserialized one, and the text the sent bytes spell where no text copy of the
+            // request could hold them.
+            object.content_disposition = crate::state::stored_header_value(
+                input.content_disposition.as_deref(),
+                ctx.parts(),
+                crate::state::CONTENT_DISPOSITION_HEADER,
+            );
             object.content_encoding = input.content_encoding.clone();
             object.content_language = input.content_language.clone();
             object.expires = input.expires.clone();

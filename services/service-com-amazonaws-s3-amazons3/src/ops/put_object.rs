@@ -1278,7 +1278,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                     .unwrap_or_else(|| crate::state::DEFAULT_CONTENT_TYPE.to_string()),
             ),
             cache_control: input.cache_control.clone(),
-            content_disposition: input.content_disposition.clone(),
+            // The disposition this write CARRIED, which is not always the member its own binding
+            // deserialized: the value names a FILENAME, so a client stating a name outside ASCII
+            // sends bytes no text copy of the request can hold, and the write would otherwise
+            // store nothing for a header it was given
+            // ([`crate::state::stored_header_value`] states the rule).
+            content_disposition: crate::state::stored_header_value(
+                input.content_disposition.as_deref(),
+                ctx.parts(),
+                crate::state::CONTENT_DISPOSITION_HEADER,
+            ),
             content_encoding: input.content_encoding.clone(),
             content_language: input.content_language.clone(),
             expires: input.expires.clone(),

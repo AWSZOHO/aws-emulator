@@ -357,6 +357,122 @@ async fn a_request_targets_relative_segments_are_part_of_the_key_it_names() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_copy_source_naming_another_dot_segment_key_holds_nothing() {
+    let port = serving().await;
+    bucket(port).await;
+
+    // The one key this bucket holds, written over the wire with its segments verbatim.
+    let stored = "videos/2014/../../video1.wmv";
+    let body = body_of(stored);
+    let written = served(
+        port,
+        "PUT",
+        format!("/{BUCKET}/{stored}"),
+        Vec::new(),
+        body.clone(),
+    )
+    .await;
+    assert_eq!(
+        written.status,
+        200,
+        "the one key this test copies from must be written, got {} with body {:?}",
+        written.status,
+        written.text()
+    );
+
+    // A copy whose source names THAT key resolves to it, whatever the segments in between.
+    let copied = served(
+        port,
+        "PUT",
+        format!("/{BUCKET}/copied.wmv"),
+        vec![(
+            "x-amz-copy-source".to_string(),
+            format!("/{BUCKET}/{stored}"),
+        )],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        copied.status,
+        200,
+        "a copy from the stored key must be served, got {} with body {:?}",
+        copied.status,
+        copied.text()
+    );
+
+    // And a copy source naming ANY OTHER key is not found, however near it reads: a key is an
+    // opaque string, so two keys whose segments would RESOLVE to one name two objects, and the
+    // bucket holds an object at exactly one of them. The rows differ along how the key differs
+    // from the stored one — one parent segment too many, one too few, the collapsed form, the
+    // form with the segments removed, and a current-directory segment where none was written.
+    for source in [
+        "videos/../../../video1.wmv",
+        "videos/2014/../video1.wmv",
+        "video1.wmv",
+        "videos/2014/video1.wmv",
+        "videos/2014/./../../video1.wmv",
+    ] {
+        let answer = served(
+            port,
+            "PUT",
+            format!("/{BUCKET}/other.wmv"),
+            vec![(
+                "x-amz-copy-source".to_string(),
+                format!("/{BUCKET}/{source}"),
+            )],
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(
+            answer.status,
+            404,
+            "case {source:?}: a copy source naming a key the bucket holds nothing at must be \
+             404, got {} with body {:?}",
+            answer.status,
+            answer.text()
+        );
+        assert_eq!(
+            answer.element("Code").as_deref(),
+            Some("NoSuchKey"),
+            "case {source:?}: expected NoSuchKey, got {:?} in {:?}",
+            answer.element("Code"),
+            answer.text()
+        );
+        assert_eq!(
+            answer.element("Key").as_deref(),
+            Some(source),
+            "case {source:?}: the refusal must name the key the source addressed, got {:?}",
+            answer.element("Key")
+        );
+    }
+
+    // The bucket holds exactly the key that was written and the copy that was taken of it: no
+    // refused copy wrote anything, and no address resolved to a second key.
+    let listed = served(
+        port,
+        "GET",
+        format!("/{BUCKET}?list-type=2"),
+        Vec::new(),
+        Vec::new(),
+    )
+    .await;
+    let mut keys = listed.elements("Key");
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec!["copied.wmv".to_string(), stored.to_string()],
+        "the listing must report the written key and its copy and nothing else, got {:?}",
+        listed.text()
+    );
+    assert_eq!(
+        listed.element("KeyCount").as_deref(),
+        Some("2"),
+        "the listing must count the entries of its page, got {:?}",
+        listed.element("KeyCount")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_address_a_stored_key_is_read_at_takes_its_segments_verbatim() {
     let port = serving().await;
     bucket(port).await;

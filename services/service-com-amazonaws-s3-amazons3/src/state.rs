@@ -4579,6 +4579,9 @@ mod tag_key_origin;
 // the value each `x-amz-meta-` header carried, kept as it arrived, reported in the one canonical
 // form of the text it states.
 mod user_metadata;
+// The system-metadata header values a write carries, as the object stores them: the value each
+// header carried, kept whichever way the request could state it.
+mod system_metadata;
 // A multipart upload in progress, with the integrity checks and minted ids it shares.
 mod uploads;
 // A bucket's website configuration, and the schema its document has to validate against.
@@ -4621,6 +4624,7 @@ pub use source_address::*;
 pub use store::*;
 pub use stored_bytes::*;
 pub use tag_key_origin::*;
+pub use system_metadata::*;
 pub use uploads::*;
 pub use user_metadata::*;
 pub use website::*;
