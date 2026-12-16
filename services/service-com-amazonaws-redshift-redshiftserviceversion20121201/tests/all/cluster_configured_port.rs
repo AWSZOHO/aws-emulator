@@ -38,7 +38,8 @@
 //! The rows span what the rules generalise over: a create that names no port, one
 //! at each published band's lower and upper bound, one past the widest bound in
 //! both directions, a modify that moves the port, a restore that takes the
-//! source's port and one that names its own.
+//! source's port and one that names its own, and a restore that stands on the
+//! SNAPSHOT alone because the cluster it was taken of has been deleted.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -585,4 +586,175 @@ async fn a_restore_takes_the_requests_port_or_the_sources() {
         source_port, 8192,
         "case the source after the restores: expected its own configured port, got {source_port}"
     );
+}
+
+/// One row of the "the source cluster is gone" table: where the port the restored
+/// cluster publishes has to come from when the only record of it left is the
+/// snapshot.
+struct GoneSourceRow {
+    case: &'static str,
+    /// The cluster the snapshot is taken of, deleted before the restore runs.
+    source: &'static str,
+    /// The cluster the snapshot is restored into.
+    restored: &'static str,
+    /// The `Port` the SOURCE was created with, or `None` for a create that named
+    /// none and so took the documented default.
+    source_port: Option<&'static str>,
+    /// The `Port` the RESTORE names, or `None` for a restore that names none and
+    /// so takes "the same port as the original cluster".
+    restore_port: Option<&'static str>,
+    /// The port the restored cluster must be configured on and publish.
+    expected: u16,
+}
+
+/// The rows: the source's own port inherited by a restore that names none, the
+/// documented default inherited the same way, and a restore that names a port of
+/// its own in a different published band — each read off the
+/// `CreateClusterMessage$Port` / `RestoreFromClusterSnapshotMessage$Port`
+/// documentation, and each with the source cluster deleted before the restore.
+fn gone_source_rows() -> Vec<GoneSourceRow> {
+    vec![
+        GoneSourceRow {
+            case: "a deleted source inside the first RG/RA3 band",
+            source: "port-gone-band-one",
+            restored: "port-gone-band-one-restored",
+            source_port: Some("5441"),
+            restore_port: None,
+            expected: 5441,
+        },
+        GoneSourceRow {
+            case: "a deleted source that named no port, whose default is inherited",
+            source: "port-gone-default",
+            restored: "port-gone-default-restored",
+            source_port: None,
+            restore_port: None,
+            expected: 5439,
+        },
+        GoneSourceRow {
+            case: "a restore naming its own port with the source already deleted",
+            source: "port-gone-named",
+            restored: "port-gone-named-restored",
+            source_port: Some("8215"),
+            restore_port: Some("1150"),
+            expected: 1150,
+        },
+    ]
+}
+
+/// RULE: the port a restored cluster is configured on — and therefore the port it
+/// publishes once it is serving — is the `Port` the restore named, or the port
+/// recorded for the cluster the snapshot was taken OF when it named none, so it
+/// holds just as well when that cluster no longer exists and the snapshot is the
+/// only record of it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restore_inherits_the_sources_port_once_the_source_is_deleted() {
+    let emulator = Emulator::new();
+    for row in gone_source_rows() {
+        let case = row.case;
+        let mut create: Vec<(&str, &str)> = vec![("ClusterType", "single-node")];
+        if let Some(port) = row.source_port {
+            create.push(("Port", port));
+        }
+        available_cluster(&emulator, row.source, &create).await;
+
+        let snapshot_identifier = format!("{}-snap", row.source);
+        let snapshot = emulator
+            .call(
+                "CreateClusterSnapshot",
+                &[
+                    ("SnapshotIdentifier", snapshot_identifier.as_str()),
+                    ("ClusterIdentifier", row.source),
+                ],
+            )
+            .await;
+        assert_eq!(
+            snapshot.status, 200,
+            "case {case}: expected the snapshot to be taken, got {} with body {}",
+            snapshot.status, snapshot.body
+        );
+        emulator
+            .poll_until(
+                case,
+                "DescribeClusterSnapshots",
+                &[("SnapshotIdentifier", snapshot_identifier.as_str())],
+                |answer| answer.text("Status").as_deref() == Some(state::STATUS_AVAILABLE),
+            )
+            .await;
+
+        // The source goes away, so the restore stands on the snapshot alone: the
+        // port it inherits can only come from the record the snapshot holds.
+        let deleted = emulator
+            .call(
+                "DeleteCluster",
+                &[
+                    ("ClusterIdentifier", row.source),
+                    ("SkipFinalClusterSnapshot", "true"),
+                ],
+            )
+            .await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case}: expected the source to be deleted, got {} with body {}",
+            deleted.status, deleted.body
+        );
+        let gone = emulator
+            .call("DescribeClusters", &[("ClusterIdentifier", row.source)])
+            .await;
+        assert_eq!(
+            gone.error_code().as_deref(),
+            Some("ClusterNotFound"),
+            "case {case}: expected the source cluster to be gone, got {} with body {}",
+            gone.status,
+            gone.body
+        );
+
+        let mut params: Vec<(&str, &str)> = vec![
+            ("ClusterIdentifier", row.restored),
+            ("SnapshotIdentifier", snapshot_identifier.as_str()),
+        ];
+        if let Some(port) = row.restore_port {
+            params.push(("Port", port));
+        }
+        let restored = emulator.call("RestoreFromClusterSnapshot", &params).await;
+        assert_eq!(
+            restored.status, 200,
+            "case {case}: expected the restore to be served, got {} with body {}",
+            restored.status, restored.body
+        );
+        let (read, _polls) = emulator
+            .poll_until(
+                case,
+                "DescribeClusters",
+                &[("ClusterIdentifier", row.restored)],
+                |answer| {
+                    answer.text("ClusterStatus").as_deref() == Some(state::STATUS_AVAILABLE)
+                },
+            )
+            .await;
+
+        let configured = configured_port(case, &emulator, row.restored).await;
+        assert_eq!(
+            configured, row.expected,
+            "case {case}: expected the restored cluster to be configured on port {}, got \
+             {configured}",
+            row.expected
+        );
+        let published = assert_published_pair_is_the_configured_endpoint(
+            case,
+            &emulator,
+            row.restored,
+            &read,
+            row.expected,
+        )
+        .await;
+        // The published port is the cluster's CONFIGURATION and not the socket the
+        // core bound for it, which is an allocation of this process.
+        let (_, served) = served_endpoint(&emulator, row.restored);
+        assert_eq!(
+            published, row.expected,
+            "case {case}: expected the restored cluster to publish the port it inherits ({}), got \
+             {published} beside the served {served}",
+            row.expected
+        );
+    }
 }
