@@ -22,9 +22,9 @@
 //!
 //! The rows differ along what the rules generalise over: how much routing a group carries
 //! (none, one connector, connectors of two different Regions), how the listing's pages were
-//! cut when the ARN was read (every published `MaxResults` bound and values between them),
-//! which tagging route the ARN is then passed to, and — for the contrast — a connector ARN
-//! read from that service's own discovery route.
+//! cut when the ARN was read (no page size asked for at all, every published `MaxResults`
+//! bound, and values between them), which tagging route the ARN is then passed to, and — for
+//! the contrast — a connector ARN read from that service's own discovery route.
 //!
 //! The harness is the sibling suites' (`crate::voice_connector_lifecycle`,
 //! `crate::voice_connector_group_deletion` and `crate::voice_connector_group_listing`): one
@@ -71,6 +71,25 @@ const INVALID_RESOURCE: &str = "Invalid resource";
 /// the account and the `vcg/<id>` resource.
 fn expected_group_arn(id: &str) -> String {
     format!("arn:aws:chime::{ACCOUNT_ID}:vcg/{id}")
+}
+
+/// The groups the discovery route reports when the caller asks for NO page size at all — the
+/// bare `GET /voice-connector-groups` a client issues before it has a token, which pages at
+/// the modelled `MaxResults` maximum (`smithy_query(query="operation",
+/// operation="ListVoiceConnectorGroups")`).
+async fn unpaged(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
+    let reply = call(router, "GET", "/voice-connector-groups", None).await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: expected HTTP 200 from the unpaged discovery route, got {} with body {:?}",
+        reply.status,
+        String::from_utf8_lossy(&reply.body)
+    );
+    let body = reply.json(case);
+    body["VoiceConnectorGroups"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: VoiceConnectorGroups is not a list: {body}"))
+        .clone()
 }
 
 /// Create one Voice Connector in `region` and hand back its minted id.
@@ -240,9 +259,19 @@ async fn every_page_of_the_group_listing_reports_the_region_less_group_arn() {
         );
     }
 
+    // Every form the discovery route is asked in: the bare call that states no page size,
+    // then a walk at each published bound and at the values between them.
+    let mut walks: Vec<(String, Vec<Value>)> = vec![(
+        "the discovery route asked for no page size".to_string(),
+        unpaged(&router, "the discovery route asked for no page size").await,
+    )];
     for page_size in PAGE_SIZES {
         let case = format!("the discovery walk at a page size of {page_size}");
         let listed = walk(&router, &case, page_size).await;
+        walks.push((case, listed));
+    }
+
+    for (case, listed) in &walks {
         for DiscoveredGroup { case: row, id, .. } in &groups {
             let label = format!("{row} discovered {case}");
             let reported = listed
