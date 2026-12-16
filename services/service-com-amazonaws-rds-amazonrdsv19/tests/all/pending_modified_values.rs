@@ -206,7 +206,11 @@ pub(crate) async fn an_instance(
 }
 
 /// The one `<DBInstance>` `DescribeDBInstances` reports for `identifier`.
-async fn describe(
+///
+/// `pub(crate)` for the same reason [`an_instance`] is: a sibling suite of this one test
+/// target reads an instance back through this one call rather than through a second copy of
+/// it.
+pub(crate) async fn describe(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
     identifier: &str,
