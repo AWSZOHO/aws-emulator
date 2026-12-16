@@ -750,6 +750,11 @@ pub(super) const OPTION_DESCRIPTIONS: &[OptionDescription] = &[
         "ManagedSecurityGroup",
         "Security group the service manages the load balancer's own ingress rules in.",
     ),
+    (
+        "aws:elb:loadbalancer",
+        "SSLCertificateId",
+        "ARN of the certificate the load balancer presents on its HTTPS listener.",
+    ),
 ];
 
 /// The description the option reference states for the option

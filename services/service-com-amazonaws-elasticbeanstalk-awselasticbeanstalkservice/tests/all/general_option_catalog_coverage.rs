@@ -314,6 +314,11 @@ const GENERAL_OPTIONS: &[Option3] = &[
         "sg-0a1b2c3d4e5f60718",
     ),
     ("aws:elb:loadbalancer", "SecurityGroups", "sg-0a1b2c3d4e5f60718"),
+    (
+        "aws:elb:loadbalancer",
+        "SSLCertificateId",
+        "arn:aws:acm:us-west-2:000000000000:certificate/0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9",
+    ),
 ];
 
 /// The settings a CloudFormation `AWS::ElasticBeanstalk::Environment` of a virtual private

@@ -309,6 +309,12 @@ pub(super) const OPTION_VPC_ID: &str = "VPCId";
 /// instances are launched into — the ones the Auto Scaling group spans, which is
 /// the resource it is set on (see [`RESOURCE_BOUND_OPTIONS`]).
 pub(super) const OPTION_SUBNETS: &str = "Subnets";
+/// The option of that namespace that says whether the environment's instances
+/// get a public IP address when they are LAUNCHED: it configures the launch
+/// itself rather than the network the environment sits in, so it is set on the
+/// resource the instances are launched from (see
+/// [`INSTANCE_LAUNCH_BOUND_OPTIONS`]).
+pub(super) const OPTION_ASSOCIATE_PUBLIC_IP_ADDRESS: &str = "AssociatePublicIpAddress";
 
 /// The option naming the Availability Zones an environment's Auto Scaling group
 /// spans when the configuration picks them itself, and the option naming the
@@ -326,6 +332,16 @@ pub(super) const OPTION_IMAGE_ID: &str = "ImageId";
 pub(super) const NAMESPACE_ELB_HEALTH_CHECK: &str = "aws:elb:healthcheck";
 /// See [`NAMESPACE_ELB_HEALTH_CHECK`].
 pub(super) const NAMESPACE_ELB_LOAD_BALANCER: &str = "aws:elb:loadbalancer";
+
+/// The option naming the security groups a resource is reached through, which
+/// the instance-launch namespace and the load balancer's namespace each define
+/// one of: the instances' groups are the caller's to name, the balancer's are
+/// the service's own (see [`SERVICE_RESOLVED_OPTIONS`]). Named here so the two
+/// entries and the attribution cannot spell the option three ways.
+pub(super) const OPTION_SECURITY_GROUPS: &str = "SecurityGroups";
+/// The option of the load balancer's namespace naming the certificate it
+/// presents on its secure listener.
+pub(super) const OPTION_SSL_CERTIFICATE_ID: &str = "SSLCertificateId";
 
 /// The upper bound the reference states for each of the trigger's three timing
 /// options ("1 to 600"): the period a metric is measured over and how long a
@@ -585,11 +601,18 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         "",
     )
     .with_max_length(255),
+    // The instance profile the instances are launched with. The published
+    // reference states NO default for it — a configuration that names none
+    // associates none, which is what the advisory
+    // [`super::configuration_setting_validation`] reports is about — so no value
+    // is in force for it until a caller sets one. The account role a launch
+    // falls back to ([`DEFAULT_INSTANCE_PROFILE`]) is what this service passes
+    // for such an environment, not a value the option carries.
     ConfigurationOption::new(
         NAMESPACE_LAUNCH_CONFIGURATION,
         OPTION_IAM_INSTANCE_PROFILE,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
-        DEFAULT_INSTANCE_PROFILE,
+        "",
     )
     .with_max_length(500),
     // The single-valued form of the instance type an environment runs, which
@@ -627,8 +650,8 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     )
     .with_values(&["gp2", "gp3", "io1", "standard"]),
     ConfigurationOption::new(
-        "aws:autoscaling:launchconfiguration",
-        "SecurityGroups",
+        NAMESPACE_LAUNCH_CONFIGURATION,
+        OPTION_SECURITY_GROUPS,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
@@ -675,7 +698,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     // aws:ec2:vpc — where the environment runs.
     ConfigurationOption::new(
         NAMESPACE_EC2_VPC,
-        "AssociatePublicIpAddress",
+        OPTION_ASSOCIATE_PUBLIC_IP_ADDRESS,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     )
@@ -965,7 +988,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     .boolean(),
     ConfigurationOption::new(
         NAMESPACE_ELB_LOAD_BALANCER,
-        "SecurityGroups",
+        OPTION_SECURITY_GROUPS,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     ),
@@ -1134,6 +1157,16 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     ConfigurationOption::new(
         NAMESPACE_ELB_LOAD_BALANCER,
         "ManagedSecurityGroup",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    ),
+    // The certificate the balancer presents on its secure listener, which the
+    // same namespace of the reference defines beside that listener's port and
+    // protocol. No default: a configuration that names no certificate puts none
+    // in force.
+    ConfigurationOption::new(
+        NAMESPACE_ELB_LOAD_BALANCER,
+        OPTION_SSL_CERTIFICATE_ID,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     ),
@@ -2166,6 +2199,17 @@ const RESOURCE_BOUND_OPTIONS: &[(&str, &str, &str)] = &[
     (NAMESPACE_EC2_VPC, OPTION_VPC_ID, STACK_RESOURCE_SECURITY_GROUP),
 ];
 
+/// The options OUTSIDE the instance-launch namespace that configure the LAUNCH
+/// of an environment's instances, and so are set on the same resource every
+/// option of that namespace is: whether a launched instance gets a public IP
+/// address is a property of the launch, not of the VPC the environment sits in.
+///
+/// Which resource that is follows from the kind of configuration set, exactly as
+/// it does for the namespace itself — see
+/// [`ConfigurationSetStack::instance_launch_resource`].
+const INSTANCE_LAUNCH_BOUND_OPTIONS: &[(&str, &str)] =
+    &[(NAMESPACE_EC2_VPC, OPTION_ASSOCIATE_PUBLIC_IP_ADDRESS)];
+
 /// The resource of the environment stack the option `(namespace, option_name)`
 /// configures, or `None` where it configures no single one of them. The ONE place
 /// that question is answered, so the settings list and the per-option detail
@@ -2184,8 +2228,13 @@ pub fn bound_stack_resource(
         .or_else(|| {
             // Every option of the instance-launch namespace configures the one
             // resource the environment's instances are launched from, which is
-            // not the same resource in both kinds of configuration set.
-            (namespace == NAMESPACE_LAUNCH_CONFIGURATION).then(|| set.instance_launch_resource())
+            // not the same resource in both kinds of configuration set — and so
+            // does every option beside it that configures that launch.
+            let launches_the_instances = namespace == NAMESPACE_LAUNCH_CONFIGURATION
+                || INSTANCE_LAUNCH_BOUND_OPTIONS.iter().any(|(bound_namespace, bound_name)| {
+                    (*bound_namespace, *bound_name) == (namespace, option_name)
+                });
+            launches_the_instances.then(|| set.instance_launch_resource())
         })
         .or_else(|| {
             RESOURCE_BOUND_OPTION_NAMESPACES
@@ -2296,23 +2345,27 @@ pub fn resolved_option_setting_details(
 /// The options the SERVICE itself resolves a value for when it provisions an
 /// environment, beyond the ones a platform version publishes a `DefaultValue`
 /// for and the parameters it fills ([`service_filled_option`]): the machine
-/// image the platform version boots its instances from and the Availability
-/// Zones its Auto Scaling group spans are the service's to choose, so the layer
+/// image the platform version boots its instances from, the Availability
+/// Zones its Auto Scaling group spans and the security groups the load balancer
+/// it provisions is reached through are the service's to choose, so the layer
 /// behind their value is the service even where the published catalogue states
 /// no fixed default for them — the image is a different one per platform version
-/// and region, and the zones are the ones the account has.
+/// and region, the zones are the ones the account has, and the balancer and its
+/// group are resources this service creates for the environment.
 ///
 /// Every OTHER option the catalogue publishes no default for stays owed to no
 /// layer until a caller sets it: it names a resource of the caller's own (a
-/// subnet, a security group, an SSH key, a block device mapping) or a value the
-/// service computes per deployment rather than putting one in force.
+/// subnet, a security group OF THE INSTANCES, an SSH key, a block device
+/// mapping, a certificate) or a value the service computes per deployment rather
+/// than putting one in force.
 ///
 /// RECORDED BEHAVIOUR, same source as [`OPTION_SOURCE_SERVICE`]: the recorded
-/// answers attribute these two to the service and the sibling options of their
+/// answers attribute these three to the service and the sibling options of their
 /// namespaces that the catalogue gives no default for to no layer.
 const SERVICE_RESOLVED_OPTIONS: &[(&str, &str)] = &[
     (NAMESPACE_AUTOSCALING_ASG, OPTION_CUSTOM_AVAILABILITY_ZONES),
     (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_IMAGE_ID),
+    (NAMESPACE_ELB_LOAD_BALANCER, OPTION_SECURITY_GROUPS),
 ];
 
 /// Whether the option `(namespace, option_name)` is one of those — see

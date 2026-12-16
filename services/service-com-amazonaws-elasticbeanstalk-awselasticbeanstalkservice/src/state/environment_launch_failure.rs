@@ -24,9 +24,11 @@
 //!
 //! Both launches of this service go through here ([`super::environment_launch`]
 //! builds the record they share): the one `CreateEnvironment` performs from the
-//! request's own configuration — resolved through the published option
-//! catalogue, so a configuration that associates no profile is launched with
-//! that option's published default — and the one `ComposeEnvironments` performs
+//! request's own configuration — a configuration that associates no profile is
+//! launched with the account role Elastic Beanstalk falls back to
+//! ([`DEFAULT_INSTANCE_PROFILE`]), which is the role the refusal below names
+//! rather than a default the option itself publishes — and the one
+//! `ComposeEnvironments` performs
 //! from an environment manifest, whose "name of each environment and other
 //! required information" is the whole of what configures the environment it
 //! composes: a manifest that associates no instance profile leaves that launch
@@ -40,11 +42,14 @@
 use super::*;
 
 /// The IAM instance profile the instances of an environment whose configuration
-/// names none are launched with: the published DEFAULT of
-/// `aws:autoscaling:launchconfiguration` / `IamInstanceProfile`, which is the
-/// value the catalogue this service publishes reports for that option
-/// ([`super::configuration_option_catalog`]) — stated here and read there, so
-/// the profile a launch passes and the default a client reads cannot differ.
+/// names none are launched with: the account role Elastic Beanstalk uses for an
+/// environment that associates no profile of its own, which is the role
+/// [`missing_instance_profile_diagnosis`] names as the one to add.
+///
+/// It is NOT a default the option carries: the published option reference states
+/// no `DefaultValue` for `aws:autoscaling:launchconfiguration` /
+/// `IamInstanceProfile`, so a configuration that names no profile has no value
+/// in force for it ([`super::configuration_option_catalog`]).
 pub const DEFAULT_INSTANCE_PROFILE: &str = "aws-elasticbeanstalk-ec2-role";
 
 /// The event the clock records when a launch that could not be provisioned
@@ -72,8 +77,8 @@ pub fn associated_instance_profile(settings: &[ConfigurationOptionSetting]) -> O
 
 /// The IAM instance profile the instances of an environment with these
 /// configuration options are launched with: the one they associate, and
-/// [`DEFAULT_INSTANCE_PROFILE`] — that option's own published default — for a
-/// configuration that associates none.
+/// [`DEFAULT_INSTANCE_PROFILE`] — the account role Elastic Beanstalk falls back
+/// to — for a configuration that associates none.
 pub fn launch_instance_profile(settings: &[ConfigurationOptionSetting]) -> String {
     associated_instance_profile(settings).unwrap_or_else(|| DEFAULT_INSTANCE_PROFILE.to_string())
 }

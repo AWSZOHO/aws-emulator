@@ -169,8 +169,12 @@ const LAUNCH_TEMPLATE: &str = "AWSEBEC2LaunchTemplate";
 
 /// Which kind of configuration set a case reads, with the action that creates one
 /// and the member that names it on the create and on the read.
+///
+/// `pub(crate)` along with [`configuration_set`]: every suite that reads a
+/// configuration set of BOTH kinds drives the two the same way, so the choice and
+/// the create-then-read it implies live here once rather than in each of them.
 #[derive(Clone, Copy)]
-enum SetKind {
+pub(crate) enum SetKind {
     /// A saved configuration: `CreateConfigurationTemplate`.
     Template,
     /// The configuration of a running environment: `CreateEnvironment`.
@@ -178,7 +182,7 @@ enum SetKind {
 }
 
 impl SetKind {
-    fn request(self) -> (&'static str, &'static str) {
+    pub(crate) fn request(self) -> (&'static str, &'static str) {
         match self {
             Self::Template => ("CreateConfigurationTemplate", "TemplateName"),
             Self::Environment => ("CreateEnvironment", "EnvironmentName"),
@@ -197,8 +201,12 @@ impl SetKind {
 /// Create the configuration set `name` of kind `kind` with the settings
 /// `written`, then read it back, and answer the one configuration-settings
 /// description the read carries.
-async fn configuration_set(
+///
+/// The set is created on a Python platform version and belongs to the
+/// application `application`, which the caller has created.
+pub(crate) async fn configuration_set(
     emulator: &Emulator,
+    application: &str,
     kind: SetKind,
     name: &str,
     written: &[(&str, &str, &str, &str)],
@@ -207,7 +215,7 @@ async fn configuration_set(
     let stack = published_stack_of_category("Python").name();
     let (action, identifier) = kind.request();
     let mut params: Vec<(String, String)> = vec![
-        ("ApplicationName".to_string(), APPLICATION.to_string()),
+        ("ApplicationName".to_string(), application.to_string()),
         (identifier.to_string(), name.to_string()),
         ("SolutionStackName".to_string(), stack),
     ];
@@ -216,7 +224,7 @@ async fn configuration_set(
     let read = created(
         emulator,
         "DescribeConfigurationSettings",
-        &[("ApplicationName", APPLICATION), (identifier, name)],
+        &[("ApplicationName", application), (identifier, name)],
     )
     .await;
     only_set(&read, case)
@@ -251,7 +259,7 @@ async fn every_option_is_reported_on_the_stack_resource_it_is_set_on() {
             (ASG, "MinSize", "2", ""),
             (TRIGGER, "LowerThreshold", "1500000", ""),
         ];
-        let set = configuration_set(&emulator, kind, name, &written, case).await;
+        let set = configuration_set(&emulator, APPLICATION, kind, name, &written, case).await;
         let settings = reported_settings(&set);
         let details = reported_details(&set);
 
@@ -307,6 +315,7 @@ async fn a_setting_written_back_on_the_resource_a_read_reported_is_the_same_sett
     let template = "round-trip-template";
     let set = configuration_set(
         &emulator,
+        APPLICATION,
         SetKind::Template,
         template,
         &[(ASG, "MinSize", "2", "")],
@@ -412,7 +421,7 @@ async fn an_option_the_service_resolves_is_attributed_to_it_without_a_value_in_f
             "an environment launched writing none of them",
         ),
     ] {
-        let set = configuration_set(&emulator, kind, name, &[], case).await;
+        let set = configuration_set(&emulator, APPLICATION, kind, name, &[], case).await;
         let settings = reported_settings(&set);
         let details = reported_details(&set);
 
@@ -497,7 +506,7 @@ async fn a_setting_is_attributed_to_the_layer_of_the_set_that_holds_it() {
             ),
         ),
     ] {
-        let set = configuration_set(&emulator, kind, name, &written, case).await;
+        let set = configuration_set(&emulator, APPLICATION, kind, name, &written, case).await;
         let details = reported_details(&set);
         for (namespace, option_name, _, _) in &written {
             let source = details
