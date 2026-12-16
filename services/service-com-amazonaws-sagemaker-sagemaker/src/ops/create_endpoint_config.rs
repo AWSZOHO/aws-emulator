@@ -238,21 +238,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let arn = crate::state::resource_arn(&region, "endpoint-config", &input.endpoint_config_name);
 
-        // What the configuration ASKS FOR is settled before anything is stored: the hosting
-        // places inference-component copies on the fleet a variant sizes, so a variant
-        // CONFIGURED for inference components cannot name an instance type that hosting
-        // cannot be sized from. Refusing here — ahead of the store — is what leaves the name
-        // free for a corrected request and keeps a later reader from replaying a
-        // configuration AWS would never hold.
-        if let Some(refusal) = crate::state::unsupported_instance_type_refusal(
-            input
-                .production_variants
-                .iter()
-                .chain(input.shadow_production_variants.iter().flatten()),
-        ) {
-            return Err(crate::scaffolded::Scaffolded::validation(refusal));
-        }
-
         let mut store = state.lock();
         // The store is bounded, so a caller varying `EndpointConfigName` cannot grow it
         // without end. `ResourceLimitExceeded` is the limit failure this operation models.
@@ -269,11 +254,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        if store.endpoint_configs.contains_key(&input.endpoint_config_name) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Cannot create already existing endpoint configuration \"{arn}\"."
-            )));
-        }
 
         // A variant may name a model (a model-hosted variant) or leave it out (an
         // inference-component variant). Where it names one, that model must already
@@ -289,6 +269,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::could_not_find(crate::state::MODEL_KIND_LABEL, model_name),
                 ));
             }
+        }
+
+        // Only once every reference the request carries RESOLVES is what the configuration
+        // asks for judged, the way the sibling creates resolve outside in: the hosting
+        // places inference-component copies on the fleet a variant sizes, so a variant
+        // CONFIGURED for inference components cannot name an instance type that hosting
+        // cannot be sized from. A variant naming a model the account does not hold is
+        // refused for THAT, whatever instance type it also names, so the caller is told
+        // about the dangling reference rather than about a fleet nothing would run on.
+        // Refusing here — still ahead of the store — leaves the name free for a corrected
+        // request and keeps a later reader from replaying a configuration AWS would never
+        // hold.
+        if let Some(refusal) = crate::state::unsupported_instance_type_refusal(
+            input
+                .production_variants
+                .iter()
+                .chain(input.shadow_production_variants.iter().flatten()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
+        // What the request asks for holds, so the name it asks for is what is left to
+        // settle: a configuration already stored under it is not replaced.
+        if store.endpoint_configs.contains_key(&input.endpoint_config_name) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "Cannot create already existing endpoint configuration \"{arn}\"."
+            )));
         }
 
         store.endpoint_configs.insert(

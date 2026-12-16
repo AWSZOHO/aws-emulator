@@ -12,6 +12,10 @@
 //! it. A PLAIN model-hosted variant carries no such configuration and is held to no such
 //! rule: the type it names is the fleet it asks for, and the configuration is stored.
 //!
+//! That rule is the LAST word a create has, not the first: every model a variant names is
+//! resolved before the fleet that variant asks for is judged, so a variant naming a model the
+//! account does not hold is refused for THAT, whatever instance type it also names.
+//!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, reusing
 //! the harness in [`crate::inference_deployment_lifecycle`], so what these tests exercise
@@ -139,6 +143,15 @@ fn refusal(instance_type: &str) -> String {
 fn not_found(name: &str) -> String {
     format!("Could not find endpoint configuration \"{name}\".")
 }
+
+/// How the service states a MODEL the account does not hold.
+fn model_not_found(model: &str) -> String {
+    format!("Could not find model \"{model}\".")
+}
+
+/// A model name no `CreateModel` minted here. It satisfies `ModelName`'s modelled pattern, so
+/// the boundary validator admits it and the handler is what resolves it.
+const MISSING_MODEL: &str = "absent-model";
 
 async fn given_model(emulator: &Emulator) {
     emulator
@@ -499,6 +512,155 @@ async fn a_shadow_variant_carries_the_same_rule() {
                 not_found(name),
                 "case {case}: expected the not-found sentence, got {:?}",
                 message(&missing)
+            );
+        }
+    }
+}
+
+/// The same body with every dangling `ModelName` pointed at the model that DOES exist, in
+/// both variant lists: the one input difference between a request whose reference does not
+/// resolve and the same request whose reference does.
+fn with_the_model_present(body: &Value) -> Value {
+    let mut body = body.clone();
+    for list in ["ProductionVariants", "ShadowProductionVariants"] {
+        let Some(variants) = body.get_mut(list).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for variant in variants {
+            if variant.get("ModelName").and_then(Value::as_str) == Some(MISSING_MODEL) {
+                variant["ModelName"] = json!(MODEL);
+            }
+        }
+    }
+    body
+}
+
+/// RULE: a create resolves the resources its request REFERENCES before it judges what that
+/// request asks for, so a variant naming a model the account does not hold is refused with
+/// `Could not find model "<ModelName>".` whatever instance type it, or any sibling or shadow
+/// variant, also names — and the instance-type sentence is reached only once every named
+/// model resolves. Each case asserts both halves over one body: with the reference dangling
+/// and with it pointed at a model that exists.
+#[tokio::test]
+async fn a_model_a_variant_names_is_resolved_before_the_instance_type_rule() {
+    let name = "order-config";
+    // Rows: which variant carries the dangling reference (the burstable variant itself, a
+    // sibling production variant, the shadow variant) x the burstable type x the variant form.
+    let mut rows: Vec<(String, Value, bool, &str)> = Vec::new();
+    for refused_type in burstable_instance_types() {
+        for (form, members, for_components) in variant_forms() {
+            let base = config_body(name, refused_type, &members);
+
+            // The variant that asks for the burstable fleet names the missing model itself —
+            // open to every form that leaves the variant a model to name.
+            if base["ProductionVariants"][0].get("ModelName").is_some() {
+                let mut body = base.clone();
+                body["ProductionVariants"][0]["ModelName"] = json!(MISSING_MODEL);
+                rows.push((
+                    format!("{form}, {refused_type}, dangling model on that variant"),
+                    body,
+                    for_components,
+                    refused_type,
+                ));
+            }
+
+            // A SIBLING production variant names it, so the dangling reference and the
+            // burstable fleet sit on different variants.
+            let mut body = base.clone();
+            body["ProductionVariants"]
+                .as_array_mut()
+                .expect("the body carries a list of production variants")
+                .push(json!({
+                    "VariantName": "Second",
+                    "ModelName": MISSING_MODEL,
+                    "InitialInstanceCount": 1,
+                    "InstanceType": HOSTED_INSTANCE_TYPES[2],
+                }));
+            rows.push((
+                format!("{form}, {refused_type}, dangling model on a sibling variant"),
+                body,
+                for_components,
+                refused_type,
+            ));
+
+            // The SHADOW variant names it ("you can only specify one variant for
+            // ProductionVariants and one variant for ShadowProductionVariants").
+            let mut body = base.clone();
+            body["ShadowProductionVariants"] = json!([{
+                "VariantName": "Shadow",
+                "ModelName": MISSING_MODEL,
+                "InitialInstanceCount": 1,
+                "InstanceType": HOSTED_INSTANCE_TYPES[3],
+            }]);
+            rows.push((
+                format!("{form}, {refused_type}, dangling model on the shadow variant"),
+                body,
+                for_components,
+                refused_type,
+            ));
+        }
+    }
+
+    for (case, body, for_components, refused_type) in rows {
+        let emulator = Emulator::new();
+        given_model(&emulator).await;
+
+        let (status, refused) = emulator.call("CreateEndpointConfig", &body).await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {status} with {refused:?}"
+        );
+        assert_eq!(
+            message(&refused),
+            model_not_found(MISSING_MODEL),
+            "case {case:?}: expected the model-not-found sentence, got {:?}",
+            message(&refused)
+        );
+
+        // The refused create stored nothing, so the name is free for the corrected request.
+        let (status, missing) = emulator
+            .call(
+                "DescribeEndpointConfig",
+                &json!({ "EndpointConfigName": name }),
+            )
+            .await;
+        assert_eq!(
+            (status, message(&missing)),
+            (400, not_found(name)),
+            "case {case:?}: expected the refused create to store nothing, got {status} with \
+             {missing:?}"
+        );
+
+        // With the reference resolving, the request is judged on what it ASKS FOR: the
+        // instance-type sentence where the variant is configured for inference components,
+        // and the configuration stored where it is not.
+        let resolved = with_the_model_present(&body);
+        let (status, answered) = emulator.call("CreateEndpointConfig", &resolved).await;
+        if for_components {
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: with the model present, expected the instance-type refusal, \
+                 got {status} with {answered:?}"
+            );
+            assert_eq!(
+                message(&answered),
+                refusal(refused_type),
+                "case {case:?}: with the model present, expected the instance-type sentence, \
+                 got {:?}",
+                message(&answered)
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: with the model present, a plain model-hosted variant is \
+                 stored, got {status} with {answered:?}"
+            );
+            assert_eq!(
+                str_field(&answered, "EndpointConfigArn"),
+                format!("arn:aws:sagemaker:us-east-1:{ACCOUNT}:endpoint-config/{name}"),
+                "case {case:?}: expected the create to mint the ARN, got {answered:?}"
             );
         }
     }
