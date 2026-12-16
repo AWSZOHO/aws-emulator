@@ -1116,3 +1116,466 @@ async fn an_interface_the_domain_cannot_reach_is_refused_naming_both() {
         "case {case:?}: the refusal must name the interface and the domain, got {message:?}"
     );
 }
+
+/// A group address of the IPv6 multicast space `ff00::/8` (IANA's IPv6 multicast address space
+/// registry), so the rule is driven over the OTHER address family a multicast group can be
+/// named in as well as over IPv4.
+const IPV6_GROUP: &str = "ff15::1:2:3";
+
+/// One row of the source-deregister table: the registers made before the call, the group the
+/// deregister of SOURCES is asked against, the interfaces it names, the ones it must answer and
+/// the registrations the domain must hold once it has been served.
+struct SourceDeregisterRow {
+    case: &'static str,
+    /// The register calls made first: the side, the group, and indexes into
+    /// [`Fixture::interfaces`].
+    registered: &'static [(&'static str, &'static str, &'static [usize])],
+    /// The group the deregister names.
+    group: &'static str,
+    /// The indexes the deregister names, in the order it names them.
+    named: &'static [usize],
+    /// The indexes the answer must carry, in order.
+    answered: &'static [usize],
+    /// Whether the very same deregister is then made a second time, which must take nothing
+    /// more off and answer no interface at all.
+    repeat: bool,
+    /// The `(group address, interface index, groupMember, groupSource)` registrations the
+    /// domain must hold afterwards.
+    held: &'static [(&'static str, usize, bool, bool)],
+}
+
+/// The rows, each a distinct input along what the rule generalises over: how many of the
+/// group's sources one call names, in which order, an id named twice, an interface the group
+/// never carried beside one it does, an interface carried on the MEMBER side only, one carried
+/// on both sides, the same call made twice, a second group address of the same domain, and a
+/// group named by an IPv6 multicast address rather than an IPv4 one.
+fn source_deregister_rows() -> Vec<SourceDeregisterRow> {
+    vec![
+        SourceDeregisterRow {
+            case: "one of the group's three sources",
+            registered: &[(REGISTER_SOURCES, GROUP, &[0, 1, 2])],
+            group: GROUP,
+            named: &[1],
+            answered: &[1],
+            repeat: false,
+            held: &[(GROUP, 0, false, true), (GROUP, 2, false, true)],
+        },
+        SourceDeregisterRow {
+            case: "every source, named in an order of the caller's own",
+            registered: &[(REGISTER_SOURCES, GROUP, &[0, 1, 2])],
+            group: GROUP,
+            named: &[2, 0, 1],
+            // The answer carries the interfaces the REQUEST named, in its own order.
+            answered: &[2, 0, 1],
+            repeat: false,
+            held: &[],
+        },
+        SourceDeregisterRow {
+            case: "one source named twice, which asks for the one removal",
+            registered: &[(REGISTER_SOURCES, GROUP, &[0, 1])],
+            group: GROUP,
+            named: &[1, 1],
+            answered: &[1],
+            repeat: false,
+            held: &[(GROUP, 0, false, true)],
+        },
+        SourceDeregisterRow {
+            case: "a source beside an interface the group never carried",
+            registered: &[(REGISTER_SOURCES, GROUP, &[0])],
+            group: GROUP,
+            named: &[0, 1],
+            answered: &[0],
+            repeat: false,
+            held: &[],
+        },
+        SourceDeregisterRow {
+            case: "an interface the group carries as a member only",
+            registered: &[
+                (REGISTER_SOURCES, GROUP, &[0]),
+                (REGISTER_MEMBERS, GROUP, &[1]),
+            ],
+            group: GROUP,
+            named: &[1],
+            answered: &[],
+            repeat: false,
+            held: &[(GROUP, 0, false, true), (GROUP, 1, true, false)],
+        },
+        SourceDeregisterRow {
+            case: "an interface on both sides, which keeps the member side",
+            registered: &[
+                (REGISTER_SOURCES, GROUP, &[0]),
+                (REGISTER_MEMBERS, GROUP, &[0]),
+            ],
+            group: GROUP,
+            named: &[0],
+            answered: &[0],
+            repeat: false,
+            held: &[(GROUP, 0, true, false)],
+        },
+        SourceDeregisterRow {
+            case: "the same deregister made twice",
+            registered: &[(REGISTER_SOURCES, GROUP, &[0])],
+            group: GROUP,
+            named: &[0],
+            answered: &[0],
+            repeat: true,
+            held: &[],
+        },
+        SourceDeregisterRow {
+            case: "a source of a second group of the same domain",
+            registered: &[
+                (REGISTER_SOURCES, GROUP, &[0]),
+                (REGISTER_SOURCES, SECOND_GROUP, &[0]),
+            ],
+            group: SECOND_GROUP,
+            named: &[0],
+            answered: &[0],
+            repeat: false,
+            held: &[(GROUP, 0, false, true)],
+        },
+        SourceDeregisterRow {
+            case: "a source of a group named by an IPv6 multicast address",
+            registered: &[(REGISTER_SOURCES, IPV6_GROUP, &[0, 1])],
+            group: IPV6_GROUP,
+            named: &[0],
+            answered: &[0],
+            repeat: false,
+            held: &[(IPV6_GROUP, 1, false, true)],
+        },
+    ]
+}
+
+/// The deregister of a group's SOURCES, over every row: it takes off exactly the interfaces it
+/// names that the group carried as sources, answers those — once each, in the order the request
+/// named them — under the domain and the group address it was asked about, and leaves every
+/// other registration of the domain, on the other side of the group or in another group of it,
+/// exactly where it was.
+#[tokio::test]
+async fn deregistering_group_sources_takes_off_only_the_sources_it_names() {
+    for row in source_deregister_rows() {
+        let case = row.case;
+        let (router, engine) = super::ec2_query::emulator();
+        let seeded = fixture(&router, &engine).await;
+
+        for (action, group, named) in row.registered {
+            let ids: Vec<&str> = named
+                .iter()
+                .map(|index| seeded.interfaces[*index].as_str())
+                .collect();
+            ok_body(
+                case,
+                &router,
+                action,
+                &registration_params(&seeded.domain_id, group, &ids),
+            )
+            .await;
+        }
+
+        let named: Vec<&str> = row
+            .named
+            .iter()
+            .map(|index| seeded.interfaces[*index].as_str())
+            .collect();
+        let params = registration_params(&seeded.domain_id, row.group, &named);
+        let body = ok_body(case, &router, DEREGISTER_SOURCES, &params).await;
+
+        let expected: Vec<String> = row
+            .answered
+            .iter()
+            .map(|index| seeded.interfaces[*index].clone())
+            .collect();
+        let answered = answered_ids(case, &body, "deregisteredNetworkInterfaceIds");
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: expected the deregistered interfaces {expected:?}, got {answered:?} \
+             in {body}"
+        );
+        assert_eq!(
+            element(&body, "transitGatewayMulticastDomainId").as_deref(),
+            Some(seeded.domain_id.as_str()),
+            "case {case:?}: the answer must name the domain the request named, got {body}"
+        );
+        assert_eq!(
+            element(&body, "groupIpAddress").as_deref(),
+            Some(row.group),
+            "case {case:?}: the answer must name the group the request named, got {body}"
+        );
+
+        if row.repeat {
+            let again = ok_body(case, &router, DEREGISTER_SOURCES, &params).await;
+            let answered_again = answered_ids(case, &again, "deregisteredNetworkInterfaceIds");
+            assert!(
+                answered_again.is_empty(),
+                "case {case:?}: nothing was left on the source side, so the repeat takes nothing \
+                 off, got {answered_again:?} in {again}"
+            );
+        }
+
+        let mut held = stored_groups(&engine, &seeded.domain_id);
+        held.sort();
+        let mut owed: Vec<(String, String, bool, bool)> = row
+            .held
+            .iter()
+            .map(|(group, index, member, source)| {
+                (
+                    (*group).to_string(),
+                    seeded.interfaces[*index].clone(),
+                    *member,
+                    *source,
+                )
+            })
+            .collect();
+        owed.sort();
+        assert_eq!(
+            held, owed,
+            "case {case:?}: expected the domain to hold {owed:?} afterwards, got {held:?}"
+        );
+    }
+}
+
+/// One row of the source-deregister refusal table: a request that cannot be served, and the
+/// status and code it earns.
+struct SourceDeregisterRefusal {
+    case: &'static str,
+    /// The request, built from the seeded fixture.
+    params: fn(&Fixture) -> Vec<Param>,
+    status: u16,
+    code: &'static str,
+}
+
+/// The rows: a domain the account holds none for, a value that is no domain id, an interface
+/// the account holds none for, a value that is no interface id, an interface the domain cannot
+/// reach, a request naming no group address and one naming no interface, a unicast address of
+/// either family, an address one past each bound of the IPv4 multicast block, and an authorized
+/// dry run.
+fn source_deregister_refusals() -> Vec<SourceDeregisterRefusal> {
+    vec![
+        SourceDeregisterRefusal {
+            case: "a well-formed domain id this account holds no domain for",
+            params: |seeded| {
+                registration_params(
+                    &unknown_id(ec2::state::TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_PREFIX),
+                    GROUP,
+                    &[seeded.interfaces[0].as_str()],
+                )
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_NOT_FOUND,
+        },
+        SourceDeregisterRefusal {
+            case: "a value that is not a multicast domain id at all",
+            params: |seeded| {
+                registration_params(
+                    "tgw-mcast-domain-not-hex",
+                    GROUP,
+                    &[seeded.interfaces[0].as_str()],
+                )
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_MALFORMED,
+        },
+        SourceDeregisterRefusal {
+            case: "a well-formed interface id this account holds no interface for",
+            params: |seeded| {
+                registration_params(
+                    &seeded.domain_id,
+                    GROUP,
+                    &[&unknown_id(ec2::state::NETWORK_INTERFACE_ID_PREFIX)],
+                )
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_NETWORK_INTERFACE_ID_NOT_FOUND,
+        },
+        SourceDeregisterRefusal {
+            case: "a value that is not a network interface id at all",
+            params: |seeded| registration_params(&seeded.domain_id, GROUP, &["eni-not-hex"]),
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_NETWORK_INTERFACE_ID_MALFORMED,
+        },
+        SourceDeregisterRefusal {
+            case: "an interface in a subnet the domain holds no association for",
+            params: |seeded| {
+                registration_params(
+                    &seeded.domain_id,
+                    GROUP,
+                    &[seeded.unreachable_interface.as_str()],
+                )
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_PARAMETER_VALUE,
+        },
+        SourceDeregisterRefusal {
+            case: "a request naming no group address",
+            params: |seeded| {
+                vec![
+                    param("TransitGatewayMulticastDomainId", &seeded.domain_id),
+                    param("NetworkInterfaceIds.1", &seeded.interfaces[0]),
+                ]
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::MISSING_PARAMETER,
+        },
+        SourceDeregisterRefusal {
+            case: "a request naming no interface at all",
+            params: |seeded| registration_params(&seeded.domain_id, GROUP, &[]),
+            status: REFUSAL_STATUS,
+            code: ec2::state::MISSING_PARAMETER,
+        },
+        SourceDeregisterRefusal {
+            case: "a unicast address of the VPC's own space",
+            params: |seeded| {
+                registration_params(&seeded.domain_id, "10.90.1.17", &[
+                    seeded.interfaces[0].as_str(),
+                ])
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_PARAMETER_VALUE,
+        },
+        SourceDeregisterRefusal {
+            // One address below the multicast block's first (224.0.0.0).
+            case: "an address one below the IPv4 multicast block",
+            params: |seeded| {
+                registration_params(&seeded.domain_id, "223.255.255.255", &[
+                    seeded.interfaces[0].as_str(),
+                ])
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_PARAMETER_VALUE,
+        },
+        SourceDeregisterRefusal {
+            // One address above the block's last (239.255.255.255).
+            case: "an address one above the IPv4 multicast block",
+            params: |seeded| {
+                registration_params(&seeded.domain_id, "240.0.0.0", &[
+                    seeded.interfaces[0].as_str(),
+                ])
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_PARAMETER_VALUE,
+        },
+        SourceDeregisterRefusal {
+            // One address below the IPv6 multicast space `ff00::/8`.
+            case: "an IPv6 address one below the multicast space",
+            params: |seeded| {
+                registration_params(&seeded.domain_id, "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", &[
+                    seeded.interfaces[0].as_str(),
+                ])
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_PARAMETER_VALUE,
+        },
+        SourceDeregisterRefusal {
+            case: "a value that is no address at all",
+            params: |seeded| {
+                registration_params(&seeded.domain_id, "not-an-address", &[
+                    seeded.interfaces[0].as_str(),
+                ])
+            },
+            status: REFUSAL_STATUS,
+            code: ec2::state::INVALID_PARAMETER_VALUE,
+        },
+        SourceDeregisterRefusal {
+            case: "an authorized dry run of a deregister that would have succeeded",
+            params: |seeded| {
+                let mut params = registration_params(&seeded.domain_id, GROUP, &[
+                    seeded.interfaces[0].as_str(),
+                ]);
+                params.push(param("DryRun", "true"));
+                params
+            },
+            status: DRY_RUN_STATUS,
+            code: ec2::state::DRY_RUN_OPERATION,
+        },
+    ]
+}
+
+/// The refusal half of the same rule, over every row: a deregister of group sources that cannot
+/// be served is refused with the code of the resource (or the member) at fault, and the
+/// registration the group already held is still held afterwards — a refused removal removes
+/// nothing.
+#[tokio::test]
+async fn a_source_deregister_that_cannot_be_served_is_refused_and_removes_nothing() {
+    for refusal in source_deregister_refusals() {
+        let case = refusal.case;
+        let (router, engine) = super::ec2_query::emulator();
+        let seeded = fixture(&router, &engine).await;
+        let registered = seeded.interfaces[0].clone();
+        ok_body(
+            case,
+            &router,
+            REGISTER_SOURCES,
+            &registration_params(&seeded.domain_id, GROUP, &[registered.as_str()]),
+        )
+        .await;
+
+        let (status, body) = invoke(&router, DEREGISTER_SOURCES, &(refusal.params)(&seeded)).await;
+        assert_eq!(
+            status, refusal.status,
+            "case {case:?}: expected HTTP {expected}, got {status} with body {body}",
+            expected = refusal.status
+        );
+        assert_eq!(
+            error_code(&body),
+            refusal.code,
+            "case {case:?}: expected the code {expected:?}, got {body}",
+            expected = refusal.code
+        );
+        let held = stored_groups(&engine, &seeded.domain_id);
+        assert_eq!(
+            held,
+            vec![(GROUP.to_string(), registered.clone(), false, true)],
+            "case {case:?}: a refused deregister must leave the group as it stood, got {held:?}"
+        );
+    }
+}
+
+/// The wording of the two members this operation itself requires, asserted on the fixture's own
+/// domain rather than on any one recording: each refusal names the member the request left out.
+#[tokio::test]
+async fn a_source_deregister_missing_a_member_names_it() {
+    let (router, engine) = super::ec2_query::emulator();
+    let seeded = fixture(&router, &engine).await;
+
+    for (case, params, member) in [
+        (
+            "no group address",
+            vec![
+                param("TransitGatewayMulticastDomainId", &seeded.domain_id),
+                param("NetworkInterfaceIds.1", &seeded.interfaces[0]),
+            ],
+            "GroupIpAddress",
+        ),
+        (
+            "no domain",
+            vec![
+                param("GroupIpAddress", GROUP),
+                param("NetworkInterfaceIds.1", &seeded.interfaces[0]),
+            ],
+            "TransitGatewayMulticastDomainId",
+        ),
+        (
+            "no interface",
+            vec![
+                param("TransitGatewayMulticastDomainId", &seeded.domain_id),
+                param("GroupIpAddress", GROUP),
+            ],
+            "NetworkInterfaceIds",
+        ),
+    ] {
+        let (status, body) = invoke(&router, DEREGISTER_SOURCES, &params).await;
+        assert_eq!(
+            status, REFUSAL_STATUS,
+            "case {case:?}: expected HTTP {REFUSAL_STATUS}, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            ec2::state::MISSING_PARAMETER,
+            "case {case:?}: expected the code of an absent member, got {body}"
+        );
+        let message = error_message(&body);
+        assert!(
+            message.contains(member),
+            "case {case:?}: the refusal must name {member}, got {message:?}"
+        );
+    }
+}
