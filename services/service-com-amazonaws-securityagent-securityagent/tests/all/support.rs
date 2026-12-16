@@ -182,6 +182,64 @@ pub fn member(payload: &Value, name: &str) -> Option<String> {
     payload.get(name).and_then(Value::as_str).map(str::to_string)
 }
 
+/// A member of a payload that must be present AND a JSON array.
+///
+/// Shared because every batch operation of this service answers lists a case has to read —
+/// the records a read resolved, the ids it did not, the ids a delete removed and the ones it
+/// could not — so the one reader states what a missing or mistyped list looks like once.
+pub fn array(payload: &Value, name: &str, case: &str) -> Vec<Value> {
+    payload
+        .get(name)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a {name} member, got {payload}"))
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected {name} to be an array, got {payload}"))
+        .clone()
+}
+
+/// An [`array`] whose every entry must be a string, as those strings.
+pub fn strings(payload: &Value, name: &str, case: &str) -> Vec<String> {
+    array(payload, name, case)
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a {name} entry is not a string: {entry}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// The `(id, reason)` pairs the `failed` list of a batch operation reports, in order, reading
+/// each entry's id from the member `id_member` the operation's failure shape names.
+pub fn failures(payload: &Value, id_member: &str, case: &str) -> Vec<(String, String)> {
+    array(payload, "failed", case)
+        .iter()
+        .map(|entry| {
+            let id = member(entry, id_member).unwrap_or_else(|| {
+                panic!("case {case:?}: a failed entry carries no {id_member}: {entry}")
+            });
+            let reason = member(entry, "reason").unwrap_or_else(|| {
+                panic!("case {case:?}: a failed entry carries no reason: {entry}")
+            });
+            (id, reason)
+        })
+        .collect()
+}
+
+/// The ids the records of the list `list` carry under `id_member`, in the order the payload
+/// reports them: what a batch read RESOLVED, read off the records themselves rather than off
+/// anything the request sent.
+pub fn resolved_ids(payload: &Value, list: &str, id_member: &str, case: &str) -> Vec<String> {
+    array(payload, list, case)
+        .iter()
+        .map(|record| {
+            member(record, id_member).unwrap_or_else(|| {
+                panic!("case {case:?}: a {list} entry carries no {id_member}: {record}")
+            })
+        })
+        .collect()
+}
+
 /// How many characters a hyphenated uuid carries, and where its hyphens fall: the
 /// `8-4-4-4-12` groups. Shared because more than one suite asserts on the uuid BODY an
 /// identifier of this service carries behind its resource class's prefix.

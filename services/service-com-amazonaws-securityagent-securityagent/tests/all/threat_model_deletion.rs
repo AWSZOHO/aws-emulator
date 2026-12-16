@@ -32,7 +32,7 @@ use service_com_amazonaws_securityagent_securityagent::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{call, emulator, member, ok};
+use crate::support::{call, emulator, failures, member, ok, resolved_ids, strings};
 
 /// The IAM role the agent spaces of this suite associate with themselves
 /// (`AWSResources$iamRoles`), and so the role a threat model created in one may run as.
@@ -118,55 +118,16 @@ async fn batch_get(
     .await
 }
 
-/// A member that must be present AND a JSON array.
-fn array(payload: &Value, name: &str, case: &str) -> Vec<Value> {
-    payload
-        .get(name)
-        .unwrap_or_else(|| panic!("case {case:?}: expected a {name} member, got {payload}"))
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: expected {name} to be an array, got {payload}"))
-        .clone()
-}
-
-/// A list of strings that must be present.
-fn strings(payload: &Value, name: &str, case: &str) -> Vec<String> {
-    array(payload, name, case)
-        .iter()
-        .map(|entry| {
-            entry
-                .as_str()
-                .unwrap_or_else(|| panic!("case {case:?}: a {name} entry is not a string: {entry}"))
-                .to_string()
-        })
-        .collect()
-}
-
-/// The `(threatModelId, reason)` pairs a `failed` list reports, in order.
-fn failures(payload: &Value, case: &str) -> Vec<(String, String)> {
-    array(payload, "failed", case)
-        .iter()
-        .map(|entry| {
-            let id = member(entry, "threatModelId").unwrap_or_else(|| {
-                panic!("case {case:?}: a failed entry carries no threatModelId: {entry}")
-            });
-            let reason = member(entry, "reason").unwrap_or_else(|| {
-                panic!("case {case:?}: a failed entry carries no reason: {entry}")
-            });
-            (id, reason)
-        })
-        .collect()
-}
-
-/// The ids a `BatchGetThreatModels` payload resolved, read off the records it reported.
+/// The ids a `BatchGetThreatModels` payload resolved, read off the records it reported
+/// (`crate::support::resolved_ids` over this operation's list and id member).
 fn resolved(payload: &Value, case: &str) -> Vec<String> {
-    array(payload, "threatModels", case)
-        .iter()
-        .map(|record| {
-            member(record, "threatModelId").unwrap_or_else(|| {
-                panic!("case {case:?}: a threatModels entry carries no threatModelId: {record}")
-            })
-        })
-        .collect()
+    resolved_ids(payload, "threatModels", "threatModelId", case)
+}
+
+/// The `(threatModelId, reason)` pairs a `failed` list reports, in order
+/// (`crate::support::failures` over this operation's id member).
+fn failed_pairs(payload: &Value, case: &str) -> Vec<(String, String)> {
+    failures(payload, "threatModelId", case)
 }
 
 /// RULE: a batch delete answers every DISTINCT requested id in exactly one place — an id
@@ -273,7 +234,7 @@ async fn a_batch_delete_removes_exactly_the_ids_the_named_space_holds() {
             "case {case:?}: expected {expected_deleted:?} to be reported deleted, got {payload}"
         );
         assert_eq!(
-            failures(&payload, case),
+            failed_pairs(&payload, case),
             expected_failed
                 .iter()
                 .map(|id| (id.clone(), THREAT_MODEL_NOT_FOUND.to_string()))
@@ -318,7 +279,7 @@ async fn a_batch_delete_removes_exactly_the_ids_the_named_space_holds() {
             "case {case:?}: expected a repeat delete to delete nothing, got {again}"
         );
         assert_eq!(
-            failures(&again, case).len(),
+            failed_pairs(&again, case).len(),
             expected_deleted.len() + expected_failed.len(),
             "case {case:?}: expected every distinct id to fail on the repeat, got {again}"
         );
