@@ -64,6 +64,10 @@ const ELSEWHERE: &str = "eu-west-1";
 /// A `Filter$Operator` value, as the model's `FilterOperator` enum spells it.
 const EQUALS: &str = "Equals";
 
+/// A `Filter$Value` no record filed by [`file_every_kind`] reports for any attribute,
+/// inside the modelled `Filter$Value` length bound.
+const UNREPORTED_STATUS_MESSAGE: &str = "no record of this application reports this";
+
 /// Send one `ListOperations` request.
 async fn list_operations(emulator: &Emulator, body: Value) -> Reply {
     emulator.send(LIST_OPERATIONS, body).await
@@ -387,13 +391,17 @@ async fn filters_narrow_the_listing_by_the_attributes_it_reports() {
     let filed = file_every_kind(&emulator, APPLICATION).await;
 
     // The attributes each record reports for every filterable name, read off the reader
-    // rather than assumed.
+    // rather than assumed. A name the record reports NOTHING for is left out of the map,
+    // which is what it is: an attribute that record does not carry.
     let mut attributes: BTreeMap<String, BTreeMap<&str, String>> = BTreeMap::new();
     for id in &filed {
         let record = read_record(&read_operation(&emulator, id).await);
         let values: BTreeMap<&str, String> = OPERATION_FILTER_NAMES
             .iter()
-            .map(|name| (*name, string_field(&record, name)))
+            .filter_map(|name| {
+                let value = string_field(&record, name);
+                (!value.is_empty()).then_some((*name, value))
+            })
             .collect();
         attributes.insert(id.clone(), values);
     }
@@ -466,6 +474,22 @@ async fn filters_narrow_the_listing_by_the_attributes_it_reports() {
             name: "ResourceArn",
             operator: EQUALS,
             value: arn.clone(),
+        },
+        // `StatusMessage` explains a status the service could not carry out, so every
+        // record here — each of which carried its work out — reports none: the filter is
+        // SERVED and selects nothing, whichever operator it carries, because a record
+        // that reports nothing for a member has no value for it to compare. What such a
+        // filter selects where a record DOES explain itself is
+        // `tests/all/list_operations_filter_members.rs`.
+        FilterCase {
+            name: "StatusMessage",
+            operator: EQUALS,
+            value: UNREPORTED_STATUS_MESSAGE.to_string(),
+        },
+        FilterCase {
+            name: "StatusMessage",
+            operator: "GreaterThanOrEquals",
+            value: UNREPORTED_STATUS_MESSAGE.to_string(),
         },
         // The ordering operators compare the attribute lexicographically.
         FilterCase {
@@ -559,10 +583,11 @@ async fn assert_filter_selects(
         .iter()
         .filter(|(_, values)| {
             filters.iter().all(|filter| {
-                let actual = values
-                    .get(filter.name)
-                    .map(String::as_str)
-                    .unwrap_or_default();
+                // A record that reports nothing for the attribute a filter names has no
+                // value for it to compare, so no filter on it selects that record.
+                let Some(actual) = values.get(filter.name).map(String::as_str) else {
+                    return false;
+                };
                 filter.value.split(',').any(|wanted| match filter.operator {
                     "Equals" => actual == wanted,
                     "GreaterThanOrEquals" => actual >= wanted,
@@ -605,13 +630,15 @@ async fn a_filter_the_listing_does_not_apply_is_refused() {
     let emulator = Emulator::new();
     file_every_kind(&emulator, APPLICATION).await;
 
-    // Rows: a name of another listing's catalogue, a member of this shape that is not
-    // one the listing filters by, the right name in the wrong case (filter names are
-    // case-sensitive) and a name no shape of this service carries.
+    // Rows: a name of another listing's catalogue, the members of this shape that are
+    // not string-valued (a map and the timestamps), the right name in the wrong case
+    // (filter names are case-sensitive) and a name no shape of this service carries.
     for name in [
         "ApplicationId",
-        "StatusMessage",
+        "Properties",
         "StartTime",
+        "EndTime",
+        "LastUpdatedTime",
         "id",
         "NotAMember",
     ] {

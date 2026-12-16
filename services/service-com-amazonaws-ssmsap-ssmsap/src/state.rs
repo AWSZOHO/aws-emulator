@@ -1926,18 +1926,24 @@ impl StoredOperation {
     /// The value a `ListOperations` filter whose `Name` is `name` compares against, or
     /// `None` when this record has no such attribute (which nothing matches).
     ///
-    /// The names are the identifying and status members the model gives `Operation` —
-    /// `Id`, `Type`, `Status`, `ResourceType`, `ResourceId`, `ResourceArn` — which is the
-    /// shape that listing returns, so a filter names something the response itself
-    /// reports and compares against the very value that row carries, the same way
+    /// The names are the string-valued members the model gives `Operation` — `Id`,
+    /// `Type`, `Status`, `StatusMessage`, `ResourceType`, `ResourceId`, `ResourceArn` —
+    /// which is the shape that listing returns, so a filter names something the response
+    /// itself reports and compares against the very value that row carries, the same way
     /// [`StoredConfigurationCheckOperation::filter_attribute`] does for the configuration
     /// check listing. See [`OPERATION_FILTER_NAMES`], the catalogue the listing admits,
     /// which holds exactly these names and no more.
+    ///
+    /// Each value is the one [`Self::view`] reports for that member of THIS record, so a
+    /// filter can never select a row by a value the row does not carry. A member the
+    /// record reports nothing for (a record whose status explains itself carries no
+    /// `StatusMessage`) has no such attribute, so no filter on it matches that row.
     pub fn filter_attribute(&self, name: &str) -> Option<&str> {
         match name {
             "Id" => Some(self.id.as_str()),
             "Type" => Some(self.op_type.as_str()),
             "Status" => Some(self.status.as_str()),
+            "StatusMessage" => self.status_message.as_deref(),
             "ResourceType" => Some(self.resource_type.as_str()),
             "ResourceId" => Some(self.resource_id.as_str()),
             "ResourceArn" => Some(self.resource_arn.as_str()),
@@ -4430,15 +4436,20 @@ pub const CONFIGURATION_CHECK_FILTER_NAMES: &[&str] = &[
     "ConfigurationCheckDescription",
 ];
 
-/// The `Name` values a `ListOperations` filter may carry: the identifying and status
-/// members the model gives `Operation`, which is the shape that listing returns — its
-/// `StatusMessage` is deliberately not among them, so this catalogue claims no wider a
-/// basis than the six names it holds. Filter names are case-sensitive, as
-/// `Filter$Name`'s documentation states. See [`StoredOperation::filter_attribute`].
+/// The `Name` values a `ListOperations` filter may carry: the string-valued members the
+/// model gives `Operation`, which is the shape that listing returns — every one of them,
+/// spelled and ordered as that shape declares them (`smithy_query(query="shape",
+/// shape="Operation")`), so every value a reported row carries can be filtered by and none
+/// of them is refused as unknown (`Operation$Properties` is a map and its three members
+/// that carry an instant are timestamps, so no single value of a row answers a filter on
+/// them). Filter names are case-sensitive, as `Filter$Name`'s documentation states. See
+/// [`StoredOperation::filter_attribute`], which compares against the very value the row
+/// reports for the member named here.
 pub const OPERATION_FILTER_NAMES: &[&str] = &[
     "Id",
     "Type",
     "Status",
+    "StatusMessage",
     "ResourceType",
     "ResourceId",
     "ResourceArn",
