@@ -1308,8 +1308,22 @@ async fn an_import_that_cannot_be_carried_out_fails_the_job_and_the_pipeline() {
         "case {case:?}: the failure must name the location it could not read, got {reported}"
     );
 
-    // Nothing was imported, so there is nothing to train on: the solution version
-    // reports the failure, and a campaign cannot deploy it.
+    // Nothing was imported into the INTERACTIONS dataset, so there is nothing to train on.
+    // A solution is still created, because its dataset group does hold records — the Items
+    // rows imported here, which are records and not interactions — and it is the TRAINING
+    // that finds no interactions to fit: the version reports the failure, and a campaign
+    // cannot deploy it.
+    let items = items_fixture(CATALOG_ITEMS);
+    emulator
+        .import_dataset(
+            case,
+            suffix,
+            &group,
+            items.dataset_type,
+            items.columns,
+            &items.csv,
+        )
+        .await;
     let (_, version, trained) = emulator.train(case, suffix, &group, USER_RECIPE).await;
     assert_eq!(
         trained["status"].as_str().unwrap_or(""),
@@ -2135,7 +2149,20 @@ async fn a_stage_whose_work_failed_reports_create_failed_to_the_first_describe()
     );
 
     // Nothing was imported, so the training run has nothing to fit: the version's first
-    // read reports the failure the run recorded.
+    // read reports the failure the run recorded. The solution itself is created because
+    // its dataset group holds records — the Items rows imported here are records that are
+    // not interactions, which is what a training run needs.
+    let items = items_fixture(CATALOG_ITEMS);
+    emulator
+        .import_dataset(
+            case,
+            suffix,
+            &group,
+            items.dataset_type,
+            items.columns,
+            &items.csv,
+        )
+        .await;
     let solution = created(
         &emulator,
         "CreateSolution",
@@ -3074,7 +3101,21 @@ async fn solution_version_fixture(emulator: &Pipeline) -> (Vec<VersionFixture>, 
             &interactions_csv(3),
         )
         .await;
-    let empty_group = emulator.active_group(case, "listing-empty").await;
+    // The group a model cannot be fitted to: it holds records (an imported Items dataset,
+    // which a solution may be created against) but no interactions, so its training run
+    // has nothing to fit.
+    let untrainable_group = emulator.active_group(case, "listing-items-only").await;
+    let items = items_fixture(3);
+    emulator
+        .import_dataset(
+            case,
+            "listing-items-only",
+            &untrainable_group,
+            items.dataset_type,
+            items.columns,
+            &items.csv,
+        )
+        .await;
 
     let mut versions: Vec<VersionFixture> = Vec::new();
     let mut solutions: Vec<String> = Vec::new();
@@ -3082,7 +3123,7 @@ async fn solution_version_fixture(emulator: &Pipeline) -> (Vec<VersionFixture>, 
         let group = if row.trained {
             &trained_group
         } else {
-            &empty_group
+            &untrainable_group
         };
         let solution = emulator
             .control_ok(

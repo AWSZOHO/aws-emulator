@@ -12,12 +12,13 @@
 //! refused where the filter is created rather than quietly filtering nothing at
 //! inference time.
 //!
-//! A create is judged in three steps, in this order: the expression's INPUT (a character
-//! the language does not read is refused naming that symbol), the dataset group's own
-//! state (a group holding no INTERACTION records takes no filter —
-//! [`crate::state::holds_interaction_records`]), and only then the expression's grammar,
-//! because which datasets an expression may read is a question about what the group
-//! holds.
+//! A create is judged in four steps, in this order: the expression's INPUT (a character
+//! the language does not read is refused naming that symbol), the filter's own IDENTITY (a
+//! name another filter holds is refused as already existing, independently of anything
+//! about the dataset group), the dataset group's own state (a group nothing has been
+//! loaded into takes no filter — [`crate::state::holds_records`]), and only then the
+//! expression's grammar, because which datasets an expression may read is a question about
+//! what the group holds.
 //!
 //! The registry is handed the instant the filter is due its terminal status, the same one
 //! this operation stores for `DescribeFilter`, so the inference plane applies the filter
@@ -218,22 +219,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // 2. The dataset group's own state: a filter selects what a recommendation may
-        //    return for a user, which Amazon Personalize decides from the group's
-        //    INTERACTION records, so a group holding none takes no filter at all —
-        //    whatever its expression reads. The refusal is the service's fixed sentence
-        //    for that precondition ([`crate::state::holds_interaction_records`]), and it
-        //    is answered before the expression's GRAMMAR is, because which datasets an
-        //    expression may read is a question about the group's contents.
-        if !crate::state::holds_interaction_records(&state, &input.dataset_group_arn) {
-            return Err(
-                CreateFilterErrorModeled::InvalidInputException(InvalidInputException {
-                    message: Some(crate::state::FILTER_INTERACTIONS_REQUIRED_MESSAGE.to_string()),
-                })
-                .into(),
-            );
-        }
-
+        // 2. The filter's own IDENTITY: the ARN is minted from the name, so a name
+        //    another filter already holds collides on it. It is resolved before the
+        //    dataset group's state below, because whether the name is taken is a question
+        //    about the filters this service holds and not about the group's contents — a
+        //    caller implementing create-or-reuse has to be able to tell the two apart by
+        //    the error code.
         if state.filters.contains_key(&arn) {
             return Err(already_exists(&input.name));
         }
@@ -246,7 +237,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // 3. The expression's GRAMMAR, checked by the inference registry's own parser as
+        // 3. The dataset group's own state: a filter selects what a recommendation drawn
+        //    from the group's records may return, so a group nothing has been loaded into
+        //    takes no filter at all — whatever its expression reads. The refusal is the
+        //    service's fixed sentence for that precondition
+        //    ([`crate::state::holds_records`]), and it is answered before the expression's
+        //    GRAMMAR is, because which datasets an expression may read is a question about
+        //    the group's contents.
+        if !crate::state::group_holds_records(&*self.engine, &state, &input.dataset_group_arn) {
+            return Err(
+                CreateFilterErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(crate::state::GROUP_RECORDS_REQUIRED_MESSAGE.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        // 4. The expression's GRAMMAR, checked by the inference registry's own parser as
         //    it registers the filter: a filter the runtime could not apply is refused
         //    here, naming what the parser could not read, rather than accepted and
         //    silently ignored at inference time.

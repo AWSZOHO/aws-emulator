@@ -375,15 +375,15 @@ pub fn missing_schema_fields_message(missing: &[&str]) -> String {
 pub const SCHEMA_IN_USE_MESSAGE: &str =
     "The provided schema is being referenced by one or more datasets";
 
-/// What a `CreateFilter` whose dataset group holds no interaction records answers — fixed
-/// in the same way, naming neither the group, the expression nor the datasets it holds.
+/// What a create whose dataset group holds no records yet answers — fixed in the same
+/// way, naming neither the group, the operation nor the datasets it holds.
 ///
-/// A filter selects what a recommendation may return for a user, and what a user did is
-/// the group's INTERACTION data, so Amazon Personalize requires a group to hold some
-/// before it takes a filter for it: either bulk records a dataset import job read into the
-/// group's Interactions dataset, or the event-interactions stream an event tracker gives
-/// the group ([`holds_interaction_records`]).
-pub const FILTER_INTERACTIONS_REQUIRED_MESSAGE: &str = "Dataset group must contain an \
+/// A solution is fitted to the records of its dataset group, and a filter selects what a
+/// recommendation drawn from them may return, so Amazon Personalize takes neither for a
+/// group nothing has been loaded into: the records arrive either as the bulk data a
+/// dataset import job read in or as the stream the ingestion data plane takes
+/// ([`holds_records`]).
+pub const GROUP_RECORDS_REQUIRED_MESSAGE: &str = "Dataset group must contain an \
      INTERACTIONS dataset with successfully completed dataset import job or EVENT_INTERACTIONS";
 
 /// What a dataset-group delete that still holds datasets answers — fixed in the same way,
@@ -787,40 +787,67 @@ pub fn holds_dataset_of_type(
     })
 }
 
-/// Whether the dataset group `dataset_group_arn` holds INTERACTION records at all.
+/// Whether the dataset group `dataset_group_arn` holds RECORDS at all — data that
+/// actually arrived in one of its datasets, whichever way it came.
 ///
-/// Two sources put them there, and either one counts:
+/// Two sources put records there, and either one counts:
 ///
-/// * BULK: an `Interactions` dataset of the group that a dataset import job read records
-///   into and COMPLETED — a job still running has imported nothing yet, and one that
-///   ended in failure ([`terminal_status`]) imported nothing at all;
-/// * STREAMED: the event-interactions stream an event tracker gives the group, which is
-///   what a `PutEvents` caller sends a user's events through.
+/// * BULK: a dataset of the group that a dataset import job read records into and
+///   COMPLETED — a job still running has imported nothing yet, and one that ended in
+///   failure ([`terminal_status`]) imported nothing at all;
+/// * STREAMED: a record the Amazon Personalize Events data plane took for one of the
+///   group's datasets — the events a `PutEvents` caller sends through one of the group's
+///   event trackers, and the entities a `PutItems`/`PutUsers`/`PutActions` caller sends
+///   for one of its datasets. The TRACKER is not the records: a group holding a tracker
+///   nothing was ever sent through holds nothing.
 ///
-/// A pure read of the store: it answers a question about the group, it changes nothing.
-pub fn holds_interaction_records(
+/// A pure read of both stores: it answers a question about the group, it changes nothing.
+/// `ingested` is the ingestion store when this engine carries it
+/// ([`ingestion_registry`]); an engine without it holds no streamed records at all, so the
+/// answer then rests on the bulk source alone rather than on an invented one.
+///
+/// At most ONE streamed row is built per dataset, because the question is whether any
+/// record exists and not how many ([`ingested::put_rows`]).
+pub fn holds_records(
     store: &ComAmazonawsPersonalizeAmazonpersonalizeState,
+    ingested: Option<
+        &::service_com_amazonaws_personalizeevents_amazonpersonalizeevents::state::ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState,
+    >,
     dataset_group_arn: &str,
 ) -> bool {
-    let imported = store
+    store
         .datasets
         .values()
-        .filter(|dataset| {
-            dataset.dataset_group_arn == dataset_group_arn
-                && is_dataset_type(dataset, INTERACTIONS_DATASET_TYPE)
-        })
+        .filter(|dataset| dataset.dataset_group_arn == dataset_group_arn)
         .any(|dataset| {
-            store.dataset_import_jobs.values().any(|job| {
+            let imported = store.dataset_import_jobs.values().any(|job| {
                 job.dataset_arn == dataset.dataset_arn
                     && terminal_status(job.active_at, job.failure_reason.as_deref())
                         == STATUS_ACTIVE
-            })
-        });
-    imported
-        || store
-            .event_trackers
-            .values()
-            .any(|tracker| tracker.dataset_group_arn == dataset_group_arn)
+            });
+            imported || !ingested::put_rows(ingested, dataset, 1).is_empty()
+        })
+}
+
+/// Whether the dataset group `dataset_group_arn` holds records, read across BOTH stores
+/// from a handler's engine ([`holds_records`]).
+///
+/// The caller has already locked this service's store and hands it in; the ingestion
+/// registry is taken second, which is the documented lock order
+/// ([`ingestion_registry`]). One seam, so two operations asking the same question cannot
+/// read two different answers.
+pub fn group_holds_records<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &ComAmazonawsPersonalizeAmazonpersonalizeState,
+    dataset_group_arn: &str,
+) -> bool {
+    match ingestion_registry(engine) {
+        Some(registry) => {
+            let ingested = registry.lock();
+            holds_records(store, Some(&ingested), dataset_group_arn)
+        }
+        None => holds_records(store, None, dataset_group_arn),
+    }
 }
 
 /// The fields a dataset schema of each dataset type must declare, in the order a refusal

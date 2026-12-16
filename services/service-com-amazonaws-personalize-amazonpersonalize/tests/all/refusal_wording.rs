@@ -14,8 +14,8 @@
 //! nothing — so the recorded case is one row among several.
 
 use crate::dataset_group_lifecycle::{
-    assert_deleted, avro_schema, create_active_group, create_dataset, create_schema, error_code,
-    error_message, Emulator, ACCOUNT, REGION,
+    assert_deleted, avro_schema, create_active_group, create_dataset, create_group_holding_records,
+    create_schema, error_code, error_message, Emulator, ACCOUNT, REGION,
 };
 
 /// What Amazon Personalize answers when a schema is still referenced by a dataset. The
@@ -572,7 +572,7 @@ async fn a_solution_lookup_that_resolves_to_nothing_names_the_solution() {
     // for the version's ARN and not for its container, and so the positive control at the
     // end has something to read.
     let setup = "solution not-found wording setup";
-    let group = create_active_group(&emulator, "present-solution-dsg", setup).await;
+    let group = create_group_holding_records(&emulator, "present-solution-dsg", setup).await;
     let (status, body) = emulator
         .call(
             "CreateSolution",

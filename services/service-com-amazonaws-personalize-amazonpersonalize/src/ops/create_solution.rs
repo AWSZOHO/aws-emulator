@@ -9,6 +9,11 @@
 //! a campaign on this solution's versions, so an ARN that names no recipe is refused
 //! here rather than at inference time.
 //!
+//! A solution is fitted to the records of the dataset group that "provides the training
+//! data", so the create is refused while that group holds none at all
+//! ([`crate::state::holds_records`]) — the same precondition, and the same fixed sentence,
+//! `CreateFilter` answers.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -306,6 +311,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // The dataset group's own state: a solution is fitted to the records of the group
+        // that "provides the training data", so a group nothing has been loaded into takes
+        // no solution at all. The refusal is the service's fixed sentence for that
+        // precondition, the same one every create resting on a group's records answers
+        // ([`crate::state::holds_records`]).
+        if !crate::state::group_holds_records(&*self.engine, &state, &input.dataset_group_arn) {
+            return Err(invalid_input(crate::state::GROUP_RECORDS_REQUIRED_MESSAGE));
         }
 
         state.solutions.insert(

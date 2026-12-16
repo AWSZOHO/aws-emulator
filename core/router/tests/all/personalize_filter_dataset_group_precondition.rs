@@ -1,33 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What Amazon Personalize's `CreateFilter` judges, and in which order — driven across
-//! the services the question spans, mounted on ONE engine exactly as
+//! What Amazon Personalize judges before it creates a filter or a solution, and in which
+//! order — driven across the services the question spans, mounted on ONE engine exactly as
 //! `core/router/src/lib.rs` mounts them.
 //!
-//! RULE: `CreateFilter` answers three questions in this order, and the first one that
-//! fails is what the reply says.
+//! RULE: a create that rests on a dataset group's DATA — `CreateFilter` and
+//! `CreateSolution` — is refused with the service's fixed precondition sentence while that
+//! group holds no records at all, and is taken once records have arrived: either a dataset
+//! import job completed successfully into one of the group's datasets, whatever its type,
+//! or the ingestion data plane took records for one of them. A dataset that merely exists,
+//! an import job that failed, and an event tracker nothing was ever sent through are not
+//! records.
 //!
-//! 1. The expression's INPUT: a character the filter-expression language is not written
-//!    in is refused with the service's own sentence naming that input symbol, before
-//!    anything about the dataset group is looked at.
-//! 2. The dataset group's own STATE: a filter selects what a recommendation may return
-//!    for a user, which is decided from the group's interaction records, so a group
-//!    holding none — no `INTERACTIONS` dataset a dataset import job completed into, and
-//!    no event-interactions stream from an event tracker — takes no filter at all,
-//!    whatever its expression reads. The refusal is wholly fixed text: it names neither
-//!    the group, the expression nor the datasets the group does hold.
-//! 3. The expression's GRAMMAR, which is what the inference plane applies.
+//! `CreateFilter` answers three questions in this order, and the first one that fails is
+//! what the reply says: the expression's INPUT (a character the filter-expression language
+//! is not written in is refused with the service's own sentence naming that symbol, before
+//! anything about the dataset group is looked at), then the dataset group's own STATE (the
+//! precondition above, whose refusal is wholly fixed text: it names neither the group, the
+//! expression nor the datasets the group does hold), then the expression's GRAMMAR, which
+//! is what the inference plane applies.
 //!
-//! Two crates have to agree for that to hold (Personalize holds the group, its datasets,
-//! their import jobs and its event trackers, and Amazon S3 holds the object an import job
-//! reads, so an import can only COMPLETE where both are mounted), so the suite lives here
-//! rather than in either of them.
+//! Three crates have to agree for that to hold (Personalize holds the group, its datasets,
+//! their import jobs and its event trackers, Amazon S3 holds the object an import job
+//! reads, and the Amazon Personalize Events plane takes the streamed records), so the suite
+//! lives here rather than in any of them.
 //!
 //! The suites are TABLES: the rows vary what the rule generalises over — which source of
-//! interaction records the group has and whether it arrived (no dataset, another dataset
-//! type, an `INTERACTIONS` dataset with no import, one whose import failed, one whose
-//! import completed, an event tracker), the shape of the expression, and the symbol and
-//! the position of a character the language does not read.
+//! records the group has and whether they arrived (no dataset, a dataset with no import, an
+//! import that failed, an `INTERACTIONS` import that completed, an `ITEMS` import that
+//! completed, an event tracker with nothing sent through it, one that took an interaction),
+//! the operation the precondition is asked of, the shape of the expression, and the symbol
+//! and the position of a character the language does not read.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,12 +46,18 @@ const ACCOUNT: &str = "000000000000";
 /// The bucket an import job reads its records out of.
 const BUCKET: &str = "personalize-filter-precondition";
 
-/// What a `CreateFilter` whose dataset group holds no interaction records answers.
+/// What a `CreateFilter` or a `CreateSolution` whose dataset group holds no records
+/// answers.
 ///
 /// Written out here rather than read from the service crate: a test that asserted the
 /// handler's own constant would pass whatever that constant said.
-const INTERACTIONS_REQUIRED_MESSAGE: &str = "Dataset group must contain an INTERACTIONS \
+const RECORDS_REQUIRED_MESSAGE: &str = "Dataset group must contain an INTERACTIONS \
      dataset with successfully completed dataset import job or EVENT_INTERACTIONS";
+
+/// A recipe the control plane publishes, so every `CreateSolution` below names one that
+/// exists and the precondition is what decides the reply. Source: the recipe ARNs
+/// `CreateSolution` resolves `recipeArn` against (`state::pipeline::RECIPES`).
+const RECIPE: &str = "arn:aws:personalize:::recipe/aws-user-personalization";
 
 /// The refusal a character the expression language does not read carries, for that
 /// character. Written out for the reason above.
@@ -87,7 +96,39 @@ impl Emulator {
         router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
             Arc::clone(&engine),
         ));
+        // The ingestion data plane: the OTHER source of a dataset group's records, which
+        // the precondition counts exactly as it counts the bulk ones.
+        router.register_service(
+            service_com_amazonaws_personalizeevents_amazonpersonalizeevents::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
         Self { router }
+    }
+
+    /// One ingestion call (`POST <route>` on the `personalize-events` endpoint, which is
+    /// signed for the same name as the control plane and told apart by its path).
+    async fn ingest(&self, route: &str, body: &Value) -> (u16, Value) {
+        let host = format!("personalize-events.{REGION}.amazonaws.com");
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}{route}"))
+            .header("host", host)
+            .header("content-type", "application/json")
+            .header("authorization", sigv4("personalize"))
+            .body(Bytes::from(
+                serde_json::to_vec(body).expect("the request body serializes"),
+            ))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let body = response.into_body();
+        let parsed = if body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&body).unwrap_or(Value::Null)
+        };
+        (status, parsed)
     }
 
     /// One control-plane call (`AmazonPersonalize.<Operation>` on `POST /`).
@@ -242,15 +283,42 @@ impl Emulator {
             .to_string()
     }
 
-    /// Register an event tracker for `group`, which is what gives the group its
-    /// event-interactions stream.
-    async fn tracker(&self, suffix: &str, group: &str, case: &str) {
+    /// Register an event tracker for `group`, and return the tracking id a caller streams
+    /// records through.
+    async fn tracker(&self, suffix: &str, group: &str, case: &str) -> String {
         self.control_ok(
             "CreateEventTracker",
             &json!({"name": format!("tracker-{suffix}"), "datasetGroupArn": group}),
             case,
         )
-        .await;
+        .await["trackingId"]
+            .as_str()
+            .expect("a trackingId")
+            .to_string()
+    }
+
+    /// Stream ONE item interaction through `tracking_id`, which is what puts
+    /// event-interaction records in its dataset group.
+    async fn stream_interaction(&self, tracking_id: &str, case: &str) {
+        let (status, answered) = self
+            .ingest(
+                "/events",
+                &json!({
+                    "trackingId": tracking_id,
+                    "sessionId": "session-1",
+                    "userId": "user-1",
+                    "eventList": [{
+                        "eventType": "click",
+                        "sentAt": 1_764_000_000.0,
+                        "itemId": "item-1",
+                    }],
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected PutEvents to answer 200, got {status} {answered}"
+        );
     }
 
     /// Read `operation` until the resource it reports leaves the transient statuses, and
@@ -479,152 +547,311 @@ async fn assert_filter_created(
     );
 }
 
-#[tokio::test]
-async fn a_filter_is_refused_until_its_dataset_group_holds_interaction_records() {
-    let emulator = Emulator::new();
-    let case = "the interactions precondition";
+/// The ARN `CreateSolution` mints for `name`.
+fn solution_arn(name: &str) -> String {
+    format!("arn:aws:personalize:{REGION}:{ACCOUNT}:solution/{name}")
+}
 
-    // Rows that hold NO interaction records, varying what the group does hold.
-    let no_records = "a group holding nothing";
-    let empty = emulator.group("empty", no_records).await;
+/// One bulk import file for `dataset_type`: three records under a header naming exactly
+/// the fields that type's schema declares ([`required_fields`]).
+fn import_csv(dataset_type: &str) -> String {
+    let columns = required_fields(dataset_type);
+    let mut csv = columns.join(",");
+    csv.push('\n');
+    for index in 1..=3 {
+        let row: Vec<String> = columns
+            .iter()
+            .map(|column| match *column {
+                "USER_ID" => format!("user-{index}"),
+                "ITEM_ID" => format!("item-{index}"),
+                "TIMESTAMP" => (1_700_000_000 + index).to_string(),
+                other => format!("{}-{index}", other.to_ascii_lowercase()),
+            })
+            .collect();
+        csv.push_str(&row.join(","));
+        csv.push('\n');
+    }
+    csv
+}
 
-    let other_type = "a group holding an Items dataset only";
-    let items_only = emulator.group("items-only", other_type).await;
-    emulator
-        .dataset("items-only", &items_only, "Items", other_type)
-        .await;
+/// How a row's dataset group was filled — the axis the precondition turns on.
+#[derive(Debug, Clone, Copy)]
+enum Fill {
+    /// Nothing at all: a group with no datasets.
+    Nothing,
+    /// A dataset of this type, with no import job and nothing streamed into it.
+    DatasetOnly(&'static str),
+    /// A dataset of this type whose import job could not be carried out.
+    FailedImport(&'static str),
+    /// A dataset of this type whose import job completed successfully.
+    CompletedImport(&'static str),
+    /// An Interactions dataset and an event tracker nothing was ever sent through.
+    TrackerOnly,
+    /// The same, with one interaction streamed in through that tracker.
+    StreamedInteraction,
+}
 
-    let not_imported = "a group whose INTERACTIONS dataset has no import job";
-    let unimported = emulator.group("unimported", not_imported).await;
-    emulator
-        .dataset("unimported", &unimported, "Interactions", not_imported)
-        .await;
+/// One row of the precondition table: how its dataset group was filled, and whether a
+/// create that rests on the group's data is taken.
+struct GroupState {
+    case: &'static str,
+    suffix: &'static str,
+    fill: Fill,
+    holds_records: bool,
+}
 
-    let failed_import = "a group whose INTERACTIONS import job failed";
-    let failed = emulator.group("failed", failed_import).await;
-    let failed_dataset = emulator
-        .dataset("failed", &failed, "Interactions", failed_import)
-        .await;
-    // Nothing is uploaded under this key, so the job's own work cannot be carried out and
-    // it settles in the documented failure status — which is not a COMPLETED import.
-    let status = emulator
-        .import("failed", &failed_dataset, "absent/nothing-here.csv", failed_import)
-        .await;
-    assert_eq!(
-        status, "CREATE FAILED",
-        "case {failed_import:?}: the import job must settle in CREATE FAILED, got {status:?}"
-    );
+/// The states the rule generalises over: every way a group can hold NO records, and every
+/// way records can arrive in one.
+const GROUP_STATES: &[GroupState] = &[
+    GroupState {
+        case: "a group holding nothing",
+        suffix: "empty",
+        fill: Fill::Nothing,
+        holds_records: false,
+    },
+    GroupState {
+        case: "a group holding an Items dataset with no import",
+        suffix: "items-bare",
+        fill: Fill::DatasetOnly("Items"),
+        holds_records: false,
+    },
+    GroupState {
+        case: "a group whose INTERACTIONS dataset has no import job",
+        suffix: "unimported",
+        fill: Fill::DatasetOnly("Interactions"),
+        holds_records: false,
+    },
+    GroupState {
+        case: "a group whose INTERACTIONS import job failed",
+        suffix: "failed",
+        fill: Fill::FailedImport("Interactions"),
+        holds_records: false,
+    },
+    GroupState {
+        case: "a group whose event tracker took nothing",
+        suffix: "tracker-bare",
+        fill: Fill::TrackerOnly,
+        holds_records: false,
+    },
+    GroupState {
+        case: "a group whose INTERACTIONS import completed",
+        suffix: "imported",
+        fill: Fill::CompletedImport("Interactions"),
+        holds_records: true,
+    },
+    GroupState {
+        case: "a group whose ITEMS import completed and holds no interactions at all",
+        suffix: "items-imported",
+        fill: Fill::CompletedImport("Items"),
+        holds_records: true,
+    },
+    GroupState {
+        case: "a group whose event tracker took one interaction",
+        suffix: "streamed",
+        fill: Fill::StreamedInteraction,
+        holds_records: true,
+    },
+];
 
-    for (row, (group_case, group)) in [
-        (no_records, &empty),
-        (other_type, &items_only),
-        (not_imported, &unimported),
-        (failed_import, &failed),
-    ]
-    .iter()
-    .enumerate()
-    {
-        for (index, (expression_case, expression)) in EXPRESSIONS.iter().enumerate() {
-            assert_filter_refused(
-                &emulator,
-                group,
-                &format!("refused-{row}-{index}"),
-                expression,
-                INTERACTIONS_REQUIRED_MESSAGE,
-                &format!("{group_case}, with {expression_case}"),
-            )
-            .await;
+/// Create the dataset group a row describes, filled the way its [`Fill`] says, and return
+/// its ARN.
+async fn provision(emulator: &Emulator, row: &GroupState) -> String {
+    let group = emulator.group(row.suffix, row.case).await;
+    match row.fill {
+        Fill::Nothing => {}
+        Fill::DatasetOnly(dataset_type) => {
+            emulator
+                .dataset(row.suffix, &group, dataset_type, row.case)
+                .await;
+        }
+        Fill::FailedImport(dataset_type) => {
+            let dataset = emulator
+                .dataset(row.suffix, &group, dataset_type, row.case)
+                .await;
+            // Nothing is uploaded under this key, so the job's own work cannot be carried
+            // out and it settles in the documented failure status — which is not a
+            // COMPLETED import.
+            let status = emulator
+                .import(row.suffix, &dataset, "absent/nothing-here.csv", row.case)
+                .await;
+            assert_eq!(
+                status, "CREATE FAILED",
+                "case {:?}: the import job must settle in CREATE FAILED, got {status:?}",
+                row.case
+            );
+        }
+        Fill::CompletedImport(dataset_type) => {
+            let dataset = emulator
+                .dataset(row.suffix, &group, dataset_type, row.case)
+                .await;
+            let key = format!("{}/{dataset_type}.csv", row.suffix);
+            emulator.upload(&key, &import_csv(dataset_type)).await;
+            let status = emulator.import(row.suffix, &dataset, &key, row.case).await;
+            assert_eq!(
+                status, "ACTIVE",
+                "case {:?}: the import job must complete, got {status:?}",
+                row.case
+            );
+        }
+        // An event tracker appends its events to the Item interactions dataset of its
+        // dataset group, so a group holding none takes no tracker at all
+        // (`CreateEventTracker`'s own precondition).
+        Fill::TrackerOnly => {
+            emulator
+                .dataset(row.suffix, &group, "Interactions", row.case)
+                .await;
+            emulator.tracker(row.suffix, &group, row.case).await;
+        }
+        Fill::StreamedInteraction => {
+            emulator
+                .dataset(row.suffix, &group, "Interactions", row.case)
+                .await;
+            let tracking_id = emulator.tracker(row.suffix, &group, row.case).await;
+            emulator.stream_interaction(&tracking_id, row.case).await;
         }
     }
+    group
+}
 
-    // The group that DOES hold bulk interaction records: the same expressions are
-    // accepted, so the refusals above belong to the group's state and not to the
-    // expressions.
-    let bulk = "a group whose INTERACTIONS import completed";
-    let imported = emulator.group("imported", bulk).await;
-    let interactions = emulator
-        .dataset("imported", &imported, "Interactions", bulk)
-        .await;
-    emulator.upload("imported/interactions.csv", &interactions_csv()).await;
-    let status = emulator
-        .import(
-            "imported",
-            &interactions,
-            "imported/interactions.csv",
-            bulk,
-        )
-        .await;
-    assert_eq!(
-        status, "ACTIVE",
-        "case {bulk:?}: the import job must complete, got {status:?}"
-    );
-    for (index, (expression_case, expression)) in EXPRESSIONS.iter().enumerate() {
-        assert_filter_created(
-            &emulator,
-            &imported,
-            &format!("bulk-{index}"),
-            expression,
-            &format!("{bulk}, with {expression_case}"),
-        )
-        .await;
-    }
-
-    // The OTHER source the precondition names: the event-interactions stream an event
-    // tracker gives the group. This group's INTERACTIONS dataset has no import job — the row
-    // above shows that alone is refused — so the tracker is the only reason the filter is
-    // taken. (An event tracker appends its events to that dataset, so a group holding none
-    // takes no tracker: `CreateEventTracker`'s own precondition.)
-    let streamed = "a group whose INTERACTIONS dataset has no import, with an event tracker";
-    let tracked = emulator.group("tracked", streamed).await;
-    emulator
-        .dataset("tracked", &tracked, "Interactions", streamed)
-        .await;
-    for (index, (expression_case, expression)) in EXPRESSIONS.iter().enumerate() {
-        assert_filter_refused(
-            &emulator,
-            &tracked,
-            &format!("before-tracker-{index}"),
-            expression,
-            INTERACTIONS_REQUIRED_MESSAGE,
-            &format!("{streamed}, before the tracker exists, with {expression_case}"),
-        )
-        .await;
-    }
-    emulator.tracker("tracked", &tracked, streamed).await;
-    for (index, (expression_case, expression)) in EXPRESSIONS.iter().enumerate() {
-        assert_filter_created(
-            &emulator,
-            &tracked,
-            &format!("streamed-{index}"),
-            expression,
-            &format!("{streamed}, with {expression_case}"),
-        )
-        .await;
-    }
-
-    // A group that does not exist is still answered as a group that does not exist, so
-    // the precondition did not swallow the not-found class.
-    let absent = format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-group/never-created");
+/// Assert `CreateSolution` in `group` answers the way `row` says the precondition decides,
+/// and that what it answered is what a later read of the solution reports.
+async fn assert_solution(emulator: &Emulator, group: &str, name: &str, row: &GroupState) {
+    let case = row.case;
     let (status, body) = emulator
         .control(
-            "CreateFilter",
-            &json!({
-                "name": "for-an-absent-group",
-                "datasetGroupArn": absent,
-                "filterExpression": EXPRESSIONS[0].1,
-            }),
+            "CreateSolution",
+            &json!({"name": name, "datasetGroupArn": group, "recipeArn": RECIPE}),
+        )
+        .await;
+    if row.holds_records {
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateSolution to answer 200, got {status} {body}"
+        );
+        assert_eq!(
+            body["solutionArn"].as_str(),
+            Some(solution_arn(name).as_str()),
+            "case {case:?}: expected the minted solution ARN, got {body}"
+        );
+        let read = emulator
+            .terminal(
+                "DescribeSolution",
+                "solutionArn",
+                "solution",
+                &solution_arn(name),
+                case,
+            )
+            .await;
+        assert_eq!(
+            read["datasetGroupArn"].as_str(),
+            Some(group),
+            "case {case:?}: expected the solution to belong to the group it was created in, \
+             got {read}"
+        );
+        return;
+    }
+
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected CreateSolution to answer HTTP 400, got {status} {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidInputException",
+        "case {case:?}: expected InvalidInputException, got {body}"
+    );
+    let reported = error_message(&body);
+    assert_eq!(
+        reported, RECORDS_REQUIRED_MESSAGE,
+        "case {case:?}: expected the refusal {RECORDS_REQUIRED_MESSAGE:?}, got {reported:?}"
+    );
+
+    // A refused create leaves nothing behind: the ARN its name would have minted addresses
+    // no solution.
+    let (status, read) = emulator
+        .control(
+            "DescribeSolution",
+            &json!({"solutionArn": solution_arn(name)}),
         )
         .await;
     assert_eq!(
         status, 400,
-        "case {case:?}: expected CreateFilter against an absent group to answer 400, got \
-         {status} {body}"
+        "case {case:?}: expected DescribeSolution to refuse the ARN of the solution that was \
+         not created, got {status} {read}"
     );
     assert_eq!(
-        error_code(&body),
+        error_code(&read),
         "ResourceNotFoundException",
-        "case {case:?}: expected the group's not-found class, got {body}"
+        "case {case:?}: expected the refused create to store no solution, got {read}"
     );
+}
+
+#[tokio::test]
+async fn a_filter_and_a_solution_are_refused_until_their_dataset_group_holds_records() {
+    let emulator = Emulator::new();
+    let case = "the dataset-group records precondition";
+
+    for (position, row) in GROUP_STATES.iter().enumerate() {
+        let group = provision(&emulator, row).await;
+
+        // Every expression is one the language reads, so what decides the reply is the
+        // group's state alone.
+        for (index, (expression_case, expression)) in EXPRESSIONS.iter().enumerate() {
+            let name = format!("filter-{position}-{index}");
+            let label = format!("{}, with {expression_case}", row.case);
+            if row.holds_records {
+                assert_filter_created(&emulator, &group, &name, expression, &label).await;
+            } else {
+                assert_filter_refused(
+                    &emulator,
+                    &group,
+                    &name,
+                    expression,
+                    RECORDS_REQUIRED_MESSAGE,
+                    &label,
+                )
+                .await;
+            }
+        }
+
+        // The other create that rests on the group's data reads the same precondition and
+        // answers the same sentence.
+        assert_solution(&emulator, &group, &format!("solution-{position}"), row).await;
+    }
+
+    // A group that does not exist is still answered as a group that does not exist, so the
+    // precondition did not swallow the not-found class — for either create.
+    let absent = format!("arn:aws:personalize:{REGION}:{ACCOUNT}:dataset-group/never-created");
+    for (operation, request) in [
+        (
+            "CreateFilter",
+            json!({
+                "name": "for-an-absent-group",
+                "datasetGroupArn": absent,
+                "filterExpression": EXPRESSIONS[0].1,
+            }),
+        ),
+        (
+            "CreateSolution",
+            json!({
+                "name": "for-an-absent-group",
+                "datasetGroupArn": absent,
+                "recipeArn": RECIPE,
+            }),
+        ),
+    ] {
+        let (status, body) = emulator.control(operation, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected {operation} against an absent group to answer 400, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected the group's not-found class from {operation}, got {body}"
+        );
+    }
 }
 
 /// One row of the input-symbol table: the character the language does not read and the

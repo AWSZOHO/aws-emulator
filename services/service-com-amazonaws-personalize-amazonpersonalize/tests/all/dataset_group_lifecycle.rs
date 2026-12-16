@@ -51,9 +51,50 @@ impl Emulator {
         // region, exactly as a signed client's would.
         router.set_request_authentication(false);
         router.register_service(
-            service_com_amazonaws_personalize_amazonpersonalize::EmulatedService::new(engine),
+            service_com_amazonaws_personalize_amazonpersonalize::EmulatedService::new(
+                std::sync::Arc::clone(&engine),
+            ),
+        );
+        // The ingestion data plane, mounted beside the control plane on the SAME engine:
+        // a dataset group holds the records a solution is fitted to and a filter selects
+        // from, and one way they arrive is the stream the ingestion plane takes.
+        router.register_service(
+            service_com_amazonaws_personalizeevents_amazonpersonalizeevents::EmulatedService::new(
+                engine,
+            ),
         );
         Self { router }
+    }
+
+    /// One ingestion call (`POST <route>` on the `personalize-events` endpoint, which is
+    /// signed for the same name as the control plane and told apart by its path).
+    pub(crate) async fn ingest(&self, route: &str, body: Value) -> (u16, Value) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(route)
+            .header("host", format!("personalize-events.{REGION}.amazonaws.com"))
+            .header("content-type", "application/json")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/{REGION}\
+                     /personalize/aws4_request, SignedHeaders=host, Signature=0"
+                ),
+            )
+            .body(bytes::Bytes::from(
+                serde_json::to_vec(&body).expect("the request body serializes"),
+            ))
+            .expect("a well-formed request");
+
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let bytes = response.into_body();
+        let parsed = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        (status, parsed)
     }
 
     /// Call `operation` with `body`, returning the HTTP status and the parsed response.
@@ -469,6 +510,42 @@ pub(crate) fn error_message(body: &Value) -> &str {
         .or_else(|| body.get("Message"))
         .and_then(Value::as_str)
         .unwrap_or("")
+}
+
+/// Create a dataset group that HOLDS RECORDS, wait for it to become `ACTIVE`, and return
+/// its ARN.
+///
+/// A solution is fitted to the records of its dataset group and a filter selects what a
+/// recommendation drawn from them may return, so neither is created for a group nothing
+/// has been loaded into. This gives the group records the way a group with no object
+/// storage can be given them: an Items dataset with one item put into it through the
+/// ingestion data plane. Those are records and NOT interactions, so a training run on this
+/// group still has nothing to fit.
+pub(crate) async fn create_group_holding_records(
+    emulator: &Emulator,
+    name: &str,
+    case: &str,
+) -> String {
+    let group = create_active_group(emulator, name, case).await;
+    let schema = create_schema(
+        emulator,
+        &format!("{name}-items"),
+        &avro_schema("Items"),
+        case,
+    )
+    .await;
+    let dataset = create_dataset(emulator, &group, &schema, "Items", case).await;
+    let (status, answered) = emulator
+        .ingest(
+            "/items",
+            json!({"datasetArn": dataset, "items": [{"itemId": "item-1"}]}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutItems to answer 200, got {status} {answered:?}"
+    );
+    group
 }
 
 /// Create a dataset of `dataset_type` against `schema_arn` in `group_arn`, and return its
@@ -1942,6 +2019,314 @@ async fn a_tag_listing_refuses_an_arn_outside_the_modelled_form() {
             message.contains("resourceArn") && message.contains(&foreign),
             "case {case:?}: the refusal names the member and the value it refused, got \
              {message:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What a dataset group's RECORDS allow
+// ---------------------------------------------------------------------------
+
+/// A recipe the service publishes, so every `CreateSolution` below names one that exists
+/// and the group's own state is what decides the reply. Source: the recipe ARNs
+/// `CreateSolution` resolves `recipeArn` against (`state::pipeline::RECIPES`).
+const RECIPE: &str = "arn:aws:personalize:::recipe/aws-user-personalization";
+
+/// A filter expression the language reads, so a refusal below belongs to the dataset
+/// group's state and never to the expression.
+const EXPRESSION: &str = "EXCLUDE ItemID WHERE Items.GENRE IN (\"Comedy\")";
+
+/// What a create whose dataset group holds no records answers.
+///
+/// Written out here rather than read from `crate::state` for the reason above: a test that
+/// asserted the handler's own constant would pass whatever that constant said.
+const RECORDS_REQUIRED_MESSAGE: &str = "Dataset group must contain an INTERACTIONS dataset \
+     with successfully completed dataset import job or EVENT_INTERACTIONS";
+
+/// What a create refused because the name is taken answers, for the kind of resource and
+/// the name the request asked for. Written out here for the same reason.
+fn already_exists_message(kind: &str, name: &str) -> String {
+    format!("Another {kind} with name {name} already exists.")
+}
+
+/// How a row's dataset group was filled — the axis the precondition turns on. Every way
+/// here reaches the group through the ingestion data plane; the bulk sources (an import
+/// job that completed, and one that failed) need object storage and are rowed in the
+/// router's own cross-service suite.
+#[derive(Debug, Clone, Copy)]
+enum Fill {
+    /// Nothing at all: a group with no datasets.
+    Nothing,
+    /// An Items dataset, with nothing put into it.
+    ItemsDataset,
+    /// An Interactions dataset and an event tracker nothing was ever sent through.
+    TrackerOnly,
+    /// An Items dataset holding one put item.
+    PutItem,
+    /// An Interactions dataset whose event tracker took one interaction.
+    StreamedInteraction,
+}
+
+/// One row: how its group was filled, and whether a create resting on the group's data is
+/// taken.
+struct RecordsRow {
+    case: &'static str,
+    name: &'static str,
+    fill: Fill,
+    holds_records: bool,
+}
+
+const RECORDS_ROWS: &[RecordsRow] = &[
+    RecordsRow {
+        case: "a group holding nothing",
+        name: "records-empty",
+        fill: Fill::Nothing,
+        holds_records: false,
+    },
+    RecordsRow {
+        case: "a group holding an Items dataset nothing was put into",
+        name: "records-items-bare",
+        fill: Fill::ItemsDataset,
+        holds_records: false,
+    },
+    RecordsRow {
+        case: "a group whose event tracker took nothing",
+        name: "records-tracker-bare",
+        fill: Fill::TrackerOnly,
+        holds_records: false,
+    },
+    RecordsRow {
+        case: "a group holding one put item and no interactions at all",
+        name: "records-items-put",
+        fill: Fill::PutItem,
+        holds_records: true,
+    },
+    RecordsRow {
+        case: "a group whose event tracker took one interaction",
+        name: "records-streamed",
+        fill: Fill::StreamedInteraction,
+        holds_records: true,
+    },
+];
+
+/// Create the dataset group a row describes, filled the way its [`Fill`] says.
+async fn fill_group(emulator: &Emulator, row: &RecordsRow) -> String {
+    let case = row.case;
+    let group = create_active_group(emulator, row.name, case).await;
+    let dataset_type = match row.fill {
+        Fill::Nothing => return group,
+        Fill::ItemsDataset | Fill::PutItem => "Items",
+        Fill::TrackerOnly | Fill::StreamedInteraction => "Interactions",
+    };
+    let schema = create_schema(
+        emulator,
+        &format!("{}-{}", row.name, dataset_type.to_ascii_lowercase()),
+        &avro_schema(dataset_type),
+        case,
+    )
+    .await;
+    let dataset = create_dataset(emulator, &group, &schema, dataset_type, case).await;
+
+    // An event tracker appends its events to the Item interactions dataset of its dataset
+    // group, so the group holds that dataset before it holds a tracker
+    // (`CreateEventTracker`'s own precondition).
+    if matches!(row.fill, Fill::TrackerOnly | Fill::StreamedInteraction) {
+        let (status, body) = emulator
+            .call(
+                "CreateEventTracker",
+                json!({"name": format!("{}-tracker", row.name), "datasetGroupArn": group}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateEventTracker to answer 200, got {status} {body:?}"
+        );
+        if matches!(row.fill, Fill::StreamedInteraction) {
+            let tracking_id = body["trackingId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a trackingId, got {body:?}"));
+            let (status, answered) = emulator
+                .ingest(
+                    "/events",
+                    json!({
+                        "trackingId": tracking_id,
+                        "sessionId": "session-1",
+                        "userId": "user-1",
+                        "eventList": [{
+                            "eventType": "click",
+                            "sentAt": 1_764_000_000.0,
+                            "itemId": "item-1",
+                        }],
+                    }),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected PutEvents to answer 200, got {status} {answered:?}"
+            );
+        }
+    }
+    if matches!(row.fill, Fill::PutItem) {
+        let (status, answered) = emulator
+            .ingest(
+                "/items",
+                json!({"datasetArn": dataset, "items": [{"itemId": "item-1"}]}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected PutItems to answer 200, got {status} {answered:?}"
+        );
+    }
+    group
+}
+
+/// The `CreateFilter` and `CreateSolution` request for `group`, under `name`.
+fn create_requests(group: &str, name: &str) -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            "CreateFilter",
+            "filterArn",
+            json!({
+                "name": name,
+                "datasetGroupArn": group,
+                "filterExpression": EXPRESSION,
+            }),
+        ),
+        (
+            "CreateSolution",
+            "solutionArn",
+            json!({"name": name, "datasetGroupArn": group, "recipeArn": RECIPE}),
+        ),
+    ]
+}
+
+/// RULE: a create that rests on a dataset group's DATA — `CreateFilter` and
+/// `CreateSolution` — is refused with the service's fixed precondition sentence while that
+/// group holds no records at all, and is taken once records have arrived in one of its
+/// datasets. A dataset that merely exists, and an event tracker nothing was ever sent
+/// through, are not records.
+#[tokio::test]
+async fn a_filter_and_a_solution_are_refused_until_their_dataset_group_holds_records() {
+    let emulator = Emulator::new();
+
+    for row in RECORDS_ROWS {
+        let case = row.case;
+        let group = fill_group(&emulator, row).await;
+        for (operation, arn_member, request) in create_requests(&group, row.name) {
+            let (status, body) = emulator.call(operation, request).await;
+            if row.holds_records {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected {operation} to answer 200, got {status} {body:?}"
+                );
+                assert!(
+                    body[arn_member].as_str().is_some_and(|arn| arn
+                        .starts_with(&format!("arn:aws:personalize:{REGION}:{ACCOUNT}:"))
+                        && arn.ends_with(&format!("/{}", row.name))),
+                    "case {case:?}: expected {operation} to mint an ARN of the request's own \
+                     name, got {body:?}"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to answer HTTP 400, got {status} {body:?}"
+            );
+            assert!(
+                error_code(&body).contains("InvalidInputException"),
+                "case {case:?}: expected {operation} to answer InvalidInputException, got {body:?}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, RECORDS_REQUIRED_MESSAGE,
+                "case {case:?}: expected the refusal {RECORDS_REQUIRED_MESSAGE:?} from \
+                 {operation}, got {message:?}"
+            );
+            assert!(
+                body[arn_member].is_null(),
+                "case {case:?}: a refused {operation} mints no ARN, got {body:?}"
+            );
+        }
+    }
+}
+
+/// RULE: a name another resource of the kind already holds is refused as one that already
+/// exists, independently of the dataset group's own state — the ARN a create mints carries
+/// the name and no dataset group, so the name's uniqueness is the service's and not the
+/// group's.
+#[tokio::test]
+async fn a_second_create_under_a_taken_name_is_refused_as_already_existing() {
+    let emulator = Emulator::new();
+
+    // A group that holds records, so both creates below are taken, and a group that holds
+    // none, so the collision is read where the precondition would otherwise refuse.
+    let case = "a taken name";
+    let held = fill_group(
+        &emulator,
+        &RECORDS_ROWS[4], // the group whose event tracker took one interaction
+    )
+    .await;
+    let bare = fill_group(&emulator, &RECORDS_ROWS[0]).await;
+
+    for (operation, arn_member, request) in create_requests(&held, "taken-name") {
+        let (status, body) = emulator.call(operation, request.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the first {operation} to answer 200, got {status} {body:?}"
+        );
+        let minted = body[arn_member]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected an {arn_member}, got {body:?}"))
+            .to_string();
+        let kind = if operation == "CreateFilter" {
+            "filter"
+        } else {
+            "solution"
+        };
+
+        // The same name again, in the same group and in a group holding no records at all:
+        // both are the name's collision, not the group's state.
+        for (row, group) in [("the same group", &held), ("a group holding nothing", &bare)] {
+            let (_, _, repeat) = create_requests(group, "taken-name")
+                .into_iter()
+                .find(|(candidate, _, _)| *candidate == operation)
+                .expect("the request of this operation");
+            let (status, body) = emulator.call(operation, repeat).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}/{row}: expected a second {operation} to answer HTTP 400, got \
+                 {status} {body:?}"
+            );
+            assert!(
+                error_code(&body).contains("ResourceAlreadyExistsException"),
+                "case {case:?}/{row}: expected {operation} to answer \
+                 ResourceAlreadyExistsException, got {body:?}"
+            );
+            let message = error_message(&body);
+            let expected = already_exists_message(kind, "taken-name");
+            assert_eq!(
+                message, expected,
+                "case {case:?}/{row}: expected the refusal {expected:?}, got {message:?}"
+            );
+        }
+
+        // The resource the first create minted is untouched by the refusals.
+        let (status, read) = emulator
+            .call_with_arn(
+                if operation == "CreateFilter" {
+                    "DescribeFilter"
+                } else {
+                    "DescribeSolution"
+                },
+                arn_member,
+                &minted,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the created {kind} to still be readable, got {status} \
+             {read:?}"
         );
     }
 }

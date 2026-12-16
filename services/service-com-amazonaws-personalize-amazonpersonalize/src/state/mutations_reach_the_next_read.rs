@@ -42,8 +42,20 @@ const STATUS_ACTIVE: &str = "ACTIVE";
 /// `CREATE STOPPED` among the states a solution version can be in.
 const STATUS_CREATE_STOPPED: &str = "CREATE STOPPED";
 
+/// The Avro document a dataset schema of the Interactions type is written with: exactly
+/// the fields that type requires ([`super::REQUIRED_SCHEMA_FIELDS`]), in the Avro JSON
+/// form `CreateSchema` documents.
+const INTERACTIONS_SCHEMA: &str = r#"{"type":"record","name":"Interactions",
+     "namespace":"com.amazonaws.personalize.schema",
+     "fields":[{"name":"USER_ID","type":"string"},{"name":"ITEM_ID","type":"string"},
+               {"name":"TIMESTAMP","type":"long"}],"version":"1.0"}"#;
+
 /// One emulator over one shared engine, driven through the same `dispatch` the served
 /// socket path uses.
+///
+/// The Amazon Personalize Events data plane is mounted beside the control plane, because a
+/// dataset group holds the records a solution is fitted to and one way they arrive is the
+/// stream an event tracker takes ([`super::holds_records`]).
 struct Emulator {
     router: MultiServiceRouter,
 }
@@ -57,7 +69,44 @@ impl Emulator {
         // region, exactly as a signed client's would.
         router.set_request_authentication(false);
         router.register_service(crate::EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(
+            ::service_com_amazonaws_personalizeevents_amazonpersonalizeevents::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
         Self { router }
+    }
+
+    /// One ingestion call (`POST <route>` on the `personalize-events` endpoint, which is
+    /// signed for the same name and told apart by its path).
+    async fn ingest(&self, route: &str, body: Value) -> (u16, Value) {
+        let host = format!("personalize-events.{REGION}.amazonaws.com");
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri(route)
+            .header("host", host)
+            .header("content-type", "application/json")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/{REGION}\
+                     /personalize/aws4_request, SignedHeaders=host, Signature=0"
+                ),
+            )
+            .body(::bytes::Bytes::from(
+                ::serde_json::to_vec(&body).expect("the request body serializes"),
+            ))
+            .expect("a well-formed request");
+
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let bytes = response.into_body();
+        let parsed = if bytes.is_empty() {
+            Value::Null
+        } else {
+            ::serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+        };
+        (status, parsed)
     }
 
     /// Call `operation` with `body`, returning the HTTP status and the parsed response.
@@ -123,13 +172,69 @@ async fn ok(emulator: &Emulator, operation: &str, body: Value, case: &str) -> Va
     answered
 }
 
-/// Create a dataset group and return its ARN.
+/// Create a dataset group HOLDING RECORDS and return its ARN.
+///
+/// A solution is fitted to the records of its dataset group, so a group nothing has been
+/// loaded into takes no solution at all ([`super::holds_records`]). This suite is about
+/// what a mutation leaves behind rather than about that precondition, so each group is
+/// given records the way a group with no object storage can be: an Interactions dataset
+/// and an event tracker, with one interaction streamed in through it.
 async fn create_group(emulator: &Emulator, name: &str, case: &str) -> String {
     let body = ok(emulator, "CreateDatasetGroup", json!({"name": name}), case).await;
-    body["datasetGroupArn"]
+    let group = body["datasetGroupArn"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a datasetGroupArn, got {body:?}"))
-        .to_string()
+        .to_string();
+
+    let schema = ok(
+        emulator,
+        "CreateSchema",
+        json!({"name": format!("{name}-schema"), "schema": INTERACTIONS_SCHEMA}),
+        case,
+    )
+    .await["schemaArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a schemaArn"))
+        .to_string();
+    ok(
+        emulator,
+        "CreateDataset",
+        json!({
+            "name": format!("{name}-interactions"),
+            "datasetGroupArn": group,
+            "datasetType": "Interactions",
+            "schemaArn": schema,
+        }),
+        case,
+    )
+    .await;
+    let tracking_id = ok(
+        emulator,
+        "CreateEventTracker",
+        json!({"name": format!("{name}-tracker"), "datasetGroupArn": group}),
+        case,
+    )
+    .await["trackingId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a trackingId"))
+        .to_string();
+    let (status, answered) = emulator
+        .ingest(
+            "/events",
+            json!({
+                "trackingId": tracking_id,
+                "sessionId": "session-1",
+                "userId": "user-1",
+                "eventList": [{"eventType": "click", "sentAt": 1_764_000_000.0, "itemId": "item-1"}],
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutEvents to answer 200, got {status} {answered:?}"
+    );
+
+    group
 }
 
 /// Create a solution in `group_arn`, optionally with `solution_config`, and return its ARN.

@@ -88,7 +88,37 @@ impl Emulator {
             )),
         );
         router.register_service(runtime::EmulatedService::new(Arc::clone(&engine)));
+        // The ingestion data plane: a dataset group holds the records a filter selects
+        // from, and the stream an event tracker takes is one way they arrive.
+        router.register_service(
+            service_com_amazonaws_personalizeevents_amazonpersonalizeevents::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
         Self { engine, router }
+    }
+
+    /// One ingestion call (`POST <route>` on the `personalize-events` endpoint, which is
+    /// signed for the same name as the control plane and told apart by its path).
+    async fn ingest(&self, route: &str, body: &Value) -> (u16, Value) {
+        let host = format!("personalize-events.{REGION}.amazonaws.com");
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}{route}"))
+            .header("host", host)
+            .header("content-type", "application/json")
+            .header("authorization", authorization())
+            .body(Bytes::from(body.to_string()))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let payload = response.into_body();
+        let parsed = if payload.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&payload).unwrap_or(Value::Null)
+        };
+        (status, parsed)
     }
 
     /// One `awsJson1_1` control-plane call (`POST /` with `X-Amz-Target`).
@@ -239,9 +269,9 @@ fn interactions_schema() -> String {
     .to_string()
 }
 
-/// An emulator with a dataset group whose event tracker gives it the interaction records
-/// `CreateFilter` requires, and a campaign the inference rows can resolve. Answers the
-/// dataset group's ARN.
+/// An emulator with a dataset group that HOLDS the interaction records `CreateFilter`
+/// requires — streamed in through its own event tracker — and a campaign the inference rows
+/// can resolve. Answers the dataset group's ARN.
 async fn seeded(case: &str) -> (Emulator, String) {
     let emulator = Emulator::new();
     let group = emulator
@@ -272,13 +302,37 @@ async fn seeded(case: &str) -> (Emulator, String) {
             }),
         )
         .await;
-    emulator
+    let tracking_id = emulator
         .control_ok(
             case,
             "CreateEventTracker",
             &json!({"name": "filter-activation", "datasetGroupArn": group}),
         )
+        .await["trackingId"]
+        .as_str()
+        .expect("a trackingId")
+        .to_string();
+    // The tracker is not the records: one interaction is streamed through it, which is
+    // what puts event-interaction records in the group.
+    let (status, answered) = emulator
+        .ingest(
+            "/events",
+            &json!({
+                "trackingId": tracking_id,
+                "sessionId": "session-1",
+                "userId": "user-1",
+                "eventList": [{
+                    "eventType": "click",
+                    "sentAt": 1_764_000_000.0,
+                    "itemId": "item-1",
+                }],
+            }),
+        )
         .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutEvents to answer 200, got {status} with {answered}"
+    );
     assert!(
         registry::register_campaign(
             &*emulator.engine,

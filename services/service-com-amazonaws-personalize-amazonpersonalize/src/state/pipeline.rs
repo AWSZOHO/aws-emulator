@@ -937,9 +937,10 @@ pub const UPDATE_TRAINING_MODE_MESSAGE: &str = "Currently UPDATE is only support
      User-Personalization recipe and HRNN-Coldstart (legacy) recipe.";
 
 /// What a create refused because a name is taken answers: the kind of resource and the
-/// name the request asked for.
+/// name the request asked for, in the service's own wording for the class — `Another
+/// <kind> with name <name> already exists.`
 pub fn already_exists_message(kind: &str, name: &str) -> String {
-    format!("A {kind} with the name {name} already exists.")
+    format!("Another {kind} with name {name} already exists.")
 }
 
 /// What a create refused because this emulator holds as many of a kind as it keeps
