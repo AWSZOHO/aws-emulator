@@ -41,11 +41,26 @@
 //! per-operation wrapper has both, which is why this is one.
 //!
 //! Every operation of this service is served behind it, because which of them declare such an
-//! expression is read off their input schemas rather than listed anywhere. An operation whose
-//! input declares none pays almost nothing — the schema is read first, and a request it has
-//! nothing to say about is handed straight on — and a request the wrapper does not refuse is
-//! served by exactly the operation the generated table names, so every status, shape and
-//! message this service answers with is unchanged.
+//! expression is read off their input schemas rather than listed anywhere. A request the
+//! wrapper does not refuse is served by exactly the operation the generated table names, so
+//! every status, shape and message this service answers with is unchanged.
+//!
+//! # The other thing a wrapper has, and the walk does not: the operation
+//!
+//! Two more readings of a request need the operation that was called, and are taken here for
+//! the same reason the expressions are:
+//!
+//! * a member the model declares `@uniqueItems` is a SET, so the request this wrapper serves
+//!   is the one its body states with each element of such a member once
+//!   ([`super::unique_item_sets`]) — read off that operation's own input schema;
+//! * the constraint set a clause nests for a collection member is the set THAT member's
+//!   element shape declares, looked up on the input schema of the operation that was called
+//!   rather than across every operation of the service, where two operations binding one
+//!   member name to different element shapes leave the set unknown. That is why EVERY
+//!   constraint refusal of this service is worded here — the ones the boundary applies as
+//!   well as the ones it declares and applies differently — and not only the second class:
+//!   the words are the same ([`super::validation`] states them once), and the member set they
+//!   are stated over is the one the request's own operation declares.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -89,8 +104,9 @@ impl<Op> ApplyingEveryModelledPattern<Op> {
 
 impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
     /// How this service refuses `req` when one of its values does not account for its member's
-    /// modelled expression end to end, or `None` when every value does — which leaves the
-    /// request to the operation behind this one, whose refusals are unchanged.
+    /// modelled expression end to end, or one of its values breaks a constraint the boundary
+    /// does apply — and `None` when every value satisfies every one of them, which leaves the
+    /// request to the operation behind this one.
     ///
     /// The protocol is read, used and dropped inside this one function, so nothing borrowed
     /// from the service definition is held across the caller's await.
@@ -101,23 +117,25 @@ impl<Op: Operation> ApplyingEveryModelledPattern<Op> {
         let protocol = svc
             .override_protocol()
             .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-        // Read first, and for most requests the whole of this layer's work: an operation whose
-        // input declares no expression at all, and a request whose values account for the ones
-        // it does, is handed straight on. No expression of this model is judged in a layer of
-        // its own, so none is withheld from this walk.
+        // The expressions the boundary declares and applies differently from this service.
         let unapplied = unapplied_violations_over_whole_values::<Op>(protocol, req, |_| false);
-        if unapplied.is_empty() {
-            return None;
-        }
         // The constraints the boundary DOES apply, from the same shared collecting walk the
         // framework's own refusal travels through, so a request breaking both classes is one
-        // counted refusal stating a clause for each.
+        // counted refusal stating a clause for each — and so that EVERY constraint refusal of
+        // this service is worded here, where the operation that was called is known, rather
+        // than at the service-level seam, which is handed the violations alone.
         let walked = refusing_violations::<Op>(protocol, req);
+        if unapplied.is_empty() && walked.is_empty() {
+            return None;
+        }
         let violations = stated_together_keeping_clause_order(Op::INPUT_SCHEMA, walked, unapplied);
         // The service's own words, chosen in the one place that words a refusal taken before
-        // any handler ran. It answers `None` only for an empty violation set, which the guard
-        // above has already left to the operation.
-        let refused = super::validation::refused(&Refusal::Invalid(violations.clone()))?;
+        // any handler ran, over the input schema of the operation that was CALLED: the set a
+        // clause nests for a collection member is that member's own, and this is the one
+        // layer that knows which operation's member it is. It answers `None` only for an
+        // empty violation set, which the guard above has already left to the operation.
+        let refused =
+            super::validation::refused_over(Op::INPUT_SCHEMA, &Refusal::Invalid(violations.clone()))?;
         Some(worded_rejection(svc, req, violations, refused))
     }
 }
@@ -130,6 +148,12 @@ impl<Op: Operation> ErasedOperation for ApplyingEveryModelledPattern<Op> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
+            // A member the model declares `@uniqueItems` is a SET, so the request served here
+            // is the one its body states with each element of such a member once — by the
+            // check below and by the operation behind it, which is the same request either
+            // way ([`super::unique_item_sets`]).
+            let collapsed = super::unique_item_sets::with_sets_collapsed(req, Op::INPUT_SCHEMA);
+            let req = collapsed.as_ref().unwrap_or(req);
             // The whole refusal is decided — and the borrow of the definition it is rendered
             // through taken and dropped — BEFORE the await below: `&dyn
             // ErasedServiceDefinition` is not `Sync`, so holding one across that await would

@@ -173,15 +173,8 @@ async fn assert_row(case: &Case) {
         );
     }
 
-    if case.denied.is_empty() {
-        assert!(
-            response["failedAccounts"].is_null(),
-            "case {}: nothing failed, so failedAccounts must be absent, got {response}",
-            case.name
-        );
-        return;
-    }
-
+    // The per-entry failure list is part of the answer's shape whether or not anything
+    // failed: a caller that walks it finds an empty batch-failure set rather than no member.
     let failed = response["failedAccounts"]
         .as_array()
         .unwrap_or_else(|| {
@@ -434,9 +427,9 @@ async fn an_account_becomes_readable_once_it_is_recorded() {
         status, 200,
         "after Enable: expected 200, got {status} / {after}"
     );
-    assert!(
-        after["failedAccounts"].is_null(),
-        "after Enable: nothing fails any more, got {after}"
+    assert_eq!(
+        after["failedAccounts"], json!([]),
+        "after Enable: nothing fails any more, so the list is present and empty, got {after}"
     );
     assert_eq!(
         after["accounts"][1]["accountId"], json!(joining),

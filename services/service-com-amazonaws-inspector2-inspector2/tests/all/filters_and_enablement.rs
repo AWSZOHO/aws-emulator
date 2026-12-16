@@ -167,6 +167,12 @@ async fn enable_records_exactly_the_resource_types_requested() {
             enabled["accounts"][0]["status"], "ENABLED",
             "case {requested:?}: Enable must report the account ENABLED, got {enabled}"
         );
+        assert_eq!(
+            enabled["failedAccounts"],
+            json!([]),
+            "case {requested:?}: no account failed, so the per-entry failure list is present \
+             and empty, got {enabled}"
+        );
 
         let (status, after) = post(&router, "/status/batch/get", &json!({})).await;
         assert_eq!(
@@ -617,40 +623,75 @@ async fn list_filters_refuses_an_unparseable_next_token() {
     }
 }
 
-/// `AccountIdSet` is `@uniqueItems`, so a repeated account id is refused at the boundary —
-/// no operation ever sees one, and so none can report an account twice.
+/// RULE: `AccountIdSet` is `@uniqueItems`, which makes the member a SET: an account named
+/// twice is the same account named once, so the request is served and the account is
+/// reported exactly once — never refused for the repeat.
 #[tokio::test]
-async fn a_repeated_account_id_is_refused() {
+async fn a_repeated_account_id_names_one_account() {
     let other = "012345678901";
-    let cases: [(&str, Vec<&str>); 3] = [
-        ("one id twice", vec![ACCOUNT, ACCOUNT]),
-        ("two ids, one repeated", vec![ACCOUNT, other, ACCOUNT]),
-        ("one id four times", vec![other, other, other, other]),
+    // Rows differ along HOW the repeat is written: one id twice, a repeat beside a distinct
+    // id, the same id four times, and the repeat in first rather than last position.
+    let cases: [(&str, Vec<&str>, Vec<&str>); 4] = [
+        ("one id twice", vec![ACCOUNT, ACCOUNT], vec![ACCOUNT]),
+        (
+            "two ids, one repeated",
+            vec![ACCOUNT, other, ACCOUNT],
+            vec![ACCOUNT, other],
+        ),
+        ("one id four times", vec![other, other, other, other], vec![other]),
+        (
+            "the repeat before a distinct id",
+            vec![other, other, ACCOUNT],
+            vec![other, ACCOUNT],
+        ),
     ];
 
-    for (case, requested) in cases {
+    for (case, requested, reported) in cases {
         let router = router();
-        for (operation, uri) in [("Enable", "/enable"), ("BatchGetAccountStatus", "/status/batch/get")]
-        {
+        // Every requested account is one the caller administers, so each is reported with a
+        // status rather than in `failedAccounts`.
+        let (status, enabled) = post(
+            &router,
+            "/enable",
+            &json!({ "resourceTypes": ["EC2"], "accountIds": [other] }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: Enable for the member account: expected 200, got {status} / {enabled}"
+        );
+
+        for (operation, uri) in [
+            ("Enable", "/enable"),
+            ("BatchGetAccountStatus", "/status/batch/get"),
+        ] {
             let body = if uri == "/enable" {
                 json!({ "resourceTypes": ["EC2"], "accountIds": requested })
             } else {
                 json!({ "accountIds": requested })
             };
-            let (status, error_type, response) = post_in(&router, "us-east-1", uri, &body).await;
+            let (status, response) = post(&router, uri, &body).await;
             assert_eq!(
-                status, 400,
-                "case {case}: {operation}: expected 400, got {status} / {response}"
+                status, 200,
+                "case {case}: {operation}: expected 200, got {status} / {response}"
             );
+            let ids: Vec<String> = response["accounts"]
+                .as_array()
+                .unwrap_or_else(|| {
+                    panic!("case {case}: {operation}: expected an accounts list, got {response}")
+                })
+                .iter()
+                .map(|entry| entry["accountId"].as_str().unwrap_or_default().to_string())
+                .collect();
             assert_eq!(
-                error_type.as_deref(),
-                Some("ValidationException"),
-                "case {case}: {operation}: expected ValidationException, got {error_type:?}"
+                ids, reported,
+                "case {case}: {operation}: expected each requested account reported once, got \
+                 {response}"
             );
         }
     }
 
-    // And a list of DISTINCT ids is accepted, so the refusal is about the repeat.
+    // And a list of DISTINCT ids is unchanged by the rule.
     let router = router();
     let (status, enabled) = post(
         &router,
@@ -661,6 +702,11 @@ async fn a_repeated_account_id_is_refused() {
     assert_eq!(
         status, 200,
         "distinct ids must be accepted, got {status} / {enabled}"
+    );
+    assert_eq!(
+        enabled["accounts"].as_array().map(Vec::len),
+        Some(2),
+        "distinct ids must each be reported, got {enabled}"
     );
 }
 
@@ -3576,5 +3622,164 @@ async fn an_sbom_export_destination_is_admitted_when_no_object_store_answers() {
             "case {destination}: the read must report the destination the create recorded, got \
              {read}"
         );
+    }
+}
+
+/// How a `DateTimeTimestamp` this service reports must be SHAPED on the wire: epoch seconds
+/// carrying at most millisecond precision, which is the resolution an Amazon Inspector
+/// timestamp has. The instant itself is whatever the clock said and is not asserted.
+fn assert_millisecond_instant(case: &str, member: &str, reported: &Value) {
+    let seconds = reported
+        .as_f64()
+        .unwrap_or_else(|| panic!("case {case}: {member}: expected epoch seconds, got {reported}"));
+    assert!(
+        seconds > 0.0,
+        "case {case}: {member}: expected an instant after the epoch, got {reported}"
+    );
+    // The rendering itself is what a client parses, so it is the rendering that is asserted:
+    // a sub-millisecond remainder would show up as a fourth fractional digit.
+    let rendered = reported.to_string();
+    let fraction = rendered
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    assert!(
+        fraction <= 3 && !rendered.contains(['e', 'E']),
+        "case {case}: {member}: expected epoch seconds to at most millisecond precision, got \
+         {rendered}"
+    );
+    // And the same thing read as a number, so a rendering that hides the remainder cannot
+    // pass: the instant is a whole number of milliseconds.
+    let millis = seconds * 1_000.0;
+    assert!(
+        (millis - millis.round()).abs() < 0.01,
+        "case {case}: {member}: expected a whole number of milliseconds, got {rendered}"
+    );
+}
+
+/// RULE: every instant this service reports is serialized as epoch seconds to at most
+/// millisecond precision — the resolution an Amazon Inspector timestamp carries — however
+/// fine the clock it was read from is.
+///
+/// The rows span what the rule generalises over: the OPERATION that reports the instant
+/// (a filter listing, a scan-configuration read, a free-trial read), the MEMBER
+/// (`createdAt`, `updatedAt`, a window's `start` and `end`), and whether the record has been
+/// updated since it was created.
+#[tokio::test]
+async fn every_reported_instant_is_serialized_to_at_most_millisecond_precision() {
+    let router = router();
+
+    // A filter, read back through the listing that reports both of its instants.
+    let case = "a created filter";
+    let (status, created) = post(
+        &router,
+        "/filters/create",
+        &json!({
+            "action": "NONE",
+            "name": "instant-shape",
+            "filterCriteria": { "severity": [{ "comparison": "EQUALS", "value": "HIGH" }] },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: CreateFilter: expected 200, got {status} / {created}"
+    );
+    let arn = created["arn"].as_str().expect("an arn").to_string();
+
+    let (status, listed) = post(&router, "/filters/list", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case {case}: ListFilters: expected 200, got {status} / {listed}"
+    );
+    for member in ["createdAt", "updatedAt"] {
+        assert_millisecond_instant(case, member, &listed["filters"][0][member]);
+    }
+
+    // The same two members after an update, which re-stamps one of them.
+    let case = "the filter after an update";
+    let (status, updated) = post(
+        &router,
+        "/filters/update",
+        &json!({ "filterArn": arn, "description": "updated" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: UpdateFilter: expected 200, got {status} / {updated}"
+    );
+    let (status, listed) = post(&router, "/filters/list", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case {case}: ListFilters: expected 200, got {status} / {listed}"
+    );
+    for member in ["createdAt", "updatedAt"] {
+        assert_millisecond_instant(case, member, &listed["filters"][0][member]);
+    }
+
+    // Another operation's instants, read off a record of another kind.
+    let case = "a code security scan configuration";
+    let (status, configuration) = post(
+        &router,
+        "/codesecurity/scan-configuration/create",
+        &json!({
+            "name": "instant-shape",
+            "level": "ACCOUNT",
+            "configuration": {
+                "ruleSetCategories": ["SAST"],
+                "continuousIntegrationScanConfiguration": {
+                    "supportedEvents": ["PULL_REQUEST"]
+                },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: CreateCodeSecurityScanConfiguration: expected 200, got {status} / \
+         {configuration}"
+    );
+    let scan_configuration_arn = configuration["scanConfigurationArn"]
+        .as_str()
+        .expect("a scan configuration arn")
+        .to_string();
+    let (status, read) = post(
+        &router,
+        "/codesecurity/scan-configuration/get",
+        &json!({ "scanConfigurationArn": scan_configuration_arn }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: GetCodeSecurityScanConfiguration: expected 200, got {status} / {read}"
+    );
+    for member in ["createdAt", "lastUpdatedAt"] {
+        assert_millisecond_instant(case, member, &read[member]);
+    }
+
+    // And a window a read reports as two instants of its own.
+    let case = "a free trial window";
+    let (status, enabled) = post(
+        &router,
+        "/enable",
+        &json!({ "resourceTypes": ["EC2"] }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: Enable: expected 200, got {status} / {enabled}"
+    );
+    let (status, trial) = post(
+        &router,
+        "/freetrialinfo/batchget",
+        &json!({ "accountIds": [ACCOUNT] }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: BatchGetFreeTrialInfo: expected 200, got {status} / {trial}"
+    );
+    let window = trial["accounts"][0]["freeTrialInfo"][0].clone();
+    for member in ["start", "end"] {
+        assert_millisecond_instant(case, member, &window[member]);
     }
 }

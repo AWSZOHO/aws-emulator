@@ -6,10 +6,11 @@
 //!
 //! A key the resource already carries takes the new value and every other stored key
 //! stays ("Adds tags to a resource"), so the call is idempotent as the model says. An ARN
-//! naming no resource this service stores is a 404 `ResourceNotFoundException`; a tag
-//! carrying the reserved key prefix the model's `TagKey` pattern excludes, or a merge that
-//! would take the resource past [`crate::state::MAX_TAGS_PER_RESOURCE`] tags, is a 400
-//! `BadRequestException` and writes nothing.
+//! naming no resource this service stores is the resource-tagging layer's own not-found
+//! refusal ([`crate::scaffolded::Scaffolded::tagged_resource_not_found`]); a tag carrying the
+//! reserved key prefix the model's `TagKey` pattern excludes, or a merge that would take the
+//! resource past [`crate::state::MAX_TAGS_PER_RESOURCE`] tags, is a 400 `BadRequestException`
+//! and writes nothing. A success carries NO CONTENT ([`crate::service::wire`]).
 //!
 //! ## Shape of an operation
 //!
@@ -138,7 +139,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "TagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::TAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// `TagResourceResponse` declares no member, so a successful tag leaves its caller nothing
+    /// to parse and the success carries NO CONTENT. The model leaves this operation's `@http`
+    /// code defaulted, so the status is the service's own behaviour and is stated here; the
+    /// the BODY that goes with it is framed by [`crate::service::wire`].
+    const SUCCESS_STATUS: u16 = ::service_common::no_content_responses::NO_CONTENT_STATUS;
 
     async fn handle(
         &self,
@@ -150,14 +155,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // constraints, already refused by the centralized walk before this body runs. What
         // is left to judge here is the RESERVED prefix: `TagMap`'s key carries no pattern,
         // while the service's own `TagKey` excludes `aws:` with a negative lookahead, so a
-        // caller-supplied key carrying it is not a valid tag.
+        // caller-supplied key carrying it is not a valid tag. The namespace is reserved as a
+        // namespace, so the prefix is matched whatever case the key spells it in.
         if input
             .tags
             .keys()
-            .any(|key| key.starts_with(crate::state::RESERVED_TAG_KEY_PREFIX))
+            .any(|key| crate::state::is_reserved_tag_key(key))
         {
             return Err(TagResourceErrorModeled::BadRequestException(BadRequestException {
-                message: crate::state::INVALID_TAGS_MESSAGE.to_string(),
+                message: crate::state::RESERVED_TAG_KEY_MESSAGE.to_string(),
             })
             .into());
         }
@@ -171,14 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut guard = state.lock();
         // The tags live on the record the ARN names, so an ARN naming no stored resource
-        // has no tag set to write to: a 404, not a tag set made out of the request.
+        // has no tag set to write to: the tagging layer's own not-found refusal, not a tag
+        // set made out of the request.
         let slot = guard
             .resource_tag_slot_mut(&input.resource_arn)
-            .ok_or_else(|| {
-                TagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-                })
-            })?;
+            .ok_or_else(crate::scaffolded::Scaffolded::tagged_resource_not_found)?;
 
         // A MERGE, not a replacement: a key the request names takes its value, and every
         // key it does not name keeps the value the resource already carried.

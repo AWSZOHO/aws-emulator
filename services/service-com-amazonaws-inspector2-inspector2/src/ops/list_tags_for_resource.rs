@@ -5,10 +5,10 @@
 //!
 //! This operation is `@readonly` ("Lists all tags attached to a given resource"): it
 //! writes nothing, so a later caller sees exactly what it would have seen without this
-//! call. An ARN naming no resource this service stores is a 404
-//! `ResourceNotFoundException` — never an empty tag set synthesized from the request,
-//! since a caller has to be able to tell a resource carrying no tags from a resource that
-//! does not exist.
+//! call. An ARN naming no resource this service stores is the resource-tagging layer's own
+//! not-found refusal ([`crate::scaffolded::Scaffolded::tagged_resource_not_found`]) — never
+//! an empty tag set synthesized from the request, since a caller has to be able to tell a
+//! resource carrying no tags from a resource that does not exist.
 //!
 //! ## Shape of an operation
 //!
@@ -153,13 +153,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // A pure read: the answer is the tag set stored on the record the ARN names, so
-        // reporting it writes nothing and a later caller sees what this one did.
+        // reporting it writes nothing and a later caller sees what this one did. An ARN
+        // naming no stored resource is the tagging layer's own not-found refusal.
         let guard = state.lock();
-        let tags = guard.resource_tags(&input.resource_arn).ok_or_else(|| {
-            ListTagsForResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-            })
-        })?;
+        let tags = guard
+            .resource_tags(&input.resource_arn)
+            .ok_or_else(crate::scaffolded::Scaffolded::tagged_resource_not_found)?;
 
         // `tags` is this operation's whole output, so it is always reported — an empty map
         // for a stored resource carrying none, which is the answer to "what tags does this

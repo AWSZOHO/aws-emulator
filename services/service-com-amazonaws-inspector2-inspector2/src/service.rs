@@ -39,11 +39,19 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! One more seam is taken here: `override_protocol`, for the framing this service's WIRE
+//! gives an answer that carries no content ([`wire`]).
+
+/// The wire this service answers on: the model's `restJson1` with the framing an answer that
+/// carries no content needs.
+pub mod wire;
 
 use smithy_server_runtime::{http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service};
 use std::sync::Arc;
 
 mod modelled_patterns;
+mod unique_item_sets;
 mod validation;
 
 /// The `com-amazonaws-inspector2-inspector2` emulated service: the generated [`ServiceDefinition`] plus
@@ -57,6 +65,9 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// a value to its member's modelled `@pattern` as the whole of that value
     /// ([`modelled_patterns`]), and each built from the SAME shared engine.
     applying_every_modelled_pattern: OperationRoutingTable,
+    /// The wire protocol the modelled sequence is driven through, built once because
+    /// [`Service::override_protocol`] hands back a borrow of it ([`wire`]).
+    protocol: wire::Inspector2RestJson,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -64,10 +75,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        let applying_every_modelled_pattern =
+            modelled_patterns::applying_every_modelled_pattern(&engine);
         Self {
-            applying_every_modelled_pattern:
-                modelled_patterns::applying_every_modelled_pattern(&engine),
             entry: crate::ServiceDefinition::new(engine),
+            applying_every_modelled_pattern,
+            protocol: wire::Inspector2RestJson::new(),
         }
     }
 }
@@ -145,5 +158,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The model's own `restJson1`, with one framing correction on the way out: a tag
+        // mutation's success carries no body rather than the empty JSON object the renderer
+        // writes for a members-less output structure (see [`wire`]). Every answer that does
+        // carry content is left exactly as rendered.
+        Some(&self.protocol)
     }
 }

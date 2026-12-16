@@ -224,9 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(BatchGetAccountStatusOutput {
             accounts,
-            // Absent rather than an empty list when every requested account was reported,
-            // so "nothing failed" is not rendered as a failure list with no entries.
-            failed_accounts: (!failed_accounts.is_empty()).then_some(failed_accounts),
+            // Always present, and EMPTY when every requested account was reported: the
+            // per-entry failure list of a batch read is part of the answer's shape, so a
+            // client that walks it finds an empty batch-failure set rather than no member.
+            failed_accounts: Some(failed_accounts),
         })
     }
 }

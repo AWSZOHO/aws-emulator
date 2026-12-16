@@ -237,19 +237,41 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// Source: `smithy_query(query="shape", shape="TagKey")` — `^(?!aws:)[a-zA-Z+-=._:/]+$`.
 pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
 
-/// What a tagging write states when a tag it carries is not a valid tag: the sentence the
-/// service documents for that failure class, which states the class and nothing about the
-/// request, so every invalid tag is refused the same way.
-/// Source: `smithy_query(query="shape", shape="BadRequestException")`.
-pub const INVALID_TAGS_MESSAGE: &str =
-    "One or more tags submitted as part of the request is not valid.";
+/// Whether `key` is in the reserved namespace ([`RESERVED_TAG_KEY_PREFIX`]).
+///
+/// The prefix is matched case-insensitively: the namespace is reserved as a namespace, so a
+/// key differing from it only in case is in it too and must not become a way around the rule.
+pub fn is_reserved_tag_key(key: &str) -> bool {
+    key.get(..RESERVED_TAG_KEY_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(RESERVED_TAG_KEY_PREFIX))
+}
+
+/// What a tagging write states for a key in the reserved namespace: wholly FIXED text, which
+/// states that the key is invalid, why — the namespace is the system's — and that the rule
+/// ignores case. It echoes neither the offending key nor the member it arrived in, so every
+/// key in that namespace earns the same sentence.
+pub const RESERVED_TAG_KEY_MESSAGE: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
 
 /// What every tagging call states for a `resourceArn` naming no resource this service
-/// stores: the sentence the service documents for that failure class.
-/// Source: `smithy_query(query="shape", shape="ResourceNotFoundException")`.
+/// stores: the sentence the resource-tagging layer in front of this service answers that
+/// class with, shared with every other service that layer fronts
+/// ([`::service_common::tagging_refusal`]). It states the class and nothing about the
+/// request.
 pub const TAGGED_RESOURCE_NOT_FOUND_MESSAGE: &str =
-    "The operation tried to access an invalid resource. Make sure the resource is \
-     specified correctly.";
+    ::service_common::tagging_refusal::TAG_NOT_FOUND_MESSAGE;
+
+/// The wire error code that refusal is identified by — the tagging layer's OWN class, which
+/// no operation of this model declares, rather than the `ResourceNotFoundException` the model
+/// lists for these operations. A client branches on this string.
+pub const TAGGED_RESOURCE_NOT_FOUND_CODE: &str =
+    ::service_common::tagging_refusal::TAG_NOT_FOUND_ERROR_CODE;
+
+/// The HTTP status that refusal carries, which is the tagging layer's own
+/// (`::service_common::tagging_refusal::TAG_NOT_FOUND_STATUS`): an ARN that layer parsed and
+/// resolved to no resource is a missing resource.
+pub const TAGGED_RESOURCE_NOT_FOUND_STATUS: u16 =
+    ::service_common::tagging_refusal::TAG_NOT_FOUND_STATUS;
 
 /// The refusal text for a tagging write that would leave the resource carrying
 /// `requested` tags, past [`MAX_TAGS_PER_RESOURCE`].
@@ -1340,12 +1362,21 @@ pub fn decode_cursor(token: &str, is_key: impl Fn(&str) -> bool) -> Option<Strin
     is_key(&decoded).then_some(decoded)
 }
 
-/// Render a stored instant as the modelled `DateTimeTimestamp`.
+/// Render a stored instant as the modelled `DateTimeTimestamp`, to the MILLISECOND the
+/// service's clock reports instants in.
+///
+/// The host clock this emulator reads has nanosecond resolution, which no timestamp of this
+/// API carries: an instant is reported to the millisecond, so a sub-millisecond remainder
+/// belongs to neither the value nor its serialized form and is dropped here rather than
+/// rendered as digits the API never answers. The instant itself is unchanged.
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    // Saturating rather than wrapping: an instant past what milliseconds fit in an `i64` is
+    // reported at that bound instead of folding back to a negative instant.
+    let millis = i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX);
+    ::aws_smithy_types::DateTime::from_millis(millis)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

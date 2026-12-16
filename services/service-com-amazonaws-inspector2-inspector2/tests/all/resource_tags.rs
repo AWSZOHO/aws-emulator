@@ -21,7 +21,8 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_inspector2_inspector2::state::{
-    INVALID_TAGS_MESSAGE, MAX_TAGS_PER_RESOURCE, TAGGED_RESOURCE_NOT_FOUND_MESSAGE,
+    MAX_TAGS_PER_RESOURCE, RESERVED_TAG_KEY_MESSAGE, TAGGED_RESOURCE_NOT_FOUND_CODE,
+    TAGGED_RESOURCE_NOT_FOUND_MESSAGE, TAGGED_RESOURCE_NOT_FOUND_STATUS,
 };
 
 // The signed-request harness this crate's suites share: `router()` builds a router over
@@ -31,6 +32,10 @@ use crate::filters_and_enablement::{post_in, router, send_in};
 /// The single account id every generated emulator presents
 /// (`engine::emulator_account_id`).
 const ACCOUNT: &str = "000000000000";
+
+/// The status a tag mutation's success carries: `TagResourceResponse` and
+/// `UntagResourceResponse` declare no member, so the success carries NO CONTENT.
+const NO_CONTENT: u16 = service_common::no_content_responses::NO_CONTENT_STATUS;
 
 /// `value` as ONE URI path or query segment, RFC 3986 percent-encoding applied over
 /// everything but the ASCII alphanumerics.
@@ -387,8 +392,16 @@ async fn tags_written_through_the_tagging_surface_round_trip_as_stored() {
         let (status, error_type, tagged) =
             tag(&router, row.region, &arn, &tag_json(row.merged)).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: TagResource: expected 200, got {status} / {tagged} ({error_type:?})"
+            status, NO_CONTENT,
+            "case {case:?}: TagResource: expected {NO_CONTENT}, got {status} / {tagged} \
+             ({error_type:?})"
+        );
+        // A no-content answer carries no entity at all, so there is nothing for a client to
+        // parse: the harness reports an empty body as a JSON null.
+        assert_eq!(
+            tagged,
+            Value::Null,
+            "case {case:?}: a {NO_CONTENT} answer carries no body, got {tagged}"
         );
         let (status, _, listed) = list_tags(&router, row.region, &arn).await;
         assert_eq!(
@@ -417,9 +430,14 @@ async fn tags_written_through_the_tagging_surface_round_trip_as_stored() {
         // The removal.
         let (status, error_type, untagged) = untag(&router, row.region, &arn, row.removed).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: UntagResource: expected 200, got {status} / {untagged} \
+            status, NO_CONTENT,
+            "case {case:?}: UntagResource: expected {NO_CONTENT}, got {status} / {untagged} \
              ({error_type:?})"
+        );
+        assert_eq!(
+            untagged,
+            Value::Null,
+            "case {case:?}: a {NO_CONTENT} answer carries no body, got {untagged}"
         );
         let (status, _, listed) = list_tags(&router, row.region, &arn).await;
         assert_eq!(
@@ -437,8 +455,9 @@ async fn tags_written_through_the_tagging_surface_round_trip_as_stored() {
         // nothing to remove.
         let (status, _, repeated) = untag(&router, row.region, &arn, row.removed).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: the repeated UntagResource: expected 200, got {status} / {repeated}"
+            status, NO_CONTENT,
+            "case {case:?}: the repeated UntagResource: expected {NO_CONTENT}, got {status} / \
+             {repeated}"
         );
         let (status, _, listed) = list_tags(&router, row.region, &arn).await;
         assert_eq!(
@@ -480,8 +499,9 @@ async fn a_tag_written_through_tag_resource_is_part_of_the_resources_own_record(
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: TagResource: expected 200, got {status} / {tagged} ({error_type:?})"
+        status, NO_CONTENT,
+        "case {case:?}: TagResource: expected {NO_CONTENT}, got {status} / {tagged} \
+         ({error_type:?})"
     );
 
     // The resource's own read, not the tagging surface.
@@ -504,8 +524,8 @@ async fn a_tag_written_through_tag_resource_is_part_of_the_resources_own_record(
 
     let (status, _, untagged) = untag(&router, region, &arn, &["env"]).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: UntagResource: expected 200, got {status} / {untagged}"
+        status, NO_CONTENT,
+        "case {case:?}: UntagResource: expected {NO_CONTENT}, got {status} / {untagged}"
     );
     let (status, _, read) = post_in(
         &router,
@@ -526,9 +546,10 @@ async fn a_tag_written_through_tag_resource_is_part_of_the_resources_own_record(
     );
 }
 
-/// RULE: a `resourceArn` naming no resource this service stores is refused as a missing
-/// resource by every tagging call — a 404 `ResourceNotFoundException`, never an empty tag
-/// set or a silent success.
+/// RULE: a `resourceArn` naming no resource this service stores is refused by every tagging
+/// call with the refusal the resource-tagging layer in front of the service answers for
+/// itself — its own wire code `NotFoundException` and its own fixed sentence, at the status
+/// this endpoint carries that class at — never an empty tag set or a silent success.
 #[tokio::test]
 async fn every_tagging_call_refuses_an_arn_that_names_no_stored_resource() {
     let region = "us-east-1";
@@ -560,14 +581,15 @@ async fn every_tagging_call_refuses_an_arn_that_names_no_stored_resource() {
             ("UntagResource", untag(&router, region, &arn, &["env"]).await),
         ] {
             assert_eq!(
-                status, 404,
-                "case {case:?}: {operation}: expected 404, got {status} / {body}"
+                status, TAGGED_RESOURCE_NOT_FOUND_STATUS,
+                "case {case:?}: {operation}: expected {TAGGED_RESOURCE_NOT_FOUND_STATUS}, got \
+                 {status} / {body}"
             );
             assert_eq!(
                 error_type.as_deref(),
-                Some("ResourceNotFoundException"),
-                "case {case:?}: {operation}: expected ResourceNotFoundException, got \
-                 {error_type:?} / {body}"
+                Some(TAGGED_RESOURCE_NOT_FOUND_CODE),
+                "case {case:?}: {operation}: expected the tagging layer's own code \
+                 {TAGGED_RESOURCE_NOT_FOUND_CODE}, got {error_type:?} / {body}"
             );
             assert_eq!(
                 body["message"],
@@ -604,28 +626,31 @@ async fn every_tagging_call_refuses_an_arn_that_names_no_stored_resource() {
 
         let (status, error_type, body) = list_tags(&router, region, &arn).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: ListTagsForResource after the delete: expected 404, got {status} / \
-             {body}"
+            status, TAGGED_RESOURCE_NOT_FOUND_STATUS,
+            "case {case:?}: ListTagsForResource after the delete: expected \
+             {TAGGED_RESOURCE_NOT_FOUND_STATUS}, got {status} / {body}"
         );
         assert_eq!(
             error_type.as_deref(),
-            Some("ResourceNotFoundException"),
-            "case {case:?}: expected ResourceNotFoundException, got {error_type:?} / {body}"
+            Some(TAGGED_RESOURCE_NOT_FOUND_CODE),
+            "case {case:?}: expected {TAGGED_RESOURCE_NOT_FOUND_CODE}, got {error_type:?} / \
+             {body}"
         );
     }
 }
 
-/// RULE: a tag key carrying the prefix Amazon Web Services reserves for its own tags is
-/// not a valid tag key — the model's `TagKey` pattern excludes it with a negative
-/// lookahead — so a `TagResource` carrying one is refused and writes nothing, while a key
-/// that merely starts with those letters is accepted.
+/// RULE: a tag key in the namespace Amazon Web Services reserves for its own tags is not a
+/// valid tag key — the namespace is reserved as a namespace, so the prefix is matched
+/// whatever case the key spells it in — and a `TagResource` carrying one is refused with the
+/// tagging layer's reserved-prefix sentence and writes nothing, while a key that merely
+/// starts with those letters is accepted.
 #[tokio::test]
 async fn tag_resource_refuses_a_reserved_tag_key_and_writes_nothing() {
     let region = "us-east-1";
-    // Rows differ along WHERE the reserved key sits in the request and what follows the
-    // prefix; the accepted rows are keys the lookahead does NOT exclude.
-    let refused: [(&str, &[(&str, &str)]); 4] = [
+    // Rows differ along WHERE the reserved key sits in the request, what follows the prefix,
+    // and the CASE the prefix is spelled in; the accepted rows are keys the namespace does
+    // not cover.
+    let refused: [(&str, &[(&str, &str)]); 8] = [
         ("the reserved prefix alone", &[("aws:", "x")]),
         (
             "a reserved key",
@@ -636,6 +661,13 @@ async fn tag_resource_refuses_a_reserved_tag_key_and_writes_nothing() {
             &[("env", "prod"), ("aws:service", "inspector2")],
         ),
         ("a reserved key in upper case value", &[("aws:Env", "PROD")]),
+        ("the prefix in upper case", &[("AWS:service", "inspector2")]),
+        ("the prefix in title case", &[("Aws:service", "inspector2")]),
+        ("the prefix in mixed case", &[("aWs:service", "inspector2")]),
+        (
+            "the prefix in upper case beside a valid key",
+            &[("env", "prod"), ("AWS:", "x")],
+        ),
     ];
     let accepted: [(&str, &[(&str, &str)]); 2] = [
         ("a key that only starts with the letters", &[("awsome", "1")]),
@@ -649,8 +681,9 @@ async fn tag_resource_refuses_a_reserved_tag_key_and_writes_nothing() {
             // Seed a tag set a refused write must leave untouched.
             let (status, _, seeded) = tag(&router, region, &arn, &tag_json(&[("kept", "yes")])).await;
             assert_eq!(
-                status, 200,
-                "case {case:?} ({kind:?}): seeding a tag: expected 200, got {status} / {seeded}"
+                status, NO_CONTENT,
+                "case {case:?} ({kind:?}): seeding a tag: expected {NO_CONTENT}, got {status} / \
+                 {seeded}"
             );
 
             let (status, error_type, body) = tag(&router, region, &arn, &tag_json(tags)).await;
@@ -666,8 +699,8 @@ async fn tag_resource_refuses_a_reserved_tag_key_and_writes_nothing() {
             );
             assert_eq!(
                 body["message"],
-                json!(INVALID_TAGS_MESSAGE),
-                "case {case:?} ({kind:?}): expected the invalid-tag message, got {body}"
+                json!(RESERVED_TAG_KEY_MESSAGE),
+                "case {case:?} ({kind:?}): expected the reserved-prefix message, got {body}"
             );
 
             let (status, _, listed) = list_tags(&router, region, &arn).await;
@@ -688,8 +721,9 @@ async fn tag_resource_refuses_a_reserved_tag_key_and_writes_nothing() {
             let arn = create(&router, case, kind, region, "allowed-keys", None).await;
             let (status, error_type, body) = tag(&router, region, &arn, &tag_json(tags)).await;
             assert_eq!(
-                status, 200,
-                "case {case:?} ({kind:?}): expected 200, got {status} / {body} ({error_type:?})"
+                status, NO_CONTENT,
+                "case {case:?} ({kind:?}): expected {NO_CONTENT}, got {status} / {body} \
+                 ({error_type:?})"
             );
             let (status, _, listed) = list_tags(&router, region, &arn).await;
             assert_eq!(
@@ -730,9 +764,9 @@ async fn tag_resource_refuses_past_the_tag_cap_and_writes_nothing() {
     // Exactly the bound is accepted.
     let (status, error_type, filled) = tag(&router, region, &arn, &at_cap).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: {MAX_TAGS_PER_RESOURCE} tags are within the bound: expected 200, got \
-         {status} / {filled} ({error_type:?})"
+        status, NO_CONTENT,
+        "case {case:?}: {MAX_TAGS_PER_RESOURCE} tags are within the bound: expected \
+         {NO_CONTENT}, got {status} / {filled} ({error_type:?})"
     );
     let (_, _, listed) = list_tags(&router, region, &arn).await;
     assert_eq!(
@@ -750,8 +784,9 @@ async fn tag_resource_refuses_past_the_tag_cap_and_writes_nothing() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: overwriting at the bound: expected 200, got {status} / {overwritten}"
+        status, NO_CONTENT,
+        "case {case:?}: overwriting at the bound: expected {NO_CONTENT}, got {status} / \
+         {overwritten}"
     );
     let (_, _, listed) = list_tags(&router, region, &arn).await;
     let stored = tags_of(case, &listed);
@@ -801,13 +836,13 @@ async fn tag_resource_refuses_past_the_tag_cap_and_writes_nothing() {
     // Removing a key makes room for another.
     let (status, _, untagged) = untag(&router, region, &arn, &["key-00"]).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: UntagResource: expected 200, got {status} / {untagged}"
+        status, NO_CONTENT,
+        "case {case:?}: UntagResource: expected {NO_CONTENT}, got {status} / {untagged}"
     );
     let (status, _, added) = tag(&router, region, &arn, &tag_json(&[("fresh", "v")])).await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: the freed room: expected 200, got {status} / {added}"
+        status, NO_CONTENT,
+        "case {case:?}: the freed room: expected {NO_CONTENT}, got {status} / {added}"
     );
     let (_, _, listed) = list_tags(&router, region, &arn).await;
     let stored = tags_of(case, &listed);

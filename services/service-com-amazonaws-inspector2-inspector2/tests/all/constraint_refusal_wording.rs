@@ -990,3 +990,92 @@ async fn a_nested_collection_inside_every_element_constraint_reaches_the_handler
         );
     }
 }
+
+/// RULE (rule 2, over the member a constraint is DECLARED at): the constraint set a clause
+/// nests for a collection member is the set THAT member's element shape declares — read off
+/// the input of the operation the request named — so two operations binding the same member
+/// NAME to different element shapes are each refused with their own set, and neither is
+/// refused at an element position.
+///
+/// The rows span what the rule generalises over: the OPERATION (four of them bind
+/// `accountIds`), the element SHAPE that name is bound to (`AccountId`, which declares a
+/// length and an expression, and `MeteringAccountId`, which declares the expression alone),
+/// WHICH element breaks it, HOW MANY of the element's constraints that element breaks, and
+/// whether the operation behind the boundary is implemented at all.
+#[tokio::test]
+async fn one_member_name_bound_by_several_operations_nests_each_operations_own_element_set() {
+    // Every requirement an `AccountId` element declares, in the order a clause states them.
+    // Source: `smithy_query(query="shape", shape="AccountId")` — `@length` 12..12,
+    // `@pattern ^\d{12}$`.
+    let account_id_set = element_constraints(&[
+        "Member must have length less than or equal to 12".to_string(),
+        "Member must have length greater than or equal to 12".to_string(),
+        regular_expression(r"\d{12}"),
+    ]);
+    // The one requirement a `MeteringAccountId` element declares — the same name bound by
+    // another operation to a shape with no `@length` at all.
+    // Source: `smithy_query(query="shape", shape="MeteringAccountIdList")`.
+    let metering_account_set = element_constraints(&[regular_expression("[0-9]{12}")]);
+
+    let rows: Vec<(&str, &str, Value, &String)> = vec![
+        (
+            "an account-status read whose id is not twelve digits",
+            "/status/batch/get",
+            json!({ "accountIds": ["abc"] }),
+            &account_id_set,
+        ),
+        (
+            "the same shape under the enablement write, in second position",
+            "/enable",
+            json!({ "resourceTypes": ["EC2"], "accountIds": ["000000000000", "abc"] }),
+            &account_id_set,
+        ),
+        (
+            "the same shape under the disablement write, over a length bound",
+            "/disable",
+            json!({ "accountIds": ["0000000000000"] }),
+            &account_id_set,
+        ),
+        (
+            "the same member name under an operation that is not implemented",
+            "/ec2deepinspectionstatus/member/batch/get",
+            json!({ "accountIds": ["abc"] }),
+            &account_id_set,
+        ),
+        (
+            "the same member name bound to a shape declaring only an expression",
+            "/freetrialinfo/batchget",
+            json!({ "accountIds": ["abc"] }),
+            &metering_account_set,
+        ),
+        (
+            "two offending elements of that other shape, which are one error about one member",
+            "/freetrialinfo/batchget",
+            json!({ "accountIds": ["abc", "also-not-an-account"] }),
+            &metering_account_set,
+        ),
+    ];
+
+    let router = router();
+    for (case, uri, body, requirement) in rows {
+        let (status, error_type, answer) = post_in(&router, "us-east-1", uri, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} / {answer}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some("ValidationException"),
+            "case {case:?}: expected ValidationException, got {error_type:?} / {answer}"
+        );
+        let message = answer["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the refusal carries no message: {answer}"));
+        assert_eq!(
+            message,
+            one_error("accountIds", requirement),
+            "case {case:?}: expected the clause stated at the member with that operation's own \
+             element set, got {message:?}"
+        );
+    }
+}

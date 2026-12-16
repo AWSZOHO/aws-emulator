@@ -254,8 +254,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(EnableOutput {
             accounts,
             // `failedAccounts` reports accounts that could NOT be enabled; every account
-            // named here was, so the member is absent rather than an empty list.
-            failed_accounts: None,
+            // named here was, so the member is present and EMPTY. The per-entry failure list
+            // of a batch write is part of the answer's shape, so a client that walks it finds
+            // an empty batch-failure set rather than no member.
+            failed_accounts: Some(Vec::new()),
         })
     }
 }

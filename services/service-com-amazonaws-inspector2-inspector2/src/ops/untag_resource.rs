@@ -6,7 +6,9 @@
 //!
 //! A key the resource does not carry is nothing to remove, so the call is idempotent
 //! ("Removes tags from a resource") and every key it does not name keeps its value. An ARN
-//! naming no resource this service stores is a 404 `ResourceNotFoundException`.
+//! naming no resource this service stores is the resource-tagging layer's own not-found
+//! refusal ([`crate::scaffolded::Scaffolded::tagged_resource_not_found`]). A success carries
+//! NO CONTENT ([`crate::service::wire`]).
 //!
 //! ## Shape of an operation
 //!
@@ -133,7 +135,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "UntagResource";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UNTAG_RESOURCE_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    /// `UntagResourceResponse` declares no member, so a successful untag leaves its caller
+    /// nothing to parse and the success carries NO CONTENT. The model leaves this operation's
+    /// `@http` code defaulted, so the status is the service's own behaviour and is stated here;
+    /// the BODY that goes with it is framed by [`crate::service::wire`].
+    const SUCCESS_STATUS: u16 = ::service_common::no_content_responses::NO_CONTENT_STATUS;
 
     async fn handle(
         &self,
@@ -150,14 +156,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut guard = state.lock();
         // The tags live on the record the ARN names, so an ARN naming no stored resource
-        // has no tag set to remove from: a 404, not a silent success.
+        // has no tag set to remove from: the tagging layer's own not-found refusal, not a
+        // silent success.
         let slot = guard
             .resource_tag_slot_mut(&input.resource_arn)
-            .ok_or_else(|| {
-                UntagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::TAGGED_RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-                })
-            })?;
+            .ok_or_else(crate::scaffolded::Scaffolded::tagged_resource_not_found)?;
 
         // Only the named keys go; a key the resource does not carry is nothing to remove,
         // which is what makes a repeated call answer the same way. A resource whose record

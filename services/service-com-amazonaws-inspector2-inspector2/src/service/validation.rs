@@ -316,13 +316,15 @@ const NESTED_COLLECTION_SHAPES: &[&Schema] = {
 /// module header above), and an enumerated set as rule 3 lists it — so a requirement nested in
 /// a collection's clause and the same requirement on a member of its own read alike.
 ///
-/// A member of an operation INPUT is looked up by its whole path, and one nested inside a
-/// structure or a union variant by its own member name on the shapes this service nests
-/// ([`NESTED_COLLECTION_SHAPES`]), since that is the schema codegen attached its element
-/// constraints to.
-fn stated_element_set(collection: &str) -> Option<String> {
+/// `stated_in` are the shapes a member of an operation INPUT is looked up on: the ONE input of
+/// the operation that was called where the layer wording the refusal knows it
+/// ([`refused_over`]), and every operation input of this service where it does not
+/// ([`refused`]). A member nested inside a structure or a union variant is looked up by its own
+/// member name on the shapes this service nests ([`NESTED_COLLECTION_SHAPES`]) either way,
+/// since that is the schema codegen attached its element constraints to.
+fn stated_element_set(stated_in: &[&'static Schema], collection: &str) -> Option<String> {
     let declared =
-        validation_message::element_constraint_set(INPUT_SCHEMAS, collection).or_else(|| {
+        validation_message::element_constraint_set(stated_in, collection).or_else(|| {
             let (_, nested) = collection.rsplit_once('.')?;
             validation_message::element_constraint_set(NESTED_COLLECTION_SHAPES, nested)
         })?;
@@ -376,14 +378,40 @@ fn published(violation: &Violation) -> Violation {
 
 /// How this service states `refusal`, or `None` to keep the framework's wording.
 ///
-/// Only an input-constraint refusal is reworded: an authentication refusal is a different
-/// failure with its own status and code, and nothing about it is this service's to word.
+/// For a refusal taken where the operation that was called is NOT known — the framework's own
+/// pre-dispatch seam, which is handed the violations alone — so the element set rule 2 nests is
+/// looked up across every operation input of this service, and a member two of them bind to
+/// different element shapes leaves the clause the framework's own. [`refused_over`] is the
+/// same wording for the layer that DOES know the operation.
+pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
+    stated_refusal(INPUT_SCHEMAS, refusal)
+}
+
+/// How this service states `refusal` for a request served as `input_schema`'s operation.
+///
+/// The one difference from [`refused`]: the element set rule 2 nests is the set THAT
+/// operation's own member declares, so a member another operation of this service binds to a
+/// different element shape cannot leave the set unknown. Every other choice — the envelope,
+/// the clauses, the member paths, rules 1, 3 and 4 — is the same, so one request cannot be
+/// worded two ways by the two layers that word it.
+pub(crate) fn refused_over(
+    input_schema: &'static Schema,
+    refusal: &Refusal,
+) -> Option<Refused> {
+    stated_refusal(&[input_schema], refusal)
+}
+
+/// The wording both entry points share, over the shapes `stated_in` a collection member's
+/// element set is read off.
 ///
 /// Rules 3 and 4 are applied to the violations BEFORE the clauses are rendered, so the clause
 /// itself, its member path and the words around the value set stay the framework's; rule 1 and
 /// the element set rule 2 nests are the choices the shared entry point takes
 /// ([`stated_element_set`] for the second).
-pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
+///
+/// Only an input-constraint refusal is reworded: an authentication refusal is a different
+/// failure with its own status and code, and nothing about it is this service's to word.
+fn stated_refusal(stated_in: &[&'static Schema], refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
@@ -403,7 +431,7 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
         // about, so the decision is the same for every member path.
         |_| true,
         // Rule 2: the element shape's whole set, at whatever depth the collection member sits.
-        stated_element_set,
+        |collection| stated_element_set(stated_in, collection),
     )
 }
 

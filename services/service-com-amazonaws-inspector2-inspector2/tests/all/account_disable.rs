@@ -177,9 +177,11 @@ async fn disable_turns_off_exactly_the_resource_types_requested() {
             disabled["accounts"][0]["accountId"], CALLER,
             "case {case:?}: Disable must default to the calling account, got {disabled}"
         );
-        assert!(
-            disabled["failedAccounts"].is_null(),
-            "case {case:?}: no account failed, so failedAccounts must be absent, got {disabled}"
+        assert_eq!(
+            disabled["failedAccounts"],
+            json!([]),
+            "case {case:?}: no account failed, so failedAccounts is present and empty, got \
+             {disabled}"
         );
 
         let (per_type, account_status) = expected(case);
