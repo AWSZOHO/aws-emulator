@@ -246,8 +246,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The name identifies the connector the same way — and EXACTLY, so two names
-        // differing only in case are two connectors.
-        if store.connector_named(&account, &input.name).is_some() {
+        // differing only in case are two connectors. A create excludes no stored record
+        // from the comparison: see `crate::state::ComAmazonawsMgnApplicationmigrationserviceState::connector_holding_name`.
+        if store
+            .connector_holding_name(&account, &input.name, None)
+            .is_some()
+        {
             crate::state::audit(
                 ctx.parts(),
                 Self::NAME,

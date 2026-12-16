@@ -183,6 +183,25 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
             .find(|connector| connector.name == name)
     }
 
+    /// The connector of `account_id` holding `name` that is NOT the one `excluding`
+    /// names, or `None` — the name conflict a request asking to store `name` runs into.
+    ///
+    /// The ONE place that conflict is decided, so every operation storing a connector
+    /// name holds to one rule: within an account a connector's name identifies the
+    /// connector, so a request that would leave two of the account's connectors under one
+    /// name conflicts with the connector already holding it. `excluding` is the connector
+    /// the request itself writes — a rename to the name it already carries takes the name
+    /// from nobody — and `None` for a create, which excludes no record.
+    pub fn connector_holding_name(
+        &self,
+        account_id: &str,
+        name: &str,
+        excluding: Option<&str>,
+    ) -> Option<&Connector> {
+        self.connector_named(account_id, name)
+            .filter(|connector| excluding.is_none_or(|id| connector.connector_id != id))
+    }
+
     /// The connector of `account_id` whose SSM instance is `ssm_instance_id`, or `None`.
     ///
     /// One SSM-managed instance runs one account's connector: the instance identifies the
@@ -287,10 +306,11 @@ const CONNECTOR_NAME_ALREADY_EXISTS: &str = "ConnectorNameAlreadyExists";
 /// The modelled refusal for a `name` another of the account's connectors already carries.
 ///
 /// Within one account a connector name identifies the connector a caller asked for, and
-/// `CreateConnector` carries no idempotency token, so a create under a taken name
-/// conflicts with the connector holding it rather than minting a second one. The refusal
-/// carries the fixed sentence and the code, and nothing else: it names neither the name
-/// requested nor the connector already holding it.
+/// neither `CreateConnector` nor `UpdateConnector` carries an idempotency token, so a
+/// request that would leave two connectors under one name — a create under a taken name,
+/// and a rename onto one — conflicts with the connector holding it rather than storing
+/// the name twice. The refusal carries the fixed sentence and the code, and nothing else:
+/// it names neither the name requested nor the connector already holding it.
 pub fn connector_name_in_use() -> ConflictException {
     ConflictException {
         message: Some(CONNECTOR_NAME_IN_USE_MESSAGE.to_string()),

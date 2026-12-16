@@ -11,6 +11,13 @@
 //! every later read of it — keeps the configuration the service last accepted rather
 //! than one it rejected: see `crate::state::ssm_command_config_refusal`.
 //!
+//! A connector name identifies a connector within its account, so a rename onto a name
+//! another of the account's connectors carries is refused with `ConflictException` (409)
+//! and the code for that condition, exactly as a create under a taken name is — the one
+//! rule `crate::state::ComAmazonawsMgnApplicationmigrationserviceState::connector_holding_name`
+//! decides. `ConflictException` is a shape the SERVICE models that this operation does
+//! not list, so it is widened in through `extra_errors` below.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -96,13 +103,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // answer when the engine carries no store for this service.
 #[smithy_macros::operation_error(
     "com.amazonaws.mgn#UpdateConnector",
-    extra_errors = ["InternalServerException"]
+    extra_errors = ["ConflictException", "InternalServerException"]
 )]
 #[derive(Debug)]
 pub enum UpdateConnectorErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    ConflictException(ConflictException),
     InternalServerException(InternalServerException),
 }
 
@@ -199,6 +207,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "refused: ValidationException",
             );
             return Err(UpdateConnectorErrorModeled::ValidationException(refusal).into());
+        }
+
+        // A conflict with the account's OTHER connectors, decided before anything is
+        // written: a connector name identifies a connector within its account (see
+        // `create_connector`), so a rename onto a name another of the account's
+        // connectors carries conflicts with that connector and the stored record keeps
+        // the name it had. Only for a connector the account holds — an id it holds no
+        // record of is answered as not found below, not as a conflict.
+        let renames_onto_a_taken_name = store
+            .connector_of(&account, &input.connector_id)
+            .is_some()
+            && input.name.as_deref().is_some_and(|name| {
+                store
+                    .connector_holding_name(&account, name, Some(&input.connector_id))
+                    .is_some()
+            });
+        if renames_onto_a_taken_name {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.connector_id,
+                "refused: ConflictException",
+            );
+            return Err(UpdateConnectorErrorModeled::ConflictException(
+                crate::state::connector_name_in_use(),
+            )
+            .into());
         }
 
         let Some(connector) = store.connector_of_mut(&account, &input.connector_id) else {
