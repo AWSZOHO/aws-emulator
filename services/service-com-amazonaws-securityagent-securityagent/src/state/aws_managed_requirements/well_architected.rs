@@ -14,10 +14,11 @@
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the authenticated-network, automated-certificate-management,
-//! credential-governance and automated-data-classification requirements below), and where
+//! credential-governance, automated-data-classification and
+//! automated-remediation-with-oversight requirements below), and where
 //! it quotes a statement's opening only, that opening is verbatim and the clauses after it
-//! continue in this pack's voice (the automated-remediation-with-oversight and
-//! automated-security-testing requirements below, whose recorded opening is quoted but
+//! continue in this pack's voice (the
+//! automated-security-testing requirement below, whose recorded opening is quoted but
 //! whose closing clauses are not).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! statement about the architecture DOCUMENT, opening "Architecture documents must define
@@ -145,21 +146,28 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
                       with appropriate oversight mechanisms. The design must specify which \
                       configuration or policy violations can be automatically corrected \
                       versus those requiring human judgment. The architecture must \
-                      demonstrate the guardrails that keep an automated correction from \
-                      causing harm and the violations that require approval before the \
-                      correction is applied. The design must show the record each automated \
-                      correction leaves and how a correction that does not succeed reaches \
-                      an operator.",
+                      demonstrate automated enforcement mechanisms that detect and \
+                      remediate drift from desired state, such as restoring required \
+                      configurations, removing unauthorized changes, or enforcing security \
+                      policies. The design must include oversight controls to ensure \
+                      automated corrections are appropriate, including validation before \
+                      execution, monitoring of correction outcomes, and safeguards against \
+                      unintended impacts. The architecture must show how automated \
+                      enforcement reduces response time to violations while maintaining \
+                      control over potentially disruptive changes.",
         domain: "IncidentResponse",
         evaluation: "Check that the configuration requirements and policies the workload \
                      enforces automatically are enumerated with the correction each \
                      violation triggers, that the violations needing human judgment are \
-                     distinguished from them, that guardrails and approvals cover the \
-                     risky corrections, and that every correction is recorded.",
+                     distinguished from them, and that validation before execution, \
+                     monitoring of correction outcomes and safeguards against unintended \
+                     impacts cover every automated correction.",
         remediation: Some(
-            "Enforce the configuration requirements automatically where the correction is \
-             safe, guard it, require approval for the violations needing human judgment, \
-             and record every correction applied.",
+            "Detect drift from the desired state and remediate it automatically where the \
+             correction is safe — restoring required configurations, removing unauthorized \
+             changes or enforcing security policies — validate each correction before it \
+             executes, monitor its outcome, and leave the violations needing human \
+             judgment to a person.",
         ),
     },
     AwsManagedRequirement {

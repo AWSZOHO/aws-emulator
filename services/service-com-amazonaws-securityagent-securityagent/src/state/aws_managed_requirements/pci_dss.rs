@@ -13,10 +13,11 @@
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the account-data classification, anti-malware, anti-phishing,
-//! application-and-system-account and audit-log-protection requirements below), and where
+//! application-and-system-account, audit-log-protection and automated-audit-log-review
+//! requirements below), and where
 //! it quotes a statement's opening only, that opening is verbatim and the clauses after it
-//! continue in this pack's voice (the automated-audit-log-review and
-//! cardholder-data-encryption-scope requirements below, whose recorded opening is quoted
+//! continue in this pack's voice (the
+//! cardholder-data-encryption-scope requirement below, whose recorded opening is quoted
 //! but whose closing clauses are not).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! should-statement about what the workload, its components or its accounts have to do,
@@ -148,27 +149,26 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
         name: "automated-audit-log-review-and-anomaly-detection",
         description: "The workload should implement automated mechanisms for continuous \
                       review of audit logs to identify anomalies, exceptions, and \
-                      suspicious activity, so that review does not rest on manual \
-                      inspection alone. The sources reviewed at least daily should include \
-                      the security events the workload records, the logs of all system \
-                      components that store, process, or transmit account data, the logs of \
-                      all critical system components, and the logs of the components that \
-                      perform security functions; the remaining log sources should be \
-                      reviewed on a frequency the workload's own targeted risk analysis \
-                      sets. The design should ensure that each anomaly or exception the \
-                      review raises is escalated to a person for response.",
+                      suspicious activity. Logs from components that store, process, or \
+                      transmit sensitive data (such as cardholder data), components \
+                      performing security functions (e.g., network controls, IDS/IPS, \
+                      authentication), and all critical system components should be \
+                      reviewed at least daily through automated means. Exceptions and \
+                      anomalies identified during log review should be triaged, \
+                      prioritized, and escalated through a defined process to reduce the \
+                      window of exposure from potential breaches.",
         domain: "MonitorAndTestNetworks",
         evaluation: "Check that an automated mechanism reviews the audit logs for \
-                     anomalies, exceptions and suspicious activity, that the security \
-                     events and the logs of the account-data, critical and \
-                     security-function components are covered at least daily, that the \
-                     remaining sources are reviewed on a frequency the risk analysis sets, \
-                     and that each finding is escalated to a person.",
+                     anomalies, exceptions and suspicious activity, that the logs of the \
+                     components handling cardholder data, the components performing \
+                     security functions and all critical system components are reviewed at \
+                     least daily, and that each exception and anomaly the review raises is \
+                     triaged, prioritized and escalated through a defined process.",
         remediation: Some(
-            "Put the audit log sources under automated review, review the security events \
-             and the logs of the account-data, critical and security-function components \
-             at least daily, set the frequency of the remaining sources from the targeted \
-             risk analysis, and route each finding to an owner.",
+            "Put the audit log sources under automated review, review the logs of the \
+             cardholder-data, security-function and critical system components at least \
+             daily, and triage, prioritize and escalate each exception and anomaly the \
+             review identifies through a defined process.",
         ),
     },
     AwsManagedRequirement {

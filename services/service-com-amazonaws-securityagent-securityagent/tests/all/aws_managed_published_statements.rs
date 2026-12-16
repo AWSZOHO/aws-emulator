@@ -14,7 +14,10 @@
 //!   byte, through both readers of a stored requirement and on two independent boots;
 //! * the statements whose record stops partway are asserted to OPEN on the recorded words,
 //!   byte for byte, and to continue past them, so the recorded part of the statement is
-//!   pinned without claiming a wording for the part that is not recorded;
+//!   pinned without claiming a wording for the part that is not recorded, and the
+//!   obligations the record quotes out of the middle or the end of a statement — its
+//!   enumerations, its parenthetical examples, its framework vocabulary — are asserted to
+//!   appear in it word for word;
 //! * every other statement of those packs is asserted to carry its pack's published form,
 //!   so a statement swapped for prose of another voice fails here even though no recording
 //!   quotes it.
@@ -91,7 +94,48 @@ async fn batch_get_one(
 /// The rows differ along the pack the statement belongs to, which is what the voice of the
 /// statement varies with, and along the subject the statement is written about — the
 /// workload, its components, its accounts or its architecture document.
-const RECORDED_STATEMENTS: [(&str, &str, &str); 13] = [
+const RECORDED_STATEMENTS: [(&str, &str, &str); 16] = [
+    (
+        "srp-am-nist-csf",
+        "continuous-workload-cybersecurity-risk-management",
+        "Workload security posture should be treated as a living, continuously evolving \
+         state rather than a fixed point-in-time assessment. The workload architecture is \
+         expected to reflect an ongoing understanding of its current security posture, a \
+         defined target state, and a documented path for closing identified gaps. This \
+         approach acknowledges that the workload's threat landscape, dependencies, and \
+         risk tolerance may shift over time due to changes in functionality, \
+         infrastructure, regulatory requirements, or organizational priorities. Continuous \
+         risk management enables the workload to maintain mission-essential functions \
+         while adapting security controls to emerging risks and opportunities.",
+    ),
+    (
+        "srp-am-pci-dss",
+        "automated-audit-log-review-and-anomaly-detection",
+        "The workload should implement automated mechanisms for continuous review of audit \
+         logs to identify anomalies, exceptions, and suspicious activity. Logs from \
+         components that store, process, or transmit sensitive data (such as cardholder \
+         data), components performing security functions (e.g., network controls, \
+         IDS/IPS, authentication), and all critical system components should be reviewed \
+         at least daily through automated means. Exceptions and anomalies identified \
+         during log review should be triaged, prioritized, and escalated through a defined \
+         process to reduce the window of exposure from potential breaches.",
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-remediation-with-oversight-architecture",
+        "Architecture documents must define how the workload automatically enforces \
+         configuration requirements and corrects policy violations with appropriate \
+         oversight mechanisms. The design must specify which configuration or policy \
+         violations can be automatically corrected versus those requiring human judgment. \
+         The architecture must demonstrate automated enforcement mechanisms that detect \
+         and remediate drift from desired state, such as restoring required \
+         configurations, removing unauthorized changes, or enforcing security policies. \
+         The design must include oversight controls to ensure automated corrections are \
+         appropriate, including validation before execution, monitoring of correction \
+         outcomes, and safeguards against unintended impacts. The architecture must show \
+         how automated enforcement reduces response time to violations while maintaining \
+         control over potentially disruptive changes.",
+    ),
     (
         "srp-am-nist-csf",
         "adverse-event-analysis-and-threat-intelligence-integration",
@@ -353,18 +397,10 @@ fn sentences(statement: &str) -> usize {
 /// catalog content — no id, region, limit or timestamp from a request or from state.
 ///
 /// The rows span the three framework packs and both ways a quotation can stop: after a
-/// complete sentence of the statement (the risk-management, encryption-scope and
-/// automated-remediation rows) and partway through its first one (the forensic-readiness,
-/// audit-log-review and security-testing rows).
-const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 6] = [
-    (
-        "srp-am-nist-csf",
-        "continuous-workload-cybersecurity-risk-management",
-        "Workload security posture should be treated as a living, continuously evolving \
-         state rather than a fixed point-in-time assessment. The workload architecture is \
-         expected to reflect an ongoing understanding of its current security posture, a \
-         defined target state, and a documented path for closing identified gaps.",
-    ),
+/// complete clause of the statement (the encryption-scope row, whose record stops at the
+/// semicolon) and partway through its first sentence (the forensic-readiness and
+/// security-testing rows).
+const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 3] = [
     (
         "srp-am-nist-csf",
         "forensic-readiness-and-evidence-integrity-for-workloads",
@@ -373,25 +409,11 @@ const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 6] = [
     ),
     (
         "srp-am-pci-dss",
-        "automated-audit-log-review-and-anomaly-detection",
-        "The workload should implement automated mechanisms for continuous review of audit \
-         logs to identify anomalies, exceptions, and suspicious activity",
-    ),
-    (
-        "srp-am-pci-dss",
         "cardholder-data-encryption-scope-isolation",
         "Workloads that handle cardholder data should architect encryption and key \
          management such that encrypted cardholder data is isolated from decryption keys \
          and key management processes. Encryption alone is insufficient to remove \
          cardholder data from PCI DSS scope;",
-    ),
-    (
-        "srp-am-well-architected",
-        "automated-remediation-with-oversight-architecture",
-        "Architecture documents must define how the workload automatically enforces \
-         configuration requirements and corrects policy violations with appropriate \
-         oversight mechanisms. The design must specify which configuration or policy \
-         violations can be automatically corrected versus those requiring human judgment.",
     ),
     (
         "srp-am-well-architected",
@@ -505,6 +527,92 @@ async fn every_managed_statement_carries_its_packs_published_form() {
                     lowered.contains(phrase),
                     "case {case:?}: this pack's statements state {phrase:?}, which this \
                      one does not: {description:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The obligations a managed requirement's published statement STATES, in the words the
+/// record states them in: the pack, the requirement, and the phrases that must appear in
+/// its `description` byte for byte.
+///
+/// Source: the recorded `description` of each of these requirements on its step of the
+/// `securityagent-catalog-list-security-requirements` fixture, as the reports that filed
+/// the paraphrases quote it — the enumerations the statement lists, the parenthetical
+/// examples it gives and the framework vocabulary it uses. Each phrase is fixed catalog
+/// content: none of it comes from a request or from state.
+///
+/// These rows are what a paraphrase loses even when it keeps the statement's opening and
+/// its voice, so they are asserted separately from the whole statements above: they hold
+/// both for a statement whose whole wording is on record and for one whose record stops
+/// partway, and they span the three framework packs.
+const RECORDED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 4] = [
+    (
+        "srp-am-nist-csf",
+        "forensic-readiness-and-evidence-integrity-for-workloads",
+        &[
+            "comprehensive, tamper-evident audit trails",
+            "sufficient event data (actions, actors, timestamps, and context)",
+            "integrity and provenance of that data so findings are reliable and legally \
+             admissible",
+        ],
+    ),
+    (
+        "srp-am-pci-dss",
+        "automated-audit-log-review-and-anomaly-detection",
+        &[
+            "sensitive data (such as cardholder data)",
+            "(e.g., network controls, IDS/IPS, authentication)",
+            "reviewed at least daily through automated means",
+        ],
+    ),
+    (
+        "srp-am-pci-dss",
+        "cardholder-data-encryption-scope-isolation",
+        &["Encryption alone is insufficient to remove cardholder data from PCI DSS scope"],
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-remediation-with-oversight-architecture",
+        &[
+            "such as restoring required configurations, removing unauthorized changes, or \
+             enforcing security policies",
+            "validation before execution, monitoring of correction outcomes, and \
+             safeguards against unintended impacts",
+        ],
+    ),
+];
+
+/// RULE: a managed requirement's `description` states the published statement's own
+/// obligations in the statement's own words — the enumerations it lists, the parenthetical
+/// examples it gives and the framework's vocabulary — so prose that keeps the opening and
+/// re-words, re-orders or drops the rest is a different statement.
+///
+/// The rows are every statement whose obligations are on record, crossed with the two
+/// readers that project a stored requirement, because catalog content does not vary with
+/// the reader.
+#[tokio::test]
+async fn a_recorded_statement_states_its_published_obligations_verbatim() {
+    let router = emulator();
+
+    for (pack_id, name, phrases) in RECORDED_STATEMENT_PHRASES {
+        let case = format!("{pack_id} / {name}");
+        let summaries = list_all(&router, pack_id, &case).await;
+        let summary = summaries
+            .iter()
+            .find(|summary| member(summary, "name").as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("case {case:?}: the listing does not report it"));
+        let record = batch_get_one(&router, pack_id, name, &case).await;
+
+        for (reader, payload) in [("the listing", summary), ("the batch read", &record)] {
+            let description = member(payload, "description")
+                .unwrap_or_else(|| panic!("case {case:?}: no description was reported"));
+            for phrase in phrases {
+                assert!(
+                    description.contains(phrase),
+                    "case {case:?} through {reader}: expected the statement to state the \
+                     published words {phrase:?}, got {description:?}"
                 );
             }
         }
