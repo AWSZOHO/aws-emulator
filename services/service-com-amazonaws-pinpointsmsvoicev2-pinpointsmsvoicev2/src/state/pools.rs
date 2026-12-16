@@ -13,7 +13,7 @@
 //! addresses.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use super::{
     ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State, KeywordRecord, POOL_ID_PREFIX,
@@ -36,15 +36,22 @@ pub const POOL_ACTIVE: &str = "ACTIVE";
 /// [`super::NUMBER_DELETED`].
 pub const POOL_DELETING: &str = "DELETING";
 
-/// How long after the create a pool is reported as [`POOL_ACTIVE`].
+/// When a pool created around one origination identity falls due [`POOL_ACTIVE`].
 ///
-/// `CreatePool` answers a pool whose `Status` is [`POOL_CREATING`], and it reaches
-/// [`POOL_ACTIVE`] without anybody asking for it, so the instant that transition falls due is
-/// stored on the record and a read materialises it
+/// A pool is a CONTAINER of origination identities, created around one that already exists,
+/// so the pool has nothing of its own to provision: it is as ready as the identity it was
+/// created around. The instant it falls due is therefore that identity's own
+/// ([`super::PhoneNumberRecord::active_at`]), never before the create itself, which is why a
+/// pool around an identity that is still coming up comes up with it and a pool around one
+/// that needs no provisioning is reported active by the read following the create.
+///
+/// `CreatePool` still answers the pool in [`POOL_CREATING`], the status it is minted in; the
+/// transition is the clock's and a read materialises it
 /// ([`ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::settle_pool_creations`]).
-/// Nothing sleeps for it: the span is this emulator's own and is short enough that a caller
-/// polling the pool sees both statuses.
-pub const POOL_CREATION_SPAN: Duration = Duration::from_secs(3);
+/// Nothing sleeps for it.
+pub fn pool_active_at(created: SystemTime, identity_active_at: SystemTime) -> SystemTime {
+    identity_active_at.max(created)
+}
 
 /// The `ServiceQuotaExceededExceptionReason` a keyword past the quota of a POOL carries, as
 /// against [`super::KEYWORDS_PER_PHONE_NUMBER_REASON`] for one of a phone number: the model
@@ -72,8 +79,8 @@ pub struct PoolRecord {
     pub arn: String,
     /// A `PoolStatus`: [`POOL_CREATING`] until [`Self::active_at`], [`POOL_ACTIVE`] after.
     pub status: String,
-    /// When the create's [`POOL_CREATION_SPAN`] is up, so a read can materialise the
-    /// transition the clock already owes.
+    /// When this pool falls due [`POOL_ACTIVE`] ([`pool_active_at`]), so a read can
+    /// materialise the transition the clock already owes.
     pub active_at: SystemTime,
     /// A `MessageType`, inherited from the origination identity the pool was created around:
     /// "after the pool is created the MessageType can't be changed" (`CreatePool`).
@@ -263,9 +270,10 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             ),
             id: id.clone(),
             // The create is answered with the pool still coming up; the transition to
-            // `ACTIVE` is the clock's, due `POOL_CREATION_SPAN` later.
+            // `ACTIVE` is the clock's, due once the origination identity the pool was
+            // created around is itself provisioned.
             status: POOL_CREATING.to_string(),
-            active_at: now + POOL_CREATION_SPAN,
+            active_at: pool_active_at(now, source.active_at()),
             message_type: source.message_type.clone(),
             two_way_enabled: source.two_way_enabled,
             two_way_channel_arn: source.two_way_channel_arn.clone(),
@@ -291,9 +299,8 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     }
 
     /// Move every pool whose creation is already DUE to [`POOL_ACTIVE`], and answer nothing:
-    /// the transition is the clock's, owed [`POOL_CREATION_SPAN`] after the create whether or
-    /// not anybody asks, so a read materialises what is already owed rather than deciding
-    /// anything.
+    /// the transition is the clock's, owed from [`pool_active_at`] on whether or not anybody
+    /// asks, so a read materialises what is already owed rather than deciding anything.
     pub fn settle_pool_creations(&mut self, now: SystemTime) {
         for pool in self.pools.values_mut() {
             if pool.status == POOL_CREATING && now >= pool.active_at {
@@ -322,5 +329,136 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
         }
         self.forget_client_tokens_for(super::CREATE_POOL, id);
         Some(closed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! When a pool created around one origination identity falls due its terminal status: a
+    //! pool has nothing of its own to provision, so it is as ready as the identity it was
+    //! created around, whatever kind of number that is.
+
+    use std::time::Duration;
+
+    use super::*;
+    use crate::state::{NUMBER_PROVISIONING_SPAN, SELF_SERVED_NUMBER_TYPES};
+
+    /// An instant the identities under test are requested at, so the test drives the clock
+    /// instead of waiting for it.
+    const REQUESTED_AT: SystemTime = SystemTime::UNIX_EPOCH;
+
+    /// A pool is minted in [`POOL_CREATING`] — the status the create itself is answered with —
+    /// and a read reports it [`POOL_ACTIVE`] once the identity it was created around is
+    /// itself provisioned: at once around a number this service serves itself, and only after
+    /// that number's own span around one a carrier provisions.
+    #[test]
+    fn a_pool_is_active_once_the_identity_it_was_created_around_is() {
+        // Rows differing along the kind of origination identity the pool is created around,
+        // which is what the rule generalises over.
+        let cases: &[(&str, &str, Duration)] = &[
+            ("a pool around a simulator number", "SIMULATOR", Duration::ZERO),
+            ("a pool around a long code", "LONG_CODE", NUMBER_PROVISIONING_SPAN),
+            (
+                "a pool around a toll-free number",
+                "TOLL_FREE",
+                NUMBER_PROVISIONING_SPAN,
+            ),
+        ];
+        for (case, number_type, wait) in cases {
+            let mut state = ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::default();
+            let number = state.lease_phone_number(
+                "us-east-1",
+                "US".to_string(),
+                "TRANSACTIONAL".to_string(),
+                vec!["SMS".to_string()],
+                (*number_type).to_string(),
+                REQUESTED_AT,
+            );
+            // The pool is created in the same breath as the lease, which is the shape of
+            // "request a number, build a pool on it, use it".
+            let id = state
+                .open_pool("us-east-1", &number, false, Vec::new(), REQUESTED_AT)
+                .unwrap_or_else(|| panic!("case {case:?}: the pool is opened around {number}"));
+            let minted = status_of(&state, &id);
+            assert_eq!(
+                minted, POOL_CREATING,
+                "case {case:?}: the create is answered with the pool still coming up, got \
+                 {minted:?}"
+            );
+            let due = state.pools[&id].active_at;
+            assert_eq!(
+                due,
+                REQUESTED_AT + *wait,
+                "case {case:?}: expected the transition due at {:?}, got {due:?}",
+                REQUESTED_AT + *wait
+            );
+
+            // The read that follows the create: a pool around an identity that needs no
+            // provisioning is already active, one around an identity still coming up is not.
+            state.settle_pool_creations(REQUESTED_AT);
+            let first_read = status_of(&state, &id);
+            let expected = if wait.is_zero() {
+                POOL_ACTIVE
+            } else {
+                POOL_CREATING
+            };
+            assert_eq!(
+                first_read, expected,
+                "case {case:?}: expected the first read after the create to report \
+                 {expected:?}, got {first_read:?}"
+            );
+            state.settle_pool_creations(due);
+            let settled = status_of(&state, &id);
+            assert_eq!(
+                settled, POOL_ACTIVE,
+                "case {case:?}: expected {POOL_ACTIVE:?} once the identity is provisioned, got \
+                 {settled:?}"
+            );
+        }
+    }
+
+    /// A pool never falls due before its own create, however long ago the identity it was
+    /// created around became usable.
+    #[test]
+    fn a_pool_never_falls_due_before_its_own_create() {
+        let identity_active_at = REQUESTED_AT;
+        for later in [Duration::ZERO, Duration::from_secs(1), Duration::from_secs(86_400)] {
+            let created = REQUESTED_AT + later;
+            let due = pool_active_at(created, identity_active_at);
+            assert!(
+                due >= created,
+                "case {later:?} after the identity became usable: expected the pool due no \
+                 earlier than its create {created:?}, got {due:?}"
+            );
+        }
+        // And it is the identity's instant that governs when that is the later of the two.
+        let created = REQUESTED_AT;
+        let identity_active_at = REQUESTED_AT + NUMBER_PROVISIONING_SPAN;
+        let due = pool_active_at(created, identity_active_at);
+        assert_eq!(
+            due, identity_active_at,
+            "case \"an identity still coming up\": expected the pool due with the identity at \
+             {identity_active_at:?}, got {due:?}"
+        );
+        // The one kind of identity that needs no provisioning is what makes the first read
+        // after the create report the pool active.
+        assert!(
+            SELF_SERVED_NUMBER_TYPES.contains(&"SIMULATOR"),
+            "case \"a simulator number\": expected it among the self-served number types, got \
+             {SELF_SERVED_NUMBER_TYPES:?}"
+        );
+    }
+
+    /// The `PoolStatus` the store holds for one pool.
+    fn status_of(
+        state: &ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State,
+        id: &str,
+    ) -> String {
+        state
+            .pools
+            .get(id)
+            .unwrap_or_else(|| panic!("the store holds the pool {id} it just opened"))
+            .status
+            .clone()
     }
 }

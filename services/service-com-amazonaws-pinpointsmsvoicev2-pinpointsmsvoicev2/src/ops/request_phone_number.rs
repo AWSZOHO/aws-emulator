@@ -7,9 +7,11 @@
 //! the same number. A repeat of the same `ClientToken` returns the number that token
 //! already minted rather than leasing a second one.
 //!
-//! The lease is answered in the `PENDING` status it is provisioned in — it reaches `ACTIVE`
-//! [`crate::state::NUMBER_PROVISIONING_SPAN`] later, so a client that waits for a usable
-//! number has something to wait for — carrying the lease price its number type and country
+//! The lease is answered in the `PENDING` status it is provisioned in — a number a carrier
+//! has to provision reaches `ACTIVE` [`crate::state::provisioning_span`] later, so a client
+//! that waits for a usable number has something to wait for, while a number this service
+//! serves itself is already provisioned when the request is answered and the first read
+//! after it reports it `ACTIVE` — carrying the lease price its number type and country
 //! are published at ([`crate::state::monthly_leasing_price`]).
 //!
 //! ## Shape of an operation

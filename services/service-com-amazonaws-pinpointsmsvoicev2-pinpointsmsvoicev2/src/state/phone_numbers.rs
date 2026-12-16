@@ -3,9 +3,12 @@
 //! Phone numbers: the record one lease leaves behind, and the lifecycle that record goes
 //! through.
 //!
-//! A leased number is not usable the instant it is asked for: `RequestPhoneNumber` answers
-//! it in the non-terminal [`NUMBER_PENDING`] status and it reaches [`NUMBER_ACTIVE`]
-//! [`NUMBER_PROVISIONING_SPAN`] later, without anybody asking. What it costs
+//! `RequestPhoneNumber` answers a lease in the non-terminal [`NUMBER_PENDING`] status, and
+//! how long it stays there follows from the KIND of number it is: a number a carrier has to
+//! provision reaches [`NUMBER_ACTIVE`] [`NUMBER_PROVISIONING_SPAN`] later, without anybody
+//! asking, while a number this service serves itself ([`SELF_SERVED_NUMBER_TYPES`]) is
+//! provisioned by the time the request is answered, so the first read after it already
+//! reports it active ([`provisioning_span`]). What it costs
 //! ([`monthly_leasing_price`]) and how fast it may send ([`PhoneNumberRecord::messaging_limits`])
 //! follow from the kind of number it is, not from the request that asked for it. While it is
 //! an origination identity of a pool it carries that pool's id, and it cannot be released
@@ -17,20 +20,21 @@ use std::time::Duration;
 use super::*;
 use crate::ops::types::MessagingLimits;
 
-/// The `NumberStatus` a number this emulator leases is handed back in: provisioning is a
-/// span, not an instant, so a fresh lease is reported as still coming up and a client that
-/// waits for a usable number has something to wait for.
+/// The `NumberStatus` a number this emulator leases is handed back in: the request itself is
+/// answered with the lease still coming up, so a client that waits for a usable number has
+/// something to wait for.
 pub const NUMBER_PENDING: &str = "PENDING";
 
-/// The `NumberStatus` a provisioned number is in: it is reached
-/// [`NUMBER_PROVISIONING_SPAN`] after the request, whether or not anybody asks.
+/// The `NumberStatus` a provisioned number is in: it is reached [`provisioning_span`] after
+/// the request, whether or not anybody asks.
 pub const NUMBER_ACTIVE: &str = "ACTIVE";
 
 /// The terminal `NumberStatus` a released number is reported in, which is also why a
 /// released record is no longer one the account holds.
 pub const NUMBER_DELETED: &str = "DELETED";
 
-/// How long after `RequestPhoneNumber` a number is reported as [`NUMBER_ACTIVE`].
+/// How long after `RequestPhoneNumber` a number a CARRIER has to provision is reported as
+/// [`NUMBER_ACTIVE`].
 ///
 /// The transition is the clock's, owed this long after the request whether or not anybody
 /// asks, so the instant it falls due is derived from the record's
@@ -39,6 +43,28 @@ pub const NUMBER_DELETED: &str = "DELETED";
 /// Nothing sleeps for it: the span is this emulator's own and is short enough that a caller
 /// polling the number sees both statuses.
 pub const NUMBER_PROVISIONING_SPAN: Duration = Duration::from_secs(3);
+
+/// The `NumberType` values this service serves ITSELF, with no carrier provisioning behind
+/// them, so a lease of one is provisioned as soon as it is minted.
+///
+/// A simulator number is reachable only from this service — it sends to the reserved
+/// simulator destinations and nothing of it is carried on a real network — so there is no
+/// provisioning for a caller to wait out, and the read following the request reports it
+/// active. Every other `NumberType`
+/// (`smithy_query(query="shape",shape="NumberType")` for the value set) is a route a carrier
+/// has to put in place, which is what [`NUMBER_PROVISIONING_SPAN`] stands for.
+pub const SELF_SERVED_NUMBER_TYPES: &[&str] = &["SIMULATOR"];
+
+/// How long after the request a number of `number_type` is reported as [`NUMBER_ACTIVE`]:
+/// nothing at all for a number this service serves itself, [`NUMBER_PROVISIONING_SPAN`] for
+/// one a carrier has to provision.
+pub fn provisioning_span(number_type: &str) -> Duration {
+    if SELF_SERVED_NUMBER_TYPES.contains(&number_type) {
+        Duration::ZERO
+    } else {
+        NUMBER_PROVISIONING_SPAN
+    }
+}
 
 /// The monthly lease price, in US dollars, of one kind of phone number in one country.
 ///
@@ -181,8 +207,13 @@ impl PhoneNumberRecord {
 
     /// When this lease's provisioning falls due, so a read can materialise the transition
     /// to [`NUMBER_ACTIVE`] the clock already owes.
+    ///
+    /// [`provisioning_span`] is what the wait is: a number this service serves itself is due
+    /// active at the instant it was requested, so the first read after the request reports
+    /// it active, while the request itself is still answered with the status the lease was
+    /// minted in.
     pub fn active_at(&self) -> SystemTime {
-        self.created_timestamp + NUMBER_PROVISIONING_SPAN
+        self.created_timestamp + provisioning_span(&self.number_type)
     }
 
     /// The messaging limits this number sends under: one rate limit per capability it
@@ -239,8 +270,9 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             // (`^\+?[1-9][0-9]{1,18}$`); the emulator does not claim country-correct
             // numbering, because no numbering plan is available to it.
             phone_number: format!("+1555{sequence:07}"),
-            // Provisioning is a span: the lease is handed back still coming up and reaches
-            // `ACTIVE` `NUMBER_PROVISIONING_SPAN` after this request.
+            // The lease is handed back still coming up, and reaches `ACTIVE` once its
+            // `provisioning_span` is up — which for a number this service serves itself is
+            // the instant of this request, so the next call to read it reports it active.
             status: NUMBER_PENDING.to_string(),
             monthly_leasing_price: monthly_leasing_price(&number_type, &iso_country_code),
             iso_country_code,
@@ -270,9 +302,9 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     }
 
     /// Move every number whose provisioning is already DUE to [`NUMBER_ACTIVE`], and answer
-    /// nothing: the transition is the clock's, owed [`NUMBER_PROVISIONING_SPAN`] after the
-    /// request whether or not anybody asks, so a read materialises what is already owed
-    /// rather than deciding anything.
+    /// nothing: the transition is the clock's, owed [`provisioning_span`] after the request
+    /// whether or not anybody asks, so a read materialises what is already owed rather than
+    /// deciding anything.
     pub fn settle_phone_number_provisioning(&mut self, now: SystemTime) {
         for number in self.phone_numbers.values_mut() {
             if number.status == NUMBER_PENDING && now >= number.active_at() {
@@ -337,13 +369,112 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
 
 #[cfg(test)]
 mod tests {
-    //! The two catalogs a lease reads its reported figures out of: what the number costs
-    //! and how fast it may send. Both are keyed by the kind of number, so every
-    //! `NumberType` the model declares has a row, including the one
-    //! `RequestPhoneNumber` cannot ask for.
+    //! The catalogs a lease reads its reported figures out of — what the number costs and how
+    //! fast it may send — and how long its provisioning keeps it out of `ACTIVE`. All three
+    //! are keyed by the kind of number, so every `NumberType` the model declares has a row,
+    //! including the one `RequestPhoneNumber` cannot ask for.
 
     use super::*;
     use crate::ops::types::{NUMBER_CAPABILITY_VALUES, NUMBER_TYPE_VALUES};
+
+    /// An instant the leases under test are requested at, so the test drives the clock
+    /// instead of waiting for it.
+    const REQUESTED_AT: SystemTime = SystemTime::UNIX_EPOCH;
+
+    /// What each kind of number waits out before a read reports it [`NUMBER_ACTIVE`]: nothing
+    /// for one this service serves itself, [`NUMBER_PROVISIONING_SPAN`] for one a carrier has
+    /// to provision. The types are exactly the model's `NumberType`
+    /// (`smithy_query(query="shape",shape="NumberType")`), the short code included even
+    /// though `RequestPhoneNumber` cannot ask for one.
+    const PROVISIONING: &[(&str, &str, Duration)] = &[
+        ("a simulator number", "SIMULATOR", Duration::ZERO),
+        ("a long code", "LONG_CODE", NUMBER_PROVISIONING_SPAN),
+        ("a toll-free number", "TOLL_FREE", NUMBER_PROVISIONING_SPAN),
+        ("a 10DLC number", "TEN_DLC", NUMBER_PROVISIONING_SPAN),
+        ("a short code", "SHORT_CODE", NUMBER_PROVISIONING_SPAN),
+    ];
+
+    /// A lease is minted in [`NUMBER_PENDING`] — which is the status the request itself is
+    /// answered with — and a read reports it [`NUMBER_ACTIVE`] once the provisioning its KIND
+    /// of number needs is behind it: at once for a number this service serves itself, and not
+    /// one instant before the due time for a number a carrier provisions.
+    #[test]
+    fn a_number_is_active_once_the_provisioning_its_kind_needs_is_done() {
+        for (case, number_type, wait) in PROVISIONING {
+            let mut state = ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::default();
+            let id = state.lease_phone_number(
+                "us-east-1",
+                "US".to_string(),
+                "TRANSACTIONAL".to_string(),
+                vec!["SMS".to_string()],
+                (*number_type).to_string(),
+                REQUESTED_AT,
+            );
+            let span = provisioning_span(number_type);
+            assert_eq!(
+                span, *wait,
+                "case {case:?}: expected a provisioning span of {wait:?}, got {span:?}"
+            );
+            let minted = status_of(&state, &id);
+            assert_eq!(
+                minted, NUMBER_PENDING,
+                "case {case:?}: the request is answered with the lease still coming up, got \
+                 {minted:?}"
+            );
+            let due = state.phone_numbers[&id].active_at();
+            assert_eq!(
+                due,
+                REQUESTED_AT + *wait,
+                "case {case:?}: expected the transition due at {:?}, got {due:?}",
+                REQUESTED_AT + *wait
+            );
+
+            // The read that follows the request: a number needing no provisioning is already
+            // active, one a carrier provisions is not.
+            state.settle_phone_number_provisioning(REQUESTED_AT);
+            let first_read = status_of(&state, &id);
+            let expected = if wait.is_zero() {
+                NUMBER_ACTIVE
+            } else {
+                NUMBER_PENDING
+            };
+            assert_eq!(
+                first_read, expected,
+                "case {case:?}: expected the first read after the request to report \
+                 {expected:?}, got {first_read:?}"
+            );
+
+            // Nothing is reported active before its due instant, and everything is from it on.
+            if let Some(just_before) = wait.checked_sub(Duration::from_nanos(1)) {
+                state.settle_phone_number_provisioning(REQUESTED_AT + just_before);
+                let waiting = status_of(&state, &id);
+                assert_eq!(
+                    waiting, NUMBER_PENDING,
+                    "case {case:?}: expected {NUMBER_PENDING:?} up to the due instant, got \
+                     {waiting:?}"
+                );
+            }
+            state.settle_phone_number_provisioning(due);
+            let settled = status_of(&state, &id);
+            assert_eq!(
+                settled, NUMBER_ACTIVE,
+                "case {case:?}: expected {NUMBER_ACTIVE:?} once the span is up, got {settled:?}"
+            );
+        }
+    }
+
+    /// The `NumberStatus` the store holds for one leased number.
+    fn status_of(
+        state: &ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State,
+        id: &str,
+    ) -> String {
+        state
+            .phone_numbers
+            .get(id)
+            .unwrap_or_else(|| panic!("the store holds the number {id} it just leased"))
+            .status
+            .clone()
+    }
 
     /// Every `NumberType` is priced, and the price is the published one for the type and
     /// country rather than one figure for all of them.

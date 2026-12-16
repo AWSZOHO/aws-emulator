@@ -11,8 +11,8 @@
 //! "If the pool status isn't active or if deletion protection is enabled, an error is
 //! returned": a pool under deletion protection is refused with the modelled conflict, and
 //! nothing is written. The status is NOT a gate here: the window in which a fresh pool is
-//! still coming up is this emulator's own span
-//! ([`crate::state::POOL_CREATION_SPAN`]), so refusing a delete inside it would refuse a
+//! still coming up is this emulator's own
+//! ([`crate::state::pool_active_at`]), so refusing a delete inside it would refuse a
 //! delete the real service serves.
 //!
 //! ## Shape of an operation

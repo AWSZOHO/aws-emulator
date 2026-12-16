@@ -31,6 +31,7 @@
 //!   on it, until `DisassociateProtectConfiguration` clears it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use service_com_amazonaws_pinpointsmsvoicev2_pinpointsmsvoicev2 as sms_voice;
 use sms_voice::ops::types::{
@@ -45,6 +46,14 @@ const REGION: &str = "us-west-2";
 
 /// The account id every emulated ARN carries.
 const ACCOUNT_ID: &str = emulator_server::EMULATOR_ACCOUNT_ID;
+
+/// How long a poll for a clock-owed number status waits before giving up. Generous on
+/// purpose: the transition is due a few seconds after the request at the latest, and the test
+/// waits for the CONDITION, so a loaded host only makes it poll more often, never fail.
+const STATUS_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one poll waits before looking again.
+const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// One emulator: the shared engine plus a router with only this service mounted.
 ///
@@ -140,6 +149,37 @@ fn as_str(body: &serde_json::Value, member: &str) -> String {
 async fn request_number(emulator: &Emulator, body: serde_json::Value) -> String {
     let created = emulator.ok("RequestPhoneNumber", body).await;
     as_str(&created, "PhoneNumberId")
+}
+
+/// Look at the number `id` names until it reports `Status` `ACTIVE`, polled for rather than
+/// waited out: the transition is the clock's, so the test looks again until the condition
+/// holds or [`STATUS_DEADLINE`] passes.
+async fn number_at_active(emulator: &Emulator, id: &str) {
+    let deadline = std::time::Instant::now() + STATUS_DEADLINE;
+    loop {
+        let described = emulator
+            .ok(
+                "DescribePhoneNumbers",
+                serde_json::json!({"PhoneNumberIds": [id]}),
+            )
+            .await;
+        let listed = described
+            .get("PhoneNumbers")
+            .and_then(serde_json::Value::as_array)
+            .unwrap_or_else(|| panic!("expected PhoneNumbers in {described}"));
+        if listed
+            .first()
+            .map(|number| as_str(number, "Status"))
+            .is_some_and(|status| status == "ACTIVE")
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "number {id} never reached Status \"ACTIVE\", last read {described}"
+        );
+        tokio::time::sleep(STATUS_POLL_INTERVAL).await;
+    }
 }
 
 /// The baseline request body for a number: the smallest one the model accepts.
@@ -425,6 +465,12 @@ async fn every_requestable_number_shape_is_reported_back_as_it_was_stored() {
             is_e164(&number),
             "case {case:?}: expected an E.164 PhoneNumber, got {number:?}"
         );
+        assert_eq!(
+            as_str(&created, "Status"),
+            "PENDING",
+            "case {case:?}: the request itself is answered with the lease still coming up, got \
+             {created}"
+        );
         minted.push((case.clone(), id, body.clone()));
     }
 
@@ -473,11 +519,20 @@ async fn every_requestable_number_shape_is_reported_back_as_it_was_stored() {
             ),
             "case {case:?}: DeletionProtectionEnabled must be reported as stored, got {listed}"
         );
-        assert_eq!(
-            as_str(listed, "Status"),
-            "PENDING",
-            "case {case:?}: expected a number still being provisioned, got {listed}"
-        );
+        // What the read FOLLOWING the request reports follows from the kind of number: a
+        // simulator number needs no carrier provisioning, so it is already active, while a
+        // number a carrier provisions is still coming up and reaches `ACTIVE` on its own,
+        // which the test waits for the condition of rather than waits out.
+        if as_str(body, "NumberType") == "SIMULATOR" {
+            assert_eq!(
+                as_str(listed, "Status"),
+                "ACTIVE",
+                "case {case:?}: a simulator number needs no provisioning, so the read following \
+                 the request reports it active, got {listed}"
+            );
+        } else {
+            number_at_active(&emulator, id).await;
+        }
     }
 }
 
@@ -512,12 +567,19 @@ async fn describe_phone_numbers_narrows_on_every_modelled_filter_name() {
     )
     .await;
 
+    // Both numbers reach `ACTIVE` without anybody asking — the simulator number by the read
+    // following the request, the toll-free one once its carrier provisioning is behind it — so
+    // the status row below is taken once that condition holds rather than at a fixed instant.
+    for id in [&wanted, &other] {
+        number_at_active(&emulator, id).await;
+    }
+
     // One row per `PhoneNumberFilterName` the model declares: the value that selects
     // `wanted`, and how many of the two numbers it is expected to select.
     // `two-way-channel-arn` selects neither, because neither number has a two-way
     // channel and a record with no value for an attribute matches no filter value.
     let cases: &[(&str, &str, usize)] = &[
-        ("status", "PENDING", 2),
+        ("status", "ACTIVE", 2),
         ("iso-country-code", "US", 1),
         ("message-type", "TRANSACTIONAL", 1),
         ("number-capability", "SMS", 1),
