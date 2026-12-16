@@ -356,6 +356,15 @@ pub fn show_databases(
 /// [`create_database`] writes there. Nothing is materialised for a database the catalog
 /// does not serve, nor for one whose record it already holds, and nothing is written past
 /// the bounds the catalog holds its own writes to.
+///
+/// The entry is resolved in the catalog of `region` wherever that catalog holds the
+/// database, which includes the database a Data Catalog HAS in every Region before any
+/// create has written one ([`glue_state::CATALOG_DEFAULT_DATABASE`]): the Data Catalog is
+/// REGIONAL, so an object a statement registers is a record of the catalog the caller's own
+/// Glue endpoint in that Region reads and the grants Lake Formation renders for that Region
+/// cover. Only a database this Region's catalog does not hold at all falls back to the
+/// unscoped seam, which leaves a database held solely in another Region resolving exactly as
+/// it did.
 fn registered_in<'s>(
     store: &'s mut glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
@@ -383,6 +392,19 @@ fn registered_in<'s>(
             .catalog_mut_for_create(catalog_id)?
             .databases_in_mut(region)?
             .insert(glue_state::fold_name(database), entry);
+    }
+    // Asked FIRST, with no guard taken for a write: the answer decides which of the two
+    // resolutions below is made, and both of them answer the same entry wherever this
+    // Region's catalog is the one that holds the database.
+    let held_in_this_region = store.catalogs.get(catalog_id).is_some_and(|catalog| {
+        catalog.database_in_region(region, database).is_some()
+            && catalog.can_take_region(region)
+    });
+    if held_in_this_region {
+        return store
+            .catalogs
+            .get_mut(catalog_id)
+            .and_then(|catalog| catalog.database_in_region_mut(region, database));
     }
     store.database_in_any_region_mut(catalog_id, database)
 }
