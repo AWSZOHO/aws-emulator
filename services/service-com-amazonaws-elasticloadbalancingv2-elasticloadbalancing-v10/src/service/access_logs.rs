@@ -175,16 +175,16 @@ pub(super) struct AnsweredRequest {
     /// The address of the node that answered — the host of the address the load balancer
     /// publishes, which is where this one answered.
     pub(super) node_address: String,
-    /// The `host:port` the connection this request arrived over was opened from, as the end
-    /// that accepted it knew it — the record's `client:port`.
+    /// The `host:port` the connection this request arrived over was opened from — the
+    /// record's `client:port`.
     ///
-    /// Known for a connection whose own end STATED where it came from, which is a client
-    /// inside this emulator ([`crate::service::data_plane::CLIENT_ADDRESS_HEADER`]), and
-    /// `None` for one the core accepted on a load balancer's socket, whose peer the core
-    /// hands its handlers nothing about — where the record carries [`ABSENT`], the marker
-    /// Elastic Load Balancing writes for a field it has no value for, rather than an
-    /// invented address or port.
-    pub(super) client_address: Option<String>,
+    /// The ONE address the load balancer HAS for the request, read where the request was
+    /// served (`crate::service::data_plane::client_address_of`): the address the connection's
+    /// own end stated when it opened one, port included, and otherwise the interface this
+    /// emulator's listeners are reached at with the port nothing observed. It is the very
+    /// address that request's `source-ip` conditions were evaluated against and its
+    /// `X-Forwarded-For` append added, so one request is not attributed to two addresses.
+    pub(super) client_address: String,
     /// The protocol of the listener the request reached (`HTTP`/`HTTPS`), which is the
     /// record's `type`.
     pub(super) listener_protocol: Option<String>,
@@ -247,7 +247,7 @@ impl Default for AnsweredRequest {
         Self {
             load_balancer_id: String::new(),
             node_address: String::new(),
-            client_address: None,
+            client_address: ABSENT.to_string(),
             listener_protocol: None,
             listener_port: None,
             received_at: SystemTime::UNIX_EPOCH,
@@ -295,12 +295,9 @@ impl AnsweredRequest {
             self.entry_type(),
             timestamp(self.answered_at),
             self.load_balancer_id.clone(),
-            // The address and port the connection was opened from, where the end that
-            // accepted it knew them (see [`Self::client_address`]); the absent marker for a
-            // connection this emulator observed no address for.
-            self.client_address
-                .clone()
-                .unwrap_or_else(|| ABSENT.to_string()),
+            // The address and port the connection was opened from, as the load balancer that
+            // answered the request has them (see [`Self::client_address`]).
+            self.client_address.clone(),
             // A Lambda target is reached by invoking it rather than by connecting to an
             // address, which is why Elastic Load Balancing reports none for such an entry.
             target_address.clone(),

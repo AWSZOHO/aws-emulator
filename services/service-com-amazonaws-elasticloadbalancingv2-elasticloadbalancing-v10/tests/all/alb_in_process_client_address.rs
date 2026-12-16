@@ -7,8 +7,9 @@
 //! this emulator too, and the facts of the connection such a client opens are the load
 //! balancer's own account of that request — the address it was opened from is what a
 //! `source-ip` condition is evaluated against and what the `client:port` field of the
-//! access-log record carries, and a connection this emulator observed no address for carries
-//! the absent marker in that field rather than an invented address or port.**
+//! access-log record carries, and a connection that states no address of its own is recorded
+//! at the interface this emulator's listeners are reached at, with the port nothing observed,
+//! rather than as a request the load balancer has no client address for at all.**
 //!
 //! Grounded in the model: `LoadBalancer$DNSName` is "the public DNS name of the load
 //! balancer" — the address a client is handed and then dials, so it has to be an address
@@ -58,18 +59,24 @@ const PREFIX_ATTRIBUTE: &str = "access_logs.s3.prefix";
 /// from the file the delivery verified the destination with.
 const LOG_FILE_SUFFIX: &str = ".log.gz";
 
-/// What a record's field carries where the load balancer has no value for it.
-const ABSENT: &str = "-";
+/// What a record's client field carries for a connection that stated no address of its own:
+/// the interface this emulator's listeners are reached at — the only interface a connection to
+/// one of them comes from — with the port nothing here observed. The reading is the plane's own
+/// (`service::data_plane::client_address_of`); this is the value it comes to on this host.
+pub(crate) const UNOBSERVED_CLIENT: &str = "127.0.0.1:0";
 
 /// The position of the `client:port` field in the documented order Elastic Load Balancing
 /// publishes for an HTTP/HTTPS entry (4th, so index 3 here).
-const CLIENT_FIELD: usize = 3;
+pub(crate) const CLIENT_FIELD: usize = 3;
 
 /// The path both rules below are written for, and the body each answers with: the one the
 /// `source-ip` rule serves and the one the fall-through behind it serves.
-const MATCHED_PATH: &str = "/from";
+///
+/// `pub(crate)` for the sibling suite that sends the same request over a socket the core
+/// accepts (`published_address_access_log_client`), so both read one load balancer one way.
+pub(crate) const MATCHED_PATH: &str = "/from";
 const BY_SOURCE_IP: &str = "by-source-ip";
-const FELL_THROUGH: &str = "fell-through";
+pub(crate) const FELL_THROUGH: &str = "fell-through";
 
 /// How long a case gives one exchange on a connection it opened in this process, and how
 /// long it waits for the record the delivery owes it beside how long between two looks.
@@ -80,7 +87,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
 /// This service and Amazon S3 over ONE shared engine, as `core/router/src/lib.rs` mounts
 /// them: the bucket the records land in is the bucket these rows read.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -103,7 +110,7 @@ fn s3(router: &MultiServiceRouter) -> aws_sdk_s3::Client {
 
 /// Create the log bucket and write the grant that admits the delivery into it — the setup a
 /// client does on AWS before it can turn logging on at all.
-async fn log_bucket(router: &MultiServiceRouter) {
+pub(crate) async fn log_bucket(router: &MultiServiceRouter) {
     s3(router)
         .create_bucket()
         .bucket(LOG_BUCKET)
@@ -119,7 +126,7 @@ async fn log_bucket(router: &MultiServiceRouter) {
 }
 
 /// Create an Application Load Balancer and answer its ARN and the address it published.
-async fn create_load_balancer(router: &MultiServiceRouter, name: &str) -> (String, String) {
+pub(crate) async fn create_load_balancer(router: &MultiServiceRouter, name: &str) -> (String, String) {
     let mut form = action("CreateLoadBalancer");
     form.push(p("Name", name));
     form.push(p("Subnets.member.1", "subnet-11111111"));
@@ -141,7 +148,7 @@ async fn create_load_balancer(router: &MultiServiceRouter, name: &str) -> (Strin
 
 /// Create the HTTP:80 listener whose default action is the fall-through body, and answer its
 /// ARN.
-async fn create_listener(router: &MultiServiceRouter, lb_arn: &str) -> String {
+pub(crate) async fn create_listener(router: &MultiServiceRouter, lb_arn: &str) -> String {
     let mut form = action("CreateListener");
     form.push(p("LoadBalancerArn", lb_arn));
     form.push(p("Protocol", "HTTP"));
@@ -234,7 +241,7 @@ async fn point_the_rule_at(router: &MultiServiceRouter, rule_arn: &str, block: &
 }
 
 /// Turn access logging on for `lb_arn`, into the bucket above under `prefix`.
-async fn enable_access_logs(router: &MultiServiceRouter, lb_arn: &str, prefix: &str) {
+pub(crate) async fn enable_access_logs(router: &MultiServiceRouter, lb_arn: &str, prefix: &str) {
     let mut form = action("ModifyLoadBalancerAttributes");
     form.push(p("LoadBalancerArn", lb_arn));
     form.push(p("Attributes.member.1.Key", ENABLED_ATTRIBUTE));
@@ -257,7 +264,7 @@ async fn enable_access_logs(router: &MultiServiceRouter, lb_arn: &str, prefix: &
 ///
 /// `from` is `None` for a client that states no address of its own, which is what a
 /// connection the core accepted on the socket states.
-async fn request_from(
+pub(crate) async fn request_from(
     case: &str,
     engine: &Arc<engine::InMemoryEngine>,
     published: &str,
@@ -349,7 +356,7 @@ async fn delivered(router: &MultiServiceRouter, prefix: &str) -> Vec<(String, St
 
 /// The record delivered for the request this row made: the one object under `prefix` that
 /// `seen` does not hold, looked for again until the bucket holds it or [`BUDGET`] passes.
-async fn record_of(
+pub(crate) async fn record_of(
     router: &MultiServiceRouter,
     prefix: &str,
     case: &str,
@@ -382,7 +389,7 @@ async fn record_of(
 
 /// One record line read the way a reader of the log reads it: the fields are
 /// space-separated, and a quoted field carries its own spaces.
-fn fields(line: &str) -> Vec<String> {
+pub(crate) fn fields(line: &str) -> Vec<String> {
     let mut fields: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
@@ -494,7 +501,7 @@ async fn the_record_and_the_source_ip_condition_carry_the_address_the_connection
             forwarded: &[],
             block: "10.0.0.0/8",
             body: FELL_THROUGH,
-            client_field: ABSENT,
+            client_field: UNOBSERVED_CLIENT,
         },
     ];
 
@@ -530,8 +537,9 @@ async fn the_record_and_the_source_ip_condition_carry_the_address_the_connection
 /// RULE (nothing a client writes becomes the address its request came from): a request made
 /// against the plane's own endpoint — carrying an `X-Forwarded-For` naming an address the
 /// rule's block holds, and the name this emulator holds a connection's address under — is
-/// attributed to no client address at all, so the `source-ip` condition does not match and
-/// the record carries the absent marker.
+/// attributed to the interface this emulator's listeners are reached at and to nothing the
+/// client claimed, so the `source-ip` condition does not match and the record names that
+/// interface rather than either claim.
 #[tokio::test]
 async fn no_header_a_client_writes_becomes_the_address_the_request_came_from() {
     let (router, engine) = emulator();
@@ -571,9 +579,9 @@ async fn no_header_a_client_writes_becomes_the_address_the_request_came_from() {
         .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: the record carries no client field: {line}"));
     assert_eq!(
-        client, ABSENT,
-        "case {case:?}: expected no client address for a request this emulator observed none \
-         for, got {client} in {line}"
+        client, UNOBSERVED_CLIENT,
+        "case {case:?}: expected the interface this emulator's listeners are reached at for a \
+         request that stated no address of its own, got {client} in {line}"
     );
 }
 

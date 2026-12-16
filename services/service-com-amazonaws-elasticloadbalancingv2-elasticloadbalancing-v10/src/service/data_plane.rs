@@ -152,7 +152,8 @@ use crate::state::{
 // client addressed, and whether a host names a service at all.
 use ::service_common::data_plane_addressing::{
     addressed_authority, addressed_authority_of, addressed_port, addresses_an_aws_endpoint,
-    first_segment, host_only, names_a_service, service_named_by_host, EMULATOR_PATH_NAMESPACE,
+    first_segment, host_only, host_port_authority, names_a_service, service_named_by_host,
+    EMULATOR_PATH_NAMESPACE,
 };
 
 /// The segment that names THIS service's data plane behind [`EMULATOR_PATH_NAMESPACE`]:
@@ -398,6 +399,19 @@ pub(super) const TLS_HEADERS: [&str; 5] = [
     TLS_CLIENT_CERTIFICATE_HEADER,
 ];
 
+/// The PORT a connection this emulator observed no port for was opened from, as the record of
+/// a request that arrived over it reports it ([`client_address_of`]).
+///
+/// Two connections carry a request to a load balancer without this emulator seeing the port
+/// behind it: one the CORE accepted on the load balancer's own socket, whose peer the core hands
+/// its handlers nothing about ([`connection_opened_from`]), and a request one load balancer
+/// PASSED ON to a load balancer of its own, which the next one receives over no connection of
+/// its own at all. The ADDRESS such a request came from is known either way — a socket answers
+/// at the interface it is bound on and is reached from it, and a passed-on request comes from
+/// the forwarding load balancer's own address — so the record names that address, with the port
+/// nothing observed written as the unspecified port rather than as a port invented for it.
+const UNOBSERVED_CLIENT_PORT: u16 = 0;
+
 /// The address the CONNECTION this request arrived over was opened from, as the end that
 /// accepted it knows it.
 ///
@@ -412,11 +426,25 @@ pub(super) const TLS_HEADERS: [&str; 5] = [
 ///
 /// `None` for a connection this emulator observed no address for — one the core accepted on a
 /// load balancer's socket, whose peer the core hands its handlers nothing about, and a request
-/// made against this plane's own endpoint directly. The load balancer then reports no client
-/// address for the request, which is what Elastic Load Balancing reports for a field it has no
-/// value for.
+/// made against this plane's own endpoint directly. The address such a request came FROM is
+/// then the interface this emulator's listeners are reached at
+/// ([`super::forwarded_for::CONNECTION_ADDRESS`]), which is the address the load balancer has
+/// for it everywhere ([`DataPlaneRequest::source_address`], [`client_address_of`]).
 fn connection_opened_from() -> Option<std::net::SocketAddr> {
     ::service_common::dialable_data_planes::connected_from()
+}
+
+/// The `client:port` the access-log record of one answered request carries: the ONE address
+/// the load balancer serving it HAS for that request, with the port it was opened from.
+///
+/// `stated` is the address the connection's own end stated when it opened it, port included
+/// ([`connection_opened_from`]), and `received_from` the address the load balancer received the
+/// request from either way ([`DataPlaneRequest::source_address`]) — so the record names the very
+/// address its `source-ip` conditions were evaluated against and its `X-Forwarded-For` append
+/// added ([`super::forwarded_for`]), rather than a second reading of its own. A connection whose
+/// port nothing here observed is recorded at [`UNOBSERVED_CLIENT_PORT`] beside that address.
+fn client_address_of(stated: Option<String>, received_from: &str) -> String {
+    stated.unwrap_or_else(|| host_port_authority(received_from, UNOBSERVED_CLIENT_PORT))
 }
 
 /// The five placeholders a `redirect` action's components may be written with, from
@@ -907,10 +935,12 @@ pub(super) struct DataPlaneRequest {
     /// because that is the address the next load balancer receives the request from. It is
     /// never read off a header the CLIENT wrote.
     pub(super) source_address: String,
-    /// The `host:port` the connection this request arrived over was opened from, where the
-    /// end that accepted it knew one ([`connection_opened_from`]) — the `client:port` of the
-    /// load balancer's own access-log record. `None` for a connection this emulator observed
-    /// no address for, which is what that record then reports nothing in.
+    /// The `host:port` the connection this request arrived over STATED it was opened from,
+    /// where the end that accepted it was told one ([`connection_opened_from`]) — the port
+    /// included, which is what [`Self::source_address`] does not carry. `None` for a connection
+    /// nothing stated an address for, whose own address the load balancer still has
+    /// ([`Self::source_address`]) and whose port is one nothing here observed
+    /// ([`client_address_of`], where the two are read together as the record's `client:port`).
     pub(super) client_address: Option<String>,
 }
 
@@ -1228,11 +1258,11 @@ pub async fn serve<Eng: Send + Sync + 'static>(
     // balancer's own published address for each later hop of a chain, because that is the
     // address the next load balancer receives the request from.
     let mut connecting_address = request.source_address.clone();
-    // The `client:port` the load balancer's own access-log record carries: the address the
-    // connection was opened from. A request one load balancer PASSES ON is received by the
-    // next one over no connection of its own, so the hop that answers it records no client
-    // address — the address is the forwarding load balancer's, and the port it would have
-    // come from is one nothing here observed.
+    // The address the connection this request arrived over STATED it was opened from, where
+    // its own end stated one — which carries the port the request came from. A request one
+    // load balancer PASSES ON is received by the next one over no connection of its own, so
+    // that hop has no stated address either, and the record of each hop names the address the
+    // load balancer serving it RECEIVED the request from ([`client_address_of`]).
     let mut client_address = request.client_address.clone();
     let mut served = loop {
         // What this service holds about the addressed load balancer and the listener the
@@ -1474,6 +1504,9 @@ pub async fn serve<Eng: Send + Sync + 'static>(
                 // its target on the next pass of this loop
                 // ([`super::client_certificates`]).
                 connecting_address = host_only(&published_name).to_string();
+                // And it reaches that next load balancer over no connection of its own, so
+                // nothing states a port for it there: the hop that answers records the address
+                // it received the request from ([`client_address_of`]).
                 client_address = None;
             }
         }
@@ -1535,7 +1568,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
         &load_balancer_arn,
         &listener_arn,
         &request,
-        client_address,
+        client_address_of(client_address, &request.source_address),
         req.body().bytes().map_or(0, <[u8]>::len),
         &served,
         matched_rule_priority,
@@ -1560,7 +1593,7 @@ async fn deliver_access_log(
     load_balancer_arn: &str,
     listener_arn: &str,
     request: &DataPlaneRequest,
-    client_address: Option<String>,
+    client_address: String,
     received_bytes: usize,
     served: &Served,
     matched_rule_priority: i32,
