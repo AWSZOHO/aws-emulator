@@ -9,7 +9,8 @@
 //! The rule under test: the tag read reports the tag list the addressed resource holds —
 //! the very list its own create persisted, in the order the create carried it — and the
 //! resource is selected by the ARN alone, because the operation takes no `AwsAccountId`
-//! label. So the table below spans the kinds of resource this store persists tags for and
+//! label. A resource that holds none reports an EMPTY list: it exists and carries nothing.
+//! So the table below spans the kinds of resource this store persists tags for and
 //! the tag lists a create may carry (none, one, several, the longest key and value the
 //! model admits), rather than re-running one recorded ARN; the ARN a case reads is the one
 //! the create itself reported, never a string this file assembles.
@@ -27,23 +28,27 @@ use super::namespace_lifecycle::create_namespace_in;
 use super::user_lifecycle::{register_user, sign_up_for_quicksight_identities};
 
 /// The account every case uses unless it is about account keying.
-const ACCOUNT: &str = "000000000000";
+///
+/// `pub(crate)` here and below because the tag WRITE suite
+/// (`super::tag_resource_round_trip`) addresses the same resources the same way: it
+/// reuses this suite's creates and its tag read rather than standing up a second set.
+pub(crate) const ACCOUNT: &str = "000000000000";
 /// A second, unrelated 12-digit account id, for the rows about account keying.
-const OTHER_ACCOUNT: &str = "210987654321";
+pub(crate) const OTHER_ACCOUNT: &str = "210987654321";
 /// The region the harness signs for; it is the region in every ARN below.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 /// A second region, for the row that reads a held resource's ARN with another Region in
 /// it.
-const OTHER_REGION: &str = "eu-central-1";
+pub(crate) const OTHER_REGION: &str = "eu-central-1";
 /// The namespace every account already has, and the one a user row registers in.
-const DEFAULT_NAMESPACE: &str = "default";
+pub(crate) const DEFAULT_NAMESPACE: &str = "default";
 
 /// The longest `TagKey` the model admits.
 /// Source: smithy_query(query="shape", shape="Tag") — `Key` is len 1..128.
-const MAX_TAG_KEY_LEN: usize = 128;
+pub(crate) const MAX_TAG_KEY_LEN: usize = 128;
 /// The longest `TagValue` the model admits.
 /// Source: smithy_query(query="shape", shape="Tag") — `Value` is len 1..256.
-const MAX_TAG_VALUE_LEN: usize = 256;
+pub(crate) const MAX_TAG_VALUE_LEN: usize = 256;
 
 /// The bytes a `ResourceArn` is percent-encoded over when it goes into the URI path label
 /// `ListTagsForResource` addresses (`/resources/{ResourceArn}/tags`).
@@ -51,7 +56,7 @@ const MAX_TAG_VALUE_LEN: usize = 256;
 /// An ARN carries `/` inside its resource portion, and the label is one path segment, so
 /// the separators a URI reads structurally are escaped — which is what an AWS SDK client
 /// sends for a label too.
-const RESOURCE_ARN_LABEL: &AsciiSet = &CONTROLS
+pub(crate) const RESOURCE_ARN_LABEL: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'%')
     .add(b'/')
@@ -62,7 +67,7 @@ const RESOURCE_ARN_LABEL: &AsciiSet = &CONTROLS
 
 /// `ListTagsForResource`: `GET /resources/{ResourceArn}/tags`.
 /// Source: smithy_query(query="operation", operation="ListTagsForResource").
-async fn list_tags(harness: &Harness, resource_arn: &str) -> (u16, Value) {
+pub(crate) async fn list_tags(harness: &Harness, resource_arn: &str) -> (u16, Value) {
     list_tags_in_region(harness, REGION, resource_arn).await
 }
 
@@ -85,7 +90,7 @@ async fn list_tags_in_region(harness: &Harness, region: &str, resource_arn: &str
 /// Which kind of resource a row creates. Each kind is one of the kinds this store
 /// persists a create's `Tags` on, and each is addressed by its own ARN segment.
 #[derive(Debug, Clone, Copy)]
-enum Kind {
+pub(crate) enum Kind {
     DataSource,
     DataSet,
     Theme,
@@ -96,13 +101,13 @@ enum Kind {
 }
 
 /// One row of the create-then-read-the-tags table.
-struct Row {
+pub(crate) struct Row {
     /// The case label every assertion names.
-    case: &'static str,
-    kind: Kind,
+    pub(crate) case: &'static str,
+    pub(crate) kind: Kind,
     /// The `Tags` the create submits, exactly as the request carries them; `None` for a
     /// create that submits none.
-    tags: Option<Value>,
+    pub(crate) tags: Option<Value>,
 }
 
 /// The rows: every kind whose create persists tags, crossed with the tag lists a create
@@ -178,7 +183,7 @@ fn with_tags(mut body: Value, tags: Option<&Value>) -> Value {
 }
 
 /// The ARN a response reports at `pointer`, or a panic naming the case.
-fn reported_arn(case: &str, body: &Value, pointer: &str) -> String {
+pub(crate) fn reported_arn(case: &str, body: &Value, pointer: &str) -> String {
     body.pointer(pointer)
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?}: the create reported no ARN at {pointer}: {body}"))
@@ -187,7 +192,7 @@ fn reported_arn(case: &str, body: &Value, pointer: &str) -> String {
 
 /// Create the resource `row` describes under [`ACCOUNT`], and answer the ARN its own
 /// create reported — the address every later assertion reads it by.
-async fn create_resource(harness: &Harness, row: &Row, index: usize) -> String {
+pub(crate) async fn create_resource(harness: &Harness, row: &Row, index: usize) -> String {
     let case = row.case;
     let id = format!("tagged-{index}");
     let tags = row.tags.as_ref();
@@ -332,7 +337,7 @@ async fn create_resource(harness: &Harness, row: &Row, index: usize) -> String {
 
 /// Create one `ATHENA` data source under [`ACCOUNT`] and answer its ARN — the data source
 /// a tagged data set reads its rows through.
-async fn create_data_source(harness: &Harness, case: &str, id: &str) -> String {
+pub(crate) async fn create_data_source(harness: &Harness, case: &str, id: &str) -> String {
     let (status, body) = harness
         .call(
             "POST",
@@ -353,7 +358,7 @@ async fn create_data_source(harness: &Harness, case: &str, id: &str) -> String {
 
 /// A one-entry `PhysicalTableMap` reading `data_source_arn`, so a row can create the data
 /// set whose tags it then reads.
-fn relational_table_map(data_source_arn: &str) -> Value {
+pub(crate) fn relational_table_map(data_source_arn: &str) -> Value {
     json!({
         "orders-table": {
             "RelationalTable": {
@@ -390,11 +395,13 @@ async fn the_tag_read_reports_the_tags_the_create_persisted_for_every_kind() {
                 &body["Tags"], tags,
                 "case {case:?}: expected the tags the create submitted {tags}, got {body}"
             ),
-            // `TagList` is a list of length 1..200, so a resource holding no tags
-            // reports no list at all rather than an empty one.
-            None => assert!(
-                body.get("Tags").is_none(),
-                "case {case:?}: a resource created with no tags reports no Tags member, got {body}"
+            // `TagList` bounds what a tag write may submit, not what a read reports, so
+            // a resource holding no tags reports an empty list.
+            None => assert_eq!(
+                body["Tags"],
+                json!([]),
+                "case {case:?}: a resource created with no tags reports an empty Tags list, \
+                 got {body}"
             ),
         }
         let request_id = body["RequestId"].as_str().unwrap_or_default().to_string();
@@ -444,9 +451,10 @@ async fn the_default_namespace_every_account_has_reports_no_tags() {
         status, 200,
         "the default namespace expected 200, got {status} with {body}"
     );
-    assert!(
-        body.get("Tags").is_none(),
-        "the default namespace carries no tags, so it reports no Tags member, got {body}"
+    assert_eq!(
+        body["Tags"],
+        json!([]),
+        "the default namespace carries no tags, so it reports an empty Tags list, got {body}"
     );
 }
 

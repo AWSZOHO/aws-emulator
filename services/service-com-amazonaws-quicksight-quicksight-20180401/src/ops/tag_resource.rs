@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Associates the request's tags with the resource its `ResourceArn` addresses.
+//!
+//! A tag operation carries no `AwsAccountId` label, so the ARN itself says which
+//! account's resource is addressed; reading that ARN into the record it names — and the
+//! tag list hanging off it — is [`crate::state::parse_tagged_resource`] and
+//! [`crate::state::ComAmazonawsQuicksightQuicksight20180401State::tags_of_mut`], the
+//! writing half of the very lookup [`crate::ops::list_tags_for_resource`] reads through,
+//! so a tag write and a tag read cannot disagree about which record an ARN names.
+//!
+//! The write itself is [`crate::state::write_tags`]: a key new to the resource is
+//! appended to its list, and a key it already carries keeps its place while the new value
+//! replaces the previous one.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +171,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        // The ARN carries the account and the Region of the resource it addresses, so
+        // nothing of the request's own metadata is needed.
+        let _ = ctx;
+        let request_id = crate::state::next_request_id();
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TagResourceErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        // A value that is no ARN of this service names nothing here whatever the store
+        // holds, so the parameter is refused rather than reported as a missing resource.
+        let Some(resource) = crate::state::parse_tagged_resource(&input.resource_arn) else {
+            return Err(TagResourceErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(crate::state::invalid_resource_arn_message(
+                        &input.resource_arn,
+                    )),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        // A key in a namespace the service keeps for itself is a bad parameter whatever
+        // the store holds, so it is refused before any of the request lands.
+        if crate::state::names_reserved_tag_key(&input.tags) {
+            return Err(TagResourceErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(crate::state::reserved_tag_key_message()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(tags) = store.tags_of_mut(&resource, now) else {
+            return Err(TagResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::arn_not_found_message(
+                        resource.kind_name(),
+                        &input.resource_arn,
+                    )),
+                    resource_type: resource.exception_resource_type().map(str::to_string),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        // The allowance is on the tags the RESOURCE ends up carrying, not on the entries
+        // one request submits, and it is checked before anything is written: a refused
+        // write leaves the resource with exactly the tags it had.
+        let after = crate::state::tag_count_after(tags, &input.tags);
+        if after > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(TagResourceErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::resource_tag_limit_message(
+                        &input.resource_arn,
+                        crate::state::MAX_TAGS_PER_RESOURCE,
+                    )),
+                    resource_type: resource.exception_resource_type().map(str::to_string),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+        crate::state::write_tags(tags, &input.tags);
+
+        Ok(TagResourceOutput {
+            request_id: Some(request_id),
+            // `Status` is `@httpResponseCode`-bound, so this member IS the status of the
+            // response: QuickSight ACCEPTS a tag write rather than reporting it as done,
+            // so the answer is 202.
+            status: 202,
+        })
     }
 }

@@ -46,7 +46,7 @@
 
 use std::fmt::Write as _;
 
-use super::{data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, ingestion_arn, theme_arn};
+use super::{data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, ingestion_arn, theme_arn, RESERVED_TAG_PREFIXES};
 
 /// The resource kind a folder refusal names.
 const FOLDER: &str = "Folder";
@@ -302,6 +302,31 @@ pub fn asset_bundle_resource_arn_message(aws_account_id: &str, arn: &str) -> Str
 /// this service uses ([`asset_bundle_resource_arn_message`]).
 pub fn invalid_resource_arn_message(arn: &str) -> String {
     format!("Invalid ResourceArn. It must be the ARN of an Amazon Quick Sight resource: {arn}")
+}
+
+/// The refusal a tag write reports for a `TagKey` in a namespace a caller may not write
+/// in ([`RESERVED_TAG_PREFIXES`]).
+///
+/// Every word of it is fixed text: the service states which namespaces are reserved and
+/// whose they are, and names neither the key nor the member it travelled in — what is
+/// wrong is that the key opens with a prefix the service keeps for itself, which the
+/// sentence spells out.
+pub fn reserved_tag_key_message() -> String {
+    format!(
+        "Tag key should not start with {} or {}, which is reserved for AWS and QuickSight \
+         use.",
+        RESERVED_TAG_PREFIXES[0], RESERVED_TAG_PREFIXES[1]
+    )
+}
+
+/// The allowance a tag write reports once the resource it addresses would end up carrying
+/// more tags than one resource may hold ([`MAX_TAGS_PER_RESOURCE`]).
+///
+/// The exhausted resource is the one being tagged, so the sentence carries the allowance
+/// and that resource's own ARN — the wording every allowance refusal of this service
+/// renders ([`asset_bundle_export_job_limit_message`]). No trailing period.
+pub fn resource_tag_limit_message(resource_arn: &str, max: usize) -> String {
+    format!("Reached max limit of {max} tags for resource {resource_arn}")
 }
 
 /// The conflict `StartAssetBundleExportJob` reports for an `AssetBundleExportJobId` the

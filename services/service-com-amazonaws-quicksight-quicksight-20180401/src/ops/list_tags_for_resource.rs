@@ -199,9 +199,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(ListTagsForResourceOutput {
-            // `TagList` is a list of length 1..200, so a resource carrying no tags
-            // reports NO list rather than an empty one.
-            tags: (!tags.is_empty()).then(|| tags.to_vec()),
+            // A resource that carries no tags reports an EMPTY list: it exists and holds
+            // none, and that is what the read states. `TagList`'s minimum length of 1
+            // bounds what a tag WRITE may submit — an empty write asks for nothing — not
+            // what a read of a resource holding none reports.
+            tags: Some(tags.to_vec()),
             request_id: Some(request_id),
             status: 200,
         })

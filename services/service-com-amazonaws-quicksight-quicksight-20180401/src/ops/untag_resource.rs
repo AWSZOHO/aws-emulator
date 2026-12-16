@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the tags the request's `TagKeys` name from the resource its `ResourceArn`
+//! addresses.
+//!
+//! A tag operation carries no `AwsAccountId` label, so the ARN itself says which
+//! account's resource is addressed; reading that ARN into the record it names — and the
+//! tag list hanging off it — is [`crate::state::parse_tagged_resource`] and
+//! [`crate::state::ComAmazonawsQuicksightQuicksight20180401State::tags_of_mut`], shared
+//! with [`crate::ops::tag_resource`] and the tag read, so all three agree about which
+//! record an ARN names. The removal itself is [`crate::state::remove_tags`].
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +152,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        // The ARN carries the account and the Region of the resource it addresses, so
+        // nothing of the request's own metadata is needed.
+        let _ = ctx;
+        let request_id = crate::state::next_request_id();
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UntagResourceErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        // A value that is no ARN of this service names nothing here whatever the store
+        // holds, so the parameter is refused rather than reported as a missing resource.
+        let Some(resource) = crate::state::parse_tagged_resource(&input.resource_arn) else {
+            return Err(UntagResourceErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(crate::state::invalid_resource_arn_message(
+                        &input.resource_arn,
+                    )),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(tags) = store.tags_of_mut(&resource, now) else {
+            return Err(UntagResourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::arn_not_found_message(
+                        resource.kind_name(),
+                        &input.resource_arn,
+                    )),
+                    resource_type: resource.exception_resource_type().map(str::to_string),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+
+        // A key the resource does not carry removes nothing and is no failure: the
+        // request asked for that key not to be on the resource, and it is not.
+        crate::state::remove_tags(tags, &input.tag_keys);
+
+        Ok(UntagResourceOutput {
+            // A removal carries NO content: the status below says so, and a 204 answer has
+            // no document to report a request id in, so the id travels in the response
+            // header the framework writes rather than in a body.
+            request_id: None,
+            // `Status` is `@httpResponseCode`-bound, so this member IS the status of the
+            // response: a removal leaves nothing to report, which is 204.
+            status: 204,
+        })
     }
 }
