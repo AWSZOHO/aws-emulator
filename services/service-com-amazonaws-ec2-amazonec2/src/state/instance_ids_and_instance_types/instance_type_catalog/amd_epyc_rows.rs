@@ -63,9 +63,12 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // ladder derives.
     //
     // Its published core counts ("Optimize CPU options") are every count up to the type's own
-    // on the sizes up to the `8xlarge`; each wider virtualized size takes its cores ALL at
-    // once, so the one count it publishes is its default, while a bare metal size — which IS
-    // its host rather than a share of one — takes any count.
+    // on the sizes up to the `8xlarge`; a wider virtualized size holds its cores in the EIGHT
+    // memory domains this host presents a guest, so the counts it publishes are every count up
+    // to the cores of one of its own domains and the multiples of them above that
+    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]), exactly as the generation before
+    // it publishes them — while a bare metal size, which IS its host rather than a share of one,
+    // takes any count.
     //
     // The one row whose two bandwidth columns name different figures once the share is
     // dedicated is the whole-host `48xlarge`: its sustained column names 60,000 Mbps and its
@@ -166,7 +169,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("22.5 Gigabit")
         .interfaces(12)
         .ipv4_per_interface(64)
-        .cores_all_at_once()
+        .cores_in_complexes_of(6)
         .processor("AMD", 4.5)
         .ena_srd(false)
         .secondary_network(false)
@@ -181,7 +184,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("30 Gigabit")
         .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .cores_all_at_once()
+        .cores_in_complexes_of(8)
         .processor("AMD", 4.5)
         .ena_srd(true)
         .secondary_network(false)
@@ -196,7 +199,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("40 Gigabit")
         .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .cores_all_at_once()
+        .cores_in_complexes_of(12)
         .processor("AMD", 4.5)
         .ena_srd(true)
         .secondary_network(false)
@@ -211,7 +214,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .network("75 Gigabit")
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .cores_all_at_once()
+        .cores_in_complexes_of(24)
         .efa(1)
         .processor("AMD", 4.5)
         .ena_srd(true)
@@ -407,6 +410,180 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .secondary_network(false)
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c7a.metal-48xl")
+        .threads_per_core(1)
+        .ebs(40_000, 240_000, 40_000, 240_000)
+        .dedicated_ebs_attachments(79)
+        .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .efa(1)
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .ena_srd(true)
+        .auto_recovery(true)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE)
+        .host_features(true, true)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    // M7a — general purpose on the SAME 4th generation AMD EPYC (9R14, Genoa) host the compute
+    // optimized family above is carved out of, at the same sustained 3.7 GHz and with no local
+    // instance store, so the two families publish one host's figures and this ladder reads them
+    // off the same tables. Simultaneous multithreading is DISABLED here too, so every vCPU of a
+    // size is a core of its own and the only thread count it publishes is one.
+    //
+    // Its EBS figures are that host's rows of "Amazon EBS optimized instance types": the sizes
+    // below the `8xlarge` publish a baseline they burst above, up to 10,000 Mbps and 40,000
+    // IOPS, and the bandwidth is dedicated from that size up, reaching 40,000 Mbps and 240,000
+    // IOPS on the sizes that hold the whole host. Those volumes are attached to EBS hardware of
+    // the type's own rather than out of the pool shared with its interfaces, so every size
+    // reports the `dedicated` kind of limit, in the steps "Instance volume limits" publishes for
+    // the family: 32 volumes up to the `12xlarge`, then 48, 64 and 88, and 128 on the size that
+    // holds the whole host, while the bare metal size of the same width reports the 79 its host
+    // shares between every device.
+    //
+    // Its "Network performance" column is the host's published one: up to 12.5 Gigabit below the
+    // `8xlarge`, which sustains that figure, and then the size's dedicated share of the host's 50
+    // — 18.75, 25, 37.5 and 50 Gigabit — the `48xlarge` and the bare metal size of that width
+    // publishing the whole host's 50. Under the `Up to` of a narrow size's column sits that
+    // size's own share of the same 50 Gigabit, 0.390625 per vCPU, which the published column
+    // truncates to three decimals.
+    //
+    // Its published core counts are every count up to its own on a size of eight cores or fewer;
+    // a wider size holds its cores in the EIGHT memory domains this host presents a guest, so
+    // the counts it publishes are every count up to the cores of one of its own domains and the
+    // multiples of them above that
+    // ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]) — while the bare metal size, which
+    // IS the whole host, takes any count. The number of ENA queues cannot be changed on its
+    // adapter and it takes no interface attachment from a secondary network, so no private
+    // address at all is available on one; ENA Express is offered from the `12xlarge` up and on
+    // the bare metal size, the sizes under it carrying less than the family's dedicated network
+    // share, and the Elastic Fabric Adapter on the `48xlarge` and on the bare metal size of the
+    // same width. The smallest size takes two interfaces of four private addresses each rather
+    // than the count its step of the size ladder publishes. The bare metal size is offered
+    // CloudWatch action based recovery, reboot migration and a local PTP hardware clock, and
+    // boots the legacy BIOS alone.
+    PublishedInstanceTypeFacts::of("m7a.medium")
+        .threads_per_core(1)
+        .ebs(325, 2_500, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.39, GENOA_COMPUTE_BURST_GBPS)
+        .interfaces(2)
+        .ipv4_per_interface(4)
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.large")
+        .threads_per_core(1)
+        .ebs(650, 3_600, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.781, GENOA_COMPUTE_BURST_GBPS)
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.xlarge")
+        .threads_per_core(1)
+        .ebs(1_250, 6_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, GENOA_COMPUTE_BURST_GBPS)
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.2xlarge")
+        .threads_per_core(1)
+        .ebs(2_500, 12_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, GENOA_COMPUTE_BURST_GBPS)
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.4xlarge")
+        .threads_per_core(1)
+        .cores_in_complexes_of(2)
+        .ebs(5_000, 20_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, GENOA_COMPUTE_BURST_GBPS)
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.8xlarge")
+        .threads_per_core(1)
+        .cores_in_complexes_of(4)
+        .ebs(10_000, 40_000, 10_000, 40_000)
+        .dedicated_ebs_attachments(32)
+        .network("12.5 Gigabit")
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .ena_srd(false)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.12xlarge")
+        .threads_per_core(1)
+        .cores_in_complexes_of(6)
+        .ebs(15_000, 60_000, 15_000, 60_000)
+        .dedicated_ebs_attachments(32)
+        .network("18.75 Gigabit")
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.16xlarge")
+        .threads_per_core(1)
+        .cores_in_complexes_of(8)
+        .ebs(20_000, 80_000, 20_000, 80_000)
+        .dedicated_ebs_attachments(48)
+        .network("25 Gigabit")
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.24xlarge")
+        .threads_per_core(1)
+        .cores_in_complexes_of(12)
+        .ebs(30_000, 120_000, 30_000, 120_000)
+        .dedicated_ebs_attachments(64)
+        .network("37.5 Gigabit")
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.32xlarge")
+        .threads_per_core(1)
+        .cores_in_complexes_of(16)
+        .ebs(40_000, 160_000, 40_000, 160_000)
+        .dedicated_ebs_attachments(88)
+        .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.48xlarge")
+        .threads_per_core(1)
+        .cores_in_complexes_of(24)
+        .ebs(40_000, 240_000, 40_000, 240_000)
+        .dedicated_ebs_attachments(128)
+        .network("50 Gigabit")
+        .ena_queues(WIDEST_VIRTUALIZED_ENA_QUEUES)
+        .efa(1)
+        .processor("AMD", GENOA_SUSTAINED_GHZ)
+        .flexible_ena_queues(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
+    PublishedInstanceTypeFacts::of("m7a.metal-48xl")
         .threads_per_core(1)
         .ebs(40_000, 240_000, 40_000, 240_000)
         .dedicated_ebs_attachments(79)

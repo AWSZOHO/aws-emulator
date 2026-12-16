@@ -223,14 +223,20 @@ async fn a_type_serves_the_interface_and_address_limits_published_for_it() {
     }
 }
 
-/// What a type's published `VCpuInfo$ValidCores` list is: every count up to its cores, its
-/// default count alone on a size that takes its cores all at once, or the even counts from four
-/// on a size whose cores are enabled a pair at a time.
+/// What a type's published `VCpuInfo$ValidCores` list is: every count up to its cores, the
+/// counts of a size whose cores are spread over several memory domains, or the even counts from
+/// four on a size whose cores are enabled a pair at a time.
 enum PublishedCores {
     /// Every count from one up to the type's cores.
     EveryCountUpTo(i32),
-    /// The type's own default count, and nothing else.
-    DefaultAlone(i32),
+    /// Every count up to the cores of ONE of the memory domains the type's share of its host is
+    /// spread over, and the multiples of them above that.
+    InDomainsOf {
+        /// The type's own cores.
+        cores: i32,
+        /// The cores of one of those domains.
+        domain: i32,
+    },
     /// Every EVEN count from four up to the type's cores.
     PairsUpTo(i32),
 }
@@ -240,7 +246,12 @@ impl PublishedCores {
     fn counts(&self) -> Vec<String> {
         match self {
             Self::EveryCountUpTo(cores) => (1..=*cores).map(|count| count.to_string()).collect(),
-            Self::DefaultAlone(cores) => vec![cores.to_string()],
+            Self::InDomainsOf { cores, domain } => {
+                ec2_query::core_counts_in_domains_of(i64::from(*cores), i64::from(*domain))
+                    .iter()
+                    .map(|count| count.to_string())
+                    .collect()
+            }
             Self::PairsUpTo(cores) => (2..=*cores / 2)
                 .map(|pairs| (pairs * 2).to_string())
                 .collect(),
@@ -270,24 +281,36 @@ async fn a_type_serves_the_core_counts_published_for_it() {
             PublishedCores::EveryCountUpTo(32),
         ),
         (
-            "the narrowest size that takes its cores all at once",
+            "the narrowest size whose cores sit in several memory domains",
             "c8a.12xlarge",
-            PublishedCores::DefaultAlone(48),
+            PublishedCores::InDomainsOf {
+                cores: 48,
+                domain: 6,
+            },
         ),
         (
-            "a third of the host, which takes them all at once too",
+            "a third of the host, whose domains are wider",
             "c8a.16xlarge",
-            PublishedCores::DefaultAlone(64),
+            PublishedCores::InDomainsOf {
+                cores: 64,
+                domain: 8,
+            },
         ),
         (
             "half the host",
             "c8a.24xlarge",
-            PublishedCores::DefaultAlone(96),
+            PublishedCores::InDomainsOf {
+                cores: 96,
+                domain: 12,
+            },
         ),
         (
             "the size that holds the whole host",
             "c8a.48xlarge",
-            PublishedCores::DefaultAlone(192),
+            PublishedCores::InDomainsOf {
+                cores: 192,
+                domain: 24,
+            },
         ),
         (
             "the bare metal size of half a host, which takes any count",

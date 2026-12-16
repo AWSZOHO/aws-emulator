@@ -8,10 +8,11 @@
 //! one of them by default, or the subset the request's `FpgaImageIds`, `Owners` and
 //! `Filters` select, one `MaxResults`-sized page at a time.
 //!
-//! Every AFI it reports is one the STORE holds: an AFI exists because an account created it,
-//! and no catalog of AFIs is published to accounts that created none, so a report narrowed to
-//! an owner alias selects the STORED AFIs carrying that alias rather than conjuring rows for
-//! it, and an account holding no AFI is reported none.
+//! Every AFI it reports is one the STORE holds: the public AFIs Amazon publishes are part of
+//! the store the same way the public AMI catalog is
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::insert_published_fpga_images`]), so a report
+//! narrowed to an owner alias selects the STORED AFIs carrying that alias rather than conjuring
+//! rows for it, and an account that created none is reported that published catalog alone.
 //!
 //! A reporting operation: it writes NOTHING. An AFI's own clock-owed move is derived from its
 //! stored due instant on every report of it — so two calls answer the same AFI and this read

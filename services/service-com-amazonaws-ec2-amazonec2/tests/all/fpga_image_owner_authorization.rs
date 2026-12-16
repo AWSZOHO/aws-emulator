@@ -249,8 +249,8 @@ async fn an_account_holding_no_afi_of_its_own_is_reported_only_the_published_cat
     }
 }
 
-/// RULE 1: once the store holds AFIs, a report carries exactly those the caller may see, and
-/// an owner-alias narrowing selects the stored AFIs carrying that alias.
+/// RULE 1: once the store holds AFIs of the account's own, a report carries exactly those the
+/// caller may see, and an owner-alias narrowing selects the stored AFIs carrying that alias.
 #[tokio::test]
 async fn a_report_carries_exactly_the_stored_afis_the_caller_may_see() {
     let case = "the stored AFIs";
