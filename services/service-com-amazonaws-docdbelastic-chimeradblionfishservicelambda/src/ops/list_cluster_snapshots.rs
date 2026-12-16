@@ -193,50 +193,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = input.max_results.unwrap_or(state::DEFAULT_PAGE_SIZE) as usize;
 
         let mut guard = store.lock();
-        let mut snapshots = Vec::new();
-        let mut next_token = None;
-        for (snapshot_arn, record) in guard
-            .snapshots
-            .range_mut((first, std::ops::Bound::Unbounded))
-        {
-            // Reporting only, and the only write this call makes: every snapshot this
-            // walk looks at has the move the clock owed it completed, exactly as the
-            // other reads of a snapshot do, so which read a client happens to make — and
-            // which filter it happens to send — never decides what status its next call
-            // meets. It is done before the entry is decided, because a snapshot a filter
-            // excludes, or one the page has no room for, is looked at just the same.
-            record.settle_reported();
-            // The filters decide whether this record is data this request is answered
-            // with AT ALL, so they are applied first and the walk carries on past a
-            // record they exclude. Only then can the page be asked whether it is full:
-            // a cursor names a record this request would really report, so a response
-            // carries one only while matching data is left — the output member's own
-            // rule, and the order the sibling listings of this service walk in too.
-            if input
-                .cluster_arn
-                .as_deref()
-                .is_some_and(|wanted| wanted != record.cluster_arn)
-            {
-                continue;
-            }
-            if wanted_type
-                .as_deref()
-                .is_some_and(|wanted| wanted != record.snapshot_type)
-            {
-                continue;
-            }
-            if snapshots.len() == page_size {
-                // The next page resumes AT this key, inclusively, and re-applies the
-                // filters, so the record this cursor names is neither lost nor listed
-                // twice.
-                next_token = Some(state::encode_page_token(
-                    state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
-                    snapshot_arn,
-                ));
-                break;
-            }
-            snapshots.push(record.as_snapshot_in_list());
-        }
+        // The page-boundary walk is the shared rule in `state`, which every list
+        // operation of this service answers its page from: it settles every snapshot it
+        // looks at — including one a filter excludes and the one the page has no room
+        // for — applies this request's filters BEFORE asking whether the page is full,
+        // so a cursor names a snapshot this request would really report, and mints that
+        // cursor under this listing's own tag.
+        let state::Page {
+            items: snapshots,
+            next_token,
+        } = state::page_of(
+            &mut guard.snapshots,
+            state::CLUSTER_SNAPSHOTS_PAGE_TOKEN_TAG,
+            first,
+            page_size,
+            &|record| {
+                input
+                    .cluster_arn
+                    .as_deref()
+                    .is_none_or(|wanted| wanted == record.cluster_arn)
+                    && wanted_type
+                        .as_deref()
+                        .is_none_or(|wanted| wanted == record.snapshot_type)
+            },
+            &|record| record.as_snapshot_in_list(),
+        );
         drop(guard);
 
         Ok(ListClusterSnapshotsOutput {

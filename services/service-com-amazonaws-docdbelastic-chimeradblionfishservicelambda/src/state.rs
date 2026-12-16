@@ -859,6 +859,86 @@ pub fn page_start_bound(
     }
 }
 
+/// A record of this store a listing walks over.
+///
+/// The walk completes the transition the clock already owes every record it looks at
+/// ([`ClusterRecord::settle_reported`], [`SnapshotRecord::settle_reported`]), so the
+/// trait is what lets [`page_of`] do that itself for whichever collection it is paging,
+/// rather than leaving each listing to remember to.
+pub trait PagedRecord {
+    /// Materialise the transition this record has been owed since the call that started
+    /// it answered.
+    fn settle_reported(&mut self);
+}
+
+impl PagedRecord for ClusterRecord {
+    fn settle_reported(&mut self) {
+        ClusterRecord::settle_reported(self);
+    }
+}
+
+impl PagedRecord for SnapshotRecord {
+    fn settle_reported(&mut self) {
+        SnapshotRecord::settle_reported(self);
+    }
+}
+
+/// One page of a listing: the entries the request is answered with, and the cursor the
+/// NEXT page of THAT listing resumes at — `None` once no further record the request's
+/// filters select is left.
+#[derive(Debug)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next_token: Option<String>,
+}
+
+/// The page a listing answers with: the walk from `first` over `records`, narrowed to
+/// the records `selects` keeps, projected by `project`, at most `page_size` entries
+/// long, cursored under `tag`.
+///
+/// Every list operation produces its page the same way, so the rule lives here once,
+/// beside the way they all read the cursor back in ([`page_start_bound`]):
+///
+/// * every record the walk LOOKS AT has the move the clock owed it completed
+///   ([`PagedRecord::settle_reported`]) before anything about the entry is decided, so
+///   neither which listing a client happens to call, nor which filter it happens to
+///   send, nor where its page happens to end decides what status its next call meets;
+/// * a record the request's filters exclude contributes no entry and the walk carries
+///   on past it, because such a record is not data this request is answered with at all;
+/// * only then is the page asked whether it is full, so a cursor names a record this
+///   request would really have reported — a response carries one only while matching
+///   data is left, which is what the output member documents;
+/// * the cursor is [`encode_page_token`] under this listing's own `tag` at the key of
+///   that record, INCLUSIVE, and the walk stops there: the next page resumes at it and
+///   re-applies the filters, so the record the cursor names is neither lost nor listed
+///   twice.
+///
+/// Only the records up to the end of the page are visited, so the work done — and the
+/// lock held — is bounded by the page size rather than by the store.
+pub fn page_of<R: PagedRecord, T>(
+    records: &mut BTreeMap<String, R>,
+    tag: &str,
+    first: std::ops::Bound<String>,
+    page_size: usize,
+    selects: &dyn Fn(&R) -> bool,
+    project: &dyn Fn(&R) -> T,
+) -> Page<T> {
+    let mut items = Vec::new();
+    let mut next_token = None;
+    for (key, record) in records.range_mut((first, std::ops::Bound::Unbounded)) {
+        record.settle_reported();
+        if !selects(record) {
+            continue;
+        }
+        if items.len() == page_size {
+            next_token = Some(encode_page_token(tag, key));
+            break;
+        }
+        items.push(project(record));
+    }
+    Page { items, next_token }
+}
+
 /// The wording every handler uses when the shared engine does not carry this
 /// service's store. It is a server-side fault, so it is answered as the modelled
 /// `InternalServerException` (HTTP 500) — never with a freshly built engine.

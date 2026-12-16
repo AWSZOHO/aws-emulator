@@ -170,31 +170,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = input.max_results.unwrap_or(state::DEFAULT_PAGE_SIZE) as usize;
 
         let mut guard = store.lock();
-        let mut clusters = Vec::new();
-        let mut next_token = None;
-        // Only the records up to the end of the page being returned are visited, so the
-        // work done (and the lock held) is bounded by the page size rather than by the
-        // store.
-        for (cluster_arn, record) in guard
-            .clusters
-            .range_mut((first, std::ops::Bound::Unbounded))
-        {
-            // Reporting only: materialise the move the clock owed this cluster from the
-            // moment the call that started it answered, so the listing and `GetCluster`
-            // report the same settled status. It is done before the entry is decided,
-            // because a cluster the page has no room for is looked at just the same —
-            // so which read a client happens to make never decides what status its next
-            // call meets.
-            record.settle_reported();
-            if clusters.len() == page_size {
-                next_token = Some(state::encode_page_token(
-                    state::CLUSTERS_PAGE_TOKEN_TAG,
-                    cluster_arn,
-                ));
-                break;
-            }
-            clusters.push(record.as_cluster_in_list());
-        }
+        // The page-boundary walk is the shared rule in `state`, which every list
+        // operation of this service answers its page from: it settles every cluster it
+        // looks at — including the one the page has no room for, so which read a client
+        // happens to make never decides what status its next call meets — and mints the
+        // cursor at that cluster under this listing's own tag. This listing takes no
+        // filter, so every cluster the walk reaches is reported.
+        let state::Page {
+            items: clusters,
+            next_token,
+        } = state::page_of(
+            &mut guard.clusters,
+            state::CLUSTERS_PAGE_TOKEN_TAG,
+            first,
+            page_size,
+            &|_| true,
+            &|record| record.as_cluster_in_list(),
+        );
         drop(guard);
 
         Ok(ListClustersOutput {

@@ -169,34 +169,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = input.max_results.unwrap_or(state::DEFAULT_PAGE_SIZE) as usize;
 
         let mut guard = store.lock();
-        let mut resource_pending_maintenance_actions = Vec::new();
-        let mut next_token = None;
-        // The operation lists the maintenance actions that ARE pending, so a resource
-        // with nothing pending contributes no entry; it is reported, by ARN, through
+        // The page-boundary walk is the shared rule in `state`, which every list
+        // operation of this service answers its page from: it settles every cluster it
+        // looks at — including one with nothing pending and the one the page has no room
+        // for — and mints the cursor at that cluster under this listing's own tag. The
+        // operation lists the maintenance actions that ARE pending, so a resource with
+        // nothing pending contributes no entry; it is reported, by ARN, through
         // `GetPendingMaintenanceAction`.
-        for (cluster_arn, record) in guard
-            .clusters
-            .range_mut((first, std::ops::Bound::Unbounded))
-        {
-            // Reporting only, and the only write this call makes: every cluster this walk
-            // looks at has the move the clock owed it completed, exactly as the other
-            // reads of a cluster do, so which read a client happens to make never decides
-            // what status its next call meets. It is done before the entry is decided,
-            // because a cluster with nothing pending is looked at just the same.
-            record.settle_reported();
-            if record.pending_maintenance_actions.is_empty() {
-                continue;
-            }
-            if resource_pending_maintenance_actions.len() == page_size {
-                next_token = Some(state::encode_page_token(
-                    state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
-                    cluster_arn,
-                ));
-                break;
-            }
-            resource_pending_maintenance_actions
-                .push(record.as_resource_pending_maintenance_action());
-        }
+        let state::Page {
+            items: resource_pending_maintenance_actions,
+            next_token,
+        } = state::page_of(
+            &mut guard.clusters,
+            state::PENDING_MAINTENANCE_ACTIONS_PAGE_TOKEN_TAG,
+            first,
+            page_size,
+            &|record| !record.pending_maintenance_actions.is_empty(),
+            &|record| record.as_resource_pending_maintenance_action(),
+        );
         drop(guard);
 
         Ok(ListPendingMaintenanceActionsOutput {
