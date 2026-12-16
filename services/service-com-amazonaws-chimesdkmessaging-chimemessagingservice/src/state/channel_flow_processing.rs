@@ -28,7 +28,10 @@
 //! to look first: a message's status is a function of the processing it is in and the
 //! instant it is read at, so no report of one changes what a later caller sees.
 
-use super::{ChannelMessageRecord, ChannelMessageStatusStructure, Processor};
+use super::{
+    ChannelFlowRecord, ChannelMessageRecord, ChannelMessageStatusStructure,
+    ComAmazonawsChimesdkmessagingChimemessagingserviceState, Processor,
+};
 
 /// The `ChannelMessageStatus` wire value a message a channel flow is still processing
 /// carries, from the enum's catalog (`CHANNEL_MESSAGE_STATUS_VALUES`,
@@ -64,6 +67,11 @@ pub const CHANNEL_FLOW_PROCESSING_MILLIS: i64 = 3_000;
 /// processing with it and nothing can disagree about which messages are still pending.
 #[derive(Debug, Clone)]
 pub struct FlowProcessing {
+    /// The `ChannelFlowArn` of the channel flow that is processing the message: the flow
+    /// whose declaration settles it, so a write to THAT flow's processors re-declares it
+    /// ([`ComAmazonawsChimesdkmessagingChimemessagingserviceState::redeclare_flow_processing`])
+    /// and a write to any other flow leaves it alone.
+    pub channel_flow_arn: String,
     /// The instant from which this message is no longer `PENDING` even though no processor
     /// answered for it.
     pub settles_millis: i64,
@@ -73,14 +81,22 @@ pub struct FlowProcessing {
 }
 
 impl FlowProcessing {
-    /// The processing a message accepted at `now` by a channel enters, for a flow declaring
-    /// `processors`.
+    /// The processing a message accepted at `now` by a channel enters, for the channel
+    /// `flow` that processes it.
     #[must_use]
-    pub fn starting_at(now: i64, processors: &[Processor]) -> Self {
+    pub fn starting_at(now: i64, flow: &ChannelFlowRecord) -> Self {
         Self {
+            channel_flow_arn: flow.arn.clone(),
             settles_millis: now.saturating_add(CHANNEL_FLOW_PROCESSING_MILLIS),
-            unanswered_status: Self::unanswered_status(processors),
+            unanswered_status: Self::unanswered_status(&flow.processors),
         }
+    }
+
+    /// Whether the channel flow `channel_flow_arn` names is STILL processing this message at
+    /// `now` — the one whose declaration has yet to settle it.
+    #[must_use]
+    pub fn is_unsettled_by(&self, channel_flow_arn: &str, now: i64) -> bool {
+        self.channel_flow_arn == channel_flow_arn && now < self.settles_millis
     }
 
     /// What a message `processors` never answered for is settled as: `FAILED` as soon as one
@@ -90,7 +106,8 @@ impl FlowProcessing {
     /// is "considered processed and sent to recipients of the channel".
     ///
     /// The declaration is read off the processors the channel flow holds, so a flow the
-    /// caller UPDATED settles the messages it is processing by what it declares now.
+    /// caller UPDATED settles the messages it is processing by what it declares now
+    /// ([`ComAmazonawsChimesdkmessagingChimemessagingserviceState::redeclare_flow_processing`]).
     #[must_use]
     pub fn unanswered_status(processors: &[Processor]) -> &'static str {
         if processors
@@ -100,6 +117,41 @@ impl FlowProcessing {
             FAILED_MESSAGE_STATUS
         } else {
             SENT_MESSAGE_STATUS
+        }
+    }
+}
+
+impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
+    /// Re-declare, from what the channel flow `channel_flow_arn` names holds NOW, how the
+    /// messages that flow is STILL processing at `now` are settled when no processor answers
+    /// for them.
+    ///
+    /// What a message no processor answered for becomes is the flow's own declaration
+    /// ([`FlowProcessing::unanswered_status`]), so a write to a flow's processors states it
+    /// afresh for every message that flow has not settled yet: a message still `PENDING`
+    /// when the processors change settles by what the flow declares after the write, and one
+    /// the clock has already settled keeps the status it settled with, because the flow was
+    /// done with it before the write. Only the flow named here is re-declared — a message is
+    /// processed by the flow that accepted it ([`FlowProcessing::channel_flow_arn`]), so a
+    /// write to any other flow says nothing about it.
+    ///
+    /// No-op for an ARN this service holds no channel flow for: a flow that is gone declares
+    /// nothing, so the messages it was processing settle by what it last declared.
+    pub fn redeclare_flow_processing(&mut self, channel_flow_arn: &str, now: i64) {
+        let Some(flow) = self.channel_flows.get(channel_flow_arn) else {
+            return;
+        };
+        let unanswered_status = FlowProcessing::unanswered_status(&flow.processors);
+        for channel in self.channels.values_mut() {
+            for message in &mut channel.messages {
+                if let Some(processing) = message
+                    .flow_processing
+                    .as_mut()
+                    .filter(|processing| processing.is_unsettled_by(channel_flow_arn, now))
+                {
+                    processing.unanswered_status = unanswered_status;
+                }
+            }
         }
     }
 }

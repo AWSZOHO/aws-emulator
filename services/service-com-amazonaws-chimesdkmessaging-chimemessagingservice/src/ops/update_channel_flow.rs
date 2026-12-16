@@ -10,6 +10,11 @@
 //! [`crate::state::unresolvable_processor_lambdas`]), because they are the same declaration
 //! of the same resource.
 //!
+//! The processors are also what the flow declares for a processor that does not answer, so
+//! an accepted update re-declares the messages the flow is still processing
+//! (`crate::state::channel_flow_processing`): one of them settles by what this call wrote
+//! rather than by what the flow declared when its send was accepted.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -220,9 +225,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         channel_flow.name = input.name;
         channel_flow.processors = input.processors;
         channel_flow.last_updated_millis = now;
+        let channel_flow_arn = channel_flow.arn.clone();
+
+        // The processors this update wrote are what the flow declares for a processor that
+        // does not answer, so the messages the flow is STILL processing settle by THIS
+        // declaration rather than by the one that stood when each send was accepted; a
+        // message the clock has already settled keeps the status it settled with
+        // ([`crate::state::ComAmazonawsChimesdkmessagingChimemessagingserviceState::redeclare_flow_processing`]).
+        store.redeclare_flow_processing(&channel_flow_arn, now);
 
         Ok(UpdateChannelFlowOutput {
-            channel_flow_arn: Some(channel_flow.arn.clone()),
+            channel_flow_arn: Some(channel_flow_arn),
         })
     }
 }

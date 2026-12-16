@@ -893,7 +893,9 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     ///
     /// The processing is read from the channel's association and the flow's own processors,
     /// so a channel whose flow was replaced, or whose flow's processors were updated,
-    /// processes the next message it accepts by what the store holds now.
+    /// processes the next message it accepts by what the store holds now. A flow whose
+    /// processors are updated LATER, while this processing is still unsettled, re-declares
+    /// it ([`Self::redeclare_flow_processing`]).
     pub fn flow_processing_for_channel(
         &self,
         channel_arn: &str,
@@ -901,7 +903,7 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     ) -> Option<FlowProcessing> {
         let channel_flow_arn = self.channels.get(channel_arn)?.channel_flow_arn.as_deref()?;
         let flow = self.channel_flows.get(channel_flow_arn)?;
-        Some(FlowProcessing::starting_at(now, &flow.processors))
+        Some(FlowProcessing::starting_at(now, flow))
     }
 
     /// The channel flow `channel_flow_arn` names, or the `Message` the refusal owes when

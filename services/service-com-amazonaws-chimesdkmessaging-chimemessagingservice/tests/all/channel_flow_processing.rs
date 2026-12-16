@@ -23,7 +23,11 @@
 //!   callback did without applying the answer twice and a different answer on the same token
 //!   is a conflict; and
 //! * a message no flow is processing — settled, denied, or sent to a channel with no flow —
-//!   has nothing for a callback to answer, which is the modelled `ConflictException`.
+//!   has nothing for a callback to answer, which is the modelled `ConflictException`; and
+//! * what a message no processor answered for settles as is the declaration the flow
+//!   processing it holds when that processing settles, so an `UpdateChannelFlow` accepted
+//!   inside that processing settles the message by the `FallbackAction`s it wrote, while a
+//!   message the processing already settled keeps the status it settled with.
 //!
 //! The tables span what those rules generalise over rather than re-running one request: an
 //! answer carrying each subset of the members it may replace and none of them, denial with
@@ -136,8 +140,14 @@ async fn channel_flow(emulator: &Emulator, token: &str, fallback_actions: &[&str
         .to_string()
 }
 
-/// A channel of this app instance with `fallback_actions`' channel flow associated with it.
-async fn channel_with_flow(emulator: &Emulator, token: &str, fallback_actions: &[&str]) -> String {
+/// A channel of this app instance with `fallback_actions`' channel flow associated with it,
+/// answering the channel's ARN beside the flow's — which a case that goes on to UPDATE the
+/// flow addresses it by.
+async fn channel_and_flow(
+    emulator: &Emulator,
+    token: &str,
+    fallback_actions: &[&str],
+) -> (String, String) {
     let channel = emulator.channel(APP_INSTANCE, token, token).await;
     let flow = channel_flow(emulator, token, fallback_actions).await;
     let associated = emulator
@@ -152,7 +162,50 @@ async fn channel_with_flow(emulator: &Emulator, token: &str, fallback_actions: &
         "case {token:?}: AssociateChannelFlow must answer 200, got {} {:?}",
         associated.status, associated.body
     );
-    channel
+    (channel, flow)
+}
+
+/// A channel of this app instance with `fallback_actions`' channel flow associated with it.
+async fn channel_with_flow(emulator: &Emulator, token: &str, fallback_actions: &[&str]) -> String {
+    channel_and_flow(emulator, token, fallback_actions).await.0
+}
+
+/// `UpdateChannelFlow`: replace the flow's whole processor list with one declaring
+/// `fallback_actions`, in that order.
+async fn update_flow(emulator: &Emulator, case: &str, flow: &str, fallback_actions: &[&str]) {
+    let processors: Vec<Value> = fallback_actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            processor(i64::try_from(index).expect("a processor index fits an i64") + 1, action)
+        })
+        .collect();
+    let reply = emulator
+        .call(
+            "PUT",
+            &format!("/channel-flows/{}", encode(flow)),
+            Some(&json!({ "Name": format!("flow-{case}-updated"), "Processors": processors })),
+        )
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: UpdateChannelFlow must answer 200, got {} {:?}",
+        reply.status, reply.body
+    );
+}
+
+/// The `Status.Value` the message carries right now.
+async fn status_now(emulator: &Emulator, case: &str, channel: &str, message_id: &str) -> String {
+    let reply = message_status(emulator, channel, message_id).await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: GetChannelMessageStatus must answer 200, got {} {:?}",
+        reply.status, reply.body
+    );
+    reply.body["Status"]["Value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the status must carry a Value"))
+        .to_string()
 }
 
 /// Send one message with every member these cases read back, answering its `MessageId` and
@@ -743,6 +796,132 @@ async fn an_unanswered_message_settles_the_way_its_flow_declares() {
             late.status, late.body
         );
     }
+}
+
+/// RULE: what a message no processor answered for settles as is the declaration the channel
+/// flow processing it holds when that processing settles, so an `UpdateChannelFlow` accepted
+/// while the flow is still processing a message settles that message by the `FallbackAction`s
+/// the update wrote rather than by the ones that stood when the send was accepted — `FAILED`
+/// when one of them declares `ABORT`, `SENT` when every one declares `CONTINUE`
+/// (`smithy_query(query="doc", shape="Processor", member="FallbackAction")`).
+///
+/// The rows span the moves an update can make across that declaration: each direction between
+/// the two `FallbackAction` wire values, an update that re-states the declaration it already
+/// held, and updates that change the LENGTH of the processor list — appending an `ABORT` to
+/// three `CONTINUE`s and dropping the only `ABORT` of three — so the settled status is read
+/// off the whole list the update wrote rather than off one position or one list length.
+#[tokio::test]
+async fn an_updated_flow_settles_the_messages_it_is_processing_by_what_it_declares_now() {
+    let emulator = Emulator::new();
+    let rows: [(&str, &[&str], &[&str], &str); 6] = [
+        ("CONTINUE updated to ABORT", &["CONTINUE"], &["ABORT"], "FAILED"),
+        ("ABORT updated to CONTINUE", &["ABORT"], &["CONTINUE"], "SENT"),
+        ("CONTINUE re-stated as CONTINUE", &["CONTINUE"], &["CONTINUE"], "SENT"),
+        ("ABORT re-stated as ABORT", &["ABORT"], &["ABORT"], "FAILED"),
+        (
+            "an ABORT appended to three CONTINUEs",
+            &["CONTINUE", "CONTINUE", "CONTINUE"],
+            &["CONTINUE", "CONTINUE", "ABORT"],
+            "FAILED",
+        ),
+        (
+            "the only ABORT of three dropped",
+            &["ABORT", "CONTINUE", "CONTINUE"],
+            &["CONTINUE"],
+            "SENT",
+        ),
+    ];
+    for (index, (case, declared, updated, expected)) in rows.iter().enumerate() {
+        let token = format!("reflow{index}");
+        let (channel, flow) = channel_and_flow(&emulator, &token, declared).await;
+        let (message_id, sent_status) = send_message(&emulator, &channel, &token).await;
+        assert_eq!(
+            sent_status, "PENDING",
+            "case {case:?}: the send must report PENDING, got {sent_status:?}"
+        );
+
+        update_flow(&emulator, case, &flow, updated).await;
+        // The flow is still PROCESSING the message when the update lands, which is what the
+        // rule is about: a message the processing had already settled would be settled by
+        // what the flow declared before the update.
+        let pending = status_now(&emulator, case, &channel, &message_id).await;
+        assert_eq!(
+            pending, "PENDING",
+            "case {case:?}: the flow must still be processing the message when the update \
+             lands, got {pending:?}"
+        );
+
+        let settled = settled_status(&emulator, case, &channel, &message_id).await;
+        assert_eq!(
+            &settled, expected,
+            "case {case:?}: expected the status the UPDATED flow declares for an unanswered \
+             processor, got {settled:?}"
+        );
+        // Every reader of the message reports that one settled status.
+        let read = emulator.get_message(&channel, &message_id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: GetChannelMessage must answer 200 for a settled message, got {} {:?}",
+            read.status, read.body
+        );
+        assert_eq!(
+            read.body["ChannelMessage"]["Status"]["Value"],
+            json!(expected),
+            "case {case:?}: every reader must report the settled status, got {:?}",
+            read.body
+        );
+        assert_eq!(
+            read.body["ChannelMessage"]["Content"],
+            json!(SENT_CONTENT),
+            "case {case:?}: an unanswered message keeps the Content it was sent with, got {:?}",
+            read.body
+        );
+    }
+}
+
+/// RULE: a channel flow's declaration settles only the messages that flow is STILL processing
+/// — a message its processing has already settled keeps the status it settled with, and a
+/// message another flow is processing settles by THAT flow's declaration, whatever this update
+/// wrote.
+#[tokio::test]
+async fn an_update_leaves_settled_messages_and_other_flows_messages_alone() {
+    let emulator = Emulator::new();
+
+    // A message the flow was already done with when the update arrived: its processing
+    // settled it before anything was written, so the update has nothing to re-declare.
+    let case = "settled before the update";
+    let (channel, flow) = channel_and_flow(&emulator, "settled", &["CONTINUE"]).await;
+    let (message_id, _) = send_message(&emulator, &channel, "settled").await;
+    let settled = settled_status(&emulator, case, &channel, &message_id).await;
+    assert_eq!(
+        settled, "SENT",
+        "case {case:?}: a message every processor declares CONTINUE for settles SENT, got \
+         {settled:?}"
+    );
+    update_flow(&emulator, case, &flow, &["ABORT"]).await;
+    let after = status_now(&emulator, case, &channel, &message_id).await;
+    assert_eq!(
+        after, "SENT",
+        "case {case:?}: a settled message keeps the status it settled with, got {after:?}"
+    );
+
+    // A message pending under one flow, while a DIFFERENT flow of the same app instance is
+    // updated: the other flow is processing nothing of this channel's.
+    let case = "another flow updated";
+    let (other_channel, _) = channel_and_flow(&emulator, "processed", &["CONTINUE"]).await;
+    let unrelated = channel_flow(&emulator, "unrelated", &["CONTINUE"]).await;
+    let (other_message, sent_status) = send_message(&emulator, &other_channel, "processed").await;
+    assert_eq!(
+        sent_status, "PENDING",
+        "case {case:?}: the send must report PENDING, got {sent_status:?}"
+    );
+    update_flow(&emulator, case, &unrelated, &["ABORT", "ABORT"]).await;
+    let settled_other = settled_status(&emulator, case, &other_channel, &other_message).await;
+    assert_eq!(
+        settled_other, "SENT",
+        "case {case:?}: a message the updated flow is not processing settles by its own \
+         flow's declaration, got {settled_other:?}"
+    );
 }
 
 /// RULE: a callback is refused before anything is written when its `ChannelArn` names no
