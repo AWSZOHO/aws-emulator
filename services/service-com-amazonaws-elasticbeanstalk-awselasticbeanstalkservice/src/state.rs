@@ -2485,6 +2485,27 @@ pub struct Environment {
     /// whether this environment publishes its CNAME while its initial deployment
     /// is still running ([`Environment::published_cname`]).
     pub cname_prefix_stated: bool,
+    /// The `host:port` THIS EMULATOR answers this environment's own traffic at:
+    /// the socket its launch opened for it
+    /// ([`open_environment_address`]), which is what it publishes as its
+    /// `EndpointURL` ([`Environment::endpoint_url`]).
+    ///
+    /// `None` for an environment of an engine that vends no listeners at all,
+    /// which has no address of this machine's to hand a client and publishes the
+    /// name of what its own inventory holds instead.
+    pub endpoint_authority: Option<String>,
+    /// The `host:port` THIS EMULATOR answers the NAME this environment carries at:
+    /// the socket opened for that name ([`open_environment_name_address`]), which
+    /// is what the environment publishes as its `CNAME`
+    /// ([`Environment::published_cname`]).
+    ///
+    /// It travels WITH the name: a `SwapEnvironmentCNAMEs` hands each environment
+    /// the other's name and with it the address that name is answered at, so each
+    /// side goes on publishing the address of the name it now carries.
+    ///
+    /// `None` for an environment of an engine that vends no listeners at all,
+    /// which publishes the name itself.
+    pub cname_authority: Option<String>,
     pub tier: Option<EnvironmentTier>,
     /// "A list of links to other environments in the same group", which an
     /// environment composed from a manifest declaring links carries and every
@@ -2824,6 +2845,27 @@ pub struct ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// the first address is needed. `None` until then, and on an engine that
     /// vends no listeners at all. See [`EnvironmentPlaneEndpoint`].
     pub environment_plane: Option<EnvironmentPlaneEndpoint>,
+    /// The socket ONE environment's OWN published address is answered on, by
+    /// `EnvironmentId`: the port a client dials to reach that environment's
+    /// application, opened by the launch that provisioned it
+    /// ([`open_environment_address`]) and closed with the entry when the
+    /// environment is terminated, since "Environment is not running" leaves
+    /// nothing to answer there.
+    ///
+    /// Empty on an engine that vends no listeners at all, where an environment
+    /// publishes the name of what its own inventory holds instead.
+    pub environment_addresses: BTreeMap<String, EnvironmentPlaneEndpoint>,
+    /// The socket the NAME a CNAME prefix forms is answered on, by `(region,
+    /// prefix)`: the port a client dials to reach whichever environment CARRIES
+    /// that name now.
+    ///
+    /// Keyed by the NAME rather than by the environment, because a
+    /// `SwapEnvironmentCNAMEs` moves the names and moves no socket: a client that
+    /// dialled one name goes on reaching that name, served by the environment
+    /// that carries it after the swap ([`open_environment_name_address`]). Opened
+    /// by the launch that took the prefix and closed with the entry when no live
+    /// environment holds it any more.
+    pub cname_addresses: BTreeMap<(String, String), EnvironmentPlaneEndpoint>,
     /// The `host:port` every environment's published address starts with where
     /// this plane has no socket of its OWN: the address this emulator's own
     /// endpoint is reached at, recorded by the launch that needed an address
@@ -2877,6 +2919,11 @@ impl Default for ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             // No environment has an address yet, so there is no socket to serve
             // one on.
             environment_plane: None,
+            // And no environment has a socket of its own either: the launch that
+            // provisions one opens it.
+            environment_addresses: BTreeMap::new(),
+            // Nor is any name answered anywhere yet.
+            cname_addresses: BTreeMap::new(),
             // And nothing has had to fall back to the address this emulator's own
             // endpoint is reached at either.
             served_plane_authority: String::new(),
@@ -3706,6 +3753,28 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
                 completed.push(transition);
             }
         }
+        // A termination the clock has now completed leaves "Environment is not
+        // running", so nothing answers that environment's own address or the name
+        // it carried any more: the sockets they were answered on are dropped with
+        // their records here, which closes the ports.
+        let Self {
+            environments,
+            environment_addresses,
+            cname_addresses,
+            ..
+        } = self;
+        environment_addresses.retain(|environment_id, _| {
+            environments
+                .get(environment_id)
+                .is_some_and(|environment| !environment.is_terminated())
+        });
+        cname_addresses.retain(|(region, cname_prefix), _| {
+            environments.values().any(|environment| {
+                !environment.is_terminated()
+                    && environment.region == *region
+                    && environment.reserved_cname_prefix.as_deref() == Some(cname_prefix.as_str())
+            })
+        });
         for transition in completed {
             // The deployment landed BEFORE the call that asked for it completed,
             // so its event is recorded first and the two carry the same instant

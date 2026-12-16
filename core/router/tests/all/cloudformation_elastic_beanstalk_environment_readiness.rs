@@ -46,11 +46,6 @@ use super::query_wire::{element, elements, form_encode, opt_element, outputs_of}
 /// Elastic Beanstalk's API version, as its model declares it (`version: 2010-12-01`).
 const EB_API_VERSION: &str = "2010-12-01";
 
-/// The zone Elastic Beanstalk forms a CNAME prefix's fully qualified NAME in
-/// (`<prefix>.<region>.elasticbeanstalk.com`) — a zone Amazon Web Services serves, so no
-/// value published for a client to dial sits under it.
-const CNAME_ZONE: &str = "elasticbeanstalk.com";
-
 /// How long a poll below waits for a stack to reach a terminal status, and for the
 /// environment behind it to settle: generous, so a loaded host is not what decides the
 /// outcome. The spans themselves are each service's own and far shorter.
@@ -294,36 +289,33 @@ async fn a_stack_is_complete_only_once_its_environment_is_ready() {
         );
 
         // And it really holds its name: the published value is the ADDRESS this
-        // emulator answers the name the environment carries for the prefix it took
-        // at — an address of the machine this emulator runs on, never a host in the
-        // zone Amazon Web Services serves — and that prefix is taken for as long as
-        // the environment carries it. The prefix is the one the stack declared, or
-        // the environment's own name for a stack that declared none.
+        // emulator answers the name the environment carries at — a `host:port` of
+        // its own, which a client dials as it stands — and the prefix behind that
+        // name is taken for as long as the environment carries it. The prefix is
+        // the one the stack declared, or the environment's own name for a stack
+        // that declared none.
         let cname = element(&environments, "CNAME");
         let prefix = row.cname_prefix.unwrap_or(environment.as_str());
-        // The prefix as the published name carries it: one label, lower-cased the
-        // way DNS compares a label (every prefix these rows declare is already a
-        // label, so nothing else of it is folded here).
-        let label = prefix.to_ascii_lowercase();
-        assert_eq!(
-            cname,
-            eb::state::published_cname_address(region, &label),
-            "case {case:?}: the published CNAME is the address this emulator answers the name the \
-             prefix the stack's environment took forms in this Region at, got {cname:?}"
+        let (host, port) = cname.rsplit_once(':').unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the published CNAME is the host:port this emulator answers that \
+                 address on, got {cname:?}"
+            )
+        });
+        assert!(
+            host == "127.0.0.1" || host == "localhost" || host == "[::1]",
+            "case {case:?}: the published CNAME names an address of the machine this emulator \
+             runs on, got {cname:?}"
         );
         assert!(
-            !cname.contains(':')
-                && !cname.contains('/')
-                && !cname.to_ascii_lowercase().ends_with(CNAME_ZONE),
-            "case {case:?}: a published CNAME is an address a client dials, so it carries no port \
-             and no path and names no host of Amazon Web Services's, got {cname:?}"
+            port.parse::<u16>().is_ok_and(|port| port != 0),
+            "case {case:?}: the published CNAME carries the port the address is answered on, got \
+             {cname:?}"
         );
         assert!(
-            cname
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|address| address.is_loopback()),
-            "case {case:?}: the published CNAME is an address of the machine this emulator runs \
-             on, got {cname:?}"
+            !cname.contains('/'),
+            "case {case:?}: a published CNAME is an authority a client appends nothing to, so it \
+             carries no path, got {cname:?}"
         );
         let checked = elasticbeanstalk(
             &router,

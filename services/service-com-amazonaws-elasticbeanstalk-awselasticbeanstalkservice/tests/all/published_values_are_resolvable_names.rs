@@ -1,32 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHERE the values an environment publishes RESOLVE TO, over this service's
-//! awsQuery surface.
+//! WHERE the values an environment publishes LEAD, over this service's awsQuery
+//! surface.
 //!
 //! RULE under test: every value an operation of this service publishes for a client
-//! to reach an environment is an ADDRESS OF THE MACHINE THIS EMULATOR RUNS ON — an
-//! address literal with no port and no path — and THIS EMULATOR answers a request
-//! stating it for the environment that published it.
+//! to reach an environment is an address THIS EMULATOR ANSWERS ON — the `host:port`
+//! of a socket of its own, with no scheme and no path — and a client holding
+//! nothing but that value is answered there for the environment that published it.
 //! `EnvironmentDescription$CNAME` is "the URL to the CNAME for this
 //! environment" and `EndpointURL` is "for load-balanced, autoscaling environments,
 //! the URL to the LoadBalancer. For single-instance environments, the IP address of
 //! the instance" (`smithy_query(query="operation",
-//! operation="DescribeEnvironments")`): a client READS either and dials it, or
-//! writes it into a DNS record, a `Host` header or a health check first, so a value
-//! carrying a port or a path is useless for every one of those — and a host nothing
-//! here answers for is useless too.
+//! operation="DescribeEnvironments")`): a client READS either and then DIALS it, so
+//! a value naming a host this emulator does not answer on reaches nothing at all.
 //!
 //! The rows span what the rule generalises over: what the environment is MADE of —
 //! behind the documented default load balancer, or a single instance with no load
-//! balancer in front of it, which is what decides which of the `EndpointURL`'s two
-//! documented forms is published — and the Region, which is a label of every
-//! name published for an environment.
+//! balancer in front of it — and the Region it was launched in.
 //!
-//! What this suite does NOT repeat: the FORM of each published value and the prefix
-//! a client reads back out of it (`published_host_identities.rs`), the name a prefix
-//! RESERVES (`fully_qualified_cname_form.rs`) and the dial of a published address
-//! (`published_endpoint_is_dialable.rs`). What it holds is the one property every
-//! one of those values shares: it is a name, and it leads back here.
+//! What this suite does NOT repeat: the FORM of each published value
+//! (`published_host_identities.rs`), the name a prefix RESERVES
+//! (`fully_qualified_cname_form.rs`) and the dial of a published address with an
+//! application behind it (`published_endpoint_is_dialable.rs`). What it holds is
+//! the one property every one of those values shares: it leads back here.
 //!
 //! The HTTP harness is the one `all/lifecycle.rs` owns in this same test binary.
 
@@ -46,13 +42,6 @@ const APPLICATION: &str = "published-form-app";
 const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
 /// See [`NAMESPACE_ENVIRONMENT`].
 const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
-
-/// The zones a published value may NOT sit in — this service's own CNAME zone, and
-/// the one a load balancer's host sits under
-/// (`<prefix>.<region>.elasticbeanstalk.com`,
-/// `<balancer>.<region>.elb.amazonaws.com`): both are Amazon Web Services's, and a
-/// client handed a host under either reaches nothing near this process.
-const PUBLISHED_ZONES: &[&str] = &["elasticbeanstalk.com", "amazonaws.com"];
 
 /// What this emulator answers a request it serves for an environment running no
 /// application: the status a proxy answers for a request it has no upstream for
@@ -121,38 +110,24 @@ async fn ok_in(
     answer
 }
 
-/// Hold `value` to being an ADDRESS of the machine this emulator runs on which it
-/// answers for: a host with no port and no path, in none of the zones Amazon Web
-/// Services serves ([`PUBLISHED_ZONES`]), and one a request stating it is answered
-/// for this environment at.
-async fn assert_resolves_here(emulator: &Emulator, case: &str, member: &str, value: &str) {
+/// Hold `value` to being an address a client can DIAL AS PUBLISHED: the
+/// `host:port` of a socket this emulator answers on, carrying no scheme and no
+/// path, which a client holding nothing else reaches that environment at.
+async fn assert_resolves_here(case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
-    let host = value.trim_end_matches('.').to_ascii_lowercase();
-    assert!(
-        !PUBLISHED_ZONES.iter().any(|zone| host.ends_with(zone)),
-        "case {case:?}: the published {member} names a host in a zone Amazon Web Services serves, \
-         which nothing here is reached at, got {value:?}"
-    );
-    assert!(
-        host.parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        "case {case:?}: the published {member} is an address of the machine this emulator runs \
-         on, got {value:?}"
-    );
-    let answered = emulator.get_url(&format!("http://{value}/")).await;
+    let (status, body) =
+        crate::dialled_published_address::dialled_answer(case, value, "/").await;
     assert_eq!(
-        answered.status, NO_APPLICATION_STATUS,
-        "case {case:?}: a request stating the published {member} {value:?} must be answered for \
-         the environment that published it, got {} and body {}",
-        answered.status, answered.body
+        status, NO_APPLICATION_STATUS,
+        "case {case:?}: dialling the published {member} {value:?} must be answered for \
+         the environment that published it, got {status} and body {body:?}"
     );
 }
 
-/// RULE: both values an environment publishes are addresses of this machine which
-/// this emulator answers for — no port, no path, and a request stating either is
-/// answered for the environment that published it — whatever the environment is made
-/// of and
-/// whichever Region it was launched in.
+/// RULE: both values an environment publishes are addresses this emulator answers
+/// on — the `host:port` of a socket of its own — and a client holding nothing but
+/// one of them is answered there for the environment that published it, whatever
+/// the environment is made of and whichever Region it was launched in.
 #[tokio::test]
 async fn the_published_pair_resolves_to_this_emulator() {
     let emulator = Emulator::new();
@@ -183,7 +158,7 @@ async fn the_published_pair_resolves_to_this_emulator() {
         // name it takes — held to the rule here as well, since it is a value a
         // client reads and dials. The `EndpointURL` is answered by resources the
         // launch provisions, so it is reported once that has finished.
-        assert_resolves_here(&emulator, case, "CNAME", launched.expect("CNAME", case)).await;
+        assert_resolves_here(case, "CNAME", launched.expect("CNAME", case)).await;
         assert!(
             launched.value("EndpointURL").is_none(),
             "case {case:?}: a launching environment publishes no EndpointURL, got {:?} in body {}",
@@ -225,7 +200,7 @@ async fn the_published_pair_resolves_to_this_emulator() {
             let value = described
                 .expect(&format!("Environments/member/{member}"), case)
                 .to_string();
-            assert_resolves_here(&emulator, case, member, &value).await;
+            assert_resolves_here(case, member, &value).await;
         }
         // And a name of the same shape that no environment of this store answers at
         // is served nothing, so what makes a published value reachable is the

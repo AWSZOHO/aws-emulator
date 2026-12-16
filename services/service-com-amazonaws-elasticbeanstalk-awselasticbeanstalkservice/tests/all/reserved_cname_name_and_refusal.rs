@@ -188,26 +188,20 @@ async fn the_name_a_prefix_reserves_is_the_one_a_later_launch_is_refused_for() {
             "case {:?}: expected 200 from CreateEnvironment, got {} and body {}",
             row.case, launched.status, launched.body
         );
-        let published = launched
-            .expect("CNAME", row.case)
-            .to_string();
-        assert_published_cname(row.case, &published, row.region, &row.prefix);
-        // That value is the ADDRESS this emulator answers the very name the report
-        // reserved at: the name reads back as a prefix in a Region, and the
-        // published value is the one address belonging to them — one prefix, one
-        // reservation, three reads.
-        let (named_region, named_prefix) = eb::state::environment_address_parts(&reserved)
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {:?}: the reserved name names a prefix, got {reserved:?}",
-                    row.case
-                )
-            });
+        let environment_id = launched.expect("EnvironmentId", row.case).to_string();
+        let published = launched.expect("CNAME", row.case).to_string();
+        assert_published_cname(row.case, &published);
+        // The NAME that environment carries for the prefix it took, which is the
+        // name a later launch asking for that prefix is refused for: one prefix,
+        // one reservation, however it is read. It leads with the same prefix in
+        // the same Region as the value the report handed out while the prefix was
+        // free.
+        let held = eb::state::published_environment_cname(row.region, &row.prefix, &environment_id);
         assert_eq!(
-            published,
-            eb::state::published_cname_address(named_region, named_prefix),
-            "case {:?}: the environment taking the prefix publishes the address the name it was \
-             reported to reserve is answered at, got body {}",
+            eb::state::environment_address_parts(&held),
+            eb::state::environment_address_parts(&reserved),
+            "case {:?}: the environment taking the prefix carries a name for the prefix it was \
+             reported to reserve, got body {}",
             row.case,
             launched.body
         );
@@ -236,7 +230,7 @@ async fn the_name_a_prefix_reserves_is_the_one_a_later_launch_is_refused_for() {
              and body {}",
             row.case, refused.status, refused.body
         );
-        let expected = format!("DNS name ({published}) is not available.");
+        let expected = format!("DNS name ({held}) is not available.");
         assert_eq!(
             refused.error_message(),
             expected,

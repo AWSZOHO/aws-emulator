@@ -216,6 +216,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // application's web process on them — exactly as the launch
         // `CreateEnvironment` performs starts it.
         for started in composed.started {
+            // The socket THIS environment's own address is answered on, opened
+            // now that the composition has minted the id it serves: what the
+            // environment publishes as its `EndpointURL` is the `host:port` it is
+            // reached at ([`crate::state::open_environment_address`]).
+            if let Some(environment_id) = started.launched_environment_id.as_deref() {
+                crate::state::open_environment_address(&*self.engine, ctx, &region, environment_id)
+                    .await;
+                if let Some(cname_prefix) = started.launched_cname_prefix.as_deref() {
+                    crate::state::open_environment_name_address(
+                        &*self.engine,
+                        ctx,
+                        &region,
+                        cname_prefix,
+                        environment_id,
+                    )
+                    .await;
+                }
+            }
             match (started.streaming, started.deployed) {
                 (Some(streaming), deployed) => {
                     let output = match deployed {
@@ -238,8 +256,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         Ok(ComposeEnvironmentsOutput {
             // "Returns an EnvironmentDescription list": the environments this
-            // call composed, in the order its version labels named them.
-            environments: Some(composed.environments),
+            // call composed, in the order its version labels named them —
+            // RENDERED AGAIN now that the sockets their published addresses name
+            // are open, so this call answers with the very values every later read
+            // of each environment reports ([`Self::described`]).
+            environments: Some(
+                composed
+                    .environments
+                    .into_iter()
+                    .map(|described| {
+                        described
+                            .environment_id
+                            .as_deref()
+                            .and_then(|environment_id| self.described(environment_id))
+                            .unwrap_or(described)
+                    })
+                    .collect(),
+            ),
             // Every environment the call composed is reported in that one list,
             // so no page is left for a continuation token to name.
             next_token: None,
@@ -263,6 +296,13 @@ const NO_VALID_APPLICATION_VERSION: &str = "No valid application version found."
 /// configuration turned on, and the application that configuration deploys —
 /// both read while the store was held.
 struct StartedComponent {
+    /// The `EnvironmentId` of an environment this composition LAUNCHED, which the
+    /// socket that environment's own address is answered on is opened for.
+    /// `None` for a component the composition updated, which already has one.
+    launched_environment_id: Option<String>,
+    /// The CNAME PREFIX such a launch took, which the socket the NAME it forms is
+    /// answered on is opened for. `None` for the same reason.
+    launched_cname_prefix: Option<String>,
     /// `None` for an environment whose configuration streams no instance log.
     streaming: Option<crate::state::InstanceLogStreaming>,
     /// `None` for an environment running no application this emulator starts.
@@ -297,6 +337,28 @@ struct ResolvedComponent {
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironments<Eng> {
+    /// The description of the environment `environment_id` as it STANDS, read off
+    /// the stored record — the same composition every later read of it answers
+    /// with ([`crate::state::environment_description`]).
+    ///
+    /// Read again at the end of the composition for the reason
+    /// `CreateEnvironment`'s own reader states: the sockets an environment's
+    /// published addresses name are opened once the record holds the id and the
+    /// prefix they serve, and the addresses are composed over the record.
+    ///
+    /// `None` on an engine carrying no store of this service's, or for a record
+    /// that is gone, where the caller keeps the description the composition
+    /// rendered.
+    fn described(&self, environment_id: &str) -> Option<CreateEnvironmentOutput> {
+        let state = crate::state::service_state(&*self.engine)?;
+        let store = state.lock();
+        let environment = store.environments.get(environment_id)?;
+        Some(crate::state::environment_description!(
+            CreateEnvironmentOutput,
+            environment
+        ))
+    }
+
     /// COMPOSE the group the request's version labels describe: everything this
     /// operation decides and stores, which is all of it that happens under this
     /// service's store.
@@ -625,7 +687,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         let deployed = (!refused)
             .then(|| store.deployed_application(&environment_id))
             .flatten();
-        Ok((output, StartedComponent { streaming, deployed }))
+        // The prefix the launch took, read back off the record it reserved it on.
+        let cname_prefix = store
+            .environments
+            .get(&environment_id)
+            .and_then(|environment| environment.reserved_cname_prefix.clone());
+        Ok((
+            output,
+            StartedComponent {
+                launched_environment_id: Some(environment_id),
+                launched_cname_prefix: cname_prefix,
+                streaming,
+                deployed,
+            },
+        ))
     }
 
     /// UPDATE the environment the group already holds under the name
@@ -651,6 +726,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             return Ok((
                 crate::state::environment_description!(CreateEnvironmentOutput, environment),
                 StartedComponent {
+                    launched_environment_id: None,
+                    launched_cname_prefix: None,
                     streaming: None,
                     deployed: None,
                 },
@@ -715,7 +792,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         if let Some(deployed) = deployed.as_ref() {
             crate::state::record_process_start_requested(&deployed.process);
         }
-        Ok((output, StartedComponent { streaming, deployed }))
+        Ok((
+            output,
+            StartedComponent {
+                // An environment this composition UPDATED was launched by an
+                // earlier call, which opened the socket its own address is
+                // answered on.
+                launched_environment_id: None,
+                launched_cname_prefix: None,
+                streaming,
+                deployed,
+            },
+        ))
     }
 }
 

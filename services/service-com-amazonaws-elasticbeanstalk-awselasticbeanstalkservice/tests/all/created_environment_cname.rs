@@ -281,7 +281,7 @@ async fn a_launch_publishes_no_endpoint_until_it_has_finished() {
              {cname:?}",
             cname.len()
         );
-        assert_published_cname(case, &cname, row.region, &row.held_prefix());
+        assert_published_cname(case, &cname);
         // And it keeps that name on every later read.
         assert_eq!(
             described(&emulator, case, row.region, &environment_id)
@@ -331,29 +331,16 @@ async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
             &created,
             row.cname_prefix.is_some(),
         );
-        // A launch that stated its prefix answers with the name it carries for
-        // that prefix: one prefix, one reservation, whichever path reports it.
+        // A launch that stated its prefix answers with the ADDRESS this emulator
+        // answers the name it carries for that prefix at: one prefix, one
+        // reservation, whichever path reports it — and the reservation itself is
+        // what the check below reports on.
         let published = created.value("CNAME").map(str::to_string);
         if row.cname_prefix.is_some() {
             let published = published
                 .as_deref()
                 .unwrap_or_else(|| panic!("case {case:?}: a stated prefix publishes its name"));
-            assert_published_cname(case, published, row.region, &row.held_prefix());
-            // And that address belongs to the very NAME the check reported the
-            // prefix would reserve: the name reads back as a prefix in a Region
-            // and the published value is the address this emulator answers THAT
-            // name at — one prefix, one reservation, whichever path reports it.
-            let (named_region, named_prefix) = eb::state::environment_address_parts(&reserved)
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: the reserved name names a prefix, got {reserved:?}")
-                });
-            assert_eq!(
-                published,
-                eb::state::published_cname_address(named_region, named_prefix),
-                "case {case:?}: the launch publishes the address the name it was reported to \
-                 reserve is answered at, got body {}",
-                created.body
-            );
+            assert_published_cname(case, published);
         }
         // The prefix the launch TOOK is the one the check reports on, and it is
         // taken from this call onwards — the launch is not waited for.
@@ -407,7 +394,20 @@ async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
         );
         let expected = format!(
             "DNS name ({}) is not available.",
-            published.as_deref().unwrap_or(reserved.as_str())
+            match row.cname_prefix.is_some() {
+                // The holder STATED its prefix, so it reports the name it carries
+                // for it from its launching call onwards: the prefix, a label of
+                // the environment's own, and its Region.
+                true => eb::state::published_environment_cname(
+                    row.region,
+                    &row.held_prefix(),
+                    created.expect("EnvironmentId", case),
+                ),
+                // A holder whose prefix was GENERATED reports nothing while its
+                // initial deployment runs, so the refusal names the bare name the
+                // prefix reserves — the value the check reported above.
+                false => reserved.clone(),
+            }
         );
         assert_eq!(
             refused.error_message(),

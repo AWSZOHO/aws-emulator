@@ -32,7 +32,7 @@
 
 use crate::composed_environments::{compose, given_application, given_version, manifest};
 use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
-use crate::lifecycle::{assert_published_address, assert_published_cname, TEST_REGION};
+use crate::lifecycle::{assert_published_address, assert_published_cname};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -125,8 +125,8 @@ fn holds_the_rule(case: &str, row: &Row, described: &Answer) -> Option<(String, 
             "case {case:?}: an environment still {status} has nothing provisioned to answer at, \
              so it publishes no EndpointURL, got {endpoint_url:?}"
         );
-        if let (Some(cname), Some(prefix)) = (cname.as_deref(), row.cname_prefix) {
-            assert_published_cname(case, cname, TEST_REGION, prefix);
+        if let (Some(cname), Some(_prefix)) = (cname.as_deref(), row.cname_prefix) {
+            assert_published_cname(case, cname);
         }
         return None;
     }
@@ -138,7 +138,7 @@ fn holds_the_rule(case: &str, row: &Row, described: &Answer) -> Option<(String, 
         )
     };
     match row.cname_prefix {
-        Some(prefix) => assert_published_cname(case, &cname, TEST_REGION, prefix),
+        Some(_prefix) => assert_published_cname(case, &cname),
         None => assert_published_address(case, "CNAME", &cname),
     }
     assert_published_address(case, "EndpointURL", &endpoint_url);

@@ -4,17 +4,17 @@
 //! awsQuery HTTP surface.
 //!
 //! RULE under test: every value an operation of this service publishes for a
-//! client to REACH an environment names a host THIS EMULATOR ANSWERS ON — an
-//! address of the machine it runs on — and never a host in a zone Amazon Web
-//! Services serves. `EnvironmentDescription$CNAME` is "the URL to the CNAME for
-//! this environment" and `EndpointURL` is "for load-balanced, autoscaling
-//! environments, the URL to the LoadBalancer. For single-instance environments,
-//! the IP address of the instance" (`smithy_query(query="operation",
+//! client to REACH an environment names a host THIS EMULATOR ANSWERS ON — the
+//! `host:port` of a socket of the machine it runs on — and never a host in a zone
+//! Amazon Web Services serves. `EnvironmentDescription$CNAME` is "the URL to the
+//! CNAME for this environment" and `EndpointURL` is "for load-balanced,
+//! autoscaling environments, the URL to the LoadBalancer. For single-instance
+//! environments, the IP address of the instance" (`smithy_query(query="operation",
 //! operation="DescribeEnvironments")`): each is the one address a client has for
-//! reaching the application the environment runs, so it dials it or states it as a
-//! request's `Host`. A value naming a host of Amazon Web Services's resolves
-//! nowhere near this process, or worse at genuine infrastructure, so the client
-//! reaches no environment at all even though the control-plane read succeeded.
+//! reaching the application the environment runs, so it DIALS it. A value naming a
+//! host of Amazon Web Services's resolves nowhere near this process, or worse at
+//! genuine infrastructure, so the client reaches no environment at all even though
+//! the control-plane read succeeded.
 //!
 //! The rows span what the rule generalises over: WHICH member published the value
 //! and so what it is about (the name the environment carries, and what answers the
@@ -185,29 +185,21 @@ async fn described(
     .to_string()
 }
 
-/// Hold one published value to the rule: a host of the machine this emulator runs
-/// on, carrying no scheme, no port and no path, under none of [`FOREIGN_ZONES`].
+/// Hold one published value to the rule: the `host:port` of a socket of the
+/// machine this emulator runs on, carrying no scheme and no path, under none of
+/// [`FOREIGN_ZONES`].
 fn assert_names_an_own_host(case: &str, member: &str, value: &str) {
-    assert!(
-        !value.contains("://") && !value.contains(':') && !value.contains('/'),
-        "case {case:?}: the published {member} is a host a client dials, so it carries no scheme, \
-         no port and no path, got {value:?}"
-    );
+    // The shared reading of the form: an authority whose host is this machine's
+    // and whose port is the one the address is answered on.
+    crate::lifecycle::assert_published_address(case, member, value);
     let folded = value.to_ascii_lowercase();
     for zone in FOREIGN_ZONES {
         assert!(
-            !folded.ends_with(zone),
+            !folded.contains(zone),
             "case {case:?}: the published {member} names a host in {zone:?}, which Amazon Web \
              Services serves and nothing here is reached at, got {value:?}"
         );
     }
-    assert!(
-        value
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        "case {case:?}: the published {member} is an address of the machine this emulator runs \
-         on, got {value:?}"
-    );
 }
 
 /// RULE: every value a settled environment publishes names a host this emulator
@@ -246,12 +238,12 @@ async fn every_published_value_names_a_host_this_emulator_answers_on() {
             // plane renders for an address with nothing behind it is the answer —
             // an answer FOR this environment rather than the one a host no
             // environment of this store answers at is given.
-            let answered = emulator.get_url(&format!("http://{value}/")).await;
+            let (status, body) =
+                crate::dialled_published_address::dialled_answer(case, value, "/").await;
             assert_eq!(
-                answered.status, NO_APPLICATION_STATUS,
-                "case {case:?}: a request stating the published {member} {value:?} must be \
-                 answered for the environment that published it, got {} and body {}",
-                answered.status, answered.body
+                status, NO_APPLICATION_STATUS,
+                "case {case:?}: dialling the published {member} {value:?} must be \
+                 answered for the environment that published it, got {status} and body {body:?}"
             );
         }
         // The two are different values: one is the address the NAME is answered at
@@ -409,12 +401,12 @@ async fn a_swap_moves_the_published_name_address_and_leaves_the_own_address() {
         ("blue EndpointURL", &blue_endpoint),
         ("green EndpointURL", &green_endpoint),
     ] {
-        let answered = emulator.get_url(&format!("http://{value}/")).await;
+        let (status, body) =
+            crate::dialled_published_address::dialled_answer(case, value, "/").await;
         assert_eq!(
-            answered.status, NO_APPLICATION_STATUS,
-            "case {case:?}: a request stating the {member} {value:?} must still be answered for \
-             the environment it belongs to, got {} and body {}",
-            answered.status, answered.body
+            status, NO_APPLICATION_STATUS,
+            "case {case:?}: dialling the {member} {value:?} must still be answered for \
+             the environment it belongs to, got {status} and body {body:?}"
         );
     }
 }

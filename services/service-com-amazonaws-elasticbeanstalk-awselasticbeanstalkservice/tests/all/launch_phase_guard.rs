@@ -261,23 +261,15 @@ async fn a_launch_holds_its_prefix_and_publishes_the_name_once_provisioned() {
             );
         }
 
-        // Once the provisioning has finished the environment publishes the name
-        // whose first label is the prefix the launch took.
+        // Once the provisioning has finished the environment publishes the
+        // ADDRESS this emulator answers the name it took at; that the PREFIX
+        // behind it is the one the launch took is what the reservation above
+        // reports.
         wait_for_status(&emulator, case, row.environment, eb::state::STATUS_READY).await;
         let cname = reported_cname(&emulator, case, row.environment)
             .await
             .unwrap_or_else(|| panic!("case {case:?}: expected a CNAME once the launch is done"));
-        let expected_prefix = row.cname_prefix.map(str::to_string).unwrap_or_else(|| {
-            // A launch that named no prefix is published under the environment's
-            // own name.
-            row.environment.to_string()
-        });
-        crate::lifecycle::assert_published_cname(
-            case,
-            &cname,
-            crate::lifecycle::TEST_REGION,
-            &expected_prefix,
-        );
+        crate::lifecycle::assert_published_cname(case, &cname);
     }
 }
 

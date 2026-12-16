@@ -472,7 +472,5 @@ async fn create_environment_holds_the_same_cname_rule() {
     assert_published_cname(
         "another region",
         published.expect("Environments/member/CNAME", "another region"),
-        "eu-central-1",
-        "taken-prefix",
     );
 }

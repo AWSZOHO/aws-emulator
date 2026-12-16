@@ -20,7 +20,7 @@
 //! binary.
 
 use crate::lifecycle::{
-    assert_published_cname, wait_for_status, Answer, Emulator, SOLUTION_STACK, TEST_REGION,
+    assert_published_cname, wait_for_status, Answer, Emulator, SOLUTION_STACK,
 };
 
 /// The application every environment below belongs to.
@@ -227,8 +227,6 @@ async fn a_name_is_held_until_its_environment_is_terminated_and_can_then_be_take
         assert_published_cname(
             case,
             published.expect("Environments/member/CNAME", case),
-            TEST_REGION,
-            prefix,
         );
         let both = ok(
             &emulator,

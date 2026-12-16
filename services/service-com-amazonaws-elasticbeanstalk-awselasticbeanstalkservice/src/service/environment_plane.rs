@@ -6,17 +6,19 @@
 //!
 //! An environment publishes the identity its traffic goes to —
 //! `EnvironmentDescription$CNAME`, "the URL to the CNAME for this environment",
-//! and the `EndpointURL` beside it — and a client READS it, resolves it and
-//! dials it. Both are DNS-level NAMES or addresses, carrying no port and no path
-//! ([`crate::state::published_addresses`]): the name the environment carries for
-//! the prefix it holds, and the host of the load balancer or the address of the
-//! instance answering behind it. A request that states one of them as its host is
-//! served by the leading labels of that host ([`crate::state::published_host`]) —
-//! the name a prefix forms in its Region, the host of a load balancer, or an
-//! instance's address. A client holding only this emulator's own authority reaches
-//! the same environments by the plane PATHS beside them: the Region and the CNAME
-//! prefix ([`crate::state::environment_plane_path`]), or the environment's own id
-//! ([`crate::state::environment_own_plane_path`]).
+//! and the `EndpointURL` beside it — and a client READS it and dials it. Each is
+//! the `host:port` of a socket of this emulator's own
+//! ([`crate::state::published_addresses`]): the one the NAME the environment
+//! carries is answered on, and the one the environment itself is. A request that
+//! arrives on such a socket is relayed under that address's plane PATH
+//! ([`crate::state::environment_plane_path`] for the name,
+//! [`crate::state::environment_own_plane_path`] for the environment), so WHICH
+//! environment answers is resolved per request. A client that states a published
+//! NAME as its host is served by the leading labels of that host
+//! ([`crate::state::published_host`]) — the name a prefix forms in its Region, the
+//! host of a load balancer, or an instance's address — and a client holding only
+//! this emulator's own authority reaches the same environments by those plane
+//! paths.
 //!
 //! Neither addressing names a modelled operation of this service: the front door
 //! could resolve no operation for such a request and answered a routing failure,

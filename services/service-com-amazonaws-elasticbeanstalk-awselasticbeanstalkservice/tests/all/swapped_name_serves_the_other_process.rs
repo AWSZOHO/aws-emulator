@@ -197,30 +197,31 @@ async fn published_address(
 /// looked at again until the APPLICATION has answered or [`ANSWER_DEADLINE`] has
 /// passed.
 async fn boot_at(emulator: &Emulator, case: &str, address: &str) -> String {
-    let url = format!("http://{address}/boot");
+    let _ = emulator;
     let deadline = Instant::now() + ANSWER_DEADLINE;
     loop {
-        let answered = emulator.get_url(&url).await;
-        if !NOT_THE_APPLICATIONS.contains(&answered.status) || Instant::now() >= deadline {
+        let (status, body) =
+            crate::dialled_published_address::dialled_answer(case, address, "/boot").await;
+        if !NOT_THE_APPLICATIONS.contains(&status) || Instant::now() >= deadline {
             assert_eq!(
-                answered.status, 200,
-                "case {case:?}: expected {url} to be answered by the deployed application, got \
-                 {} and body {}",
-                answered.status, answered.body
+                status, 200,
+                "case {case:?}: expected {address}/boot to be answered by the deployed \
+                 application, got {status} and body {body}"
             );
             let report: serde_json::Value =
-                serde_json::from_str(&answered.body).unwrap_or_else(|failure| {
+                serde_json::from_str(&body).unwrap_or_else(|failure| {
                     panic!(
-                        "case {case:?}: expected the application's own report at {url}, got {:?} \
-                         ({failure})",
-                        answered.body
+                        "case {case:?}: expected the application's own report at {address}/boot, \
+                         got {body:?} ({failure})"
                     )
                 });
             return report
                 .get("boot")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_else(|| {
-                    panic!("case {case:?}: expected a process identity at {url}, got {report}")
+                    panic!(
+                        "case {case:?}: expected a process identity at {address}/boot, got {report}"
+                    )
                 })
                 .to_string();
         }

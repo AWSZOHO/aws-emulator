@@ -175,14 +175,10 @@ async fn a_composition_creates_the_group_and_takes_its_names() {
             .first()
             .and_then(|environment| environment.value("CNAME").map(str::to_string))
             .unwrap_or_default();
-        crate::lifecycle::assert_published_cname(
-            case,
-            &cname,
-            crate::lifecycle::TEST_REGION,
-            row.requested_prefix,
-        );
-        // That value is the address of the MANIFEST's prefix and of no other, which
-        // the assertion above pins it to: one name in one Region has one address.
+        crate::lifecycle::assert_published_cname(case, &cname);
+        // WHICH name that address answers is the socket's own question, so the
+        // prefix the manifest declared is asserted where it is observable: it is
+        // HELD after the composition, which is what taking it means.
         let after = dns_availability(&emulator, case, row.requested_prefix).await;
         assert_eq!(
             after.value("Available"),

@@ -133,6 +133,13 @@ impl Environment {
             cname,
             reserved_cname_prefix: Some(cname_prefix),
             cname_prefix_stated,
+            // The socket this environment's own address is answered on is opened
+            // by the launching CALL, once the record below holds the id that
+            // socket serves ([`open_environment_address`]).
+            endpoint_authority: None,
+            // And so is the socket the NAME it carries is answered on
+            // ([`open_environment_name_address`]).
+            cname_authority: None,
             tier,
             option_settings,
             // A launch deploys the configuration it was given, so there is no

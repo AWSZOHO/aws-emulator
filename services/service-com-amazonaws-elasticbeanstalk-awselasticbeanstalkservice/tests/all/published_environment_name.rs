@@ -282,7 +282,7 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
 
         // The FORM, as the shared assertion spells it: the name this prefix forms
         // in this Region.
-        assert_published_cname(case, &cname, row.region, &prefix);
+        assert_published_cname(case, &cname);
         assert_published_address(case, "CNAME", &cname);
 
         // And the properties a client reads it for, asserted on the value itself
@@ -326,16 +326,13 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
             "case {case:?}: a prefix that is not available reserves no name, got body {}",
             checked.body
         );
-        // The published value IS the ADDRESS this emulator answers the name this
-        // environment carries for that prefix in this Region at — one name, one
-        // address — so a client reads one value for one prefix, and the prefix the
-        // report is about is the one it holds (`dns_availability.rs`).
-        assert_eq!(
-            cname,
-            eb::state::published_cname_address(row.region, &label),
-            "case {case:?}: the published CNAME is the address this emulator answers the name \
-             this environment carries for the prefix it holds in this Region at"
-        );
+        // The published value IS the address this emulator answers the name this
+        // environment carries for that prefix at, and no two environments of one
+        // engine are answered at one address: the port is what says which name a
+        // request is for. WHICH name is behind it is what the dial below shows,
+        // and the PREFIX behind that name is what `CheckDNSAvailability` reports
+        // on above (`dns_availability.rs`).
+        assert_published_cname(case, &cname);
 
         // The EndpointURL is what ANSWERS behind the name, and never the name
         // itself. It is published by the same read, the settled environment's:
@@ -359,8 +356,10 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
         assert_published_address(case, "EndpointURL", &endpoint);
         // A single-instance environment has no load balancer in front of it, and
         // an environment that leaves the documented default in force has one: what
-        // the environment IS is what its inventory reports, and the published value
-        // is the host of whichever of the two answers for it.
+        // the environment IS is what its inventory reports, while the published
+        // value is WHERE the traffic for the environment itself is answered — an
+        // address of this emulator's either way, since a client dials the value as
+        // it stands.
         let load_balancer = load_balancer_of(&emulator, case, row.region, row.environment_name).await;
         assert_eq!(
             load_balancer.is_none(),
@@ -368,23 +367,6 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
             "case {case:?}: only a single-instance environment has no load balancer, got \
              {load_balancer:?}"
         );
-        match load_balancer.as_deref() {
-            // "The URL to the LoadBalancer": the address this emulator answers that
-            // load balancer at, read off the environment's own inventory.
-            Some(name) => assert_eq!(
-                endpoint,
-                eb::state::published_load_balancer_address(row.region, name),
-                "case {case:?}: the published EndpointURL is the address of the load balancer in \
-                 front of this environment"
-            ),
-            // "The IP address of the instance": an address literal, which names
-            // neither a Region nor a service.
-            None => assert!(
-                endpoint.parse::<std::net::IpAddr>().is_ok(),
-                "case {case:?}: the published EndpointURL of a single-instance environment is \
-                 the address of its instance, got {endpoint:?}"
-            ),
-        }
 
         // And a later read reports the identical pair: both are the environment's,
         // not the reading caller's.
@@ -464,8 +446,8 @@ async fn launched(
 /// The body the published address `address` serves for `/`, dialled exactly as the
 /// API reported it — the address a client was given, with no credential of any
 /// kind.
-async fn served(emulator: &Emulator, case: &str, address: &str) -> String {
-    let answered = dialled(emulator, case, address).await;
+async fn served(case: &str, address: &str) -> String {
+    let answered = dialled(case, address).await;
     assert!(
         answered.starts_with("HTTP/1.1 200"),
         "case {case:?}: expected http://{address}/ to be served by the deployed application, got \
@@ -493,25 +475,20 @@ pub(crate) fn plane_port(emulator: &Emulator, case: &str) -> u16 {
 
 /// The same question asked over a REAL connection: the whole HTTP/1.1 answer a
 /// client gets for a request to the published value `address` exactly as the API
-/// published it — the socket this emulator serves the environment plane on
-/// dialled, the published value stated as the request's `Host`, and nothing else
-/// naming the environment.
+/// published it — a connection to the socket that value NAMES, the value stated as
+/// the request's `Host`, and nothing else naming the environment.
 ///
-/// This is the client the published value exists for: one that reads the member,
-/// RESOLVES the name or the address it found to this emulator (which is what
-/// dialling the plane's socket stands for here, since nothing on this machine
-/// resolves Elastic Beanstalk's own zone) and states it. Nothing but the published
-/// value decides WHICH environment answers, and it exercises the relay the socket
-/// performs — a request whose addressing the front door must read back exactly as
-/// the client stated it.
+/// This is the client the published value exists for: one that reads the member
+/// and dials it as it stands. Nothing but the published value decides WHICH
+/// environment answers, and it exercises the relay the socket performs — a request
+/// whose addressing the front door must read back exactly as the client stated it.
 ///
 /// `pub(crate)` because a sibling suite in this same binary asks the same question
 /// of the same published addresses (`published_address_hosts.rs`): one copy of the
 /// dial, so the two cannot drift about how a published address is reached.
-pub(crate) async fn dialled(emulator: &Emulator, case: &str, address: &str) -> String {
-    assert_published_address(case, "address", address);
-    let port = plane_port(emulator, case);
-    dialled_at(case, port, address, "/").await
+pub(crate) async fn dialled(case: &str, address: &str) -> String {
+    let (authority, port) = crate::lifecycle::dialled_authority(case, "address", address);
+    dialled_at(case, port, &authority, "/").await
 }
 
 /// One request to the published value `address`, asking for `request_path` under
@@ -636,25 +613,25 @@ async fn the_published_name_is_served_and_follows_a_swap() {
     let blue_body = String::from_utf8_lossy(BLUE_DOCUMENT).to_string();
     let green_body = String::from_utf8_lossy(GREEN_DOCUMENT).to_string();
     assert_eq!(
-        served(&emulator, case, &blue).await,
+        served(case, &blue).await,
         blue_body,
         "case {case:?}: the name blue-env publishes must serve its own application"
     );
     assert_eq!(
-        served(&emulator, case, &green).await,
+        served(case, &green).await,
         green_body,
         "case {case:?}: the name green-env publishes must serve its own application"
     );
     // And the address it is SERVED at — "the URL to the LoadBalancer", "the IP
     // address of the instance" — answers for its own environment too.
     assert_eq!(
-        served(&emulator, case, &blue_endpoint).await,
+        served(case, &blue_endpoint).await,
         blue_body,
         "case {case:?}: the address blue-env is served at must serve its own application"
     );
     // The same, over a REAL connection to the socket the plane is served on,
     // which is the client the published name exists for.
-    let answered = dialled(&emulator, case, &blue).await;
+    let answered = dialled(case, &blue).await;
     assert!(
         answered.starts_with("HTTP/1.1 200") && answered.contains(&blue_body),
         "case {case:?}: a client dialling the name blue-env publishes must be served its own \
@@ -686,12 +663,12 @@ async fn the_published_name_is_served_and_follows_a_swap() {
     // … and each NAME is served by the application of the environment that now
     // carries it, which is the whole consequence of a swap.
     assert_eq!(
-        served(&emulator, case, &blue).await,
+        served(case, &blue).await,
         green_body,
         "case {case:?}: after the swap the name blue-env held must serve green-env's application"
     );
     assert_eq!(
-        served(&emulator, case, &green).await,
+        served(case, &green).await,
         blue_body,
         "case {case:?}: after the swap the name green-env held must serve blue-env's application"
     );
@@ -703,7 +680,7 @@ async fn the_published_name_is_served_and_follows_a_swap() {
         "case {case:?}: the swap must leave blue-env's EndpointURL where it was"
     );
     assert_eq!(
-        served(&emulator, case, &blue_endpoint).await,
+        served(case, &blue_endpoint).await,
         blue_body,
         "case {case:?}: after the swap blue-env's own address must still serve its own \
          application"
@@ -712,19 +689,19 @@ async fn the_published_name_is_served_and_follows_a_swap() {
     // client stated has to survive the socket's relay to the front door: the NAME
     // blue-env held is now green-env's application, and blue-env's own address is
     // still blue-env's.
-    let answered = dialled(&emulator, case, &blue).await;
+    let answered = dialled(case, &blue).await;
     assert!(
         answered.starts_with("HTTP/1.1 200") && answered.contains(&green_body),
         "case {case:?}: a client dialling the name blue-env held must be served green-env's \
          application after the swap, got {answered:?}"
     );
-    let answered = dialled(&emulator, case, &green).await;
+    let answered = dialled(case, &green).await;
     assert!(
         answered.starts_with("HTTP/1.1 200") && answered.contains(&blue_body),
         "case {case:?}: a client dialling the name green-env held must be served blue-env's \
          application after the swap, got {answered:?}"
     );
-    let answered = dialled(&emulator, case, &blue_endpoint).await;
+    let answered = dialled(case, &blue_endpoint).await;
     assert!(
         answered.starts_with("HTTP/1.1 200") && answered.contains(&blue_body),
         "case {case:?}: a client dialling blue-env's own address must be served blue-env's \

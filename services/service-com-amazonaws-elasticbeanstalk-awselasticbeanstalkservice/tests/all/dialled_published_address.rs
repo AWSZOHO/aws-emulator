@@ -5,16 +5,14 @@
 //!
 //! The rule under test: every value this service publishes for a client to reach
 //! an environment — `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
-//! environment") and the `EndpointURL` beside it — is a HOST a client states and
-//! is then answered at: a client that knows nothing but that value opens a
-//! connection to the socket this emulator serves the environment plane on (what a
-//! resolver pointed at this emulator answers the published host with), states that
-//! published host, asks for a path, and is answered by the application of the
-//! environment the host names NOW — the instance that application runs on carrying
-//! everything the deployment applied to it from the bundle's
-//! `.ebextensions/*.config`. `SwapEnvironmentCNAMEs` exchanges the CNAMEs and with
-//! them which application answers at each of them, while each environment's own
-//! `EndpointURL` goes on reaching its own.
+//! environment") and the `EndpointURL` beside it — is an ADDRESS a client dials as
+//! it stands: a client that knows nothing but that value opens a connection to the
+//! socket it names, states it, asks for a path, and is answered by the application
+//! of the environment that address names NOW — the instance that application runs
+//! on carrying everything the deployment applied to it from the bundle's
+//! `.ebextensions/*.config`. `SwapEnvironmentCNAMEs` exchanges the addresses the
+//! two names are answered at and with them which application answers at each,
+//! while each environment's own `EndpointURL` goes on reaching its own.
 //!
 //! Every assertion here is made over a REAL connection to the address the API
 //! published, with no credential of any kind, so a published address no
@@ -33,7 +31,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::lifecycle::{assert_published_address, Emulator, POLL_INTERVAL};
+use crate::lifecycle::{Emulator, POLL_INTERVAL};
 use crate::running_application_process::{launched, published};
 
 /// The two environments the suite launches, each deploying a bundle of its own.
@@ -291,41 +289,49 @@ async fn published_address(
 /// One answer a client gets by dialling the published address `address` and asking
 /// for `request_path` under it: the status it carries and its body.
 ///
-/// The connection goes to the socket that address names — `port`, the port the
-/// published value carries — the request states that address's authority and asks
-/// for its path with `request_path` under it; nothing else about this emulator is
-/// known to the client, which is what makes the published value an address it can
-/// be reached at. Tried again until the APPLICATION has answered (a request this
-/// emulator had no run slot for is its own answer, not the application's) or
-/// [`ANSWER_DEADLINE`] has passed.
+/// The connection goes to the socket that address NAMES — the `host:port` the
+/// published value itself carries — and the request states that authority and asks
+/// for `request_path`; nothing else about this emulator is known to the client,
+/// which is what makes the published value an address it can be reached at. Tried
+/// again until the APPLICATION has answered (a request this emulator had no run
+/// slot for is its own answer, not the application's) or [`ANSWER_DEADLINE`] has
+/// passed.
 ///
 /// `pub(crate)` for the same reason as [`NOT_THE_APPLICATIONS`]: the sibling suite
 /// that dials the published addresses of its own launches reads them back through
 /// this one dial rather than keeping a second copy of it.
 pub(crate) async fn dialled_read(
     case: &str,
-    port: u16,
     address: &str,
     request_path: &str,
 ) -> (u16, String) {
-    assert_published_address(case, "address", address);
-    let at = address.find('/').unwrap_or(address.len());
-    let (authority, base) = address.split_at(at);
-    let target = format!("{base}{request_path}");
     let deadline = Instant::now() + ANSWER_DEADLINE;
     loop {
-        let answered = one_request(case, port, authority, &target).await;
-        let status = status_of(case, &answered, address);
+        let (status, body) = dialled_answer(case, address, request_path).await;
         if !NOT_THE_APPLICATIONS.contains(&status) || Instant::now() >= deadline {
             assert!(
                 !NOT_THE_APPLICATIONS.contains(&status),
                 "case {case:?}: expected {address}{request_path} to be answered by the deployed \
-                 application, got {answered:?}"
+                 application, got {status} and body {body:?}"
             );
-            return (status, body_of(&answered));
+            return (status, body);
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// ONE answer the published address `address` gives for `request_path`, whatever it
+/// is: the status and the body read off a real connection to the socket that
+/// address names, with no retry and no expectation of whose answer it is.
+///
+/// `pub(crate)` for the suites that assert what a published address answers
+/// BEFORE any application runs behind it — this emulator's own answer for an
+/// environment that deploys none — which is an answer of the plane's rather than
+/// one to wait for.
+pub(crate) async fn dialled_answer(case: &str, address: &str, request_path: &str) -> (u16, String) {
+    let (authority, port) = crate::lifecycle::dialled_authority(case, "address", address);
+    let answered = one_request(case, port, &authority, request_path).await;
+    (status_of(case, &answered, address), body_of(&answered))
 }
 
 /// One request written on a fresh connection to `port`, stating `authority` and
@@ -372,7 +378,6 @@ fn body_of(answered: &str) -> String {
 async fn assert_rows(
     rows: &[ReadRow],
     addresses: &[((&str, Member), String)],
-    port: u16,
     phase: &str,
 ) {
     for row in rows {
@@ -383,7 +388,7 @@ async fn assert_rows(
             .map(|(_, address)| address.clone())
             .unwrap_or_else(|| panic!("case {case:?}: no published address for {}", row.of));
         let (status, body) =
-            dialled_read(&case, port, &address, &format!("/file?{}", row.path)).await;
+            dialled_read(&case, &address, &format!("/file?{}", row.path)).await;
         assert_eq!(
             status, row.status,
             "case {case:?}: expected {} reading {} at {address}, got {status} and body {body:?}",
@@ -455,17 +460,7 @@ async fn a_published_address_is_answered_by_the_environment_it_names_now() {
         );
     }
 
-    // The socket every one of those addresses names, which is the only thing
-    // beside the published value the dials use.
-    let authority = emulator.plane_authority();
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_host, port)| port.parse().ok())
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected the plane to answer on a port, got {authority:?}")
-        });
-
-    assert_rows(BEFORE_ROWS, &addresses, port, "before the swap").await;
+    assert_rows(BEFORE_ROWS, &addresses, "before the swap").await;
 
     let swapped = emulator
         .call(
@@ -509,5 +504,5 @@ async fn a_published_address_is_answered_by_the_environment_it_names_now() {
 
     // … and the bytes follow: the hosts are the SAME strings as before, so
     // what changed is only which application answers at each of them.
-    assert_rows(AFTER_ROWS, &addresses, port, "after the swap").await;
+    assert_rows(AFTER_ROWS, &addresses, "after the swap").await;
 }

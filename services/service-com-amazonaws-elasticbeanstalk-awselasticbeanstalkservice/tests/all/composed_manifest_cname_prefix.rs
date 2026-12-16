@@ -27,7 +27,6 @@
 
 use crate::composed_environments::{given_application, given_version, manifest, APPLICATION};
 use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, SOLUTION_STACK};
-use crate::lifecycle::TEST_REGION;
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -68,7 +67,7 @@ async fn published_prefix(emulator: &Emulator, case: &str, environment_name: &st
     let prefix = emulator.reserved_prefix(&environment_id).unwrap_or_else(|| {
         panic!("case {case:?}: expected the launch to reserve a CNAME prefix, got {cname:?}")
     });
-    crate::lifecycle::assert_published_cname(case, &cname, TEST_REGION, &prefix);
+    crate::lifecycle::assert_published_cname(case, &cname);
     service_common::data_plane_addressing::dns_label(&prefix)
 }
 

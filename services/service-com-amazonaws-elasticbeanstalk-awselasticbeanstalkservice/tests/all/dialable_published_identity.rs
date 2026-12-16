@@ -40,7 +40,6 @@ use crate::lifecycle::{
     assert_published_address, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
     TEST_REGION,
 };
-use crate::published_environment_name::{dialled_at, plane_port};
 use crate::running_application_process::{launched, published};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -177,26 +176,15 @@ async fn published_address(
 /// same process, which is what says WHICH environment's application answered.
 ///
 /// The published value is stated exactly as the API published it, on a connection
-/// to the socket this emulator serves the environment plane on — which is what a
-/// client that resolved the name here does — with no credential, and looked at
-/// again until the APPLICATION has answered or [`ANSWER_DEADLINE`] has passed.
+/// to the socket that value NAMES — which is what a client holding nothing else
+/// does — with no credential, and looked at again until the APPLICATION has
+/// answered or [`ANSWER_DEADLINE`] has passed.
 async fn boot_at(emulator: &Emulator, case: &str, address: &str) -> String {
-    assert_published_address(case, "address", address);
-    let port = plane_port(emulator, case);
-    let target = "/boot";
+    let _ = emulator;
     let deadline = std::time::Instant::now() + ANSWER_DEADLINE;
     loop {
-        let answered = dialled_at(case, port, address, target).await;
-        let status: u16 = answered
-            .split_whitespace()
-            .nth(1)
-            .and_then(|code| code.parse().ok())
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: expected a status line from {address}, got {answered:?}")
-            });
-        let body = answered
-            .split_once("\r\n\r\n")
-            .map_or_else(String::new, |(_headers, body)| body.to_string());
+        let (status, body) =
+            crate::dialled_published_address::dialled_answer(case, address, "/boot").await;
         if !NOT_THE_APPLICATIONS.contains(&status) || std::time::Instant::now() >= deadline {
             assert_eq!(
                 status, 200,

@@ -246,6 +246,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is now served by the other environment's application — the whole
             // point of the operation.
             environment.cname = hold.cname;
+            // The address that name is ANSWERED at travels with it, because it
+            // belongs to the name and not to the environment: the socket opened
+            // for the name serves whichever environment carries it, so each side
+            // publishes the address of the name it now carries and a client
+            // holding either one reaches the name it dialled
+            // ([`crate::state::Environment::cname_authority`]).
+            environment.cname_authority = hold.cname_authority;
             // The prefix's RESERVATION travels WITH the name: exchanging the two
             // names leaves each prefix held, by the environment that now carries
             // the name it forms, so neither prefix is free for a later launch and
@@ -323,6 +330,9 @@ fn resolve(
 struct Hold {
     /// [`crate::state::Environment::cname`] — the name the environment carries.
     cname: String,
+    /// [`crate::state::Environment::cname_authority`] — the `host:port` this
+    /// emulator answers that name's traffic at, which belongs to the name.
+    cname_authority: Option<String>,
     /// [`crate::state::Environment::reserved_cname_prefix`] — the prefix that
     /// name's leftmost label is, as the launch that took it stated it.
     reserved_cname_prefix: Option<String>,
@@ -367,6 +377,7 @@ fn swappable_hold(
     }
     Ok(Hold {
         cname: environment.cname.clone(),
+        cname_authority: environment.cname_authority.clone(),
         reserved_cname_prefix: environment.reserved_cname_prefix.clone(),
     })
 }

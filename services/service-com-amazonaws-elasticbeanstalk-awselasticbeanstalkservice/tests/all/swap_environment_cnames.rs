@@ -15,15 +15,6 @@
 
 use crate::harness::{Answer, Emulator, PAST_DUE, SOLUTION_STACK};
 
-use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
-
-/// The zone Elastic Beanstalk forms a CNAME prefix's fully qualified NAME in
-/// (`<prefix>.<region>.elasticbeanstalk.com`) — a zone Amazon Web Services serves,
-/// so the marker below is what a value published for a client to DIAL must NOT sit
-/// under: what the published `CNAME` carries is the address this emulator answers
-/// that name at.
-const CNAME_ZONE: &str = ".elasticbeanstalk.com";
-
 /// The awsQuery error envelope's `<Message>`, or `""` on an answer that carries
 /// none. Read through the shared harness's element reader, so this suite adds no
 /// second XML reader of its own.
@@ -203,29 +194,17 @@ async fn the_two_selected_environments_exchange_their_cnames() {
 
         let source_before = stored_cname(&emulator, &source_id, &case).await;
         let destination_before = stored_cname(&emulator, &destination_id, &case).await;
-        // Both values are the addresses this service publishes for those prefixes,
-        // so the swap is asserted against values the emulator derived rather than
+        // Both values are the addresses this emulator answers those names at, so
+        // the swap is asserted against values the emulator derived rather than
         // values typed here.
-        for (label, cname, prefix) in [
+        for (label, cname, _prefix) in [
             ("source", &source_before, row.source_prefix),
             ("destination", &destination_before, row.destination_prefix),
         ] {
-            assert!(
-                !cname.contains(':')
-                    && !cname.contains('/')
-                    && !cname.to_ascii_lowercase().ends_with(CNAME_ZONE),
-                "case {case:?}: the {label} CNAME must be an address this emulator answers at, \
-                 carrying no port and no path and naming no host of Amazon Web Services's, got \
-                 {cname:?}"
+            crate::lifecycle::assert_published_cname(
+                &format!("{case}/{label}-by-name"),
+                cname,
             );
-            if let Some(prefix) = prefix {
-                assert_eq!(
-                    cname,
-                    &eb::state::published_cname_address(crate::lifecycle::TEST_REGION, prefix),
-                    "case {case:?}: the {label} CNAME must be the address the name its prefix \
-                     {prefix:?} forms is answered at, got {cname:?}"
-                );
-            }
         }
         assert_ne!(
             source_before, destination_before,

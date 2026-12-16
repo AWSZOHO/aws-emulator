@@ -263,9 +263,9 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
     // reaches, never as a fixed time: the application behind the address is
     // deployed by it.
     wait_for_status(emulator, case, "deployed-env-1", eb::state::STATUS_READY).await;
-    // The environment publishes the name its prefix forms, under a sub-domain of
-    // its own: the prefix is the first label either way, which is what the address
-    // above dials.
+    // The environment publishes the ADDRESS this emulator answers the name its
+    // prefix forms at: the `host:port` of the socket opened for that name, which
+    // is what a client dials.
     let described = ok(
         emulator,
         case,
@@ -276,11 +276,10 @@ async fn deployed(emulator: &Emulator, case: &str, prefix: &str, bundle: Bundle)
     assert_published_cname(
         case,
         described.expect("Environments/member/CNAME", case),
-        TEST_REGION,
-        prefix,
     );
     // The `EndpointURL` beside it addresses the ENVIRONMENT itself — what answers
-    // behind that name — and so names no CNAME prefix at all.
+    // behind that name — so it is a second address of this emulator's, and never
+    // the name the prefix forms.
     let endpoint = described.expect("Environments/member/EndpointURL", case);
     assert_published_address(case, "EndpointURL", endpoint);
     assert!(

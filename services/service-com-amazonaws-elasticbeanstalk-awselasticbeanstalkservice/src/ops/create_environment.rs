@@ -318,6 +318,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // afterwards, and that delivery calls another service and RUNS the
         // deployed application, so the guard cannot be held across it.
         let launched = self.launch(&input, &region, ctx)?;
+        // The socket THIS environment's own address is answered on, opened now
+        // that the launch has minted the id it serves: what the environment
+        // publishes as its `EndpointURL` is the `host:port` it is reached at, so
+        // the address is answerable from the moment this call returns
+        // ([`crate::state::open_environment_address`]).
+        crate::state::open_environment_address(
+            &*self.engine,
+            ctx,
+            &region,
+            &launched.environment_id,
+        )
+        .await;
+        // And the socket the NAME it took is answered on, which is what it
+        // publishes as its `CNAME`
+        // ([`crate::state::open_environment_name_address`]).
+        crate::state::open_environment_name_address(
+            &*self.engine,
+            ctx,
+            &region,
+            &launched.cname_prefix,
+            &launched.environment_id,
+        )
+        .await;
+        // The description this call answers with is RENDERED AGAIN now that both
+        // sockets are open, so the launch's own response carries the very
+        // addresses every later read of the environment reports: one composition
+        // of the published values, read off the record
+        // ([`crate::state::Environment::published_cname`]).
+        let output = self
+            .described(&launched.environment_id)
+            .unwrap_or(launched.output);
+        let launched = Launched { output, ..launched };
         // "Launches an environment for the specified application using the
         // specified configuration": the launch DEPLOYS that version to the
         // environment's instances, which starts the application's web process on
@@ -353,6 +385,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// deploys — the two the delivery needs, read while the store was held.
 struct Launched {
     output: CreateEnvironmentOutput,
+    /// The `EnvironmentId` the launch minted, which the socket this environment's
+    /// own address is answered on is opened for.
+    environment_id: String,
+    /// The CNAME PREFIX the launch took, which the socket the NAME it forms is
+    /// answered on is opened for.
+    cname_prefix: String,
     /// `None` for an environment whose configuration streams no instance log.
     streaming: Option<crate::state::InstanceLogStreaming>,
     /// `None` for an environment running no application this emulator starts.
@@ -360,6 +398,28 @@ struct Launched {
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment<Eng> {
+    /// The description of the environment `environment_id` as it STANDS, read off
+    /// the stored record — the same composition every later read of it answers
+    /// with ([`crate::state::environment_description`]).
+    ///
+    /// Read again at the end of the launch because the sockets the environment's
+    /// published addresses name are opened once the record holds the id and the
+    /// prefix they serve, and the addresses are composed over the record: so the
+    /// launching call answers with the very values a later `DescribeEnvironments`
+    /// reports, rather than with a description taken before they were resolved.
+    ///
+    /// `None` on an engine carrying no store of this service's, or for a record
+    /// that is gone, where the caller keeps the description the launch rendered.
+    fn described(&self, environment_id: &str) -> Option<CreateEnvironmentOutput> {
+        let state = crate::state::service_state(&*self.engine)?;
+        let store = state.lock();
+        let environment = store.environments.get(environment_id)?;
+        Some(crate::state::environment_description!(
+            CreateEnvironmentOutput,
+            environment
+        ))
+    }
+
     /// LAUNCH the environment the request asks for: everything this operation
     /// decides and stores, which is all of it that happens under this service's
     /// store.
@@ -744,6 +804,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
 
         let output = crate::state::environment_description!(CreateEnvironmentOutput, &environment);
         let environment_id = environment.environment_id.clone();
+        // The prefix the launch took, read back off the record it reserved it on:
+        // the name it forms is answered on a socket of its own
+        // ([`crate::state::open_environment_name_address`]).
+        let cname_prefix = environment
+            .reserved_cname_prefix
+            .clone()
+            .unwrap_or_default();
         // The launch has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.
         store.store_launched_environment(environment, &request_id, "createEnvironment");
@@ -780,6 +847,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
 
         Ok(Launched {
             output,
+            environment_id,
+            cname_prefix,
             streaming,
             deployed,
         })

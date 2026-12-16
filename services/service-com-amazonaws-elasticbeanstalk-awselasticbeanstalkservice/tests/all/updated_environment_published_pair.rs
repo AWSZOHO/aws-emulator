@@ -51,11 +51,6 @@ const APPLICATION: &str = "updated-pair-app";
 /// `EnvironmentDescription$CNAME` targets (@length min 1 max 255).
 const DNS_CNAME_LENGTH: std::ops::RangeInclusive<usize> = 1..=255;
 
-/// The zone Elastic Beanstalk forms a CNAME prefix's fully qualified NAME in,
-/// spelled out here so the suite holds the service to publishing no value a client
-/// is to dial in a zone Amazon Web Services serves.
-const CNAME_ZONE: &str = "elasticbeanstalk.com";
-
 /// The configuration-option namespace and option that say whether an environment
 /// sits behind a load balancer, from Elastic Beanstalk's published
 /// configuration-option reference: "EnvironmentType: Set to SingleInstance to
@@ -112,6 +107,12 @@ impl Row {
         self.cname_prefix
             .clone()
             .unwrap_or_else(|| self.environment_name.to_string())
+    }
+
+    /// Whether this launch asks for a single instance, which is the environment
+    /// with no load balancer in front of it.
+    fn single_instance(&self) -> bool {
+        self.environment_type == Some(eb::state::ENVIRONMENT_TYPE_SINGLE_INSTANCE)
     }
 }
 
@@ -251,44 +252,31 @@ async fn load_balancer_of(emulator: &Emulator, row: &Row) -> Option<String> {
 ///
 /// Spelled out on the VALUES rather than composed from the crate's own builders
 /// wherever the form is the point: an address of the machine this emulator runs
-/// on, carrying no port and no path, and no host in the zone Amazon Web Services
-/// serves.
+/// on, the port it answers that address on, and the absence of a scheme and a
+/// path.
 fn assert_published_pair(row: &Row, where_from: &str, cname: &str, endpoint: &str, load_balancer: Option<&str>) {
     let case = format!("{}, {where_from}", row.case);
 
     // The CNAME: the address this emulator answers the name this environment
-    // carries for the prefix it holds at.
-    assert_published_cname(&case, cname, row.region, &row.held_prefix());
+    // carries at.
+    assert_published_cname(&case, cname);
     assert!(
         DNS_CNAME_LENGTH.contains(&cname.len()),
         "case {case:?}: expected a CNAME within the modelled {DNS_CNAME_LENGTH:?}, got {} in \
          {cname:?}",
         cname.len()
     );
-    assert!(
-        !cname.to_ascii_lowercase().ends_with(CNAME_ZONE),
-        "case {case:?}: the published CNAME names no host in {CNAME_ZONE:?}, the zone Amazon Web \
-         Services serves and nothing here is reached at, got {cname:?}"
-    );
 
-    // The EndpointURL: the address of what answers behind that name, which follows
-    // what the environment is made of.
+    // The EndpointURL: where what answers behind that name is reached, which is a
+    // second address of this emulator's — the environment's own, so no swap moves
+    // it. WHAT is behind it is the inventory the environment's own read reports,
+    // which is asserted beside the pair.
     assert_published_address(&case, "EndpointURL", endpoint);
     assert!(
-        endpoint
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        "case {case:?}: the published EndpointURL is an address of the machine this emulator runs \
-         on, got {endpoint:?}"
+        load_balancer.is_some() || row.single_instance(),
+        "case {case:?}: only an environment with no load balancer in front of it has none, got \
+         {load_balancer:?}"
     );
-    if let Some(name) = load_balancer {
-        assert_eq!(
-            endpoint,
-            eb::state::published_load_balancer_address(row.region, name),
-            "case {case:?}: the published EndpointURL is the address of the load balancer in \
-             front of this environment"
-        );
-    }
     assert_ne!(
         cname, endpoint,
         "case {case:?}: the address the name the environment carries is answered at and the \
@@ -398,11 +386,9 @@ async fn an_update_publishes_the_name_the_environment_carries() {
             load_balancer.as_deref(),
         );
 
-        // The PREFIX this environment holds is the one `CheckDNSAvailability`
-        // reports on, and the published value is the address the name that prefix
-        // forms is answered at — which is what ties the published value back to the
-        // reservation a client asks about.
-        let held = row.held_prefix();
+        // The prefix this environment HOLDS is what `CheckDNSAvailability` reports
+        // on — the reservation the name behind the published address belongs to.
+        let held = service_common::data_plane_addressing::dns_label(&row.held_prefix());
         let checked = ok_in(
             &emulator,
             case,
@@ -414,21 +400,21 @@ async fn an_update_publishes_the_name_the_environment_carries() {
         assert_eq!(
             checked.value("Available"),
             Some("false"),
-            "case {case:?}: the prefix the published CNAME is the address of is the one this \
+            "case {case:?}: the prefix behind the published CNAME is the one this \
              environment holds, got body {}",
             checked.body
         );
 
-        // And WHERE the traffic is answered is the listener's question: a request
-        // stating either published value as its host is served this environment,
-        // which runs no application here.
-        for (member, host) in [("CNAME", &cname), ("EndpointURL", &endpoint)] {
-            let answered = emulator.get_url(&format!("http://{host}/")).await;
+        // And both published values are DIALLED as published: a client holding
+        // nothing but one of them opens a connection to it and is answered for the
+        // environment that published it, which runs no application here.
+        for (member, address) in [("CNAME", &cname), ("EndpointURL", &endpoint)] {
+            let (status, body) =
+                crate::dialled_published_address::dialled_answer(case, address, "/").await;
             assert_eq!(
-                answered.status, NO_APPLICATION_STATUS,
-                "case {case:?}: a request stating the published {member} {host:?} must be \
-                 answered for the environment that published it, got {} and body {}",
-                answered.status, answered.body
+                status, NO_APPLICATION_STATUS,
+                "case {case:?}: dialling the published {member} {address:?} must be \
+                 answered for the environment that published it, got {status} and body {body:?}"
             );
         }
     }

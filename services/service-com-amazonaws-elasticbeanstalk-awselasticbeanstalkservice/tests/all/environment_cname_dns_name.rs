@@ -226,7 +226,7 @@ async fn the_published_cname_names_the_prefix_the_environment_holds() {
              {cname:?}",
             cname.len()
         );
-        assert_published_cname(case, &cname, row.region, &prefix);
+        assert_published_cname(case, &cname);
 
         // The documented route back: the prefix this environment holds is one
         // `CheckDNSAvailability` accepts, and this environment reserves it, so
@@ -335,7 +335,7 @@ async fn a_generated_prefix_another_environment_holds_is_not_taken_twice() {
     )
     .await;
     let held = published_cname(&emulator, case, TEST_REGION, "cname-prefix-holder").await;
-    assert_published_cname(case, &held, TEST_REGION, contested);
+    assert_published_cname(case, &held);
 
     // The launch that names no prefix, whose environment is called exactly that.
     ok_in(

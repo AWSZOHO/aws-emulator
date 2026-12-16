@@ -7,46 +7,49 @@
 //! and `EndpointURL` is "for load-balanced, autoscaling environments, the URL to
 //! the LoadBalancer. For single-instance environments, the IP address of the
 //! instance" (`smithy_query(query="operation", operation="DescribeEnvironments")`).
-//! Each is the one address a client has for reaching the application an
-//! environment runs: it dials it, or writes it into a `Host` header, a DNS record
-//! or a health check first. So each is published as the host itself — an address
-//! literal, or dot-separated labels — carrying no port and no path, and the host
-//! it names has to be one THIS EMULATOR ANSWERS ON: this emulator answers an
-//! environment's traffic on its own machine, so a name in the zone Amazon Web
-//! Services serves resolves nowhere near this process, or worse at genuine
-//! infrastructure, and a client handed one reaches no environment at all. WHERE
-//! on this machine the traffic is answered is the LISTENER's question, answered
-//! for a request by the host it states ([`published_host`]) whichever socket it
-//! arrived on, so the socket the environment plane is served on
-//! ([`PublishedAddressing`]) is never folded into a published value.
+//! Both are values a client READS and then DIALS — the only published way to an
+//! environment's application — so each is published as the `host:port` THIS
+//! EMULATOR answers that traffic at ([`super::open_environment_address`],
+//! [`super::open_environment_name_address`]): one socket per thing published, so
+//! the address alone says which environment, or which name, a request is for and
+//! the client states nothing else. A value in Amazon Web Services' own namespace
+//! resolves nowhere near this process, or worse at genuine infrastructure, so a
+//! client handed one reaches no environment at all.
+//!
+//! Where this engine vends no listener at all, each falls back to the ADDRESS this
+//! emulator answers that thing at by composition — derived from the prefix in its
+//! Region ([`published_cname_address`]), from the load balancer in front of the
+//! environment ([`published_load_balancer_address`]) or from the instance running
+//! its application ([`instance_address`]) — an address of this machine either way,
+//! which the plane resolves for a request stating it.
 //!
 //! ONE value per thing published, minted in ONE place, because the same value is
-//! reported by more than one path: what the environment holding a prefix
-//! publishes and what a second launch on that prefix is refused for are two reads
-//! of one reservation, and a second composition of either would hand one client
-//! two strings for one address. The values are:
+//! reported by more than one path: what the environment holding a prefix publishes
+//! and what a second launch on that prefix is refused for are two reads of one
+//! reservation, and a second composition of either would hand one client two
+//! strings for one thing. Beside the addresses above, the NAMES are:
 //!
 //! * the NAME a CNAME PREFIX forms in a Region ([`fully_qualified_cname`]): that
 //!   prefix as the leading label, the Region, and Elastic Beanstalk's own zone —
 //!   what `CheckDNSAvailability` reports for a FREE prefix, which is the name that
 //!   prefix would reserve and not an address anything answers at yet;
-//! * the CNAME an environment publishes is the ADDRESS this emulator answers the
-//!   name it CARRIES at ([`published_cname_address`],
-//!   [`Environment::published_cname`]): an address of this machine, derived from
-//!   that prefix inside that Region, so it belongs to the NAME and a
-//!   `SwapEnvironmentCNAMEs` hands it over with the name — after which the other
-//!   environment's application answers there, which is what a CNAME cut-over is
-//!   ([`environment_serving_published_cname`] resolves it);
-//! * the `EndpointURL` is what ANSWERS that environment's OWN traffic
-//!   ([`Environment::endpoint_url`]): the host of the load balancer in front of it
-//!   ([`load_balancer_host`]), or the address of the instance running its
-//!   application where it has none ([`instance_address`]). No swap moves it: the
-//!   NAMES trade places and what answers behind each stays where it is.
+//! * the name an environment CARRIES for the prefix it took
+//!   ([`published_environment_cname`], [`Environment::cname`]): that same name with
+//!   a label of the environment's own under the Region, which reads back as that
+//!   prefix in that Region — what a launch refused for a held prefix is quoted, and
+//!   what a `SwapEnvironmentCNAMEs` moves between two environments, together with
+//!   the address that name is answered at, which is what a CNAME cut-over is;
+//! * what ANSWERS an environment's OWN traffic, which its inventory holds: the load
+//!   balancer in front of it ([`load_balancer_host`] names it in Elastic Load
+//!   Balancing's own zone, which is read rather than published), or the instance
+//!   running its application where it has none. No swap moves it: the NAMES trade
+//!   places and what answers behind each stays where it is.
 //!
-//! A client that dials one of those addresses, or states it as the `Host` of a
-//! request to this emulator, is served the environment it belongs to: the plane
-//! reads a request by the host it states ([`published_host`]), whichever socket it
-//! arrived on, and serves the paths an environment is reachable under beside them
+//! A client that dials one of those addresses, or states one of those names as the
+//! `Host` of a request to this emulator, is served the environment it belongs to:
+//! the plane reads a request by the host it states ([`published_host`]), whichever
+//! socket it arrived on, and serves the paths an environment is reachable under
+//! beside them
 //! ([`super::environment_plane_path`], [`super::environment_own_plane_path`]), so
 //! a client holding only this emulator's own authority reaches the same
 //! environment there. The NAME a prefix forms is served the same way, for a client
@@ -507,26 +510,31 @@ impl Environment {
     }
 
     /// `EnvironmentDescription$CNAME` — "the URL to the CNAME for this
-    /// environment": the ADDRESS this emulator answers the name this environment
-    /// CARRIES at ([`Self::cname`], the name minted by the launch that took its
-    /// CNAME prefix and moved between two environments by a
-    /// `SwapEnvironmentCNAMEs`; [`published_cname_address`], the address this
-    /// emulator answers it at).
+    /// environment": WHERE the traffic for the name this environment CARRIES is
+    /// answered.
     ///
-    /// A host and nothing else — no scheme, no port, no path — because a client
-    /// takes it and DIALS it, or writes it into a `Host` header, a DNS record or a
-    /// health check first. It is an address of the machine this emulator runs on,
-    /// since this emulator is what answers the environment's traffic: the name
-    /// Elastic Beanstalk's own zone gives the prefix ([`fully_qualified_cname`],
-    /// what `CheckDNSAvailability` reports for the prefix and what a launch refused
-    /// for it is quoted) names a host of Amazon Web Services's that nothing here is
-    /// reached at.
+    /// A client READS this value and then DIALS it — it is the one published way
+    /// to an environment's application — so against this emulator it is an address
+    /// of THIS MACHINE's: the `host:port` of the socket opened for the name this
+    /// environment carries ([`Self::cname_authority`],
+    /// [`super::open_environment_name_address`]), which a client reaches with
+    /// nothing else in hand. A value in Amazon Web Services' own namespace resolves
+    /// nowhere near this process, so handing one back announces an address other
+    /// than the one the environment is reached on and nothing a client does with it
+    /// reaches the application.
     ///
-    /// It moves with the NAME, not with the environment: the address is derived
-    /// from the prefix inside its Region, so a `SwapEnvironmentCNAMEs` hands it over
-    /// with the name and a request to it is served the environment carrying that
-    /// name now ([`environment_serving_published_cname`]) — which is what a CNAME
-    /// cut-over is, and what separates this from the `EndpointURL` beside it.
+    /// The address belongs to the NAME and not to the environment: a
+    /// `SwapEnvironmentCNAMEs` hands each environment the other's name and with it
+    /// that name's address, so a client holding either one goes on reaching the
+    /// name it dialled — served, after the swap, by the other environment's
+    /// application, which is the whole point of the operation.
+    ///
+    /// Where this engine vends no listener at all and no socket of the name's own
+    /// could be opened, the value falls back to the address this emulator answers
+    /// that name at by composition ([`Self::published_cname_address`]): still an
+    /// address of this machine, derived from the prefix inside its Region, which
+    /// the plane resolves for a request stating it
+    /// ([`environment_serving_published_cname`]).
     ///
     /// WHEN it is reported follows from whether the CALLER STATED the prefix
     /// ([`Self::cname_prefix_stated`]): "if specified, the environment attempts to
@@ -546,13 +554,17 @@ impl Environment {
         if !self.publishes_an_endpoint() && !self.cname_prefix_stated {
             return None;
         }
+        if let Some(authority) = self.cname_authority.as_deref() {
+            return Some(authority.to_string());
+        }
         self.published_cname_address()
     }
 
     /// The ADDRESS this emulator answers the name this environment CARRIES at,
-    /// whatever this environment's status — the value [`Self::published_cname`]
-    /// publishes once there is something to publish, and the one a request to that
-    /// address is resolved by ([`environment_serving_published_cname`]).
+    /// composed over that name — what it publishes where no socket of its own was
+    /// opened for the name ([`Self::cname_authority`]), and the one a request
+    /// stating that address is resolved by
+    /// ([`environment_serving_published_cname`]).
     ///
     /// Read off the name on the record, which reads back as the prefix it carries
     /// in its Region ([`super::environment_address_parts`]): that prefix in that
@@ -568,22 +580,31 @@ impl Environment {
     /// environments, the URL to the LoadBalancer. For single-instance
     /// environments, the IP address of the instance".
     ///
-    /// WHAT ANSWERS this environment's own traffic, as the model splits the member:
-    /// the ADDRESS this emulator answers the load balancer in front of it at
-    /// ([`published_load_balancer_address`]) for an environment that has one, and
-    /// otherwise the ADDRESS of the instance running its application
-    /// ([`instance_address`]) — read off this environment's own stored inventory, so
-    /// the value names a resource this service really provisioned. Each is an
-    /// address of the machine this emulator runs on, carrying no port and no path,
-    /// and a request stating either is served this environment
-    /// ([`environment_at_load_balancer_address`],
-    /// [`environment_at_instance_address`]); the host Elastic Load Balancing's own
-    /// zone would give the load balancer ([`load_balancer_host`]) names nothing
-    /// this emulator is reached at, and is read rather than published.
+    /// WHERE this environment's own traffic is ANSWERED, which is what a client
+    /// does with the value: it reads it, dials it and asks the application for a
+    /// path under it. Against this emulator that address is an address of THIS
+    /// MACHINE's — the `host:port` of the socket the launch opened for this
+    /// environment ([`Environment::endpoint_authority`],
+    /// [`super::open_environment_address`]) — because an address no client of
+    /// this emulator can reach is no answer to "where do I send traffic?": a value
+    /// in Amazon Web Services' own namespace resolves nowhere near this process.
+    /// The PORT is the environment's own, so a client needs to state nothing
+    /// else — the socket serves the environment that port was opened for.
     ///
-    /// It is the environment's OWN: no `SwapEnvironmentCNAMEs` moves it, because the
-    /// NAMES trade places and what answers behind each stays where it is, which is
-    /// what distinguishes a CNAME cut-over from a redeploy
+    /// Where this engine vends no listener at all and no socket of this
+    /// environment's own could be opened, the value falls back to the address this
+    /// emulator answers WHAT the environment is made of at, as the model splits the
+    /// member: the load balancer in front of it
+    /// ([`published_load_balancer_address`]) for an environment that has one, and
+    /// otherwise the instance running its application ([`instance_address`]) — read
+    /// off this environment's own stored inventory, so the value names a resource
+    /// this service really provisioned, and a request stating either is served this
+    /// environment ([`environment_at_load_balancer_address`],
+    /// [`environment_at_instance_address`]).
+    ///
+    /// It is the environment's OWN either way: no `SwapEnvironmentCNAMEs` moves it,
+    /// because the NAMES trade places and what answers behind each stays where it
+    /// is, which is what distinguishes a CNAME cut-over from a redeploy
     /// ([`super::environment_at_own_address`] serves it).
     ///
     /// `None` for an environment that holds no resources at all — one the clock has
@@ -596,6 +617,15 @@ impl Environment {
             return None;
         }
         let resources = self.resources.as_ref()?;
+        // WHERE this emulator answers this environment's own traffic, which is
+        // what a client does with the value: it reads it, dials it and asks for
+        // the application's paths under it. So the `host:port` the socket opened
+        // for this environment is reached at is the value
+        // ([`Environment::endpoint_authority`]) — an address of this machine's,
+        // and the port alone says which environment a request is for.
+        if let Some(authority) = self.endpoint_authority.as_deref() {
+            return Some(authority.to_string());
+        }
         match resources.load_balancer.as_deref() {
             Some(load_balancer) => Some(published_load_balancer_address(
                 &self.region,

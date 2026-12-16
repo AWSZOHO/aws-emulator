@@ -1,38 +1,40 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SOCKET an environment's address is served on: the port a client dials to
-//! reach the application an environment runs.
+//! The SOCKETS an environment's addresses are served on: the ports a client dials
+//! to reach the application an environment runs.
 //!
 //! `EnvironmentDescription$CNAME` is "the URL to the CNAME for this environment",
-//! and a client resolves that name and sends its traffic to it — in the CLEAR,
+//! and a client reads that value and sends its traffic to it — in the CLEAR,
 //! because an Elastic Beanstalk environment answers HTTP and nothing in the
-//! published name says otherwise. The one endpoint this emulator serves its API
-//! on speaks TLS, so it is no endpoint an `http://` client can dial: a client that
-//! pointed the published name at it would be handed a TLS record where it expected
-//! a status line.
+//! published value says otherwise. The one endpoint this emulator serves its API
+//! on speaks TLS, so it is no endpoint an `http://` client can dial: a client
+//! pointed at it would be handed a TLS record where it expected a status line.
 //!
-//! So the environment plane gets a socket of the EMULATOR's own, opened through
+//! So the environment plane gets SOCKETS of the EMULATOR's own, opened through
 //! the core (`engine.listeners()`, which owns the socket, the bind interface and
-//! the port range), and a client that resolves a published name to this emulator
-//! is answered there: the request is read by the host it states
-//! ([`super::published_host`]) or by the plane path under this socket's own
-//! `host:port` ([`super::environment_plane_path`] for the name an environment
-//! carries, [`super::environment_own_plane_path`] for the environment itself). The
-//! published values themselves carry no port and no path
-//! ([`super::published_addresses`]): WHERE the traffic is answered is this
-//! socket's question.
+//! the port range), and what an environment publishes is the `host:port` of the
+//! one that answers it ([`open_environment_address`] for the environment itself,
+//! [`open_environment_name_address`] for the name it carries): a client holding
+//! nothing but that value dials it and asks the application for a path under it.
+//! One socket per thing published is what makes a bare authority enough — the PORT
+//! says what the request is for — and a name's socket belongs to the NAME, so a
+//! `SwapEnvironmentCNAMEs` leaves every client dialling the name it dialled
+//! before, served by the environment that carries it now.
 //!
-//! ONE socket serves every environment of an engine: WHICH environment a request
-//! is for is in the PATH it addressed, or in the leading labels of the host the
-//! client stated ([`super::published_host`]) — so a second port would answer
-//! the same requests at another number. It is opened when the first launch needs
-//! it and held on the store for the life of the engine; dropping it closes the
-//! port.
+//! Beside them, ONE socket serves every environment of an engine
+//! ([`environment_plane_authority`]) for a client that states a published NAME
+//! itself: such a request is read by the host it states ([`super::published_host`])
+//! or by the plane path under that socket's own `host:port`
+//! ([`super::environment_plane_path`] for the name an environment carries,
+//! [`super::environment_own_plane_path`] for the environment itself). It is opened
+//! when the first launch needs it and held on the store for the life of the
+//! engine; dropping it closes the port, and so does dropping an environment's own
+//! record of one when the clock has terminated it.
 //!
-//! The socket is the ADDRESS, not the data plane: everything a request is
+//! A socket is the ADDRESS, not the data plane: everything a request is
 //! answered BY — which environment carries the address, what its deployed
 //! application answers — stays in [`crate::service::environment_plane`], which
-//! serves the same request however it was addressed. What the socket owns is the
+//! serves the same request however it was addressed. What a socket owns is the
 //! TRANSPORT: it speaks HTTP/1.1 on the connection the core handed it and hands
 //! each request to this service's own front door, over the in-process callback.
 
@@ -100,6 +102,10 @@ const SIGNING_HEADER_PREFIX: &str = "x-amz-";
 
 /// The socket every environment's address is served on, and the handle that keeps
 /// it open.
+///
+/// Also the record of a socket opened for ONE environment's own published address
+/// ([`open_environment_address`]), which is the same thing at one environment's
+/// scale: a port of this emulator's own that answers that environment's traffic.
 ///
 /// Dropping it closes the port, so the record is held for as long as the engine
 /// holds environments.
@@ -205,6 +211,7 @@ async fn open_environment_plane<Eng: Send + Sync + 'static>(
     let handler = EnvironmentPlaneSocket {
         callback,
         store: shared.state::<ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState>(),
+        plane_path: None,
     };
     // Opened on a task of its OWN, so a runtime that cannot bind a socket at all
     // — one built with no IO driver, which is what a host that drives this
@@ -231,6 +238,16 @@ struct EnvironmentPlaneSocket {
     /// whether an address a request named is one of this service's environments
     /// ([`serves_the_name`]).
     store: ::engine::ServiceState<ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState>,
+    /// The plane PATH every request this socket accepts is served under, for a
+    /// socket opened for ONE environment's own published address
+    /// ([`open_environment_address`]): the port itself says which environment
+    /// answers, so a client needs to state nothing about it — no host of this
+    /// service's own and no path.
+    ///
+    /// `None` for the socket the whole plane is served on, where WHICH
+    /// environment answers is in the host the client stated or the path it
+    /// addressed.
+    plane_path: Option<::std::sync::Arc<str>>,
 }
 
 impl NativeHandler for EnvironmentPlaneSocket {
@@ -247,9 +264,11 @@ impl EnvironmentPlaneSocket {
         let io = ::hyper_util::rt::TokioIo::new(conn);
         let callback = self.callback.clone();
         let store = self.store.clone();
+        let plane_path = self.plane_path.clone();
         let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
             let callback = callback.clone();
             let store = store.clone();
+            let plane_path = plane_path.clone();
             async move {
                 // A panic anywhere behind this address is CONTAINED here and
                 // answered as the protocol-shaped internal failure, exactly as
@@ -260,7 +279,7 @@ impl EnvironmentPlaneSocket {
                 Ok::<_, ::std::convert::Infallible>(
                     ::emulator_server::contain_panics(
                         facts,
-                        answer(callback, store, request),
+                        answer(callback, store, plane_path, request),
                     )
                     .await,
                 )
@@ -283,9 +302,14 @@ impl EnvironmentPlaneSocket {
 }
 
 /// Answer one request this socket accepted, from this service's own front door.
+///
+/// `plane_path` is the socket's own ([`EnvironmentPlaneSocket::plane_path`]): the
+/// plane path a socket opened for ONE environment serves every request under, and
+/// `None` for the shared plane socket, which reads the addressing off the request.
 async fn answer(
     callback: EmbeddedEmulator,
     store: ::engine::ServiceState<ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState>,
+    plane_path: Option<::std::sync::Arc<str>>,
     request: ::http::Request<::hyper::body::Incoming>,
 ) -> ::http::Response<Full<Bytes>> {
     let (parts, body) = request.into_parts();
@@ -295,7 +319,12 @@ async fn answer(
         let Ok(collected) = limited.collect().await else {
             return rendered(BAD_GATEWAY);
         };
-        let Some(forwarded) = forwarded(parts, collected.to_bytes(), &store) else {
+        let body = collected.to_bytes();
+        let forwarded = match plane_path.as_deref() {
+            Some(plane_path) => forwarded_under(parts, body, plane_path),
+            None => forwarded(parts, body, &store),
+        };
+        let Some(forwarded) = forwarded else {
             // A request this socket does not serve: one that addresses no
             // environment plane at all, or one that does not render as a request.
             return rendered(NOT_SERVED_STATUS);
@@ -326,6 +355,154 @@ async fn answer(
     })
     .await;
     served.unwrap_or_else(|_| rendered(GATEWAY_TIMEOUT))
+}
+
+/// The request this service's front door is handed for one client request that
+/// arrived on a socket opened for ONE environment: the same method, query and
+/// body, with the client's own path taken as the APPLICATION's path under the
+/// plane path `plane_path` this socket serves.
+///
+/// WHICH environment answers is the SOCKET's, not the request's: a client handed
+/// such an address dials it and asks for the application's own paths under it,
+/// stating nothing about this service — no host of this service's own, no plane
+/// path and no environment id. So the socket states the addressing, and the plane
+/// serves the request exactly as it serves a client that addressed that path on
+/// this emulator's own endpoint ([`crate::service::environment_plane`]).
+fn forwarded_under(
+    parts: ::http::request::Parts,
+    body: Bytes,
+    plane_path: &str,
+) -> Option<RtRequest> {
+    let path = parts.uri.path();
+    let query = parts
+        .uri
+        .query()
+        .map(|query| format!("?{query}"))
+        .unwrap_or_default();
+    // The application's path follows the plane path, which carries no trailing
+    // separator of its own: a request for the root of the address asks for `/`
+    // under it.
+    let path = match path.starts_with('/') {
+        true => format!("{plane_path}{path}"),
+        false => format!("{plane_path}/{path}"),
+    };
+    let uri = format!("https://{SERVICE_ENDPOINT}{path}{query}");
+    relayed(parts, body, SERVICE_ENDPOINT, &uri)
+}
+
+/// Open a socket of this emulator's own for the environment `environment_id` of
+/// `region`, and answer the `host:port` it is reached at — the address that
+/// environment PUBLISHES ([`super::Environment::endpoint_url`]).
+///
+/// A published endpoint is dialled AS PUBLISHED: a client reads it, opens a
+/// connection to it and asks for the application's paths under it, so the value
+/// has to name an address this emulator answers on. One socket per environment is
+/// what makes a bare authority enough: the PORT says which environment a request
+/// is for, so the client states nothing else.
+///
+/// `None` when this engine vends no listeners (an emulator driven in process by a
+/// host that hands requests no IO driver), where the environment publishes the
+/// name its resources carry instead.
+pub async fn open_environment_address<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    environment_id: &str,
+) -> Option<String> {
+    let opened = open_plane_socket(
+        engine,
+        ctx,
+        &super::environment_own_plane_path(region, environment_id),
+    )
+    .await?;
+    let authority = opened.authority().to_string();
+    let state = service_state(engine)?;
+    let mut store = state.lock();
+    store
+        .environment_addresses
+        .insert(environment_id.to_string(), opened);
+    // The record publishes what it is REACHED at, so the address is read off the
+    // environment like every other published value and no reporting call has to
+    // reach a socket to answer with one.
+    if let Some(environment) = store.environments.get_mut(environment_id) {
+        environment.endpoint_authority = Some(authority.clone());
+    }
+    Some(authority)
+}
+
+/// Open a socket of this emulator's own for the NAME the CNAME prefix
+/// `cname_prefix` forms in `region`, and answer the `host:port` it is reached at —
+/// the address the environment carrying that name PUBLISHES as its `CNAME`
+/// ([`super::Environment::published_cname`]).
+///
+/// Keyed by the NAME and not by the environment, because a name is answered by
+/// whichever environment CARRIES it now: a `SwapEnvironmentCNAMEs` moves the names
+/// and moves no socket, so a client that dialled one name goes on reaching that
+/// name — served, after the swap, by the other environment's application, which is
+/// what a CNAME cut-over is. The socket serves every request it accepts under the
+/// plane path of that name ([`super::environment_plane_path`]), which is resolved
+/// per request, so WHICH environment answers is read at the moment the request
+/// arrives rather than fixed when the socket was opened.
+///
+/// `environment_id` is the environment this launch took the prefix for, whose
+/// record is handed the address.
+///
+/// `None` when this engine vends no listeners, where the environment publishes
+/// the name itself instead.
+pub async fn open_environment_name_address<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    cname_prefix: &str,
+    environment_id: &str,
+) -> Option<String> {
+    let opened = open_plane_socket(
+        engine,
+        ctx,
+        &super::environment_plane_path(region, cname_prefix),
+    )
+    .await?;
+    let authority = opened.authority().to_string();
+    let state = service_state(engine)?;
+    let mut store = state.lock();
+    store
+        .cname_addresses
+        .insert((region.to_string(), cname_prefix.to_string()), opened);
+    if let Some(environment) = store.environments.get_mut(environment_id) {
+        environment.cname_authority = Some(authority.clone());
+    }
+    Some(authority)
+}
+
+/// Open ONE socket of this emulator's own that serves every request it accepts
+/// under the plane path `plane_path`, and answer the record that holds it open.
+///
+/// The transport is the plane's own ([`EnvironmentPlaneSocket`]); what this socket
+/// adds is that the ADDRESS says what the request is for, so a client dials it and
+/// asks the application for a path under it and states nothing of this service.
+///
+/// `None` when this engine vends no listeners at all.
+async fn open_plane_socket<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    plane_path: &str,
+) -> Option<EnvironmentPlaneEndpoint> {
+    let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
+    let listeners = shared.listeners();
+    let handler = EnvironmentPlaneSocket {
+        callback: ctx.callback().clone(),
+        store: shared.state::<ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState>(),
+        plane_path: Some(::std::sync::Arc::from(plane_path)),
+    };
+    // Opened on a task of its OWN, for the reason [`open_environment_plane`]
+    // states: a runtime that cannot bind a socket at all leaves the launch
+    // without one instead of taking the request down with it.
+    let opened = ::tokio::spawn(async move { listeners.tcp_plaintext(handler).await.ok() }).await;
+    let listener = opened.ok().flatten()?;
+    Some(EnvironmentPlaneEndpoint {
+        authority: ::service_common::data_plane_addressing::listener_authority(&listener),
+        _listener: listener,
+    })
 }
 
 /// The request this service's front door is handed for one client request: the
