@@ -355,6 +355,12 @@ pub(in crate::state) mod ec2_transit_gateway;
 /// here, beside the arms that provision them (the identity rules name both types' composite
 /// primary identifier).
 pub(in crate::state) mod ec2_transit_gateway_routing;
+/// The Amazon EC2 transit gateway STATIC ROUTE a stack declares — the entry that sends one
+/// destination prefix of one route table to an attachment, or drops it: created in Amazon EC2
+/// itself ([`ec2_transit_gateway_route`]). Visible to the rest of this service's state because
+/// the type's own NAME and the pair that identifies one live here, beside the arms that
+/// provision it (the identity rules name the type's composite primary identifier).
+pub(in crate::state) mod ec2_transit_gateway_route;
 /// The Amazon EC2 network PLUMBING types a stack declares — the DHCP options set and the
 /// association that puts one on a VPC, the network ACL, an entry of it and the association that
 /// puts one on a subnet, the customer gateway and the customer-managed prefix list: created in

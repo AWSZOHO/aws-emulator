@@ -23,6 +23,12 @@ use crate::state::provisioner::mediapackagev2_resources as mediapackagev2;
 /// ([`crate::state::provisioning::reconcile`]).
 pub fn replacement_deletes_first(resource_type: &str) -> bool {
     resource_type == EC2_SUBNET_ROUTE_TABLE_ASSOCIATION
+        // A TRANSIT GATEWAY ROUTE is the same case: a transit gateway route table holds at
+        // most ONE route per destination — a second create for a destination it already routes
+        // is refused, one destination having one route — so a replacement that keeps the
+        // destination cannot create the new route while the old one is still in the table.
+        || resource_type
+            == crate::state::provisioning::ec2_transit_gateway_route::EC2_TRANSIT_GATEWAY_ROUTE
         // An Application Signals instrumentation configuration is the same case: one code
         // location holds at most one configuration — a create at a location that already has
         // one is refused as a conflict ("If a configuration already exists for the same
@@ -1718,6 +1724,19 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // association, with a new id — so restating either side asks for a different
         // association.
         EC2_SUBNET_ROUTE_TABLE_ASSOCIATION => &["RouteTableId", "SubnetId"],
+        // A TRANSIT GATEWAY ROUTE has no updatable property at all: the table it is in and the
+        // destination it matches are the route it IS
+        // ([`crate::state::provisioning::ec2_transit_gateway_route`]), and CloudFormation's
+        // provider for the type publishes no update for the target either — the whole of a
+        // route is fixed by the create that put it in the table — so a declaration restating
+        // any of them asks for a DIFFERENT route, which CloudFormation replaces. (The type
+        // declares no name of its own, so [`name_is_create_only`] has nothing to catch here.)
+        crate::state::provisioning::ec2_transit_gateway_route::EC2_TRANSIT_GATEWAY_ROUTE => &[
+            "Blackhole",
+            "DestinationCidrBlock",
+            "TransitGatewayAttachmentId",
+            "TransitGatewayRouteTableId",
+        ],
         // A security group RULE is the ONE permission it is: everything about it but its
         // DESCRIPTION is fixed when the authorize adds it, the only call that changes a rule
         // that exists being the one that writes its description.

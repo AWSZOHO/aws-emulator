@@ -2787,6 +2787,16 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         | crate::state::provisioning::ec2_transit_gateway_routing::EC2_TRANSIT_GATEWAY_ROUTE_TABLE_PROPAGATION => {
             crate::state::provisioning::ec2_transit_gateway_routing::BINDING_IDENTITY
         }
+        // The STATIC ROUTE of a transit gateway route table, identified by the table it is in
+        // and the destination it matches: the pair `CreateTransitGatewayRoute` puts the route
+        // in the table with and `DeleteTransitGatewayRoute` takes it out by. Amazon EC2 mints
+        // no identifier for a route — every call on one, and every report of one, names the
+        // table and the destination together — and the type declares no name of its own. The
+        // `AWS::EC2::Route` of a VPC route table is the same case ([`EC2_ROUTE`])
+        // ([`crate::state::provisioning::ec2_transit_gateway_route`]).
+        crate::state::provisioning::ec2_transit_gateway_route::EC2_TRANSIT_GATEWAY_ROUTE => {
+            crate::state::provisioning::ec2_transit_gateway_route::ROUTE_IDENTITY
+        }
         GLUE_TABLE_OPTIMIZER => &["CatalogId", "DatabaseName", "TableName", "Type"],
         // The three CLEAN ROOMS resources of a MEMBERSHIP: a configured table association, an
         // analysis template and a privacy budget template. Each is a sub-resource of ONE

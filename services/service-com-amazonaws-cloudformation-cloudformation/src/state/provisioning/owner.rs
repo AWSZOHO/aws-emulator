@@ -140,6 +140,12 @@ impl Owner {
             Self::Ec2TransitGatewayRouting(kind) => {
                 ec2_transit_gateway_routing::create(ctx, region, kind, resource).await
             }
+            // A STATIC ROUTE is no resource Amazon EC2's `CreateTags` addresses either — the
+            // type publishes no `Tags` property at all — so no tag is propagated to one
+            // ([`ec2_transit_gateway_route::create`]).
+            Self::Ec2TransitGatewayRoute => {
+                ec2_transit_gateway_route::create(ctx, region, resource).await
+            }
             // Four of the plumbing types are taggable — the DHCP options set, the network ACL,
             // the customer gateway and the prefix list each publish a `Tags` property and each
             // resource is one Amazon EC2's `CreateTags` addresses — while neither association
@@ -523,6 +529,10 @@ impl Owner {
                 ec2_transit_gateway_routing::readiness(ctx, region, kind, physical_resource_id)
                     .await
             }
+            // A STATIC ROUTE is answered in a terminal state — `active` for one that forwards
+            // and `blackhole` for one that drops what matches it — so it is carrying traffic
+            // the moment `CreateTransitGatewayRoute` answers and there is nothing to wait for.
+            Self::Ec2TransitGatewayRoute => Ok(Readiness::Ready),
             // Every plumbing resource but the PREFIX LIST exists from the moment its own call
             // answers; a new prefix list comes up `create-in-progress`, holding none of its
             // entries, which that arm waits out ([`ec2_network_plumbing::readiness`]).
@@ -831,6 +841,9 @@ impl Owner {
             // Neither routing binding publishes an attribute at all: Amazon EC2 mints no
             // identifier for one, so there is nothing to read once it is in force.
             Self::Ec2TransitGatewayRouting(_) => Ok(BTreeMap::new()),
+            // A STATIC ROUTE publishes no attribute at all: the type's only return value is the
+            // pair that addresses it, which the resource already carries as its physical id.
+            Self::Ec2TransitGatewayRoute => Ok(BTreeMap::new()),
             // Each plumbing type publishes its own identifier and, for a prefix list, the ARN,
             // owner and version its create answered, so there is nothing left to read once one
             // is up.
@@ -1046,6 +1059,9 @@ impl Owner {
                 ec2_transit_gateway_routing::removal(ctx, region, kind, physical_resource_id)
                     .await
             }
+            // `DeleteTransitGatewayRoute` takes the route out of its table as it answers: Amazon
+            // EC2 reports no state a deleted route is still being removed in.
+            Self::Ec2TransitGatewayRoute => Ok(Removal::Gone),
             // Every plumbing delete takes the resource away as it answers, and the two
             // associations are removed by putting the default back, except the prefix list's,
             // which that arm waits out ([`ec2_network_plumbing::removal`]).
@@ -1356,6 +1372,13 @@ impl Owner {
             // ([`ec2_transit_gateway_routing::update`]).
             Self::Ec2TransitGatewayRouting(_) => {
                 ec2_transit_gateway_routing::update(resource, declared)
+            }
+            // Every property of a STATIC ROUTE is fixed by the create — the table and the
+            // destination are the route it IS, and no call of that service re-points the target
+            // of the route the stack made — so nothing is applied in place
+            // ([`ec2_transit_gateway_route::update`]).
+            Self::Ec2TransitGatewayRoute => {
+                ec2_transit_gateway_route::update(resource, declared)
             }
             Self::Ec2TransitGateway(kind) => {
                 ec2_transit_gateway::update(kind, resource, declared)
@@ -1679,7 +1702,9 @@ impl Owner {
             // Neither routing binding is a taggable resource — neither type publishes a
             // `Tags` property and neither binding is one `CreateTags` addresses — so nothing
             // is asked about them.
-            Self::Ec2TransitGatewayRouting(_) => Ok(()),
+            // A static route is not a taggable resource either, for the same two reasons, so
+            // nothing is asked about its tags.
+            Self::Ec2TransitGatewayRouting(_) | Self::Ec2TransitGatewayRoute => Ok(()),
             Self::Ec2TransitGateway(kind) => {
                 ec2_transit_gateway::retag(ctx, region, kind, resource, declared, propagated)
                     .await
@@ -1991,6 +2016,12 @@ impl Owner {
             Self::Ec2TransitGatewayRouting(kind) => {
                 ec2_transit_gateway_routing::delete(ctx, region, kind, resource).await
             }
+            // A static route is taken out of its table by `DeleteTransitGatewayRoute`,
+            // addressed by the pair that names it; Amazon EC2 takes no snapshot of one on the
+            // way out either ([`ec2_transit_gateway_route::delete`]).
+            Self::Ec2TransitGatewayRoute => {
+                ec2_transit_gateway_route::delete(ctx, region, resource).await
+            }
             Self::Ec2NetworkPlumbing(kind) => {
                 ec2_network_plumbing::delete(ctx, region, kind, resource).await
             }
@@ -2262,6 +2293,7 @@ impl Owner {
             | Self::Ec2Ipam(_)
             | Self::Ec2TransitGateway(_)
             | Self::Ec2TransitGatewayRouting(_)
+            | Self::Ec2TransitGatewayRoute
             // Nor of a VPN CONNECTION: every property of the type is a member of the create that
             // made it, so there is no arm that reports a configuration to compare.
             | Self::Ec2NetworkPlumbing(_)
@@ -2462,9 +2494,9 @@ impl Owner {
             // And so do Amazon EC2's three IPAM providers.
             Self::Ec2Ipam(_) => message.to_string(),
             // And so do the ones that provision its transit gateway estate.
-            Self::Ec2TransitGateway(_) | Self::Ec2TransitGatewayRouting(_) => {
-                message.to_string()
-            }
+            Self::Ec2TransitGateway(_)
+            | Self::Ec2TransitGatewayRouting(_)
+            | Self::Ec2TransitGatewayRoute => message.to_string(),
             // And so do the ones that provision its network plumbing.
             Self::Ec2NetworkPlumbing(_) => message.to_string(),
             // And so does the one that provisions its Site-to-Site VPN connections.
@@ -2784,6 +2816,11 @@ pub(in crate::state) enum Owner {
     /// attachment to a route table, and the propagation that pushes that attachment's routes
     /// into one. Which of them it is travels with the owner, as it does for the types above.
     Ec2TransitGatewayRouting(ec2_transit_gateway_routing::Kind),
+    /// `AWS::EC2::TransitGatewayRoute`, whose arms are [`ec2_transit_gateway_route`]'s: the
+    /// static route Amazon EC2's own `CreateTransitGatewayRoute` puts in the route table the
+    /// declaration names, which that service addresses by the table and the destination it
+    /// matches rather than by an id of its own.
+    Ec2TransitGatewayRoute,
     /// One of the Amazon EC2 network-PLUMBING types [`ec2_network_plumbing`] creates in Amazon
     /// EC2: the DHCP options set and the association that puts one on a VPC, the network ACL, an
     /// entry of one and the association that puts one on a subnet, the customer gateway and the
@@ -2997,6 +3034,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = ec2_transit_gateway_routing::kind_of(resource_type) {
         return Some(Owner::Ec2TransitGatewayRouting(kind));
+    }
+    if resource_type == ec2_transit_gateway_route::EC2_TRANSIT_GATEWAY_ROUTE {
+        return Some(Owner::Ec2TransitGatewayRoute);
     }
     if let Some(kind) = ec2_network_plumbing::kind_of(resource_type) {
         return Some(Owner::Ec2NetworkPlumbing(kind));
