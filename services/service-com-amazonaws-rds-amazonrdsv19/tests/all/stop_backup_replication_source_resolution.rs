@@ -44,7 +44,7 @@ const ACCOUNT: &str = "000000000000";
 /// nothing to stop in the Region of the call answers.
 const INVALID_STATE: &str = "InvalidDBInstanceState";
 
-/// The `awsQueryError` code of `DBInstanceNotFoundFault`, the refusal the START leg answers for
+/// The `awsQueryError` code of `DBInstanceNotFoundFault`, the refusal either leg answers for
 /// a `SourceDBInstanceArn` that resolves to no DB instance.
 const NOT_FOUND: &str = "DBInstanceNotFound";
 

@@ -162,7 +162,7 @@ async fn a_stop_resolves_its_source_instance_and_then_this_regions_replication()
     replication_in_force(&router, case, "sa-east-1", &elsewhere, &elsewhere_id).await;
 
     // An instance whose replication into this Region is in force and whose source is then
-    // DELETED: this Region still holds the replication, which is the only thing the stop reads.
+    // DELETED: the Region keeps reporting the backups it replicated.
     let case = "a source deleted after its replication started";
     let (gone_id, gone) = available_instance(
         &router,

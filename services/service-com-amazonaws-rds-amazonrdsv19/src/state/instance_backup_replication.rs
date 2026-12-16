@@ -151,8 +151,8 @@ pub fn same_region_backup_replication_message(source_arn: &str) -> String {
     )
 }
 
-/// What `StopDBInstanceAutomatedBackupsReplication` refuses a call that holds no replication
-/// INTO the Region the call was made to with.
+/// What `StopDBInstanceAutomatedBackupsReplication` refuses a call whose source instance
+/// EXISTS while the Region the call was made to holds no replication from it with.
 ///
 /// The question that operation asks of the Region of the call — is the instance the ARN names
 /// replicating its automated backups into THIS Region? — has one state it can refuse:

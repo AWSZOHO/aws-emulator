@@ -37,11 +37,12 @@ const TABLE: &str = "PartiqlValueRules";
 const MAX_NESTING_LEVELS: usize = 32;
 
 /// AWS's sentence for a value that nests past the quota, as a SINGLE STATEMENT earns it: the
-/// quota lead-in on its own, stated bare, the way this surface states every refusal about a
-/// statement — without the validation envelope the item API's clause carries, and without the
-/// detail clause the item, batched, batched-statement and transactional surfaces state behind the
-/// lead-in.
-const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits";
+/// quota lead-in, the `: ` separator and the clause naming what about the request nested too
+/// deeply — the one sentence every surface that holds a value to this quota states. What a
+/// statement surface drops is the validation envelope the item API's clause carries, never a part
+/// of the sentence itself.
+const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in the \
+                                item have nested levels beyond supported limit";
 
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf,
 /// which is the level the leaf itself stands at.
