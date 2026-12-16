@@ -48,7 +48,7 @@ const TENANTS: usize = 20;
 /// The policy a fan-out subscriber's queue carries: this service's principal
 /// allowed `sqs:SendMessage`, scoped by `aws:SourceArn` under `ArnLike` to the
 /// rules of `bus` — the form a subscriber of one bus is granted by.
-fn granting_the_rules_of(bus: &str) -> impl Fn(&str) -> String + '_ {
+pub(crate) fn granting_the_rules_of(bus: &str) -> impl Fn(&str) -> String + '_ {
     move |queue_arn: &str| {
         json!({
             "Version": "2012-10-17",
@@ -72,7 +72,13 @@ fn granting_the_rules_of(bus: &str) -> impl Fn(&str) -> String + '_ {
 
 /// An ENABLED rule called `rule` on `bus` carrying `pattern`, whose only target is
 /// the queue `arn`.
-async fn given_rule(emulator: &Emulator, bus: &str, rule: &str, pattern: &Value, arn: &str) {
+pub(crate) async fn given_rule(
+    emulator: &Emulator,
+    bus: &str,
+    rule: &str,
+    pattern: &Value,
+    arn: &str,
+) {
     let (status, body) = events(
         emulator,
         "PutRule",
@@ -106,7 +112,23 @@ async fn given_rule(emulator: &Emulator, bus: &str, rule: &str, pattern: &Value,
 /// Every published id the queue at `url` received, draining it until it reports
 /// nothing left and deleting each message as it is read.
 pub(crate) async fn drained(emulator: &Emulator, case: &str, url: &str) -> BTreeSet<i64> {
+    handed_over(emulator, case, url).await.0
+}
+
+/// The same drain, answering HOW MANY messages the queue handed over beside the ids
+/// they carried.
+///
+/// The count is what tells a delivery that was never made from one made more than
+/// once, which the SET of ids cannot: delivery is at-least-once, so a suite reading
+/// that floor ("no fewer messages than the events the pattern selects") needs the
+/// number of messages and not only which events they carried.
+pub(crate) async fn handed_over(
+    emulator: &Emulator,
+    case: &str,
+    url: &str,
+) -> (BTreeSet<i64>, usize) {
     let mut ids = BTreeSet::new();
+    let mut handed = 0usize;
     loop {
         let (status, body) = sqs(
             emulator,
@@ -120,8 +142,9 @@ pub(crate) async fn drained(emulator: &Emulator, case: &str, url: &str) -> BTree
         );
         let messages = body["Messages"].as_array().cloned().unwrap_or_default();
         if messages.is_empty() {
-            return ids;
+            return (ids, handed);
         }
+        handed += messages.len();
         for message in messages {
             let text = message["Body"].as_str().unwrap_or_default();
             let envelope: Value = serde_json::from_str(text).unwrap_or_else(|error| {

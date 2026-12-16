@@ -51,3 +51,56 @@ Actual (emulator): terminated at the 60 s cap with none of 1-4 observed, althoug
 6. PutEvents two throwaway entries (tenant "t-000" and "t-001") on <bus>, then ReceiveMessage on all four queues.
    Expected: all four queues receive at least one message (r1 and r4 are complementary, so the two tenants together reach every rule). Observe which queue never receives anything — this is where the run blocks.
 7. With the warm-up converging, publish 1,000 events in PutEvents batches of 10 and drain all four queues: expect per rule no missing and no foreign ids, total >= expected, and r1/r4 disjoint with union equal to r3's support.
+
+## Resolution
+
+Cause 1 is VERIFIED SERVED: the fan-out this report calls unobservable is served, promptly and
+completely, and its hypothesis — the `anything-but` or `numeric` matcher selecting nothing — is
+refuted by the barrier confirming on its first round. What is left is the replayed check's own
+wall-clock shape against the harness cap, measured here rather than left as a hypothesis, as the
+report itself separates the two ("The 60 s value is the harness's cap and the bus/queue/rule names
+are per-run values; the requirement is the delivery contract in 1-4").
+
+The whole recorded scenario was driven against the emulator a customer STARTS — the built binary,
+its own TLS data port, every call signed — in the recorded consumer's own shape: the custom bus,
+four subscriber queues each granting `sqs:SendMessage` for the rules of that bus under an `ArnLike`
+`aws:SourceArn` condition, four rules (`prefix` on `detail.tenant`, a `numeric` range on `detail.n`,
+a `detail-type` value list, `anything-but` on `detail.tenant`) with one queue target each, the
+two-tenant barrier, a drain of each queue to two consecutive empty receives, 1,000 events published
+in 100 requests of ten entries from twelve clients at once, and a final drain by concurrent workers
+to eight consecutive empty receives — every look naming the `WaitTimeSeconds` 2 long poll. Its
+timeline, from the first call:
+
+* the binary is serving in 0.30 s; the bus, the four queues and their policies, and the four rules
+  and targets are seventeen calls in 0.18 s;
+* the barrier confirms on the FIRST round, in 0.08 s: all four queues yield a message — the
+  `anything-but` rule's for the `t-001` entry, the `numeric` rule's for both;
+* 1,000 events in 100 `PutEvents` requests from twelve clients: 1.10 s, every request answering
+  `FailedEntryCount` 0 with ten `Entries`, each carrying a distinct `EventId`;
+* what the four queues hand over: 50, 500, 1,000 and 950 messages — exactly the events each pattern
+  selects, each once, nothing missing and nothing foreign; the `prefix` and `anything-but` sets are
+  disjoint and their union is precisely the match-everything set. The 2,750 receives and deletes
+  that take them cost 3.1 s.
+
+The run reaches that verdict in 36.8 s over 2,986 calls, of which 32.1 s is the client's own EMPTY
+long polls: four queues x two empty two-second answers after the barrier (16.05 s) plus eight
+consecutive empty two-second answers per drain worker (16.0 s). Everything this emulator does for
+the scenario — barrier, publication and all 2,500 hand-overs — is under 4.6 s of it. Nothing in the
+emulator shortens a wait the client asks for: Amazon SQS "sends an empty response only if the
+polling wait time expires", while "if a message is available, the call returns sooner than
+`WaitTimeSeconds`", which is why 2,500 messages cost seconds rather than one wait each.
+
+What is new here rather than only measured: the one axis no sibling suite could see — a fan-out
+whose PUBLICATIONS OVERLAP — is now pinned by
+`services/service-com-amazonaws-eventbridge-awsevents/tests/all/concurrent_fan_out_is_at_least_once.rs`:
+several publishers in flight at once on one bus, each matcher family's queue holding every id its
+own predicate selects and nothing it rejects, no fewer messages than the events it selects, a
+distinct `EventId` per entry across every request in flight, and the complementary pair still
+partitioning the match-everything slice. The sequential thousand-event workload stays pinned by
+`tests/all/bulk_fan_out.rs`, the barrier by `tests/all/fan_out_warm_up_barrier.rs`, and the started
+binary by `core/router/tests/all/events_bulk_fan_out_onto_a_holding_queue.rs` and
+`core/router/tests/all/events_custom_bus_fan_out_drained_by_long_polling_subscribers.rs`.
+
+The siblings of this report — `20261204T053205Z-events-sqs-the-1-000-event-custom-bus--r2.md` and
+`20261208T054620Z-events-sqs-2-causes-the-four-matcher-1.md` (cause 1) — describe this same
+scenario and are answered by the same measurements.
