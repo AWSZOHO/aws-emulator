@@ -4,9 +4,8 @@
 //! A decision on a subscription request: this operation moves a request that is still
 //! awaiting one to `ACCEPTED`, recording the reviewer, the comment and the asset scopes
 //! and permissions the decision narrows the access to, materialises the `APPROVED`
-//! subscription that access is held under, reports a request already resolved `ACCEPTED`
-//! as it stands (the operation is `@idempotent`), and refuses a request the opposite
-//! decision has been taken on.
+//! subscription that access is held under, and refuses a request that is already
+//! resolved — `ACCEPTED` as much as `REJECTED` — because a decision is taken once.
 //!
 //! ## Shape of an operation
 //!
@@ -214,18 +213,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The prerequisites, read under the same lock the write takes: a domain already
         // on its way out holds no request to decide, a request this domain does not hold
-        // is as absent as one nothing created, and a request that carries the OPPOSITE
-        // decision has no accept left to take — the state-machine guard this operation
-        // and `RejectSubscriptionRequest` each apply to their own side.
+        // is as absent as one nothing created, and a request that is no longer awaiting a
+        // decision has none left to take — the state-machine guard this operation and
+        // `RejectSubscriptionRequest` both apply, each in its own wording.
         //
-        // The value is whether this call REPEATS the decision the request already
-        // carries: this operation is `@idempotent` (smithy_query
-        // operation="AcceptSubscriptionRequest"), so an accept of a request already
-        // resolved ACCEPTED — by an earlier accept, or by the ask itself when the asker
-        // owns what it asked for (`crate::state::created_subscription_request_status`) —
-        // asks for nothing that is not already so, and is answered with the stored record
-        // rather than refused.
-        let repeats_the_recorded_decision = {
+        // A decision is taken ONCE: an accept of a request already resolved ACCEPTED — by
+        // an earlier accept, or by the ask itself when the asker owns what it asked for
+        // (`crate::state::created_subscription_request_status`) — is refused exactly as an
+        // accept of a REJECTED one is, and writes nothing. RECORDED behaviour: the model
+        // marks the operation `@idempotent` (smithy_query
+        // operation="AcceptSubscriptionRequest") but states nothing about which stored
+        // statuses still admit a decision, and the service refuses every request that is
+        // not PENDING.
+        {
             let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
                 AcceptSubscriptionRequestErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -243,8 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-            let repeats = request.carries_decision(SUBSCRIPTION_REQUEST_STATUS_ACCEPTED);
-            if !repeats && !request.awaits_a_decision() {
+            if !request.awaits_a_decision() {
                 return Err(AcceptSubscriptionRequestErrorModeled::ValidationException(
                     ValidationException {
                         message: SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string(),
@@ -280,8 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 });
             }
-            repeats
-        };
+        }
 
         // The request was found under this same lock just above, so it is still there; an
         // impossible disappearance is reported as a server fault rather than answered as
@@ -296,60 +294,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into()
         };
 
-        // A repeat writes NOTHING: the decision it asks for is the one the store already
-        // holds, so the reviewer, the comment, the instant of the last change and the
-        // access the first decision materialised all stay exactly as they were recorded.
+        // The decision itself, taken on a request that was still awaiting one.
         //
-        // A request the ASK itself resolved is such a repeat, and the access it holds was
-        // materialised when it was made — by the same rule, applied where that resolution
-        // happens (`crate::state::record_approved_subscription`) — so this call grants
-        // nothing further either: it reports what is already so.
-        if !repeats_the_recorded_decision {
-            // Derived from the caller's own credential scope, never from the request body:
-            // the reviewer of a decision is whoever took it.
-            let reviewer = caller_user_id();
-            // The id of the subscription this decision materialises, minted before the
-            // request is taken mutably below so the one store lock covers the whole
-            // decision.
-            let subscription_id = store.mint_id(now);
-            let domain = store
-                .domains
-                .get_mut(&input.domain_identifier)
-                .ok_or_else(lost)?;
-            let request = domain
-                .subscription_requests
-                .get_mut(&input.identifier)
-                .ok_or_else(lost)?;
-            // A decision may narrow what the access is granted on: a member the request
-            // carries replaces what the ask recorded, a member it omits leaves that
-            // untouched.
-            if let Some(asset_scopes) = input.asset_scopes {
-                request.asset_scopes = asset_scopes;
-            }
-            if let Some(asset_permissions) = input.asset_permissions {
-                request.asset_permissions = asset_permissions;
-            }
-            request.record_decision(
-                SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
-                reviewer.clone(),
-                input.decision_comment,
-                now,
-            );
+        // Derived from the caller's own credential scope, never from the request body:
+        // the reviewer of a decision is whoever took it.
+        let reviewer = caller_user_id();
+        // The id of the subscription this decision materialises, minted before the
+        // request is taken mutably below so the one store lock covers the whole
+        // decision.
+        let subscription_id = store.mint_id(now);
+        let domain = store
+            .domains
+            .get_mut(&input.domain_identifier)
+            .ok_or_else(lost)?;
+        let request = domain
+            .subscription_requests
+            .get_mut(&input.identifier)
+            .ok_or_else(lost)?;
+        // A decision may narrow what the access is granted on: a member the request
+        // carries replaces what the ask recorded, a member it omits leaves that
+        // untouched.
+        if let Some(asset_scopes) = input.asset_scopes {
+            request.asset_scopes = asset_scopes;
+        }
+        if let Some(asset_permissions) = input.asset_permissions {
+            request.asset_permissions = asset_permissions;
+        }
+        request.record_decision(
+            SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
+            reviewer.clone(),
+            input.decision_comment,
+            now,
+        );
 
-            // The access itself: accepting the ask GRANTS it, so the decision materialises
-            // the subscription the principal holds that access under, `APPROVED` and
-            // readable by `GetSubscription` and `ListSubscriptions` from this call on.
-            // Written through the one place an ACCEPTED request's access is recorded, so
-            // this decision and a request the ask itself resolves leave the same record:
-            // built from the stored request, hence on exactly the listing revision and for
-            // exactly the principal the ask recorded.
-            record_approved_subscription(
-                domain,
-                subscription_id,
-                &input.identifier,
-                reviewer,
-                now,
-            )
+        // The access itself: accepting the ask GRANTS it, so the decision materialises
+        // the subscription the principal holds that access under, `APPROVED` and
+        // readable by `GetSubscription` and `ListSubscriptions` from this call on.
+        // Written through the one place an ACCEPTED request's access is recorded, so
+        // this decision and a request the ask itself resolves leave the same record:
+        // built from the stored request, hence on exactly the listing revision and for
+        // exactly the principal the ask recorded.
+        record_approved_subscription(domain, subscription_id, &input.identifier, reviewer, now)
             .ok_or_else(|| {
                 AcceptSubscriptionRequestErrorModeled::InternalServerException(
                     InternalServerException {
@@ -359,7 +344,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
-        }
 
         // Built from the record that was actually stored, so a 200 can never report a
         // decision this call did not persist.

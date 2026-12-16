@@ -12,8 +12,8 @@
 //! that way was decided by nobody, so it reports no reviewer and no decision comment and
 //! nothing has updated it — but it IS accepted, so the access it asked for is materialised
 //! with it — and no FURTHER decision
-//! is taken on it — the accept it already carries is answered with the stored record and a
-//! reject is refused: the whole already-resolved arm of the request's state machine,
+//! is taken on it — the accept it already carries and a reject are each refused, because a
+//! decision is taken once: the whole already-resolved arm of the request's state machine,
 //! which only this rule makes reachable.
 //!
 //! The rows differ along what the rule generalises over: which relationship the asker has to
@@ -46,8 +46,8 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508::state::{
 // The messages and enum members as the service states them, so a drift between these and
 // what goes on the wire fails here.
 use service_com_amazonaws_datazone_datazone::state::{
-    cannot_reject_message, SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
-    SUBSCRIPTION_REQUEST_STATUS_PENDING,
+    cannot_reject_message, SUBSCRIPTION_ALREADY_DECIDED_MESSAGE,
+    SUBSCRIPTION_REQUEST_STATUS_ACCEPTED, SUBSCRIPTION_REQUEST_STATUS_PENDING,
 };
 use std::sync::Arc;
 
@@ -583,22 +583,21 @@ async fn a_second_identity_owns_only_what_the_domain_records_for_it() {
 async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
     // Both decisions, each on a request of its own, so neither answer is given out of what
     // the other left behind: the rows differ along which decision is taken and whether it
-    // carries a comment. The decision the ask itself resolved the request with is a REPEAT
-    // of it, answered with the stored record; the other one has none left to take.
-    let rows: Vec<(&str, &str, Option<&str>, Option<String>)> = vec![
+    // carries a comment. A decision is taken ONCE, and this request was resolved when it
+    // was made, so each decision operation refuses it in its own wording — the accept's
+    // fixed text, and the reject's naming the status the record carries now.
+    let rows: Vec<(&str, &str, Option<&str>, String)> = vec![
         (
-            "a repeat of the accept the ask itself resolved",
+            "the accept the ask itself resolved, asked for again",
             "accept",
             None,
-            None,
+            SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string(),
         ),
         (
             "a late reject with a comment",
             "reject",
             Some("too late"),
-            Some(cannot_reject_message(
-                SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
-            )),
+            cannot_reject_message(SUBSCRIPTION_REQUEST_STATUS_ACCEPTED),
         ),
     ];
 
@@ -663,37 +662,19 @@ async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
                 comment.map(|comment| json!({ "decisionComment": comment })),
             )
             .await;
-        match &refusal {
-            // The decision the request already carries: a repeat, reported with the record
-            // the ask left — no reviewer and no comment, because nobody decided it.
-            None => {
-                assert_eq!(
-                    answered.status, 200,
-                    "case {label:?}: expected 200, got {} {:?}",
-                    answered.status, answered.body
-                );
-                assert_eq!(
-                    answered.body, created,
-                    "case {label:?}: the repeat reports the record the ask left, got {:?}",
-                    answered.body
-                );
-            }
-            Some(message) => {
-                assert_eq!(
-                    (
-                        answered.status,
-                        answered.error_code.as_str(),
-                        member(&answered.body, "message")
-                    ),
-                    (400, "ValidationException", message.clone()),
-                    "case {label:?}: expected 400 ValidationException {message:?}, got {} {:?}",
-                    answered.status,
-                    answered.body
-                );
-            }
-        }
+        assert_eq!(
+            (
+                answered.status,
+                answered.error_code.as_str(),
+                member(&answered.body, "message")
+            ),
+            (400, "ValidationException", refusal.clone()),
+            "case {label:?}: expected 400 ValidationException {refusal:?}, got {} {:?}",
+            answered.status,
+            answered.body
+        );
 
-        // Neither answer wrote anything: the record still reads exactly as the ask left it,
+        // The refusal wrote nothing: the record still reads exactly as the ask left it,
         // beside the name of the user that made it, which only the reader reports.
         let read = dz
             .call(

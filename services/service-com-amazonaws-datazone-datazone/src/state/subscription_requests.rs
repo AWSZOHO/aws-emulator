@@ -82,9 +82,10 @@ pub fn created_subscription_request_status(
 }
 
 /// The `ValidationException` message `AcceptSubscriptionRequest` refuses a request that
-/// is no longer PENDING with: a decision has already been taken on it, so there is none
-/// left to take. Entirely fixed text — recorded from the service — so it echoes nothing
-/// of the request or of the store back.
+/// is no longer PENDING with: the request is already resolved, so there is no decision
+/// left to take on it — whichever decision it carries, and whether or not this call asks
+/// for the one it already carries. Entirely fixed text — recorded from the service — so it
+/// echoes nothing of the request or of the store back.
 pub const SUBSCRIPTION_ALREADY_DECIDED_MESSAGE: &str =
     "The approved subscription is already revoked or unsubscribed.";
 
@@ -102,22 +103,20 @@ impl SubscriptionRequest {
     /// Whether this request is still awaiting a decision, i.e. whether a decision
     /// operation may take one on it. The one rule both decision handlers ask, so neither
     /// can refuse on a different notion of "already decided".
+    ///
+    /// A decision is taken ONCE: a request that is already resolved — by an earlier
+    /// decision, or by the ask itself when the asker owns what it asked for
+    /// ([`created_subscription_request_status`]) — admits none, so both
+    /// `AcceptSubscriptionRequest` and `RejectSubscriptionRequest` refuse it with a
+    /// `ValidationException` and write nothing, each in its own wording
+    /// ([`SUBSCRIPTION_ALREADY_DECIDED_MESSAGE`], [`cannot_reject_message`]). RECORDED
+    /// behaviour: the model marks both operations `@idempotent` but states nothing about
+    /// which stored statuses still admit a decision (smithy_query
+    /// operation="AcceptSubscriptionRequest,RejectSubscriptionRequest"), and the service
+    /// refuses a decision on a request that is no longer PENDING rather than reporting it
+    /// as a repeat.
     pub fn awaits_a_decision(&self) -> bool {
         self.status == SUBSCRIPTION_REQUEST_STATUS_PENDING
-    }
-
-    /// Whether the decision this request already carries is `status`.
-    ///
-    /// Both decision operations are `@idempotent` (smithy_query
-    /// operation="AcceptSubscriptionRequest,RejectSubscriptionRequest"), so a call asking
-    /// for the decision a request was ALREADY resolved with — by an earlier call or by
-    /// the ask itself ([`created_subscription_request_status`]) — is a repeat of that
-    /// decision and is answered with the stored record: it asks for nothing that is not
-    /// already so. Only a request carrying the OPPOSITE decision has none left to take,
-    /// which is the case each decision handler refuses. The one rule both ask, so neither
-    /// can decide differently what counts as a repeat.
-    pub fn carries_decision(&self, status: &str) -> bool {
-        self.status == status
     }
 
     /// Record a decision on this request: the terminal `status`, the reviewer that took

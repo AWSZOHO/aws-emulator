@@ -31,11 +31,10 @@
 //!    `APPROVED`, naming the request it came from and the principal and listing revision
 //!    the ask recorded, and readable by `GetSubscription` from that call on. Rejecting
 //!    materialises none.
-//! 4. A request a decision has already been taken on takes no FURTHER decision: the
-//!    decision it already carries is a repeat, answered 200 with the record the first
-//!    decision left, and the opposite one is refused with 400 `ValidationException`.
-//!    Either way its stored record is left untouched and no further subscription is
-//!    materialised.
+//! 4. A request a decision has already been taken on takes no FURTHER decision: a decision
+//!    is taken once, so the one it already carries is refused with 400 `ValidationException`
+//!    exactly as the opposite one is, each operation in its own wording. Either way its
+//!    stored record is left untouched and no further subscription is materialised.
 //! 5. A decision addressing a domain this store serves none for is denied, and one
 //!    addressing a request the domain does not hold is a miss.
 //! 6. The access itself is REPORTED: `ListSubscriptions` answers the subscriptions the
@@ -281,8 +280,12 @@ async fn ask(dz: &Emulator, catalog: &Catalog, reason: &str) -> Value {
     ask_for(dz, catalog, principal, reason).await
 }
 
-/// `GetSubscriptionRequestDetails` on one stored request.
-async fn read_back(dz: &Emulator, domain: &str, id: &str) -> Value {
+/// `GetSubscriptionRequestDetails` on one stored request: the record as the reader that
+/// wrote none of it reports it.
+///
+/// Shared with the suites that assert what a decision left behind
+/// ([`crate::subscription_request_served_answers`]), so nothing carries a second copy of it.
+pub(crate) async fn read_back(dz: &Emulator, domain: &str, id: &str) -> Value {
     let got = dz
         .call(
             "GET",
@@ -761,12 +764,13 @@ async fn a_decision_materialises_a_subscription_only_when_it_accepts() {
 }
 
 #[tokio::test]
-async fn a_repeat_of_the_recorded_decision_is_reported_and_the_opposite_one_refused() {
-    // The rows span the statuses a decided request can carry — one an accept took, one a
-    // reject took — and both decision operations against each. The decision a request
-    // already carries is a REPEAT of it, answered with the record the first decision left;
-    // the OPPOSITE decision has none left to take and is refused with its own message.
-    // Either way nothing is written and no further subscription is materialised.
+async fn a_decided_request_takes_no_further_decision_whichever_one_is_asked_for() {
+    // A decision is taken ONCE, so the rows span the statuses a decided request can carry
+    // — one an accept took, one a reject took — and the inner loop asks BOTH decision
+    // operations of each: the one the request already carries as much as the opposite.
+    // Neither has a decision left to take, so each is refused 400 `ValidationException`
+    // with the asked-for operation's own wording, writes nothing and materialises no
+    // further subscription.
     let already: Vec<(&str, &str, &str, Option<&str>, usize)> = vec![
         (
             "a request an accept decided",
@@ -782,20 +786,6 @@ async fn a_repeat_of_the_recorded_decision_is_reported_and_the_opposite_one_refu
             Some("already refused"),
             0,
         ),
-    ];
-    // The members a decided request is reported with, which a repeat must report exactly as
-    // the stored record carries them.
-    let reported = [
-        "id",
-        "domainId",
-        "status",
-        "requestReason",
-        "createdAt",
-        "createdBy",
-        "updatedAt",
-        "updatedBy",
-        "reviewerId",
-        "decisionComment",
     ];
 
     for (index, (label, decided_by, expect_status, comment, subscriptions)) in
@@ -835,91 +825,63 @@ async fn a_repeat_of_the_recorded_decision_is_reported_and_the_opposite_one_refu
         // The record that first decision left behind, as the reader reports it.
         let recorded = read_back(&dz, &catalog.domain, &id).await;
 
-        // The SAME decision again asks for nothing that is not already so, so it reports
-        // the stored record — including the reviewer and the comment the FIRST decision
-        // recorded, not the ones this call carried.
-        let repeated = dz
-            .call(
-                "PUT",
-                &format!(
-                    "/v2/domains/{}/subscription-requests/{id}/{decided_by}",
-                    catalog.domain
-                ),
-                Some(json!({ "decisionComment": "a second opinion" })),
-            )
-            .await;
-        assert_eq!(
-            repeated.status, 200,
-            "case {label:?}: a repeated {decided_by}: got {} {:?}",
-            repeated.status, repeated.body
-        );
-        for name in reported {
+        // Both decisions against the decided request: the one it already carries and the
+        // opposite one. Each operation refuses in its own wording — the accept's is fixed
+        // text, the reject's names the status the request carries NOW.
+        for asked_for in ["accept", "reject"] {
+            let expect_message = if asked_for == "accept" {
+                SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string()
+            } else {
+                cannot_reject_message(expect_status)
+            };
+            let refused = dz
+                .call(
+                    "PUT",
+                    &format!(
+                        "/v2/domains/{}/subscription-requests/{id}/{asked_for}",
+                        catalog.domain
+                    ),
+                    Some(json!({ "decisionComment": "a second opinion" })),
+                )
+                .await;
             assert_eq!(
-                repeated.body.get(name),
-                recorded.get(name),
-                "case {label:?}: a repeated {decided_by} reports the stored {name}, got {:?}",
-                repeated.body
+                (refused.status, refused.error_code.as_str()),
+                (400, "ValidationException"),
+                "case {label:?}: an {asked_for} after the {decided_by}: got {} {:?}",
+                refused.status,
+                refused.body
+            );
+            assert_eq!(
+                member(&refused.body, "message"),
+                expect_message,
+                "case {label:?}: the {asked_for}'s refusal message, got {:?}",
+                refused.body
+            );
+
+            // The refusal wrote nothing: the whole stored record, the status and the
+            // comment it carries, and the access the first decision granted, are as they
+            // were.
+            let read = read_back(&dz, &catalog.domain, &id).await;
+            assert_eq!(
+                read, recorded,
+                "case {label:?}: the refused {asked_for} wrote nothing, got {read:?}"
+            );
+            assert_eq!(
+                member(&read, "status"),
+                expect_status,
+                "case {label:?}: the refused {asked_for} left the status alone, got {read:?}"
+            );
+            assert_eq!(
+                read.get("decisionComment").and_then(Value::as_str),
+                comment,
+                "case {label:?}: the refused {asked_for} left the comment alone, got {read:?}"
+            );
+            assert_eq!(
+                stored_subscription_ids(&engine, &catalog.domain),
+                held,
+                "case {label:?}: the refused {asked_for} materialised no subscription"
             );
         }
-        assert_eq!(
-            read_back(&dz, &catalog.domain, &id).await,
-            recorded,
-            "case {label:?}: the repeated {decided_by} wrote nothing"
-        );
-        assert_eq!(
-            stored_subscription_ids(&engine, &catalog.domain),
-            held,
-            "case {label:?}: the repeated {decided_by} materialised no further subscription"
-        );
-
-        // The OPPOSITE decision is the one that has nothing left to decide.
-        let (opposite, expect_message) = if decided_by == "accept" {
-            ("reject", cannot_reject_message(expect_status))
-        } else {
-            ("accept", SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string())
-        };
-        let refused = dz
-            .call(
-                "PUT",
-                &format!(
-                    "/v2/domains/{}/subscription-requests/{id}/{opposite}",
-                    catalog.domain
-                ),
-                Some(json!({ "decisionComment": "a second opinion" })),
-            )
-            .await;
-        assert_eq!(
-            (refused.status, refused.error_code.as_str()),
-            (400, "ValidationException"),
-            "case {label:?}: a {opposite} on it: got {} {:?}",
-            refused.status,
-            refused.body
-        );
-        assert_eq!(
-            member(&refused.body, "message"),
-            expect_message,
-            "case {label:?}: the {opposite}'s refusal message, got {:?}",
-            refused.body
-        );
-
-        // The refusal wrote nothing either: the status, the comment and the access granted
-        // are as they were.
-        let read = read_back(&dz, &catalog.domain, &id).await;
-        assert_eq!(
-            member(&read, "status"),
-            expect_status,
-            "case {label:?}: the refused {opposite} left the status alone, got {read:?}"
-        );
-        assert_eq!(
-            read.get("decisionComment").and_then(Value::as_str),
-            comment,
-            "case {label:?}: the refused {opposite} left the comment alone, got {read:?}"
-        );
-        assert_eq!(
-            stored_subscription_ids(&engine, &catalog.domain),
-            held,
-            "case {label:?}: the refused {opposite} materialised no subscription"
-        );
     }
 }
 
