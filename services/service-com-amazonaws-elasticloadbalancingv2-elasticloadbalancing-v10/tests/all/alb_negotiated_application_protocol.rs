@@ -204,7 +204,12 @@ pub(crate) async fn create_tcp_target_group(router: &MultiServiceRouter, name: &
 
 /// Create the TLS listener of a Network Load Balancer, carrying `alpn_policy` when the case
 /// names one.
-async fn create_tls_listener(
+///
+/// `pub(crate)` for the reason the builders above are: a TLS listener is a Network Load
+/// Balancer's, so the suite that reads what such a listener PRESENTS on the published address
+/// (`all/tls_terminating_listener_presents_the_acm_leaf.rs`) creates it through this one
+/// builder rather than a second spelling of the same create.
+pub(crate) async fn create_tls_listener(
     router: &MultiServiceRouter,
     lb_arn: &str,
     tg_arn: &str,

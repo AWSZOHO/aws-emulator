@@ -39,11 +39,10 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::alb_https_listener_tls::{
-    add_listener_certificate, answer_on, create_listener, create_load_balancer, emulator,
-    handshake, import, import_material, is_reachable_authority, make_active, mint,
+    add_listener_certificate, answer_on, create_listener, create_load_balancer, described_address,
+    emulator, handshake, import, import_material, is_reachable_authority, make_active, mint,
     modify_default_certificate, tls_exchange, Minted, SERVED_BODY,
 };
-use crate::provisioning_loop::{action, call, p};
 
 /// The name the listener's default certificate covers.
 const DEFAULT_NAME: &str = "default.rotation.example.com";
@@ -124,20 +123,6 @@ async fn rotate(
             modify_default_certificate(router, listener_arn, &arn).await;
         }
     }
-}
-
-/// What a later read reports as the load balancer's own published address.
-async fn described_address(router: &MultiServiceRouter, case: &str, lb_arn: &str) -> String {
-    let mut form = action("DescribeLoadBalancers");
-    form.push(p("LoadBalancerArns.member.1", lb_arn));
-    let read = call(router, &form).await;
-    assert_eq!(
-        read.status, 200,
-        "case {case}: expected 200 from the read, got {} body {}",
-        read.status, read.body
-    );
-    read.text("DNSName")
-        .unwrap_or_else(|| panic!("case {case}: no DNSName in {}", read.body))
 }
 
 /// Assert that `answer` is the listener's own answer, out of its own actions.

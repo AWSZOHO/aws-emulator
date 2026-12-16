@@ -302,6 +302,30 @@ pub(crate) async fn modify_default_certificate(
     );
 }
 
+/// What a later `DescribeLoadBalancers` reports as the address `lb_arn` publishes.
+///
+/// `pub(crate)` so every suite that reads a published address back through the control plane
+/// reads it one way — the rotation suite beside this one
+/// ([`crate::alb_https_listener_live_rotation`]) and the suite that reads what a
+/// TLS-terminating listener presents there
+/// ([`crate::tls_terminating_listener_presents_the_acm_leaf`]).
+pub(crate) async fn described_address(
+    router: &MultiServiceRouter,
+    case: &str,
+    lb_arn: &str,
+) -> String {
+    let mut form = action("DescribeLoadBalancers");
+    form.push(p("LoadBalancerArns.member.1", lb_arn));
+    let read = call(router, &form).await;
+    assert_eq!(
+        read.status, 200,
+        "case {case}: expected 200 from the read, got {} body {}",
+        read.status, read.body
+    );
+    read.text("DNSName")
+        .unwrap_or_else(|| panic!("case {case}: no DNSName in {}", read.body))
+}
+
 /// Place the instant the load balancer's move to `active` is owed at in the past, so a case
 /// serves traffic without sleeping for the span the clock owes.
 pub(crate) fn make_active(engine: &Arc<engine::InMemoryEngine>, lb_arn: &str) {
