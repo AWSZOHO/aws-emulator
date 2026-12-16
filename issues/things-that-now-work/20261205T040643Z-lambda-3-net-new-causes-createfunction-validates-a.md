@@ -13,6 +13,22 @@ Issue-Commit: 12a0a623d0e1f74b70fcd2cdc644fa4e930b97b9
 
 # lambda: 3 net-new causes — CreateFunction validates a container ImageUri before the execution role, the python3.12 runtime has no _ctypes module, and a nodejs22.x package carrying an npm-installed node_modules tree never reaches a verdict
 
+> _RESOLVED. Cause 1 was already served by the time this was picked up — the handler resolves the
+> execution role before it follows the package reference, and
+> `tests/all/create_function_precondition_order.rs` pins that order — and the recorded check
+> passes. Cause 2 is now served: the runtime supplies the foreign-function module of its standard
+> library and the C library of the execution environment behind it
+> (`src/state/execution/guest_c_library.rs`), so `import ctypes` imports and a call really
+> computes over the environment's own address space; `lambda.python-ctypes-loads-libc` passes.
+> Cause 3's emulator-side rule is served and now pinned end to end
+> (`tests/all/node_bundled_dependency_tree.rs`): a `node_modules` tree in the deployment package
+> resolves the way node resolves one, nested copies included. Its four replay keys stay
+> unreachable from the emulator — each is `_npm_package#2|Timeout|r = subprocess.run(`, the
+> check's own npm subprocess on the harness host, before any request reaches the emulator — and
+> the remaining half of one of them, LOADING a prebuilt native addon, needs a host
+> shared-library load this platform does not provide (the blocker recorded in
+> `issues/things-that-now-work/20261111T081112Z-lambda-the-host-reaching-causes-of-the-managed-runtimes.md`)._
+
 > _Note: this issue was identified against the code base at commit `12a0a623d0e1f74b70fcd2cdc644fa4e930b97b9`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

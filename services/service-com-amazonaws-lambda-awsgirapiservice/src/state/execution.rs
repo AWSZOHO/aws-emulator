@@ -205,6 +205,11 @@ pub mod guest_zoneinfo;
 /// handler imports — and the libraries whose streams they read and write.
 pub mod guest_compression;
 
+/// The FOREIGN-FUNCTION interface of that same standard library — the `ctypes` package a
+/// handler, or a library it vendors, imports — and the C library of the execution environment
+/// its calls are performed by.
+pub mod guest_c_library;
+
 /// The CONNECTED PAIRS a run holds inside this process, which the socket interface answers for
 /// `socketpair` and the waiting interface reports readiness on.
 pub mod guest_pipes;

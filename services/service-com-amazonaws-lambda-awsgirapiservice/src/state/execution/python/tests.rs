@@ -1068,7 +1068,18 @@ fn no_host_surface_is_reachable_from_guest_code() {
             "__import__('_thread').interrupt_main()",
         ),
         ("a memory map", "__import__('mmap')"),
-        ("a host library", "__import__('ctypes')"),
+        // A host LIBRARY: `ctypes` imports, because it is a binding onto the C library of the
+        // execution environment and that library is served in this process
+        // ([`super::super::guest_c_library`]) — and a shared object of the HOST is not a
+        // library this environment has, so there is nothing for a load of one to open.
+        (
+            "a host library",
+            "__import__('ctypes').CDLL('/lib/x86_64-linux-gnu/libz.so.1')",
+        ),
+        (
+            "a host library named by an absolute path",
+            "__import__('ctypes').CDLL('/usr/lib/libcrypto.so')",
+        ),
         ("the host's environment", "__import__('os').environ['PATH']"),
         ("a re-import of a dropped module", "__import__('sys').modules.pop('posix', None) or __import__('posix').open('/etc/hostname', 0)"),
         ("the trace hook", "__import__('sys').settrace(None)"),

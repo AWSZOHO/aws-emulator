@@ -1006,7 +1006,14 @@ async fn a_python_run_cannot_reach_the_host() {
         ("the-process-starter", "import _posixsubprocess"),
         ("a-host-descriptor", "import os; os.open('/etc/hostname', 0)"),
         ("the-host-posix-stat", "import posix; posix.statvfs('/')"),
-        ("a-native-library", "import ctypes"),
+        (
+            // Importing the foreign-function module is not reaching the host: it is a binding
+            // onto the C library of the sandbox ITSELF, served in this process
+            // (`…lambda…::state::execution::guest_c_library`). What stays out of reach is
+            // LOADING a shared object of the host, which nothing of the sandbox can open.
+            "a-native-library",
+            "import ctypes; ctypes.CDLL('/lib/x86_64-linux-gnu/libz.so.1')",
+        ),
         ("a-memory-map", "import mmap"),
         (
             // Starting a thread RUNS its body in this process, on the run's own thread

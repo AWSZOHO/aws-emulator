@@ -361,8 +361,11 @@ async fn a_cell_reaches_nothing_of_the_host() {
             false,
         ),
         (
+            // The foreign-function module itself is a binding onto the C library of the
+            // SESSION's own environment, served in this process; what no run can do is load a
+            // shared object of the host.
             "loading a host library",
-            "import ctypes\nctypes.CDLL(None)\n",
+            "import ctypes\nctypes.CDLL(\"/lib/x86_64-linux-gnu/libz.so.1\")\n",
             false,
         ),
         (

@@ -785,7 +785,12 @@ fn cases() -> Vec<Case> {
         Case {
             label: "a cell loading a host library, which the run does not load",
             object: Some(notebook(
-                json!([code_cell("import ctypes\nctypes.CDLL('libc.so.6')")]),
+                // The foreign-function module itself is a binding onto the C library of the
+                // execution's own environment, served in this process; what no cell can do is
+                // load a shared object of the host.
+                json!([code_cell(
+                    "import ctypes\nctypes.CDLL('/lib/x86_64-linux-gnu/libz.so.1')"
+                )]),
                 None,
             )),
             names_location: true,

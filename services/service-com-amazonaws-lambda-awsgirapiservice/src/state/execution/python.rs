@@ -14,8 +14,8 @@
 //! The guest reaches exactly what this module registers, and nothing else:
 //!
 //! * the interpreter is built with the engine crate's host-reaching surface compiled OUT
-//!   (`default-features = false`, see this crate's `Cargo.toml`), so no `ctypes` host
-//!   loader, no host standard streams and no interpreter thread exist in the build;
+//!   (`default-features = false`, see this crate's `Cargo.toml`), so no host library loader,
+//!   no host standard streams and no interpreter thread exist in the build;
 //! * the native modules are an ALLOW-LIST ([`ALLOWED_NATIVE_MODULES`]) filtered out of the
 //!   engine's own pool, so a module that reaches a socket, a subprocess, a memory map or a
 //!   host library is never registered — it is therefore unreachable through `import`,
@@ -353,7 +353,11 @@ impl MountedFiles {
 /// (`_bz2`, `_lzma`) are supplied that same way ([`super::guest_compression`]): compressing
 /// bytes reaches nothing outside this process, so the engines are this crate's own libraries
 /// and the modules `bz2` and `lzma` import are supplied on the import path rather than
-/// registered as extensions of the engine's pool.
+/// registered as extensions of the engine's pool. The FOREIGN-FUNCTION interface is supplied
+/// the same way again ([`super::guest_c_library`]): `ctypes` is a binding onto the C library of
+/// the execution environment, and this environment's own C library is served in this process
+/// over an address space held there — so the module imports and calls, and no host library is
+/// loaded, which is why `_ctypes` stays off the list below.
 ///
 /// Two of the names here are registered but PATCHED before guest code runs, because the
 /// frozen standard library needs the rest of each: `_io`, whose host file-opening calls
@@ -2518,8 +2522,9 @@ fn runtime_modules() -> ::serde_json::Map<String, ::serde_json::Value> {
 /// ([`super::guest_select`]), the signal and child-process interfaces beside them
 /// ([`super::guest_signal`], [`super::guest_process`]) and the database interface whose
 /// statements run on the engine this crate embeds ([`super::guest_sqlite`]), the COMPRESSION
-/// engines the `bz2` and `lzma` modules are written over ([`super::guest_compression`]), and
-/// the THREAD
+/// engines the `bz2` and `lzma` modules are written over ([`super::guest_compression`]), the
+/// FOREIGN-FUNCTION interface onto the C library of the execution environment
+/// ([`super::guest_c_library`]), and the THREAD
 /// POOL whose work items are performed on the invocation's own thread
 /// ([`super::guest_executor`]). Resolved before the frozen standard
 /// library and after the deployment package's own entries and the content the function's
@@ -2535,6 +2540,7 @@ fn runtime_stdlib() -> ::serde_json::Map<String, ::serde_json::Value> {
         .chain(super::guest_sysconfig::runtime_stdlib_modules())
         .chain(super::guest_pipes::runtime_stdlib_modules())
         .chain(super::guest_compression::runtime_stdlib_modules())
+        .chain(super::guest_c_library::runtime_stdlib_modules())
         .chain(super::guest_executor::runtime_stdlib_modules())
         .map(|module| (module.path, ::serde_json::Value::String(module.source)))
         .collect()
