@@ -339,11 +339,19 @@ async fn the_prefix_a_launch_took_is_held_before_any_name_is_published() {
                 .as_deref()
                 .unwrap_or_else(|| panic!("case {case:?}: a stated prefix publishes its name"));
             assert_published_cname(case, published, row.region, &row.held_prefix());
+            // And that address belongs to the very NAME the check reported the
+            // prefix would reserve: the name reads back as a prefix in a Region
+            // and the published value is the address this emulator answers THAT
+            // name at — one prefix, one reservation, whichever path reports it.
+            let (named_region, named_prefix) = eb::state::environment_address_parts(&reserved)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: the reserved name names a prefix, got {reserved:?}")
+                });
             assert_eq!(
-                eb::state::environment_address_parts(published),
-                eb::state::environment_address_parts(&reserved),
-                "case {case:?}: the launch reports a name for the prefix it was reported to \
-                 reserve, got body {}",
+                published,
+                eb::state::published_cname_address(named_region, named_prefix),
+                "case {case:?}: the launch publishes the address the name it was reported to \
+                 reserve is answered at, got body {}",
                 created.body
             );
         }

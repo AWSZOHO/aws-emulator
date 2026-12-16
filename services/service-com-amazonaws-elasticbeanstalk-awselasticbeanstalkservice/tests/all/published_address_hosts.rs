@@ -56,7 +56,8 @@ const LAUNCH_DOCUMENT: &[u8] = b"<!doctype html><title>launched</title><p>the la
 /// Beanstalk publishes it (`CheckDNSAvailability$FullyQualifiedCNAME`, "the fully
 /// qualified CNAME to reserve when CreateEnvironment is called with the provided
 /// prefix") — spelled out here rather than read off the crate, because what this
-/// suite holds is that the published CNAME sits in it.
+/// suite holds is that no value published for a client to DIAL sits in it: it is a
+/// zone Amazon Web Services serves and nothing this emulator is reached at.
 const PUBLISHED_CNAME_ZONE: &str = "elasticbeanstalk.com";
 
 /// The status line this emulator answers a client at an address it serves for an
@@ -118,35 +119,33 @@ fn rows() -> Vec<AddressRow> {
 /// what the member it was published as is ABOUT, and nothing else.
 ///
 /// The shared assertion spells out that it is a host this service's plane serves;
-/// this adds what the rule requires of each member — the `CNAME` names the NAME a
-/// CNAME prefix carries, in the zone this service publishes its names in, which
-/// whichever environment holds that prefix answers, and the `EndpointURL` names
-/// what answers for ONE environment, which no swap of the names moves. Which
-/// environment each member addresses is `published_host_identities.rs`'s subject,
-/// not this one's.
+/// this adds what the rule requires of each member — both are addresses of the
+/// MACHINE this emulator runs on, because this emulator is what answers an
+/// environment's traffic, and neither is a name in a zone Amazon Web Services
+/// serves. The `CNAME` is the address the NAME a CNAME prefix carries is answered
+/// at, which whichever environment holds that prefix answers, and the
+/// `EndpointURL` the address of what answers for ONE environment, which no swap of
+/// the names moves. Which environment each member addresses is
+/// `published_host_identities.rs`'s subject, not this one's.
 fn published_value(case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
-    match member {
-        "CNAME" => {
-            assert!(
-                value
-                    .to_ascii_lowercase()
-                    .ends_with(&format!(".{PUBLISHED_CNAME_ZONE}")),
-                "case {case:?}: the published {member} is a name in {PUBLISHED_CNAME_ZONE}, got \
-                 {value:?}"
-            );
-            assert!(
-                eb::state::environment_address_parts(value).is_some(),
-                "case {case:?}: the published {member} names the name a CNAME prefix carries, \
-                 got {value:?}"
-            );
-        }
-        _ => assert!(
-            eb::state::environment_address_parts(value).is_none(),
-            "case {case:?}: the published {member} names what answers for this environment \
-             itself rather than the name it carries, got {value:?}"
-        ),
-    }
+    assert!(
+        value
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback()),
+        "case {case:?}: the published {member} is an address of the machine this emulator runs \
+         on, got {value:?}"
+    );
+    assert!(
+        !value.to_ascii_lowercase().contains(PUBLISHED_CNAME_ZONE),
+        "case {case:?}: the published {member} names no host in the zone Amazon Web Services \
+         serves, got {value:?}"
+    );
+    assert!(
+        eb::state::environment_address_parts(value).is_none(),
+        "case {case:?}: the published {member} is an address and not the NAME a prefix forms, \
+         got {value:?}"
+    );
 }
 
 /// The whole HTTP/1.1 answer a client gets for the published address `address`,
@@ -268,14 +267,14 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
              holds"
         );
 
-        // The prefix the published name carries — its first label, the documented
-        // route back to it — is what the name `CheckDNSAvailability` reports is
-        // formed from. The environment HOLDS that prefix, so the report says the
-        // name is not available and reserves none for this caller.
-        let (_region, prefix) = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
-            panic!("case {case:?}: expected the published name to name a prefix, got {cname:?}")
-        });
-        let prefix = prefix.to_string();
+        // The PREFIX this environment holds — the one its launch stated, or the
+        // one the launch derived for a row that stated none — is what the published
+        // CNAME is the address of, and what `CheckDNSAvailability` reports on. The
+        // environment HOLDS it, so the report says the name is not available and
+        // reserves none for this caller.
+        let prefix = emulator
+            .reserved_prefix(&environment_id)
+            .unwrap_or_else(|| panic!("case {case:?}: expected the launch to reserve a prefix"));
         let checked = ok_in(
             &emulator,
             case,
@@ -290,16 +289,11 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             "case {case:?}: the launched environment holds that prefix, got body {}",
             checked.body
         );
-        let published_for_prefix = format!(
-            "{}.{}.{}.{PUBLISHED_CNAME_ZONE}",
-            service_common::data_plane_addressing::dns_label(&prefix),
-            eb::state::published_name_label(&environment_id),
-            row.region
-        );
         assert_eq!(
-            cname, published_for_prefix,
-            "case {case:?}: the value a client dials is the name this environment carries for \
-             that prefix in this Region"
+            cname,
+            eb::state::published_cname_address(row.region, &prefix),
+            "case {case:?}: the value a client dials is the address this emulator answers the \
+             name this environment's prefix forms in this Region at"
         );
 
         // A later read publishes values the rule holds for too: the rule is about

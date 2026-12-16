@@ -192,11 +192,22 @@ async fn the_name_a_prefix_reserves_is_the_one_a_later_launch_is_refused_for() {
             .expect("CNAME", row.case)
             .to_string();
         assert_published_cname(row.case, &published, row.region, &row.prefix);
+        // That value is the ADDRESS this emulator answers the very name the report
+        // reserved at: the name reads back as a prefix in a Region, and the
+        // published value is the one address belonging to them — one prefix, one
+        // reservation, three reads.
+        let (named_region, named_prefix) = eb::state::environment_address_parts(&reserved)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: the reserved name names a prefix, got {reserved:?}",
+                    row.case
+                )
+            });
         assert_eq!(
-            eb::state::environment_address_parts(&published),
-            eb::state::environment_address_parts(&reserved),
-            "case {:?}: the environment taking the prefix publishes a name for the prefix it was \
-             reported to reserve, got body {}",
+            published,
+            eb::state::published_cname_address(named_region, named_prefix),
+            "case {:?}: the environment taking the prefix publishes the address the name it was \
+             reported to reserve is answered at, got body {}",
             row.case,
             launched.body
         );

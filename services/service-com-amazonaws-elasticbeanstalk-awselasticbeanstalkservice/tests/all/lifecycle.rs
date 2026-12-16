@@ -51,11 +51,12 @@ pub(crate) const TEST_REGION: &str = "us-west-2";
 
 /// The zone a CNAME prefix forms its fully qualified DNS NAME in — Elastic
 /// Beanstalk's own, which the name an environment's record CARRIES for the prefix
-/// it took sits in, and which every value this service REPORTS for a prefix sits
-/// in too: the environment's published `CNAME` ([`assert_published_cname`]) and
-/// the value `CheckDNSAvailability` names for a free one
-/// ([`assert_reserved_cname`]). WHERE this emulator answers the traffic sent to
-/// such a name is the plane's question — it serves a request stating the name,
+/// it took sits in, and which `CheckDNSAvailability` reports a FREE prefix's name
+/// in ([`assert_reserved_cname`]). It is a zone Amazon Web Services serves, so no
+/// value published for a client to DIAL sits in it: what an environment publishes
+/// as its `CNAME` is the address this emulator answers that name at
+/// ([`assert_published_cname`]). WHERE this emulator answers the traffic sent to
+/// the name itself is the plane's question — it serves a request stating the name,
 /// whichever socket it arrived on.
 pub(crate) const CNAME_ZONE: &str = "elasticbeanstalk.com";
 
@@ -677,66 +678,61 @@ pub(crate) fn account() -> &'static str {
 /// Hold `cname` to what an environment's published `CNAME` IS, for the
 /// environment carrying the name the CNAME prefix `prefix` forms in `region`.
 ///
-/// The form is spelled out here rather than read off the crate, so every suite
+/// The rule is spelled out here rather than read off the crate, so every suite
 /// holds the service to the same one: `EnvironmentDescription$CNAME` is "the URL
-/// to the CNAME for this environment", a DNS NAME a client writes into a DNS
-/// record, a certificate name, a `Host` header or a health check — so it leads
-/// with the CNAME PREFIX the environment holds (folded through the workspace's own
-/// reading of a DNS label, `service_common::data_plane_addressing::dns_label`,
-/// since DNS compares labels case-insensitively), sits under the Region in Elastic
-/// Beanstalk's own zone ([`CNAME_ZONE`]), and carries no port and no path. WHERE
-/// the traffic sent to that name is answered is the plane's question, not the
-/// value's: it serves a request stating the name
-/// ([`assert_published_address`]), which `environment_cname_dns_name.rs` is the
-/// subject of.
+/// to the CNAME for this environment" — the one address a client has for reaching
+/// the application an environment runs, which it DIALS or writes into a `Host`
+/// header, a DNS record or a health check. So it names a host THIS EMULATOR
+/// ANSWERS ON: an address of the machine this emulator runs on
+/// ([`assert_published_address`] holds every published value to being a host this
+/// service's plane serves, carrying no port and no path), and never a host in the
+/// zone Amazon Web Services serves, which nothing here is reached at.
 ///
-/// What every suite is held to is that the published value is a name this service
-/// SERVES ([`assert_published_address`]) and that it reads back as that PREFIX in
-/// that Region, which is the reading a request to it is served by.
+/// WHICH address belongs to this name is the service's own mint
+/// (`eb::state::published_cname_address`, derived from the prefix inside its
+/// Region): one name in one Region has one address, so a swap of the names hands
+/// it over with the name and every read of the environment carrying it reports the
+/// same value. That the plane really serves the environment there is
+/// `published_endpoint_is_dialable.rs`'s and `dialled_published_address.rs`'s
+/// subject.
 ///
 /// The value `CheckDNSAvailability$FullyQualifiedCNAME` reports for that prefix
-/// while it is free is the name the prefix alone forms
-/// ([`assert_reserved_cname`]), which leads with the same prefix in the same
-/// Region; `published_cname_agreement.rs` holds the two reads to agreeing.
+/// while it is free is the NAME the prefix forms ([`assert_reserved_cname`]) — the
+/// name this address belongs to, which nothing answers at yet while the prefix is
+/// free.
 pub(crate) fn assert_published_cname(case: &str, cname: &str, region: &str, prefix: &str) {
     assert_published_address(case, "CNAME", cname);
-    let label = service_common::data_plane_addressing::dns_label(prefix);
     assert_eq!(
-        cname.split('.').next(),
-        Some(label.as_str()),
-        "case {case:?}: the published CNAME leads with the prefix the environment holds, got \
-         {cname:?}"
+        cname,
+        eb::state::published_cname_address(region, prefix),
+        "case {case:?}: the published CNAME is the address this emulator answers the name this \
+         environment's prefix forms at, got {cname:?}"
     );
     assert!(
-        cname.ends_with(&format!(".{region}.{CNAME_ZONE}")),
-        "case {case:?}: the published CNAME sits under this Region in {CNAME_ZONE:?}, got \
-         {cname:?}"
-    );
-    assert_eq!(
-        eb::state::environment_address_parts(cname),
-        Some((region, label.as_str())),
-        "case {case:?}: the published CNAME reads back as this prefix in this Region, got \
-         {cname:?}"
+        cname
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback()),
+        "case {case:?}: the published CNAME is an address of the machine this emulator runs on, \
+         got {cname:?}"
     );
 }
 
-/// Hold the published `member` of an environment to being a DNS-level identity
-/// this service SERVES: a host whose leading labels name an environment of this
-/// service's own plane ([`eb::state::published_host`]), carrying no scheme, no
-/// port and no path.
+/// Hold the published `member` of an environment to being an address this service
+/// SERVES: a host whose reading names an environment of this service's own plane
+/// ([`eb::state::published_host`]), carrying no scheme, no port and no path.
 ///
 /// What each of the two published members is ([`assert_published_cname`] for the
-/// `CNAME`, this for the `EndpointURL`): a client takes the value and writes it
-/// into a DNS record, a certificate name, a `Host` header or a health check before
-/// it dials anything, and recovers the CNAME prefix from the leading label — a
-/// port or a path in it makes every one of those uses invalid. WHERE this emulator
-/// answers the traffic sent to the value is the plane's question: it serves a
-/// request stating that host, whichever socket it arrived on.
+/// `CNAME`, this for the `EndpointURL`): a client takes the value and DIALS it, or
+/// writes it into a DNS record, a `Host` header or a health check — a port or a
+/// path in it makes every one of those uses invalid. WHERE this emulator answers
+/// the traffic sent to the value is the plane's question: it serves a request
+/// stating that host, whichever socket it arrived on.
 ///
 /// `EnvironmentDescription$EndpointURL` is "the URL to the LoadBalancer" for a
 /// load-balanced environment and "the IP address of the instance" for a
-/// single-instance one, so the value there names what ANSWERS the environment's
-/// own traffic, and the `CNAME` beside it the NAME it carries.
+/// single-instance one, so the value there is the address of what ANSWERS the
+/// environment's own traffic, and the `CNAME` beside it the address the NAME it
+/// carries is answered at.
 pub(crate) fn assert_published_address(case: &str, member: &str, value: &str) {
     assert!(
         !value.contains("://") && !value.contains(' '),

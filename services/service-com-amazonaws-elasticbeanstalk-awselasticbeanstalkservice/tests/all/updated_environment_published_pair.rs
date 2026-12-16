@@ -4,20 +4,20 @@
 //! this service's awsQuery HTTP surface.
 //!
 //! RULE: the two members an `EnvironmentDescription` publishes an environment's
-//! reachable identity in are DNS-level identities, carrying neither a port nor a
-//! path. `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
-//! environment", target `DNSCname` @length 1..255, from
-//! `smithy_query(query="operation", operation="UpdateEnvironment")`) is the DNS
-//! NAME the environment carries for the CNAME prefix it holds: that prefix as the
-//! LEADING label, so `CNAME.split('.')[0]` is the prefix a client feeds back into
-//! `CheckDNSAvailability` or `SwapEnvironmentCNAMEs`, then a label of the
-//! environment's own, the Region, and Elastic Beanstalk's zone.
+//! reachable identity in are ADDRESSES OF THE MACHINE THIS EMULATOR RUNS ON,
+//! carrying neither a port nor a path, because this emulator is what answers an
+//! environment's traffic. `EnvironmentDescription$CNAME` ("the URL to the CNAME
+//! for this environment", target `DNSCname` @length 1..255, from
+//! `smithy_query(query="operation", operation="UpdateEnvironment")`) is the
+//! address this emulator answers the NAME the environment carries for the CNAME
+//! prefix it holds at — one name in one Region has one address, so a swap of the
+//! names hands it over with the name.
 //! `EnvironmentDescription$EndpointURL` ("for load-balanced, autoscaling
 //! environments, the URL to the LoadBalancer. For single-instance environments,
-//! the IP address of the instance") is the host of WHAT ANSWERS behind that name.
-//! WHERE this emulator answers the traffic sent to either is the listener's
-//! question and no part of the published value: a request stating one as its host
-//! is served the environment that published it.
+//! the IP address of the instance") is the address of WHAT ANSWERS behind that
+//! name. Neither names a host in the zone Amazon Web Services serves, which
+//! nothing here is reached at: a request stating either as its host is served the
+//! environment that published it.
 //!
 //! `UpdateEnvironment` is the response a client reads right after reconfiguring,
 //! and so the first place it caches those values — which is why this suite asserts
@@ -51,9 +51,9 @@ const APPLICATION: &str = "updated-pair-app";
 /// `EnvironmentDescription$CNAME` targets (@length min 1 max 255).
 const DNS_CNAME_LENGTH: std::ops::RangeInclusive<usize> = 1..=255;
 
-/// The zone Elastic Beanstalk forms an environment's CNAME in, spelled out here so
-/// the suite holds the service to the published form rather than to whatever the
-/// crate composes.
+/// The zone Elastic Beanstalk forms a CNAME prefix's fully qualified NAME in,
+/// spelled out here so the suite holds the service to publishing no value a client
+/// is to dial in a zone Amazon Web Services serves.
 const CNAME_ZONE: &str = "elasticbeanstalk.com";
 
 /// The configuration-option namespace and option that say whether an environment
@@ -250,13 +250,14 @@ async fn load_balancer_of(emulator: &Emulator, row: &Row) -> Option<String> {
 /// describes with the load balancer `load_balancer` in front of it (if any).
 ///
 /// Spelled out on the VALUES rather than composed from the crate's own builders
-/// wherever the form is the point: the leading label, the Region label, the zone,
-/// and the absence of a port and a path.
+/// wherever the form is the point: an address of the machine this emulator runs
+/// on, carrying no port and no path, and no host in the zone Amazon Web Services
+/// serves.
 fn assert_published_pair(row: &Row, where_from: &str, cname: &str, endpoint: &str, load_balancer: Option<&str>) {
     let case = format!("{}, {where_from}", row.case);
-    let label = service_common::data_plane_addressing::dns_label(&row.held_prefix());
 
-    // The CNAME: the name this environment carries for the prefix it holds.
+    // The CNAME: the address this emulator answers the name this environment
+    // carries for the prefix it holds at.
     assert_published_cname(&case, cname, row.region, &row.held_prefix());
     assert!(
         DNS_CNAME_LENGTH.contains(&cname.len()),
@@ -264,50 +265,34 @@ fn assert_published_pair(row: &Row, where_from: &str, cname: &str, endpoint: &st
          {cname:?}",
         cname.len()
     );
-    // The documented route back to the prefix: the FIRST dot-label, which is why
-    // the value can carry no ':' and no '/'.
-    assert_eq!(
-        cname.split('.').next(),
-        Some(label.as_str()),
-        "case {case:?}: the published CNAME leads with the prefix this environment holds, got \
-         {cname:?}"
-    );
     assert!(
-        cname.ends_with(&format!(".{}.{CNAME_ZONE}", row.region)),
-        "case {case:?}: the published CNAME sits under this Region in {CNAME_ZONE:?}, got \
-         {cname:?}"
-    );
-    // A name of its own under the Region, so the name an environment answers at is
-    // distinct from the bare name the prefix reserves.
-    assert_eq!(
-        cname.split('.').count(),
-        format!("{label}.x.{}.{CNAME_ZONE}", row.region)
-            .split('.')
-            .count(),
-        "case {case:?}: the published CNAME carries one label of the environment's own between \
-         the prefix and the Region, got {cname:?}"
+        !cname.to_ascii_lowercase().ends_with(CNAME_ZONE),
+        "case {case:?}: the published CNAME names no host in {CNAME_ZONE:?}, the zone Amazon Web \
+         Services serves and nothing here is reached at, got {cname:?}"
     );
 
-    // The EndpointURL: the host of what answers behind that name, which follows
+    // The EndpointURL: the address of what answers behind that name, which follows
     // what the environment is made of.
     assert_published_address(&case, "EndpointURL", endpoint);
-    match load_balancer {
-        Some(name) => assert_eq!(
+    assert!(
+        endpoint
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback()),
+        "case {case:?}: the published EndpointURL is an address of the machine this emulator runs \
+         on, got {endpoint:?}"
+    );
+    if let Some(name) = load_balancer {
+        assert_eq!(
             endpoint,
-            eb::state::load_balancer_host(eb::state::LOAD_BALANCER_ZONE, row.region, name),
-            "case {case:?}: the published EndpointURL is the host of the load balancer in front \
-             of this environment"
-        ),
-        None => assert!(
-            endpoint.parse::<std::net::IpAddr>().is_ok(),
-            "case {case:?}: the published EndpointURL of an environment with no load balancer is \
-             the address of its instance, got {endpoint:?}"
-        ),
+            eb::state::published_load_balancer_address(row.region, name),
+            "case {case:?}: the published EndpointURL is the address of the load balancer in \
+             front of this environment"
+        );
     }
     assert_ne!(
         cname, endpoint,
-        "case {case:?}: the name the environment carries and the host answering behind it are \
-         two values"
+        "case {case:?}: the address the name the environment carries is answered at and the \
+         address of what answers behind it are two values"
     );
 }
 
@@ -413,25 +398,23 @@ async fn an_update_publishes_the_name_the_environment_carries() {
             load_balancer.as_deref(),
         );
 
-        // The prefix a client recovers from the published name's leading label is
-        // the one this environment HOLDS, which is what `CheckDNSAvailability`
-        // reports on — the route back the member exists for.
-        let recovered = cname
-            .split('.')
-            .next()
-            .unwrap_or_else(|| panic!("case {case:?}: expected a leading label in {cname:?}"));
+        // The PREFIX this environment holds is the one `CheckDNSAvailability`
+        // reports on, and the published value is the address the name that prefix
+        // forms is answered at — which is what ties the published value back to the
+        // reservation a client asks about.
+        let held = row.held_prefix();
         let checked = ok_in(
             &emulator,
             case,
             row.region,
             "CheckDNSAvailability",
-            &[("CNAMEPrefix", recovered)],
+            &[("CNAMEPrefix", held.as_str())],
         )
         .await;
         assert_eq!(
             checked.value("Available"),
             Some("false"),
-            "case {case:?}: the prefix recovered from the published CNAME is the one this \
+            "case {case:?}: the prefix the published CNAME is the address of is the one this \
              environment holds, got body {}",
             checked.body
         );

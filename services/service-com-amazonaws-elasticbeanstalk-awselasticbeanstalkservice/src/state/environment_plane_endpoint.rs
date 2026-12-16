@@ -445,8 +445,14 @@ fn serves_the_name(
             region,
             load_balancer,
         } => environment_behind_load_balancer(&held, region, load_balancer).is_some(),
-        PublishedHost::Instance { address } => {
-            environment_at_instance_address(&held, address).is_some()
+        // An address literal: the published NAME's address first, then the load
+        // balancer in front of an environment and the environment's own instance —
+        // the order the plane resolves one in
+        // (`crate::service::environment_plane`).
+        PublishedHost::Address { address } => {
+            environment_serving_published_cname(&held, address).is_some()
+                || environment_at_load_balancer_address(&held, address).is_some()
+                || environment_at_instance_address(&held, address).is_some()
         }
     }
 }

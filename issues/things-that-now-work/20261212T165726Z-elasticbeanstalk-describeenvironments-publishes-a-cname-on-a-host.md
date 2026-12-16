@@ -43,3 +43,23 @@ Fixture elasticbeanstalk-environment-update-configuration-and-operations-role, s
 3. eb.describe_environments(EnvironmentNames=[<env>]) -> 200. Read Environments[0].CNAME: it is '<prefix>.eba-<generated-id>.<region>.elasticbeanstalk.com', a host the emulator does not serve.
 4. Attempt an HTTP GET of http://<CNAME>/ from a client of the emulator: the host is not one of the emulator's own hosts, so the request never reaches the emulator (egress refusal / nothing answers).
 5. Re-replay the wire corpus and confirm elasticbeanstalk-environment-update-configuration-and-operations-role#task#21, #task#23, #task#27, #task#29 and elasticbeanstalk-python-environment-runs-uploaded-version#task#24, #task#25 pass.
+
+## Resolution
+
+FIXED. `EnvironmentDescription$CNAME` now carries the ADDRESS this emulator answers the name an
+environment carries at — an address of the machine it runs on, derived from the CNAME prefix inside
+its Region (`src/state/published_addresses.rs::published_cname_address`), exactly as the member
+beside it already published a loopback address for an environment's own instance. The same rule is
+applied to the other half of the pair: a load-balanced environment's `EndpointURL` now carries the
+address this emulator answers its load balancer at instead of a `*.elb.amazonaws.com` host. Both
+addresses are served by the environment plane for the environment they belong to — the one the
+prefix's name is carried by (which a `SwapEnvironmentCNAMEs` hands over with the name) and the one
+the load balancer fronts.
+
+The NAME a prefix forms in Elastic Beanstalk's own zone is unchanged: it stays the identity an
+environment's record carries, what `CheckDNSAvailability$FullyQualifiedCNAME` reports for a FREE
+prefix (nothing answers at it yet, since no environment holds it), and a host the plane still serves
+for a client that points it at this emulator itself.
+
+Covered by
+`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/published_addresses_name_own_hosts.rs`.

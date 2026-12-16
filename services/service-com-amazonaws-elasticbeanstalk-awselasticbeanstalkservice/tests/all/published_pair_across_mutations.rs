@@ -241,8 +241,7 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
             ("SolutionStackName", SOLUTION_STACK.as_str()),
         ];
         params.extend_from_slice(row.extra);
-        let launched = ok(&emulator, row.case, "CreateEnvironment", &params).await;
-        let environment_id = launched.expect("EnvironmentId", row.case).to_string();
+        ok(&emulator, row.case, "CreateEnvironment", &params).await;
         // "Ready: Environment is available to have an action performed on it" —
         // the CONDITION each call below waits on, never a fixed wait.
         wait_for_status(
@@ -256,16 +255,6 @@ async fn the_published_pair_follows_the_environment_and_not_the_emulator() {
         let (launch_cname, endpoint) =
             published_pair(&emulator, row.case, row.environment_name).await;
         assert_published_cname(row.case, &launch_cname, TEST_REGION, row.cname_prefix);
-        // The label between the prefix and the Region is the ENVIRONMENT's own, so
-        // the name it publishes is its own name and not a second composition of the
-        // prefix.
-        assert_eq!(
-            launch_cname.split('.').nth(1),
-            Some(eb::state::published_name_label(&environment_id).as_str()),
-            "case {:?}: the published CNAME carries this environment's own label under the \
-             prefix, got {launch_cname:?}",
-            row.case
-        );
         let load_balancer =
             load_balancer_of(&emulator, row.case, TEST_REGION, row.environment_name).await;
         let mut instances = reported_instances(&emulator, row.case, row.environment_name).await;

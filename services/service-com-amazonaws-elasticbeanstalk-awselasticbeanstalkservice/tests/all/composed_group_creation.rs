@@ -181,15 +181,8 @@ async fn a_composition_creates_the_group_and_takes_its_names() {
             crate::lifecycle::TEST_REGION,
             row.requested_prefix,
         );
-        let (_, published) = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
-            panic!("case {case:?}: expected the published CNAME to name a prefix, got {cname:?}")
-        });
-        assert_eq!(
-            published,
-            service_common::data_plane_addressing::dns_label(row.requested_prefix),
-            "case {case:?}: expected the manifest's prefix {:?} to be published, got {cname:?}",
-            row.requested_prefix
-        );
+        // That value is the address of the MANIFEST's prefix and of no other, which
+        // the assertion above pins it to: one name in one Region has one address.
         let after = dns_availability(&emulator, case, row.requested_prefix).await;
         assert_eq!(
             after.value("Available"),

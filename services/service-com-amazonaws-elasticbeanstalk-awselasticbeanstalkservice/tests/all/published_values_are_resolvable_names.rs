@@ -4,17 +4,17 @@
 //! awsQuery surface.
 //!
 //! RULE under test: every value an operation of this service publishes for a client
-//! to reach an environment is a RESOLVABLE NAME — dot-separated labels, or an
-//! address literal, with no port and no path — and THIS EMULATOR answers a request
+//! to reach an environment is an ADDRESS OF THE MACHINE THIS EMULATOR RUNS ON — an
+//! address literal with no port and no path — and THIS EMULATOR answers a request
 //! stating it for the environment that published it.
 //! `EnvironmentDescription$CNAME` is "the URL to the CNAME for this
 //! environment" and `EndpointURL` is "for load-balanced, autoscaling environments,
 //! the URL to the LoadBalancer. For single-instance environments, the IP address of
 //! the instance" (`smithy_query(query="operation",
-//! operation="DescribeEnvironments")`): a client READS either and writes it into a
-//! DNS record, a certificate name, a `Host` header or a health check before it ever
-//! dials it, so a value carrying a port or a path is useless for every one of those
-//! — and a name nothing here answers for is useless too.
+//! operation="DescribeEnvironments")`): a client READS either and dials it, or
+//! writes it into a DNS record, a `Host` header or a health check first, so a value
+//! carrying a port or a path is useless for every one of those — and a host nothing
+//! here answers for is useless too.
 //!
 //! The rows span what the rule generalises over: what the environment is MADE of —
 //! behind the documented default load balancer, or a single instance with no load
@@ -47,10 +47,11 @@ const NAMESPACE_ENVIRONMENT: &str = "aws:elasticbeanstalk:environment";
 /// See [`NAMESPACE_ENVIRONMENT`].
 const OPTION_ENVIRONMENT_TYPE: &str = "EnvironmentType";
 
-/// The zones the names an environment is published under sit in — this service's
-/// own CNAME zone, and the one a load balancer's host sits under
+/// The zones a published value may NOT sit in — this service's own CNAME zone, and
+/// the one a load balancer's host sits under
 /// (`<prefix>.<region>.elasticbeanstalk.com`,
-/// `<balancer>.<region>.elb.amazonaws.com`).
+/// `<balancer>.<region>.elb.amazonaws.com`): both are Amazon Web Services's, and a
+/// client handed a host under either reaches nothing near this process.
 const PUBLISHED_ZONES: &[&str] = &["elasticbeanstalk.com", "amazonaws.com"];
 
 /// What this emulator answers a request it serves for an environment running no
@@ -120,18 +121,23 @@ async fn ok_in(
     answer
 }
 
-/// Hold `value` to being a RESOLVABLE NAME this emulator answers for: a host with
-/// no port and no path, which is either a name in one of the zones this service
-/// publishes its names under or the address literal of an instance, and which a
-/// request stating it is answered for this environment at.
+/// Hold `value` to being an ADDRESS of the machine this emulator runs on which it
+/// answers for: a host with no port and no path, in none of the zones Amazon Web
+/// Services serves ([`PUBLISHED_ZONES`]), and one a request stating it is answered
+/// for this environment at.
 async fn assert_resolves_here(emulator: &Emulator, case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
     let host = value.trim_end_matches('.').to_ascii_lowercase();
     assert!(
-        host.parse::<std::net::IpAddr>().is_ok()
-            || PUBLISHED_ZONES.iter().any(|zone| host.ends_with(zone)),
-        "case {case:?}: the published {member} is a name in a zone this service publishes under \
-         or an instance's own address, got {value:?}"
+        !PUBLISHED_ZONES.iter().any(|zone| host.ends_with(zone)),
+        "case {case:?}: the published {member} names a host in a zone Amazon Web Services serves, \
+         which nothing here is reached at, got {value:?}"
+    );
+    assert!(
+        host.parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback()),
+        "case {case:?}: the published {member} is an address of the machine this emulator runs \
+         on, got {value:?}"
     );
     let answered = emulator.get_url(&format!("http://{value}/")).await;
     assert_eq!(
@@ -142,9 +148,10 @@ async fn assert_resolves_here(emulator: &Emulator, case: &str, member: &str, val
     );
 }
 
-/// RULE: both values an environment publishes are resolvable names this emulator
-/// answers for — no port, no path, and a request stating either is answered for the
-/// environment that published it — whatever the environment is made of and
+/// RULE: both values an environment publishes are addresses of this machine which
+/// this emulator answers for — no port, no path, and a request stating either is
+/// answered for the environment that published it — whatever the environment is made
+/// of and
 /// whichever Region it was launched in.
 #[tokio::test]
 async fn the_published_pair_resolves_to_this_emulator() {

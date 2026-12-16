@@ -7,48 +7,50 @@
 //! and `EndpointURL` is "for load-balanced, autoscaling environments, the URL to
 //! the LoadBalancer. For single-instance environments, the IP address of the
 //! instance" (`smithy_query(query="operation", operation="DescribeEnvironments")`).
-//! Both are DNS-level identities a client READS before it dials anything: it
-//! writes one into a DNS record, a certificate name, a `Host` header or a health
-//! check, and recovers the CNAME PREFIX from the leading label of the CNAME. So
-//! each is published as the NAME or the ADDRESS itself — dot-separated labels, or
-//! an address literal — carrying no port and no path. WHERE this emulator answers
-//! the traffic sent to one of them is the LISTENER's question, answered by the
-//! leading labels of the host a request states ([`published_host`]) whichever
-//! socket it arrived on, so the socket the environment plane is served on
+//! Each is the one address a client has for reaching the application an
+//! environment runs: it dials it, or writes it into a `Host` header, a DNS record
+//! or a health check first. So each is published as the host itself — an address
+//! literal, or dot-separated labels — carrying no port and no path, and the host
+//! it names has to be one THIS EMULATOR ANSWERS ON: this emulator answers an
+//! environment's traffic on its own machine, so a name in the zone Amazon Web
+//! Services serves resolves nowhere near this process, or worse at genuine
+//! infrastructure, and a client handed one reaches no environment at all. WHERE
+//! on this machine the traffic is answered is the LISTENER's question, answered
+//! for a request by the host it states ([`published_host`]) whichever socket it
+//! arrived on, so the socket the environment plane is served on
 //! ([`PublishedAddressing`]) is never folded into a published value.
 //!
 //! ONE value per thing published, minted in ONE place, because the same value is
-//! reported by more than one path: what `CheckDNSAvailability` reports a prefix's
-//! CNAME to be, what the environment holding that prefix publishes and what a
-//! second launch on it is refused for are three reads of one reservation, and a
-//! second composition of any of them would hand one client two strings for one
-//! name. The values are:
+//! reported by more than one path: what the environment holding a prefix
+//! publishes and what a second launch on that prefix is refused for are two reads
+//! of one reservation, and a second composition of either would hand one client
+//! two strings for one address. The values are:
 //!
 //! * the NAME a CNAME PREFIX forms in a Region ([`fully_qualified_cname`]): that
-//!   prefix as the leading label, the Region, and this service's own zone — what
-//!   `CheckDNSAvailability` reports for a free prefix and what a launch refused
-//!   for a held one is quoted;
-//! * the CNAME an environment publishes is the name it CARRIES
-//!   ([`published_environment_cname`], [`Environment::published_cname`]): that
-//!   same name with a label of the environment's own under the Region, which
-//!   reads back as that prefix in that Region — the prefix a client feeds back
-//!   into `CheckDNSAvailability` or into `SwapEnvironmentCNAMEs`, where a swap
-//!   that moves the names makes the other environment's application answer
-//!   there, which is what a CNAME cut-over is;
+//!   prefix as the leading label, the Region, and Elastic Beanstalk's own zone —
+//!   what `CheckDNSAvailability` reports for a FREE prefix, which is the name that
+//!   prefix would reserve and not an address anything answers at yet;
+//! * the CNAME an environment publishes is the ADDRESS this emulator answers the
+//!   name it CARRIES at ([`published_cname_address`],
+//!   [`Environment::published_cname`]): an address of this machine, derived from
+//!   that prefix inside that Region, so it belongs to the NAME and a
+//!   `SwapEnvironmentCNAMEs` hands it over with the name — after which the other
+//!   environment's application answers there, which is what a CNAME cut-over is
+//!   ([`environment_serving_published_cname`] resolves it);
 //! * the `EndpointURL` is what ANSWERS that environment's OWN traffic
 //!   ([`Environment::endpoint_url`]): the host of the load balancer in front of it
 //!   ([`load_balancer_host`]), or the address of the instance running its
 //!   application where it has none ([`instance_address`]). No swap moves it: the
 //!   NAMES trade places and what answers behind each stays where it is.
 //!
-//! A client that resolves one of those names to this emulator, or states it as
-//! the `Host` of a request to this emulator's own endpoint, is served the
-//! environment that host names: the plane reads a request by the leading labels
-//! of the host it states ([`published_host`]), whichever socket it arrived on,
-//! and serves the paths an environment is reachable under beside them
+//! A client that dials one of those addresses, or states it as the `Host` of a
+//! request to this emulator, is served the environment it belongs to: the plane
+//! reads a request by the host it states ([`published_host`]), whichever socket it
+//! arrived on, and serves the paths an environment is reachable under beside them
 //! ([`super::environment_plane_path`], [`super::environment_own_plane_path`]), so
 //! a client holding only this emulator's own authority reaches the same
-//! environment there.
+//! environment there. The NAME a prefix forms is served the same way, for a client
+//! that points it at this emulator itself.
 
 use super::*;
 
@@ -229,12 +231,15 @@ pub const LOAD_BALANCER_ZONE: &str = "amazonaws.com";
 /// `region`, as Amazon Web Services publishes one
 /// (`<load balancer>.<region>.elb.<domain>`).
 ///
-/// What a load-balanced environment publishes as its `EndpointURL` — "the URL to
-/// the LoadBalancer" ([`Environment::endpoint_url`]) — and the form
-/// [`published_host`] reads a load balancer's host back in, so a request stating
-/// one is served the environment that load balancer fronts: the load balancer's
-/// own name as one DNS label ([`addressing::dns_label`]), then the Region and the
-/// load-balancing service's label under `zone`.
+/// The form [`published_host`] reads a load balancer's host back in, so a request
+/// stating one is served the environment that load balancer fronts: the load
+/// balancer's own name as one DNS label ([`addressing::dns_label`]), then the
+/// Region and the load-balancing service's label under `zone`.
+///
+/// It is a host of Amazon Web Services's and so names no address of this
+/// machine: what a load-balanced environment PUBLISHES as its `EndpointURL` is the
+/// address this emulator answers that load balancer at
+/// ([`published_load_balancer_address`]).
 pub fn load_balancer_host(zone: &str, region: &str, load_balancer_name: &str) -> String {
     format!(
         "{}.{}.{LOAD_BALANCER_SEGMENT}.{zone}",
@@ -243,16 +248,39 @@ pub fn load_balancer_host(zone: &str, region: &str, load_balancer_name: &str) ->
     )
 }
 
+/// The ADDRESS this emulator answers the load balancer `load_balancer_name` of an
+/// environment in `region` at — what a LOAD-BALANCED environment publishes as its
+/// `EndpointURL`, "the URL to the LoadBalancer" ([`Environment::endpoint_url`]).
+///
+/// The load balancer runs in THIS PROCESS, in front of the instances this emulator
+/// runs the environment's application on, so the address it answers at is an
+/// address of this machine ([`emulator_loopback_address`]) and not the host
+/// Elastic Load Balancing's own zone would give it ([`load_balancer_host`], which
+/// nothing here is reached at).
+///
+/// Derived from the load balancer inside its Region, so it keeps one address
+/// however often it is read, two load balancers have two, and a request stating it
+/// is served the environment that load balancer fronts
+/// ([`environment_at_load_balancer_address`]). No `SwapEnvironmentCNAMEs` moves
+/// it: the NAMES trade places and what answers behind each stays where it is.
+pub fn published_load_balancer_address(region: &str, load_balancer_name: &str) -> String {
+    emulator_loopback_address(
+        LOAD_BALANCER_ADDRESS_KIND,
+        &format!(
+            "{}/{}",
+            published_region(region),
+            addressing::dns_label(load_balancer_name)
+        ),
+    )
+}
+
 /// The IP ADDRESS of the Amazon EC2 instance `instance_id` — what a
 /// single-instance environment publishes as its `EndpointURL`, "the IP address of
 /// the instance" ([`Environment::endpoint_url`]).
 ///
 /// An address of the machine THIS EMULATOR RUNS ON, because the instance whose
-/// address this is runs the environment's application inside this process: it is
-/// drawn from the loopback range (`127.0.0.0/8`, the interface the core binds its
-/// listeners on), never from a range Amazon Web Services or anybody else answers
-/// on. No octet is zero, so the address is a host address of that range and never
-/// the one a client reaches this emulator's own endpoint at.
+/// address this is runs the environment's application inside this process
+/// ([`emulator_loopback_address`]).
 ///
 /// Derived from the instance's own id, so the instance keeps one address however
 /// often it is read and two instances have two — which is what lets a request
@@ -261,9 +289,73 @@ pub fn load_balancer_host(zone: &str, region: &str, load_balancer_name: &str) ->
 /// new instance its own id and so its own address, exactly as a replaced instance
 /// comes up on a new one.
 pub fn instance_address(instance_id: &str) -> String {
+    emulator_loopback_address(INSTANCE_ADDRESS_KIND, instance_id)
+}
+
+/// The ADDRESS this emulator answers the published NAME of the CNAME prefix
+/// `cname_prefix` of `region` at — what `EnvironmentDescription$CNAME` carries
+/// for the environment CARRYING that name ([`Environment::published_cname`]).
+///
+/// `CNAME` is "the URL to the CNAME for this environment": the one address a
+/// client has for reaching the application an environment runs, which it dials,
+/// writes into a `Host` header or probes. So the value has to name a host THIS
+/// EMULATOR answers on — it answers an environment's traffic on its own machine
+/// ([`emulator_loopback_address`]), and the name Elastic Beanstalk's own zone
+/// gives a prefix ([`fully_qualified_cname`]) names a host of Amazon Web
+/// Services's that nothing here is reached at, so a client handed one leaves this
+/// emulator and reaches no environment at all.
+///
+/// Derived from the NAME, not from the environment: the prefix inside its Region
+/// is what identifies a name ([`fully_qualified_cname`]), so one name has one
+/// address however often it is read, two names have two, and a
+/// `SwapEnvironmentCNAMEs` — which moves the names between two environments and
+/// moves neither environment — carries this address across with the name it
+/// belongs to, which is what makes a CNAME cut-over observable in the traffic. A
+/// request stating it is served the environment carrying that name
+/// ([`environment_serving_published_cname`]), exactly as one stating the name
+/// itself is.
+///
+/// The prefix is folded into the one DNS label the stored names carry it as
+/// ([`addressing::dns_label`]) and the Region read through the same label grammar
+/// ([`published_region`]), so the name and the address this emulator answers it at
+/// are about one prefix in one Region.
+pub fn published_cname_address(region: &str, cname_prefix: &str) -> String {
+    emulator_loopback_address(
+        PUBLISHED_NAME_ADDRESS_KIND,
+        &format!(
+            "{}/{}",
+            published_region(region),
+            addressing::dns_label(cname_prefix)
+        ),
+    )
+}
+
+/// What an address derived below is the address OF, so that two things this
+/// service publishes an address for are never handed one address: an environment's
+/// own instance ([`instance_address`]), the published name of a CNAME prefix
+/// ([`published_cname_address`]), and the load balancer in front of an environment
+/// ([`published_load_balancer_address`]).
+const INSTANCE_ADDRESS_KIND: &str = "instance";
+/// See [`INSTANCE_ADDRESS_KIND`].
+const PUBLISHED_NAME_ADDRESS_KIND: &str = "published-name";
+/// See [`INSTANCE_ADDRESS_KIND`].
+const LOAD_BALANCER_ADDRESS_KIND: &str = "load-balancer";
+
+/// An ADDRESS of the machine THIS EMULATOR RUNS ON for the `kind` of thing `key`
+/// identifies: drawn from the loopback range (`127.0.0.0/8`, the interface the
+/// core binds its listeners on), never from a range Amazon Web Services or anybody
+/// else answers on. No octet is zero, so the address is a host address of that
+/// range and never the one a client reaches this emulator's own endpoint at.
+///
+/// Derived from `key`, so the thing it belongs to keeps one address however often
+/// it is read and two things have two — which is what lets a request stating one
+/// be served the environment it belongs to ([`published_host`], whose reading of
+/// an address literal the store then resolves). `kind` separates the derivations,
+/// so an instance and a published name cannot collide on one address.
+fn emulator_loopback_address(kind: &str, key: &str) -> String {
     use ::sha2::{Digest as _, Sha256};
 
-    let digest = Sha256::digest(instance_id.as_bytes());
+    let digest = Sha256::digest(format!("{kind}:{key}").as_bytes());
     // A host octet of the range: 1..=254, so no octet is the network's or the
     // broadcast's and none of them is zero.
     let octet = |at: usize| 1 + u32::from(digest[at]) % 254;
@@ -301,9 +393,14 @@ pub enum PublishedHost<'r> {
         region: &'r str,
         load_balancer: &'r str,
     },
-    /// The ADDRESS of an environment's own instance ([`instance_address`]), which
-    /// is an address literal and so names neither a Region nor a service.
-    Instance { address: &'r str },
+    /// An ADDRESS LITERAL this emulator answers one environment's traffic at,
+    /// which names neither a Region nor a service: the ADDRESS this emulator
+    /// answers a published NAME at ([`published_cname_address`]), or the address of
+    /// an environment's own instance ([`instance_address`]). WHICH of the two a
+    /// literal is is the STORE's to say ([`environment_serving_published_cname`],
+    /// [`environment_at_instance_address`]), since the value itself carries no
+    /// label to read it off.
+    Address { address: &'r str },
 }
 
 /// What the host `host` names, or `None` for a host that is no published address
@@ -334,7 +431,7 @@ pub enum PublishedHost<'r> {
 pub fn published_host(host: &str) -> Option<PublishedHost<'_>> {
     let named = addressing::host_only(host).trim_end_matches('.');
     if named.parse::<::std::net::IpAddr>().is_ok() {
-        return Some(PublishedHost::Instance { address: named });
+        return Some(PublishedHost::Address { address: named });
     }
     let labels: Vec<&str> = named.split('.').collect();
     if labels.iter().any(|label| label.is_empty()) {
@@ -410,22 +507,26 @@ impl Environment {
     }
 
     /// `EnvironmentDescription$CNAME` — "the URL to the CNAME for this
-    /// environment": the NAME this environment CARRIES ([`Self::cname`], minted by
-    /// the launch that took its CNAME prefix ([`published_environment_cname`]) and
-    /// moved between two environments by a `SwapEnvironmentCNAMEs`).
+    /// environment": the ADDRESS this emulator answers the name this environment
+    /// CARRIES at ([`Self::cname`], the name minted by the launch that took its
+    /// CNAME prefix and moved between two environments by a
+    /// `SwapEnvironmentCNAMEs`; [`published_cname_address`], the address this
+    /// emulator answers it at).
     ///
-    /// A dot-separated name and nothing else — no scheme, no port, no path —
-    /// whose LEADING LABEL is the CNAME prefix this environment holds and whose
-    /// label before the zone is its Region, so a client recovers the prefix it
-    /// feeds back into `CheckDNSAvailability` or `SwapEnvironmentCNAMEs` from it
-    /// ([`super::environment_address_parts`] reads it back as those two). The name
-    /// the prefix alone forms is the same name under one label fewer
-    /// ([`fully_qualified_cname`], what `CheckDNSAvailability` reports for it and
-    /// what a launch refused for it is quoted), so the two lead with the same
-    /// prefix in the same Region.
+    /// A host and nothing else — no scheme, no port, no path — because a client
+    /// takes it and DIALS it, or writes it into a `Host` header, a DNS record or a
+    /// health check first. It is an address of the machine this emulator runs on,
+    /// since this emulator is what answers the environment's traffic: the name
+    /// Elastic Beanstalk's own zone gives the prefix ([`fully_qualified_cname`],
+    /// what `CheckDNSAvailability` reports for the prefix and what a launch refused
+    /// for it is quoted) names a host of Amazon Web Services's that nothing here is
+    /// reached at.
     ///
-    /// WHERE this emulator answers the traffic sent to that name is the listener's
-    /// question, not this value's (see the module docs).
+    /// It moves with the NAME, not with the environment: the address is derived
+    /// from the prefix inside its Region, so a `SwapEnvironmentCNAMEs` hands it over
+    /// with the name and a request to it is served the environment carrying that
+    /// name now ([`environment_serving_published_cname`]) — which is what a CNAME
+    /// cut-over is, and what separates this from the `EndpointURL` beside it.
     ///
     /// WHEN it is reported follows from whether the CALLER STATED the prefix
     /// ([`Self::cname_prefix_stated`]): "if specified, the environment attempts to
@@ -445,11 +546,22 @@ impl Environment {
         if !self.publishes_an_endpoint() && !self.cname_prefix_stated {
             return None;
         }
-        // A record no launch resolved a name for publishes none; every name a
-        // launch resolved reads back as the prefix it took in its Region, which is
-        // what a client recovers from it.
-        environment_address_labels(&self.cname)?;
-        Some(self.cname.clone())
+        self.published_cname_address()
+    }
+
+    /// The ADDRESS this emulator answers the name this environment CARRIES at,
+    /// whatever this environment's status — the value [`Self::published_cname`]
+    /// publishes once there is something to publish, and the one a request to that
+    /// address is resolved by ([`environment_serving_published_cname`]).
+    ///
+    /// Read off the name on the record, which reads back as the prefix it carries
+    /// in its Region ([`super::environment_address_parts`]): that prefix in that
+    /// Region is what the address belongs to ([`published_cname_address`]), so a
+    /// swap of the names moves the address with them. `None` for a record no launch
+    /// resolved a name for.
+    pub fn published_cname_address(&self) -> Option<String> {
+        let (region, cname_prefix) = environment_address_parts(&self.cname)?;
+        Some(published_cname_address(region, cname_prefix))
     }
 
     /// `EnvironmentDescription$EndpointURL` — "for load-balanced, autoscaling
@@ -457,14 +569,17 @@ impl Environment {
     /// environments, the IP address of the instance".
     ///
     /// WHAT ANSWERS this environment's own traffic, as the model splits the member:
-    /// the HOST of the load balancer in front of it ([`load_balancer_host`]) for an
-    /// environment that has one, and otherwise the ADDRESS of the instance running
-    /// its application ([`instance_address`]) — read off this environment's own
-    /// stored inventory, so the value names a resource this service really
-    /// provisioned. Each is a dot-separated host or an address literal carrying no
-    /// port and no path, and a request stating either is served this environment
-    /// ([`super::environment_behind_load_balancer`],
-    /// [`environment_at_instance_address`]).
+    /// the ADDRESS this emulator answers the load balancer in front of it at
+    /// ([`published_load_balancer_address`]) for an environment that has one, and
+    /// otherwise the ADDRESS of the instance running its application
+    /// ([`instance_address`]) — read off this environment's own stored inventory, so
+    /// the value names a resource this service really provisioned. Each is an
+    /// address of the machine this emulator runs on, carrying no port and no path,
+    /// and a request stating either is served this environment
+    /// ([`environment_at_load_balancer_address`],
+    /// [`environment_at_instance_address`]); the host Elastic Load Balancing's own
+    /// zone would give the load balancer ([`load_balancer_host`]) names nothing
+    /// this emulator is reached at, and is read rather than published.
     ///
     /// It is the environment's OWN: no `SwapEnvironmentCNAMEs` moves it, because the
     /// NAMES trade places and what answers behind each stays where it is, which is
@@ -482,8 +597,7 @@ impl Environment {
         }
         let resources = self.resources.as_ref()?;
         match resources.load_balancer.as_deref() {
-            Some(load_balancer) => Some(load_balancer_host(
-                LOAD_BALANCER_ZONE,
+            Some(load_balancer) => Some(published_load_balancer_address(
                 &self.region,
                 load_balancer,
             )),
@@ -493,6 +607,60 @@ impl Environment {
                 .map(|instance| instance_address(instance)),
         }
     }
+}
+
+/// The live environment in `store` whose LOAD BALANCER answers at the address
+/// `address` — the one a request stating a load-balanced environment's published
+/// `EndpointURL` is served by ([`published_load_balancer_address`]).
+///
+/// The environment's own address, not a name: a `SwapEnvironmentCNAMEs` moves the
+/// NAMES and moves neither environment, so a load balancer goes on answering for
+/// the environment it fronts — the same question
+/// [`super::environment_behind_load_balancer`] answers for a request naming that
+/// load balancer's host in Elastic Load Balancing's own zone. Compared against the
+/// address the environment's own stored inventory mints, so nothing but a load
+/// balancer this service provisioned answers here, and an address literal names no
+/// Region, so every live environment of the store is asked.
+pub fn environment_at_load_balancer_address<'store>(
+    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    address: &str,
+) -> Option<&'store Environment> {
+    store.environments.values().find(|environment| {
+        !environment.is_terminated()
+            && environment
+                .resources
+                .as_ref()
+                .and_then(|resources| resources.load_balancer.as_deref())
+                .is_some_and(|load_balancer| {
+                    published_load_balancer_address(&environment.region, load_balancer) == address
+                })
+    })
+}
+
+/// The live environment in `store` CARRYING the name this emulator answers at the
+/// address `address` — the one a request stating an environment's published
+/// `CNAME` is served by ([`Environment::published_cname`]).
+///
+/// A NAME, not an environment's own address: the address belongs to the prefix
+/// inside its Region ([`published_cname_address`]), so a `SwapEnvironmentCNAMEs`
+/// hands it over with the name and the environment that answers here changes with
+/// it — the same question [`super::environment_serving_cname_prefix`] answers for a
+/// request stating the name itself, asked by the address this emulator answers
+/// that name at.
+///
+/// Compared against the address each live environment's own carried name mints, so
+/// nothing but a name this service really published answers here, and an address
+/// literal names no Region, so every live environment of the store is asked.
+pub fn environment_serving_published_cname<'store>(
+    store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    address: &str,
+) -> Option<&'store Environment> {
+    store.environments.values().find(|environment| {
+        !environment.is_terminated()
+            && environment
+                .published_cname_address()
+                .is_some_and(|published| published == address)
+    })
 }
 
 /// The live environment in `store` whose own instance answers at the address
@@ -593,15 +761,16 @@ mod tests {
         }
     }
 
-    /// RULE: the CNAME an environment publishes is the NAME it carries, which
-    /// leads with the CNAME prefix it holds in the Region it was launched in — the
-    /// same prefix and Region the bare name that prefix forms leads with, so the
-    /// two reads cannot disagree about which prefix was reserved. A launch that
-    /// STATED its prefix publishes that name from the accepted call onwards; one
-    /// that stated none has its name generated by the provisioning and publishes
-    /// nothing until the initial deployment has finished.
+    /// RULE: the CNAME an environment publishes is the ADDRESS this emulator
+    /// answers the name it carries at — an address of this machine, derived from
+    /// the CNAME prefix it holds inside the Region it was launched in, so one name
+    /// has one address and the name itself still reads back as that prefix in that
+    /// Region. A launch that STATED its prefix publishes that address from the
+    /// accepted call onwards; one that stated none has its name generated by the
+    /// provisioning and publishes nothing until the initial deployment has
+    /// finished.
     #[test]
-    fn an_environment_publishes_the_name_it_carries() {
+    fn an_environment_publishes_the_address_its_name_is_answered_at() {
         // The rows span what the mint generalises over: the Region, the length and
         // case of the prefix, and a prefix carrying the delimiters a name cannot
         // hold.
@@ -622,25 +791,26 @@ mod tests {
                 "evil.example:8080/x",
             ),
         ];
+        let mut minted: Vec<(String, String)> = Vec::new();
         for (case, region, prefix) in rows {
             let bare = fully_qualified_cname(region, prefix);
-            // A launch that STATED this prefix: the name is the environment's from
-            // the accepted call onwards, in every status.
+            let answered_at = published_cname_address(region, prefix);
+            // A launch that STATED this prefix: the address is the environment's
+            // from the accepted call onwards, in every status.
             let mut stated = launched_for(region, prefix, true);
-            let carried = stated.cname.clone();
             for status in [STATUS_LAUNCHING, STATUS_READY] {
                 stated.status = status.to_string();
                 let published = stated.published_cname();
                 assert_eq!(
                     published.as_deref(),
-                    Some(carried.as_str()),
-                    "case {case:?}: a stated prefix publishes the name it carries in {status}, \
-                     got {published:?}"
+                    Some(answered_at.as_str()),
+                    "case {case:?}: a stated prefix publishes the address its name is answered at \
+                     in {status}, got {published:?}"
                 );
             }
             // A launch that stated NONE has its name generated by the
             // provisioning, so nothing is published until that has finished — and
-            // then it is the name that record carries.
+            // then it is the address the name that record carries is answered at.
             let mut generated = launched_for(region, prefix, false);
             assert_eq!(
                 generated.published_cname(),
@@ -648,18 +818,41 @@ mod tests {
                 "case {case:?}: a generated prefix publishes nothing while launching"
             );
             generated.status = STATUS_READY.to_string();
-            let published = generated
-                .published_cname()
-                .unwrap_or_else(|| panic!("case {case:?}: a provisioned environment publishes a name"));
+            let published = generated.published_cname().unwrap_or_else(|| {
+                panic!("case {case:?}: a provisioned environment publishes an address")
+            });
             assert_eq!(
-                published, generated.cname,
-                "case {case:?}: the provisioned environment publishes the name it carries"
+                published, answered_at,
+                "case {case:?}: the provisioned environment publishes the address its name is \
+                 answered at, got {published:?}"
             );
-            // Both the published name and the bare name the prefix forms read back
-            // as that prefix in that Region — the reading the plane serves a
-            // request to either by, and the route back to the prefix a client
-            // feeds into `CheckDNSAvailability` or `SwapEnvironmentCNAMEs`.
-            for (what, value) in [("the published name", &published), ("the bare name", &bare)] {
+            // The published value is an address of THIS MACHINE, carrying no port
+            // and no path, which this service's plane reads back.
+            let parsed: ::std::net::IpAddr = published.parse().unwrap_or_else(|_| {
+                panic!("case {case:?}: expected an address of this machine, got {published:?}")
+            });
+            assert!(
+                parsed.is_loopback(),
+                "case {case:?}: expected an address of this machine, got {published:?}"
+            );
+            assert!(
+                !published.contains(':') && !published.contains('/'),
+                "case {case:?}: a published address carries no port and no path, got \
+                 {published:?}"
+            );
+            assert_eq!(
+                published_host(&published),
+                Some(PublishedHost::Address {
+                    address: published.as_str()
+                }),
+                "case {case:?}: expected {published:?} to read back as an address this plane \
+                 serves"
+            );
+            // And the NAME the record carries still reads back as that prefix in
+            // that Region — the identity the address belongs to, which a client
+            // feeds into `CheckDNSAvailability` or `SwapEnvironmentCNAMEs`, and the
+            // name this emulator serves a request stating it for.
+            for (what, value) in [("the carried name", &generated.cname), ("the bare name", &bare)] {
                 assert!(
                     !value.contains(':') && !value.contains('/'),
                     "case {case:?}: {what} carries no port and no path, got {value:?}"
@@ -674,15 +867,37 @@ mod tests {
                      got {value:?}"
                 );
             }
+            minted.push((
+                format!(
+                    "{}/{}",
+                    published_region(region),
+                    addressing::dns_label(prefix)
+                ),
+                published,
+            ));
+        }
+        // One name in one Region is one address, and two names are two: the rows
+        // above differ in the prefix or the Region, and two rows naming one prefix
+        // in one Region (the mixed-case one, which folds to the same label) are
+        // handed that one address while every other pair is handed two.
+        for (left_name, left) in &minted {
+            for (right_name, right) in &minted {
+                assert_eq!(
+                    left == right,
+                    left_name == right_name,
+                    "case {left_name:?} beside {right_name:?}: one name in one Region is one \
+                     address and two are two, got {left:?} beside {right:?}"
+                );
+            }
         }
     }
 
     /// RULE: `EnvironmentDescription$EndpointURL` is WHAT ANSWERS the
     /// environment's own traffic — "for load-balanced, autoscaling environments,
     /// the URL to the LoadBalancer. For single-instance environments, the IP
-    /// address of the instance" — read off the environment's own inventory, as a
-    /// host or an address literal carrying no port and no path; an environment
-    /// with neither provisioned publishes none.
+    /// address of the instance" — read off the environment's own inventory, as an
+    /// address of the machine this emulator answers that traffic on, carrying no
+    /// port and no path; an environment with neither provisioned publishes none.
     #[test]
     fn an_endpoint_names_what_answers_the_environments_traffic() {
         // The rows span the two halves the member is documented in, and the
@@ -710,13 +925,14 @@ mod tests {
             });
             let published = environment.endpoint_url();
             let expected = match (load_balancer, instances.first()) {
-                (Some(name), _) => Some(load_balancer_host(LOAD_BALANCER_ZONE, "us-west-2", name)),
+                (Some(name), _) => Some(published_load_balancer_address("us-west-2", name)),
                 (None, Some(instance)) => Some(instance_address(instance)),
                 (None, None) => None,
             };
             assert_eq!(
                 published, expected,
-                "case {case:?}: expected the host of what answers this environment's traffic"
+                "case {case:?}: expected the address what answers this environment's traffic is \
+                 reached at"
             );
             let Some(published) = published else {
                 continue;
@@ -725,11 +941,29 @@ mod tests {
                 !published.contains(':') && !published.contains('/'),
                 "case {case:?}: an endpoint carries no port and no path, got {published:?}"
             );
+            // It is an address of THIS MACHINE: the load balancer and the instances
+            // behind it both run in this process.
+            let parsed: ::std::net::IpAddr = published.parse().unwrap_or_else(|_| {
+                panic!("case {case:?}: expected an address of this machine, got {published:?}")
+            });
+            assert!(
+                parsed.is_loopback(),
+                "case {case:?}: expected an address of this machine, got {published:?}"
+            );
             // And a request stating it is served THIS environment, which is what
             // makes the published value reachable at all.
             assert!(
                 published_host(&published).is_some(),
                 "case {case:?}: expected a host this service's plane reads, got {published:?}"
+            );
+            // The published address differs from the one the NAME this environment
+            // carries is answered at: a swap moves the name and leaves what answers
+            // behind it where it is, so the two can never be one value.
+            assert_ne!(
+                Some(&published),
+                environment.published_cname_address().as_ref(),
+                "case {case:?}: the environment's own address is not the address its name is \
+                 answered at"
             );
         }
     }
@@ -788,7 +1022,7 @@ mod tests {
             );
             assert_eq!(
                 published_host(&address),
-                Some(PublishedHost::Instance {
+                Some(PublishedHost::Address {
                     address: address.as_str()
                 }),
                 "case {instance:?}: expected {address:?} to read back as that instance's address"

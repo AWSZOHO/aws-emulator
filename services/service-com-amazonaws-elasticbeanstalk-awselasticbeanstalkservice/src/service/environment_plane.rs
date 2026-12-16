@@ -51,8 +51,9 @@ use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::state::{
-    environment_at_instance_address, environment_at_own_address, environment_behind_load_balancer,
-    environment_serving_cname_prefix, service_state, stream_instance_logs, Environment,
+    environment_at_instance_address, environment_at_load_balancer_address,
+    environment_at_own_address, environment_behind_load_balancer, environment_serving_cname_prefix,
+    environment_serving_published_cname, service_state, stream_instance_logs, Environment,
     GuestRequest, GuestResponse, InstanceLogStreaming, PublishedHost,
 };
 /// What this plane answers for an address no environment serves — the prefix of
@@ -106,10 +107,14 @@ enum Addressing<'r> {
         region: &'r str,
         load_balancer: &'r str,
     },
-    /// The ADDRESS of an environment's own INSTANCE, which is the `EndpointURL` of
-    /// an environment with no load balancer in front of it: its own address too,
-    /// since no swap moves the instance running its application.
-    Instance { address: &'r str },
+    /// An ADDRESS LITERAL this emulator answers one environment's traffic at: the
+    /// address of an environment's own INSTANCE, which is the `EndpointURL` of an
+    /// environment with no load balancer in front of it, or the address this
+    /// emulator answers a published NAME at, which is the `CNAME` of the
+    /// environment carrying that name. A literal names neither a service nor a
+    /// Region, so WHICH of the two it is is the store's to say
+    /// ([`environment_answering`]).
+    Address { address: &'r str },
 }
 
 /// What one request addresses: which environment, how it named it, and the
@@ -133,7 +138,7 @@ impl Addressed<'_> {
             Addressing::Name { region, .. }
             | Addressing::OwnAddress { region, .. }
             | Addressing::LoadBalancer { region, .. } => region,
-            Addressing::Instance { .. } => answering.region.as_str(),
+            Addressing::Address { .. } => answering.region.as_str(),
         }
     }
 }
@@ -197,7 +202,7 @@ fn addressed_by<'r>(path: &'r str, host: Option<&'r str>) -> Option<Addressed<'r
             region,
             load_balancer,
         },
-        PublishedHost::Instance { address } => Addressing::Instance { address },
+        PublishedHost::Address { address } => Addressing::Address { address },
     };
     Some(Addressed { path, addressing })
 }
@@ -224,7 +229,13 @@ fn environment_answering<'store>(
             region,
             load_balancer,
         } => environment_behind_load_balancer(store, region, load_balancer),
-        Addressing::Instance { address } => environment_at_instance_address(store, address),
+        // An address literal: the published NAME's address is asked first, because
+        // a swap moves the names and so moves which environment answers there,
+        // while a load balancer and an instance go on answering for the environment
+        // they belong to.
+        Addressing::Address { address } => environment_serving_published_cname(store, address)
+            .or_else(|| environment_at_load_balancer_address(store, address))
+            .or_else(|| environment_at_instance_address(store, address)),
     }
 }
 

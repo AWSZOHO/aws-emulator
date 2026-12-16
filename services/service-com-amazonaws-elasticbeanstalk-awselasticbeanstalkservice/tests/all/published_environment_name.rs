@@ -3,24 +3,25 @@
 //! The ADDRESSES an environment publishes, over the service's own HTTP surface.
 //!
 //! The rule under test: both values an environment publishes for a client to
-//! reach it are DNS-level identities.
+//! reach it are ADDRESSES of the machine this emulator runs on.
 //! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment",
-//! target `DNSCname`) is the NAME the environment carries for the CNAME prefix it
-//! holds in its Region — that prefix as the leading label, so it reads back out of
-//! the value and can be handed straight back to `CheckDNSAvailability`, which
-//! REPORTS the bare DNS name that prefix reserves. `EndpointURL` ("for
+//! target `DNSCname`) is the address this emulator answers the NAME the environment
+//! carries for the CNAME prefix it holds in its Region at — one name in one Region
+//! has one address, and the prefix itself is what a client hands back to
+//! `CheckDNSAvailability`, which REPORTS the bare DNS name that prefix reserves.
+//! `EndpointURL` ("for
 //! load-balanced, autoscaling environments, the URL to the LoadBalancer. For
-//! single-instance environments, the IP address of the instance") is what ANSWERS
-//! behind that name: the host of the load balancer in front of the environment, or
-//! the address of its own instance — the environment's own, which no swap moves.
+//! single-instance environments, the IP address of the instance") is the address of
+//! what ANSWERS behind that name: the load balancer in front of the environment, or
+//! its own instance — the environment's own, which no swap moves.
 //! `SwapEnvironmentCNAMEs` exchanges the NAMES, which exchanges which application
 //! answers at each of them, and leaves each environment's own address where it was.
 //!
-//! Neither value carries a port or a path: a client writes it into a DNS record, a
-//! `Host` header or a health check. WHERE the traffic is answered is the
-//! listener's question — this suite therefore DIALS the published value exactly as
-//! the API reported it, on the socket the plane is served on, which is what a
-//! client that resolved that name to this emulator does.
+//! Neither value carries a port or a path: a client dials it, or writes it into a
+//! DNS record, a `Host` header or a health check. WHERE the traffic is answered is
+//! the listener's question — this suite therefore DIALS the published value exactly
+//! as the API reported it, on the socket the plane is served on, which is what a
+//! client handed that address does.
 //!
 //! The table spans what the rule generalises over: the Region the environment is
 //! launched in, whether the launch supplies the CNAME prefix or leaves it to be
@@ -37,9 +38,7 @@
 
 use crate::application_version_processing::zip_of;
 use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
-use crate::lifecycle::{
-    assert_published_address, assert_published_cname, CNAME_ZONE, TEST_REGION,
-};
+use crate::lifecycle::{assert_published_address, assert_published_cname, TEST_REGION};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -327,20 +326,15 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
             "case {case:?}: a prefix that is not available reserves no name, got body {}",
             checked.body
         );
-        // The published value IS the name this environment carries for that prefix
-        // in this Region: the prefix as the leading label, the environment's own
-        // label under it, the Region and Elastic Beanstalk's zone — so a client
-        // reads one name for one prefix, and the prefix it reads back out of it is
-        // the one `CheckDNSAvailability` reports on (`dns_availability.rs`).
+        // The published value IS the ADDRESS this emulator answers the name this
+        // environment carries for that prefix in this Region at — one name, one
+        // address — so a client reads one value for one prefix, and the prefix the
+        // report is about is the one it holds (`dns_availability.rs`).
         assert_eq!(
             cname,
-            format!(
-                "{label}.{}.{}.{CNAME_ZONE}",
-                eb::state::published_name_label(&environment_id),
-                row.region
-            ),
-            "case {case:?}: the published CNAME is the name this environment carries for the \
-             prefix it holds in this Region"
+            eb::state::published_cname_address(row.region, &label),
+            "case {case:?}: the published CNAME is the address this emulator answers the name \
+             this environment carries for the prefix it holds in this Region at"
         );
 
         // The EndpointURL is what ANSWERS behind the name, and never the name
@@ -375,17 +369,12 @@ async fn an_environment_publishes_the_address_of_the_name_it_holds() {
              {load_balancer:?}"
         );
         match load_balancer.as_deref() {
-            // "The URL to the LoadBalancer": the host Amazon Web Services
-            // publishes that load balancer under, read off the environment's own
-            // inventory.
+            // "The URL to the LoadBalancer": the address this emulator answers that
+            // load balancer at, read off the environment's own inventory.
             Some(name) => assert_eq!(
                 endpoint,
-                eb::state::load_balancer_host(
-                    eb::state::LOAD_BALANCER_ZONE,
-                    row.region,
-                    name
-                ),
-                "case {case:?}: the published EndpointURL is the host of the load balancer in \
+                eb::state::published_load_balancer_address(row.region, name),
+                "case {case:?}: the published EndpointURL is the address of the load balancer in \
                  front of this environment"
             ),
             // "The IP address of the instance": an address literal, which names

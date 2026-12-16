@@ -1038,7 +1038,7 @@ pub fn environment_address_labels(host: &str) -> Option<(&str, &str)> {
             region,
             cname_prefix,
         } => Some((region, cname_prefix)),
-        PublishedHost::LoadBalancer { .. } | PublishedHost::Instance { .. } => None,
+        PublishedHost::LoadBalancer { .. } | PublishedHost::Address { .. } => None,
     }
 }
 
