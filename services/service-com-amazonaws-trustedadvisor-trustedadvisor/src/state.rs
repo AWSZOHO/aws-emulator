@@ -64,14 +64,19 @@
 //! ([`foreign_resource_refusal`]): no support plan grants an account access to
 //! another account's resources.
 //!
-//! The store also holds the secret its paginated reads authenticate their
+//! The store also holds the secret its paginated reads seal their
 //! cursors under ([`PageTokenKey`], drawn from the system's randomness when the
 //! store is built). A continuation token carries the position it names INSIDE
-//! itself, so without that authenticator any value of a token's shape would
+//! itself, so without that seal any value of a token's shape would
 //! name some position in the sequence and a caller could resume from a position
 //! the service never offered; with it, [`decode_token`] answers a key only for a
-//! token THIS store minted for THAT read's scope, and every other value is a
-//! [`MalformedToken`] the handler refuses. The read a cursor belongs to travels
+//! token THIS store issued for THAT read's scope, and every other value is a
+//! [`MalformedToken`] the handler refuses. The position every one of these reads
+//! pages on is the NAME of a stored record — a recommendation's ARN, a resource's
+//! ARN, a check's id — so the cursor is SEALED rather than carried in the clear:
+//! the service reads its own position back and nobody who sees a paging cursor
+//! reads a stored name, or the account id inside an ARN, out of it. The read a
+//! cursor belongs to travels
 //! in it as the fixed-width [`scope_digest`] rather than as the scope text, so
 //! the size of an issued token is a property of this service and not of the
 //! request's own filter values, which the model leaves unbounded.
@@ -138,8 +143,9 @@ use crate::ops::types::{
     RecommendationResourceSummary, RecommendationResourcesAggregates, RecommendationSummary,
 };
 
-/// The secret a paginated read of this service authenticates its cursors under,
-/// so a value a caller assembled is told from one this store issued. The
+/// The secret a paginated read of this service seals its cursors under,
+/// so a value a caller assembled is told from one this store issued and no
+/// stored name travels in a token. The
 /// workspace's one reading of a page token, re-exported so this crate's
 /// pagination helpers and the tests that drive them name one type.
 ///
@@ -149,13 +155,22 @@ use crate::ops::types::{
 /// token this service hands out.
 pub use ::service_common::page_tokens::{scope_digest, PageTokenKey};
 
-/// The workspace's one rendering of an authenticated cursor as the bytes of a
+/// The workspace's one rendering of a SEALED cursor as the bytes of a
 /// `nextToken` and back, from that same module: what this service states for
 /// itself is the CURSOR — the digest of the read's scope, the separator and the
 /// stored key ([`encode_token`], [`decode_token`]) — while how that cursor
 /// becomes the opaque string on the wire is one rendering shared with every
 /// other paginated read of this workspace.
-use ::service_common::page_tokens::{page_cursor, page_token};
+///
+/// The SEALED half of that module's pair is the one this service's cursors take:
+/// the position every one of these reads pages on is the NAME of a stored record
+/// (a recommendation's ARN, a resource's ARN, a check's id), and a cursor that
+/// travelled in the clear would put that name — and the account id inside an ARN
+/// — in front of everyone who sees a paging cursor. A sealed cursor authenticates
+/// exactly as the clear one does, so a value this store did not produce still
+/// names no position, and it is deterministic per cursor, so one position of one
+/// listing always travels as the same token.
+use ::service_common::page_tokens::{sealed_page_cursor, sealed_page_token};
 
 /// What this service answers a caller whose account's support plan does not
 /// include the Trusted Advisor API: the support-level gate's refusal, carried by
@@ -1528,13 +1543,15 @@ pub struct ComAmazonawsTrustedadvisorTrustedadvisorState {
     /// it, which is both how a subscribed account is modelled and how the gate is
     /// observed.
     support_plan: SupportPlan,
-    /// The secret THIS store's page tokens are authenticated under, drawn from
+    /// The secret THIS store's page tokens are sealed under, drawn from
     /// the system's randomness when the store is built and never reported.
     ///
     /// What lets a paginated read tell a cursor it ISSUED from a value a caller
-    /// assembled: the position a token names travels inside the token, so
-    /// without an authenticator over it any value of the right shape would name
-    /// a position in the sequence (see [`encode_token`]). A token minted by
+    /// assembled, and what keeps the stored name a cursor points at out of the
+    /// token: the position a token names travels inside the token, so
+    /// without a seal over it any value of the right shape would name
+    /// a position in the sequence and its position would be readable by anyone
+    /// holding the token (see [`encode_token`]). A token issued by
     /// another store — another emulator process, a restarted one — is not one
     /// this store issued either, and is refused for the same reason.
     ///
@@ -1550,7 +1567,7 @@ impl ComAmazonawsTrustedadvisorTrustedadvisorState {
         self.support_plan
     }
 
-    /// The secret THIS store's page tokens are authenticated under.
+    /// The secret THIS store's page tokens are sealed under.
     ///
     /// Handed back by value — [`PageTokenKey`] is `Copy` — so a paginated read
     /// takes the key off the store and goes on to borrow the entries it is about
@@ -1967,15 +1984,25 @@ pub fn list_scope(list: &str, filters: &[(&str, Option<&str>)]) -> String {
 
 /// The cursor for a page of `scope` that ended on `last_key`: the scope's
 /// DIGEST and that key, rendered as a token under `token_key` by the workspace's
-/// one rendering of an authenticated cursor ([`page_token`]), so the token is
+/// one rendering of a SEALED cursor ([`sealed_page_token`]), so the token is
 /// opaque to a caller and carries no state of its own.
+///
+/// Sealed rather than carried in the clear because of what `last_key` IS: every
+/// paginated read of this service pages on a stored id or ARN (see
+/// [`TOKEN_SEPARATOR`]), so a cursor rendered in the clear would disclose a
+/// stored recommendation's or resource's name — and, inside an ARN, the account
+/// that owns it — to everyone who sees a continuation token. The seal
+/// authenticates the cursor as well, so everything below about a value a caller
+/// assembled holds unchanged, and it is deterministic per cursor, so one position
+/// of one listing still travels as one token and a read repeated answers the same
+/// way.
 ///
 /// The scope travels as the fixed-width [`scope_digest`] rather than verbatim,
 /// which is what bounds the length of every token this service hands out: a
-/// cursor is the authenticator, that digest, the separator and a stored key, so
-/// an issued `nextToken` stays well inside the `@length(4, 10000)` the model
-/// declares for the member it travels on, however long the filter values of the
-/// request were. The model bounds only part of a scope's text — the Region code
+/// cursor is the nonce, that digest, the separator and a stored key under one
+/// seal, so an issued `nextToken` stays well inside the `@length(4, 10000)` the
+/// model declares for the member it travels on, however long the filter values of
+/// the request were. The model bounds only part of a scope's text — the Region code
 /// both resource lists filter on carries no `@length` at all, and the AWS
 /// resource ARN `ListRecommendationsForResource` is taken under ends in a
 /// free-form tail — so a scope carried verbatim would make a page of this
@@ -1987,33 +2014,32 @@ pub fn list_scope(list: &str, filters: &[(&str, Option<&str>)]) -> String {
 /// no page kept on the side to look it up in — so the scope and the key alone
 /// would make every value of that shape a position in some sequence, and a
 /// caller knows both halves: the scope is built from the request it sent, and
-/// the key is a stored id or ARN. The authenticator is the half it cannot
-/// produce ([`PageTokenKey`]), so a value it assembles is not a cursor this read
+/// the key is a stored id or ARN. The seal is the half it cannot produce
+/// ([`PageTokenKey`]), so a value it assembles is not a cursor this read
 /// issued and [`decode_token`] refuses it.
 ///
 /// `scope` names the read the cursor belongs to (see [`list_scope`]) and is
-/// authenticated together with the key, so a token cannot be replayed on a
+/// sealed together with the key, so a token cannot be replayed on a
 /// different list or filter set, where the same key would mean something else.
 pub fn encode_token(token_key: &PageTokenKey, scope: &str, last_key: &str) -> String {
-    page_token(
+    sealed_page_token(
         token_key,
         &format!("{}{TOKEN_SEPARATOR}{last_key}", scope_digest(scope)),
     )
 }
 
 /// The key a cursor points at, or [`MalformedToken`] when the token is not one
-/// this service issued for `scope`: a value the workspace's one reading of an
-/// authenticated cursor ([`page_cursor`]) answers nothing for — not a rendered
-/// token, or one whose authenticator does not match the bytes it travels with,
-/// so one this store did not mint, a value a caller assembled and one another
-/// store minted alike — one that carries no cursor, and one minted for another
-/// list or another filter set.
+/// this service issued for `scope`: a value the workspace's one reading of a
+/// sealed cursor ([`sealed_page_cursor`]) answers nothing for — not a rendered
+/// token, or one whose seal does not open, so one this store did not issue, a
+/// value a caller assembled and one another store issued alike — one that
+/// carries no cursor, and one issued for another list or another filter set.
 pub fn decode_token(
     token_key: &PageTokenKey,
     scope: &str,
     token: &str,
 ) -> Result<String, MalformedToken> {
-    let cursor = page_cursor(token_key, token).ok_or_else(|| MalformedToken::new(token))?;
+    let cursor = sealed_page_cursor(token_key, token).ok_or_else(|| MalformedToken::new(token))?;
     let (token_scope, key) = cursor
         .split_once(TOKEN_SEPARATOR)
         .ok_or_else(|| MalformedToken::new(token))?;
@@ -2029,7 +2055,7 @@ pub fn decode_token(
 /// `next_token` resumes strictly after the key it names, and the returned token
 /// is present only when entries remain — so a caller that follows the token
 /// until it is absent sees every entry exactly once. Both the token read and the
-/// token written carry `scope` and are authenticated under this store's own
+/// token written carry `scope` and are sealed under this store's own
 /// secret `token_key`, so a cursor is only accepted by the list that issued it
 /// and only when THIS store issued it: a value a caller assembled names no
 /// position at all and is refused as a [`MalformedToken`], rather than resumed
@@ -2085,7 +2111,7 @@ pub fn paginate<T>(
 /// Deciding it ahead of the gate reports nothing the gate guards: the cursor
 /// scope of every one of these reads is built from the request's own list and
 /// filters ([`list_scope`]), and the only thing taken off the store is the
-/// secret a cursor is authenticated under ([`PageTokenKey`]), which is never
+/// secret a cursor is sealed under ([`PageTokenKey`]), which is never
 /// reported. The decision itself is [`decode_token`]'s — the same single
 /// decoding [`paginate`] makes when it resumes from a token — so the refusal
 /// raised here and the sequence resumed there cannot disagree about which

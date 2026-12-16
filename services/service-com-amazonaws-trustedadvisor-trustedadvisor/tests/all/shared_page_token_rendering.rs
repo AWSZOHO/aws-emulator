@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Every paginated read of this service renders its cursor as a `nextToken`, and
-//! reads one back, through the WORKSPACE's one rendering of an authenticated
-//! cursor.
+//! reads one back, through the WORKSPACE's one rendering of a SEALED cursor.
 //!
 //! What this service states for itself is the CURSOR — the digest of the read's
 //! scope, the separator and the key the page ended on — while how that cursor
 //! becomes the opaque string on the wire, and how such a string becomes a cursor
-//! again, is `service_common::page_tokens::page_token` / `page_cursor`, shared
+//! again, is `service_common::page_tokens::sealed_page_token` /
+//! `sealed_page_cursor`, shared
 //! with every other paginated read of this workspace. So the rule pinned here is
 //! that the two halves meet: **a token this service issues is exactly the shared
 //! rendering of the cursor it carries, and a token the shared rendering produces
 //! for a position of the read's own sequence resumes that read — while one the
 //! shared rendering produces under another store's key names no position at
 //! all.**
+//!
+//! The sealed half of that pair is the one these reads take, because the position
+//! every one of them pages on is the NAME of a stored record; that nothing of
+//! that name is readable in a token is pinned in
+//! `tests/all/sealed_cursor_discloses_no_stored_name.rs`.
 //!
 //! The rows span the operations that mint and read a cursor through that one
 //! path, at the account level and at the organization level alike, including the
@@ -27,7 +32,7 @@
 use service_com_amazonaws_trustedadvisor_trustedadvisor::state::{
     scope_digest, service_state, PageTokenKey, SupportPlan,
 };
-use service_common::page_tokens::{page_cursor, page_token};
+use service_common::page_tokens::{sealed_page_cursor, sealed_page_token};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::organization_recommendation_lifecycle::organization_recommendation_arn;
@@ -117,7 +122,7 @@ async fn every_paginated_read_mints_and_reads_its_cursor_through_the_shared_rend
 
         // The shared READING answers the cursor the token carries: a scope digest
         // and the key the page ended on.
-        let cursor = page_cursor(&store_key, &issued).unwrap_or_else(|| {
+        let cursor = sealed_page_cursor(&store_key, &issued).unwrap_or_else(|| {
             panic!(
                 "case {operation}: expected the shared rendering to read the issued token \
                  {issued:?}, got no cursor"
@@ -142,7 +147,7 @@ async fn every_paginated_read_mints_and_reads_its_cursor_through_the_shared_rend
         // byte: nothing of this service's own stands between the cursor it builds
         // and the string on the wire.
         assert_eq!(
-            page_token(&store_key, &cursor),
+            sealed_page_token(&store_key, &cursor),
             issued,
             "case {operation}: expected the issued token to be the shared rendering of \
              {cursor:?}, got {issued:?}"
@@ -164,7 +169,8 @@ async fn every_paginated_read_mints_and_reads_its_cursor_through_the_shared_rend
             "case {operation}: expected 200 from the whole-sequence read, got {status} with \
              {whole}"
         );
-        let before_every_entry = page_token(&store_key, &format!("{digest}{CURSOR_SEPARATOR}"));
+        let before_every_entry =
+            sealed_page_token(&store_key, &format!("{digest}{CURSOR_SEPARATOR}"));
         let (status, resumed) = call(
             &router,
             "GET",
@@ -189,7 +195,7 @@ async fn every_paginated_read_mints_and_reads_its_cursor_through_the_shared_rend
         // The rendering authenticates: the same cursor rendered under another
         // store's key names no position, so the read refuses it rather than
         // seeking to it.
-        let foreign = page_token(&another_store, &cursor);
+        let foreign = sealed_page_token(&another_store, &cursor);
         let (status, refused) = call(
             &router,
             "GET",
@@ -234,7 +240,7 @@ async fn a_cursor_of_another_read_is_refused_although_the_rendering_is_shared() 
                 panic!("case {operation}: expected a nextToken on a truncated page, got {page}")
             })
             .to_string();
-        let cursor = page_cursor(&store_key, &issued)
+        let cursor = sealed_page_cursor(&store_key, &issued)
             .unwrap_or_else(|| panic!("case {operation}: expected a readable cursor in {issued:?}"));
         let (digest, _) = cursor.split_once(CURSOR_SEPARATOR).unwrap_or_else(|| {
             panic!("case {operation}: expected a cursor of a scope and a key, got {cursor:?}")
@@ -248,7 +254,7 @@ async fn a_cursor_of_another_read_is_refused_although_the_rendering_is_shared() 
                 continue;
             }
             let case = format!("{operation} handed a cursor of {other_operation}");
-            let token = page_token(&store_key, &format!("{other_digest}{CURSOR_SEPARATOR}"));
+            let token = sealed_page_token(&store_key, &format!("{other_digest}{CURSOR_SEPARATOR}"));
             let (status, body) = call(
                 &router,
                 "GET",

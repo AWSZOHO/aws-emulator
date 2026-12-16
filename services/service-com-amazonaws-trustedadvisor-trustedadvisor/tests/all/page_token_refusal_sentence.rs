@@ -37,18 +37,19 @@
 //! WHICH values are not cursors is pinned here too, because the condition and the sentence
 //! are one answer: **a paginated read resumes only from a continuation token THIS store
 //! issued for THAT read, so every other value — one a caller assembled, one another store
-//! minted, one of this read's own cursors with a byte changed — is refused instead of being
+//! issued, one of this read's own cursors with a byte changed — is refused instead of being
 //! read as a position in the sequence.** The position a token names travels inside the
-//! token, so the value is told apart by an authenticator over that position and not by its
+//! token, so the value is told apart by the seal over that position and not by its
 //! shape: `no_value_but_a_cursor_this_store_issued_resumes_a_paginated_read` builds, for
 //! each of the seven reads, values carrying that read's OWN scope and keys of its own
-//! sequence, which is everything about a cursor a caller can read off the token it was
-//! handed.
+//! sequence — more than a caller holding one of these tokens could learn, since the cursor
+//! travels sealed (`tests/all/sealed_cursor_discloses_no_stored_name.rs`).
 
 use serde_json::json;
 use service_com_amazonaws_trustedadvisor_trustedadvisor::state::{
     service_state, PageTokenKey, SupportPlan,
 };
+use service_common::page_tokens::{page_token, sealed_page_cursor, sealed_page_token};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::organization_recommendation_lifecycle::organization_recommendation_arn;
@@ -87,7 +88,11 @@ fn emulator() -> MultiServiceRouter {
 /// The seven paginated reads, as (operation, the URI with no query string). The path
 /// labels name SEEDED resources, so each row reaches the pagination step rather than a
 /// not-found.
-fn paginated_reads() -> Vec<(&'static str, String)> {
+///
+/// `pub(crate)` so the suite that pins what a cursor DISCLOSES
+/// (`tests/all/sealed_cursor_discloses_no_stored_name.rs`) spans the same seven reads out
+/// of one table rather than a second copy of it.
+pub(crate) fn paginated_reads() -> Vec<(&'static str, String)> {
     let recommendation = recommendation_arn("amazon-ebs-snapshots");
     // Only a prioritized check has an organization recommendation (pinned in
     // `tests/all/organization_prioritized_only.rs`).
@@ -397,23 +402,24 @@ async fn a_token_outside_the_modelled_length_is_the_frameworks_refusal_not_this_
 }
 
 /// What separates a cursor's scope from the key it points at. Written out here rather than
-/// shared with `src/state.rs`: this suite is a caller assembling values out of the halves a
-/// token it was handed reveals, not a second copy of the crate's encoding.
+/// shared with `src/state.rs`: this suite assembles values out of the halves of a cursor the
+/// issuing store unseals for it, not a second copy of the crate's encoding.
 const CURSOR_SEPARATOR: char = '\u{1f}';
 
-/// How many bytes of authenticator a minted token carries ahead of its cursor
+/// How many bytes of authenticator a token rendered in the CLEAR carries ahead of its cursor
 /// (`service_common::page_tokens::AUTHENTICATOR_BYTES`), so a row below can build a value
-/// with the SHAPE of a minted token without restating the width.
+/// with the shape of such a token without restating the width.
 const AUTHENTICATOR_BYTES: usize = ::service_common::page_tokens::AUTHENTICATOR_BYTES;
 
 /// A mounted emulator holding a SECOND entry everywhere a seeded read would otherwise hold
 /// one, so each of the seven paginated reads truncates at `maxResults=1` and hands back a
-/// cursor of its own.
+/// cursor of its own — and the secret that store seals its cursors under, so this suite can
+/// read the scope and the key one of them names.
 ///
 /// Written straight into the store: Trusted Advisor models no operation that creates a
 /// check result, so a second finding or a second member account can only arrive from
 /// outside the API, exactly as the sibling suites write one.
-fn emulator_with_two_entries_in_every_read() -> MultiServiceRouter {
+pub(crate) fn emulator_with_two_entries_in_every_read() -> (MultiServiceRouter, PageTokenKey) {
     let (router, engine) = emulator_on_plan(SupportPlan::Business);
     let state = service_state(&*engine).expect("the engine carries this service's state");
     let mut state = state.lock();
@@ -456,8 +462,9 @@ fn emulator_with_two_entries_in_every_read() -> MultiServiceRouter {
         .member_recommendation_arns
         .push(second_member_arn);
 
+    let store_key = state.page_token_key();
     drop(state);
-    router
+    (router, store_key)
 }
 
 /// The bytes a `nextToken` carries, base64-decoded.
@@ -467,30 +474,25 @@ fn token_bytes(case: &str, token: &str) -> Vec<u8> {
     })
 }
 
-/// The scope and the key the cursor inside an issued token names.
+/// The scope and the key the cursor inside an issued token names, read back with the
+/// ISSUING store's own key.
 ///
-/// A minted token is the authenticator followed by the cursor itself — a continuation token
-/// is opaque, not confidential — so both halves are readable here. That is the point: every
-/// value forged below carries the read's own scope and a key of its own sequence, so the
-/// only thing it lacks is the authenticator, which is exactly what a caller cannot produce.
-fn cursor_of(case: &str, token: &str) -> (String, String) {
-    let bytes = token_bytes(case, token);
-    assert!(
-        bytes.len() > AUTHENTICATOR_BYTES,
-        "case {case}: expected a cursor behind an authenticator of {AUTHENTICATOR_BYTES} \
-         bytes, got {} bytes",
-        bytes.len()
-    );
-    let cursor = String::from_utf8(bytes[AUTHENTICATOR_BYTES..].to_vec())
-        .unwrap_or_else(|_| panic!("case {case}: the cursor behind the authenticator is not text"));
+/// A token this service hands out carries its cursor sealed, so only the store reads those
+/// halves — and that is what makes the rows below the hardest case there is: every value
+/// forged there carries the read's own scope and a key of its own sequence, which is more
+/// than a caller holding the token could even learn, and each is still refused.
+fn cursor_of(store_key: &PageTokenKey, case: &str, token: &str) -> (String, String) {
+    let cursor = sealed_page_cursor(store_key, token).unwrap_or_else(|| {
+        panic!("case {case}: expected the issuing store's key to unseal {token:?}")
+    });
     let (scope, key) = cursor.split_once(CURSOR_SEPARATOR).unwrap_or_else(|| {
         panic!("case {case}: expected a cursor of a scope and a key, got {cursor:?}")
     });
     (scope.to_string(), key.to_string())
 }
 
-/// A `nextToken` a caller assembles out of `authenticator`, a scope and a key: the whole
-/// encoding of a cursor except the one half it cannot compute.
+/// A `nextToken` a caller assembles out of `authenticator`, a scope and a key: a cursor
+/// rendered the way a token that travelled in the CLEAR would render it.
 fn assembled(authenticator: &[u8], scope: &str, key: &str) -> String {
     let cursor = format!("{scope}{CURSOR_SEPARATOR}{key}");
     aws_smithy_types::base64::encode([authenticator, cursor.as_bytes()].concat())
@@ -498,7 +500,7 @@ fn assembled(authenticator: &[u8], scope: &str, key: &str) -> String {
 
 #[tokio::test]
 async fn no_value_but_a_cursor_this_store_issued_resumes_a_paginated_read() {
-    let router = emulator_with_two_entries_in_every_read();
+    let (router, store_key) = emulator_with_two_entries_in_every_read();
     // A key of another store — another emulator process, a restarted one — whose cursors
     // are not cursors this store issued either.
     let another_store = PageTokenKey::new();
@@ -517,15 +519,15 @@ async fn no_value_but_a_cursor_this_store_issued_resumes_a_paginated_read() {
                 panic!("case {operation}: expected a nextToken on a truncated page, got {page}")
             })
             .to_string();
-        let (scope, key) = cursor_of(operation, &issued);
+        let (scope, key) = cursor_of(&store_key, operation, &issued);
 
-        // One of this read's own cursors with a single byte changed, in the authenticator
-        // and in the cursor alike.
-        let mut authenticator_changed = token_bytes(operation, &issued);
-        authenticator_changed[0] ^= 0x01;
-        let mut cursor_changed = token_bytes(operation, &issued);
-        let last = cursor_changed.len() - 1;
-        cursor_changed[last] ^= 0x01;
+        // One of this read's own cursors with a single byte changed, in the nonce it seals
+        // under and in the sealed bytes alike.
+        let mut nonce_changed = token_bytes(operation, &issued);
+        nonce_changed[0] ^= 0x01;
+        let mut sealed_changed = token_bytes(operation, &issued);
+        let last = sealed_changed.len() - 1;
+        sealed_changed[last] ^= 0x01;
 
         // Each row: how the value fails to be a cursor this store issued for this read, and
         // the value. Rows differ along the KEY named (the one the read just offered, one
@@ -550,26 +552,28 @@ async fn no_value_but_a_cursor_this_store_issued_resumes_a_paginated_read() {
                 assembled(&[], &scope, "zzzzzzzz"),
             ),
             (
-                "the shape of a minted token, all-zero authenticator",
+                "the shape of a token in the clear, all-zero authenticator",
                 assembled(&[0_u8; AUTHENTICATOR_BYTES], &scope, &key),
             ),
             (
-                "the shape of a minted token, all-ones authenticator",
+                "the shape of a token in the clear, all-ones authenticator",
                 assembled(&[0xff_u8; AUTHENTICATOR_BYTES], &scope, &key),
             ),
             (
-                "a cursor another store minted for this very read",
-                aws_smithy_types::base64::encode(
-                    another_store.mint(&format!("{scope}{CURSOR_SEPARATOR}{key}")),
-                ),
+                "this read's own cursor rendered in the clear under this very store's key",
+                page_token(&store_key, &format!("{scope}{CURSOR_SEPARATOR}{key}")),
             ),
             (
-                "this read's own cursor with one byte of its authenticator changed",
-                aws_smithy_types::base64::encode(&authenticator_changed),
+                "a cursor another store sealed for this very read",
+                sealed_page_token(&another_store, &format!("{scope}{CURSOR_SEPARATOR}{key}")),
             ),
             (
-                "this read's own cursor with one byte of its cursor changed",
-                aws_smithy_types::base64::encode(&cursor_changed),
+                "this read's own cursor with one byte of its nonce changed",
+                aws_smithy_types::base64::encode(&nonce_changed),
+            ),
+            (
+                "this read's own cursor with one byte of its sealed cursor changed",
+                aws_smithy_types::base64::encode(&sealed_changed),
             ),
         ];
 

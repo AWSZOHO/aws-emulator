@@ -251,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         let state = state.lock();
-        // The secret this store authenticates its cursors under, taken off the
+        // The secret this store seals its cursors under, taken off the
         // store before the entries below are borrowed: it is what tells a
         // `nextToken` this read issued from a value a caller assembled (see
         // [`crate::state::encode_token`]).

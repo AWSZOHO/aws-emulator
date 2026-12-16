@@ -25,9 +25,12 @@
 //! filters a recommendation listing models, which is where a scope built in two
 //! places could put them differently.
 //!
-//! Each read's scope is read off the cursor it hands out — a continuation token
-//! is opaque, not confidential, so the stand-in the scope travels as is
-//! readable there — and compared with the scope the crate's own document of a
+//! Each read's scope is read off the cursor it hands out — the cursor travels
+//! SEALED, so the stand-in the scope travels as is read back here with the
+//! issuing store's own key, which this suite takes off the engine it mounted,
+//! and nobody holding the token reads it
+//! (`tests/all/sealed_cursor_discloses_no_stored_name.rs`) — and compared with
+//! the scope the crate's own document of a
 //! list and its pairs (`list_scope`) comes to for the pairs the table expects.
 //! So a pair entering a scope under another name, or in another position, is
 //! caught even where no response would differ. The token's own encoding is
@@ -39,20 +42,18 @@
 //! `tests/all/support_level_gate.rs`.
 
 use service_com_amazonaws_trustedadvisor_trustedadvisor::state::{
-    list_scope, scope_digest, SupportPlan,
+    list_scope, scope_digest, service_state, PageTokenKey, SupportPlan,
 };
+use service_common::page_tokens::sealed_page_cursor;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::recommendation_loop::{call, emulator_on_plan, error_code, label};
 
-/// How many bytes of authenticator a minted token carries ahead of its cursor
-/// (`service_common::page_tokens::AUTHENTICATOR_BYTES`), so the scope behind it
-/// can be read without restating the width.
-const AUTHENTICATOR_BYTES: usize = ::service_common::page_tokens::AUTHENTICATOR_BYTES;
-
 /// What separates a cursor's scope from the key it points at. Written out here
-/// rather than shared with `src/state.rs`: this suite is a caller reading the
-/// halves a token it was handed reveals, not a second copy of the encoding.
+/// rather than shared with `src/state.rs`: this suite is the SERVICE reading the
+/// halves of its own sealed cursor back, not a second copy of the encoding — a
+/// caller holding the token reads neither half out of it
+/// (`tests/all/sealed_cursor_discloses_no_stored_name.rs`).
 const CURSOR_SEPARATOR: char = '\u{1f}';
 
 /// The three listings that model the shared classification filters, as the
@@ -73,9 +74,16 @@ const LISTINGS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// A mounted emulator on an entitled plan, reporting the seeded store.
-fn emulator() -> MultiServiceRouter {
-    emulator_on_plan(SupportPlan::Business).0
+/// A mounted emulator on an entitled plan, reporting the seeded store, and the
+/// secret that store seals its cursors under — which is what reads the scope
+/// inside an issued token back ([`scope_of`]).
+fn emulator() -> (MultiServiceRouter, PageTokenKey) {
+    let (router, engine) = emulator_on_plan(SupportPlan::Business);
+    let store_key = service_state(&*engine)
+        .expect("the engine carries this service's state")
+        .lock()
+        .page_token_key();
+    (router, store_key)
 }
 
 /// One filter set: the query string a read carries it as, and the pairs the
@@ -175,20 +183,13 @@ async fn issued_cursor(
     page["nextToken"].as_str().map(str::to_string)
 }
 
-/// The scope the cursor inside an issued `nextToken` was minted under, as the
-/// fixed-width stand-in it travels as: the token is the authenticator followed
-/// by that digest, the separator and the key the page ended on.
-fn scope_of(case: &str, token: &str) -> String {
-    let bytes = aws_smithy_types::base64::decode(token)
-        .unwrap_or_else(|_| panic!("case {case}: expected an issued cursor to be base64"));
-    assert!(
-        bytes.len() > AUTHENTICATOR_BYTES,
-        "case {case}: expected a cursor behind an authenticator of {AUTHENTICATOR_BYTES} bytes, \
-         got {} bytes",
-        bytes.len()
-    );
-    let cursor = String::from_utf8(bytes[AUTHENTICATOR_BYTES..].to_vec())
-        .unwrap_or_else(|_| panic!("case {case}: the cursor behind the authenticator is not text"));
+/// The scope the cursor inside an issued `nextToken` was sealed under, as the
+/// fixed-width stand-in it travels as: the cursor the store's own key unseals is
+/// that digest, the separator and the key the page ended on.
+fn scope_of(store_key: &PageTokenKey, case: &str, token: &str) -> String {
+    let cursor = sealed_page_cursor(store_key, token).unwrap_or_else(|| {
+        panic!("case {case}: expected the issuing store's key to unseal {token:?}")
+    });
     let (scope, _key) = cursor
         .split_once(CURSOR_SEPARATOR)
         .unwrap_or_else(|| panic!("case {case}: expected a scope and a key, got {cursor:?}"));
@@ -211,7 +212,7 @@ fn expected_scope<Name: AsRef<str>, Value: AsRef<str>>(
 
 #[tokio::test]
 async fn one_classification_filter_set_builds_one_cursor_scope_at_every_listing() {
-    let router = emulator();
+    let (router, store_key) = emulator();
 
     // Which filter sets each listing paged under, so the sets every one of the
     // three reached — where the catalog's contribution and the recommendation
@@ -228,7 +229,7 @@ async fn one_classification_filter_set_builds_one_cursor_scope_at_every_listing(
             else {
                 continue;
             };
-            let scope = scope_of(&case, &token);
+            let scope = scope_of(&store_key, &case, &token);
             let expected = expected_scope(list, set.pairs);
             assert_eq!(
                 scope, expected,
@@ -329,7 +330,7 @@ fn pair(name: &str, value: &str) -> (String, String) {
 
 #[tokio::test]
 async fn the_classification_pairs_keep_their_place_among_a_recommendation_listings_filters() {
-    let router = emulator();
+    let (router, store_key) = emulator();
 
     // A recommendation listing models eight filters, of which the three shared
     // ones occupy one block: after `type` and `status`, before
@@ -402,7 +403,7 @@ async fn the_classification_pairs_keep_their_place_among_a_recommendation_listin
             // names no next page is a defect in the row or in the filters.
             panic!("case {case}: expected the read to truncate and hand back a cursor");
         };
-        let scope = scope_of(case, &token);
+        let scope = scope_of(&store_key, case, &token);
         let expected = expected_scope(list, &pairs);
         assert_eq!(
             scope, expected,
