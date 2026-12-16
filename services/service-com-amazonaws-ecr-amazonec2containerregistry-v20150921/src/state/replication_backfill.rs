@@ -287,10 +287,9 @@ impl State {
         self.settle_replication_backfills(now);
 
         if !self.configured_destination(&destination) {
-            return Err(BackfillFault::InvalidParameter(super::parameter_constraint(
-                BACKFILL_DESTINATION_PARAMETER,
-                UNCONFIGURED_DESTINATION_CONSTRAINT,
-            )));
+            return Err(BackfillFault::InvalidParameter(
+                unconfigured_destination_message(&destination),
+            ));
         }
         if let Some(running) = self.backfill_running_into(&destination.region) {
             return Err(BackfillFault::InProgress(
@@ -690,15 +689,27 @@ fn count_of(counted: usize) -> i32 {
     i32::try_from(counted).unwrap_or(i32::MAX)
 }
 
-/// The API label of the input member a refused destination is stated against.
-const BACKFILL_DESTINATION_PARAMETER: &str = "destination";
-
-/// The constraint a start fails when the registry's replication configuration does not name
-/// the destination it asks for. The phrase states the constraint itself and carries no value
-/// from the request: which Region and registry were named does not change what the caller
-/// has to do about it.
-const UNCONFIGURED_DESTINATION_CONSTRAINT: &str =
-    "The destination must be configured in the registry's replication configuration";
+/// The wording ECR uses when the registry's replication configuration does not name the
+/// destination a backfill asks for: the destination AS THE REQUEST SPELLED IT, in the
+/// `<region>:<registryId>` form a replication destination is identified by, and the registry
+/// whose configuration was consulted for it — the one the call addressed
+/// ([`super::registry_id`]), which is where a caller has to add the destination.
+///
+/// The fixed text is the recorded one, `Destination <region>:<registryId> is not configured
+/// in the replication configuration for registry <registryId>.`: a recorded
+/// `StartReplicationBackfill` for a destination no rule names is refused with that sentence
+/// rather than with a restatement of the rule. Phrased from the request like
+/// [`backfill_in_progress_message`], so nothing of one run is written into it — the Region and
+/// the registry id are the request's and the registry consulted is this one's.
+fn unconfigured_destination_message(destination: &ReplicationDestination) -> String {
+    format!(
+        "Destination {}:{} is not configured in the replication configuration for registry \
+         {}.",
+        destination.region,
+        destination.registry_id,
+        super::registry_id()
+    )
+}
 
 /// The wording ECR uses when a backfill for a destination Region is already running — the
 /// state `ReplicationBackfillInProgressException` documents, phrased from the request: the

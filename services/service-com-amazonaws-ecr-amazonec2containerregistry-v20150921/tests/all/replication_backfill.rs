@@ -507,32 +507,61 @@ fn is_uuid(id: &str) -> bool {
 /// name: a backfill re-runs that configuration, so it cannot copy anywhere the configuration
 /// does not send this registry's images.
 ///
-/// The rows differ in HOW the configuration fails to name it: not at all, by naming another
-/// Region, and by naming another account's registry in the same Region.
+/// The sentence names the destination AS THE REQUEST SPELLED IT, so the rows differ in HOW
+/// the configuration fails to name it (not at all, by naming another Region, and by naming
+/// another account's registry in the same Region) and in WHICH destination is asked for (two
+/// Regions, and another account's registry), each of which has to reach the sentence.
 #[tokio::test]
 async fn a_start_for_an_unconfigured_destination_is_refused() {
-    // (case, the rules in force, the destination asked for)
-    let rows: Vec<(&str, Value, Value)> = vec![
+    /// The refusal for a destination the configuration does not name, written out literally.
+    fn unconfigured(region: &str, registry_id: &str) -> String {
+        format!(
+            "Destination {region}:{registry_id} is not configured in the replication \
+             configuration for registry {REGISTRY_ID}."
+        )
+    }
+
+    let another_account = "111122223333";
+    // (case, the rules in force, the destination asked for, the clause expected)
+    let rows: Vec<(&str, Value, Value, String)> = vec![
         (
             "no replication configuration at all",
             json!([]),
             destination(DESTINATION_REGION),
+            unconfigured(DESTINATION_REGION, REGISTRY_ID),
         ),
         (
             "a configuration naming another Region",
             json!([{"destinations": [destination(OTHER_DESTINATION_REGION)]}]),
             destination(DESTINATION_REGION),
+            unconfigured(DESTINATION_REGION, REGISTRY_ID),
+        ),
+        (
+            // Another Region asked for, so the Region in the sentence is the request's.
+            "a configuration naming the other Region only",
+            json!([{"destinations": [destination(DESTINATION_REGION)]}]),
+            destination(OTHER_DESTINATION_REGION),
+            unconfigured(OTHER_DESTINATION_REGION, REGISTRY_ID),
         ),
         (
             "a configuration naming another account's registry in that Region",
             json!([{
-                "destinations": [{"region": DESTINATION_REGION, "registryId": "111122223333"}],
+                "destinations": [{"region": DESTINATION_REGION, "registryId": another_account}],
             }]),
             destination(DESTINATION_REGION),
+            unconfigured(DESTINATION_REGION, REGISTRY_ID),
+        ),
+        (
+            // Another account's registry asked for, so the registry id in the sentence is
+            // the request's and the one it was looked for in is this registry's.
+            "another account's registry asked for",
+            json!([{"destinations": [destination(DESTINATION_REGION)]}]),
+            json!({"region": DESTINATION_REGION, "registryId": another_account}),
+            unconfigured(DESTINATION_REGION, another_account),
         ),
     ];
 
-    for (case, rules, asked) in rows {
+    for (case, rules, asked, expected) in rows {
         let router = emulator();
         given_pushed_image(&router, case, "unconfigured", &["v1"]).await;
         given_configuration(&router, case, rules).await;
@@ -547,12 +576,9 @@ async fn a_start_for_an_unconfigured_destination_is_refused() {
         .await;
         assert_eq!(
             at(&refusal, "/message"),
-            json!(state::parameter_constraint(
-                "destination",
-                "The destination must be configured in the registry's replication configuration",
-            )),
-            "case {case:?}: expected the refusal to name the parameter and the constraint it \
-             failed, got {refusal:?}"
+            json!(expected),
+            "case {case:?}: expected the refusal to name the destination the request asked \
+             for, got {refusal:?}"
         );
     }
 }

@@ -5,9 +5,9 @@
 //! The rule under test: a constraint ECR's OWN validator judges a submitted value against —
 //! a value class the registry has to READ before a call can do its work — is stated in ECR's
 //! own wording, the requirement alone with no `Member` in front of it, whatever constraint
-//! class the value broke; every other class keeps the `Member must …` wording the
-//! model-driven boundary walk states a modelled constraint in, and so does an ABSENT member,
-//! which no value-level validator ever sees. The grammar of a class the model constrains not
+//! class the value broke and whether or not the request carried a value at all; every other
+//! class keeps the `Member must …` wording the model-driven boundary walk states a modelled
+//! constraint in. The grammar of a class the model constrains not
 //! at all — the content digest an image is addressed by — is ECR's own too, so it is stated
 //! the same way, over the expression ECR publishes for the class and with nothing of the
 //! request in it.
@@ -193,14 +193,14 @@ async fn whose_rule_a_value_broke_decides_how_the_requirement_reads() {
             "Member must have value greater than or equal to 1".to_string(),
         ),
         (
-            // An absent member is the one violation no value-level validator sees — there
-            // is no value ECR's own code could have read — so it keeps the walk's wording
-            // even for a class ECR polices.
+            // An absent member of a class ECR polices is stated in ECR's own voice too: the
+            // voice follows from the value's CLASS, so the requirement that the value be
+            // there reads like every other requirement about it.
             "the policed class left out of the request altogether",
             "ListImages",
             json!({}),
             "repositoryName",
-            "Member must not be null".to_string(),
+            "must not be null".to_string(),
         ),
     ];
 

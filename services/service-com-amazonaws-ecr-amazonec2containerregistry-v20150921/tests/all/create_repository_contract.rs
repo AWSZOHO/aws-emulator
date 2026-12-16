@@ -116,11 +116,14 @@ async fn a_value_outside_a_modelled_constraint_is_refused_as_an_invalid_paramete
             "must have length less than or equal to 256".to_string(),
         ),
         (
+            // The same class with nothing in the request at all: a value class ECR polices
+            // keeps ECR's own voice for the requirement that the value BE there, as the
+            // recorded refusals of a name-less lifecycle-policy call show.
             "no repositoryName at all",
             "CreateRepository",
             json!({}),
             "repositoryName",
-            "Member must not be null".to_string(),
+            "must not be null".to_string(),
         ),
         (
             "an eleven-digit registryId",

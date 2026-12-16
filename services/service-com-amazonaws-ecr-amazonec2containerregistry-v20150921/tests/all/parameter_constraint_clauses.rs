@@ -401,22 +401,31 @@ async fn a_refused_parameter_is_stated_by_the_validator_that_caught_it() {
             format!("must satisfy regular expression '{REPOSITORY_NAME_EXPRESSION}'"),
         ),
         (
-            // A collection whose name is the `-es` plural of its parameter, so undoing the
-            // plural is more than dropping an `s`. The namespace-prefix class is one the
-            // model-driven walk states, so the clause names the API parameter and quotes
-            // the model's own expression.
+            // A collection whose name is the `-es` plural of its parameter, and whose
+            // element class ECR has no validator of its own for: the clause names the list
+            // as the request declares it and nests the element shape's whole constraint set.
+            // `enumerated_list_element_clause.rs` and
+            // `refusal_clause_composition.rs` own that rule.
             "an element of a list whose name takes the -es plural",
             "DescribePullThroughCacheRules",
             json!({"ecrRepositoryPrefixes": ["Not A Prefix"]}),
-            "ecrRepositoryPrefix".to_string(),
-            format!("Member must satisfy regular expression pattern: {PREFIX_PATTERN}"),
+            "ecrRepositoryPrefixes".to_string(),
+            format!(
+                "Member must satisfy constraint: [Member must have length less than or equal \
+                 to 30, Member must have length greater than or equal to 2, Member must \
+                 satisfy regular expression pattern: {PREFIX_PATTERN}]"
+            ),
         ),
         (
             "an element of the shortest such list name",
             "DescribeRepositoryCreationTemplates",
             json!({"prefixes": ["Not A Prefix"]}),
-            "prefix".to_string(),
-            format!("Member must satisfy regular expression pattern: {PREFIX_PATTERN}"),
+            "prefixes".to_string(),
+            format!(
+                "Member must satisfy constraint: [Member must have length less than or equal \
+                 to 256, Member must have length greater than or equal to 1, Member must \
+                 satisfy regular expression pattern: {PREFIX_PATTERN}]"
+            ),
         ),
     ];
 
@@ -589,7 +598,7 @@ async fn every_length_legal_name_a_listing_names_is_looked_up() {
         "ListImages",
         &json!({}),
         "repositoryName",
-        "Member must not be null",
+        "must not be null",
     )
     .await;
     let held = "held-repository";

@@ -586,11 +586,14 @@ async fn a_parameter_ecr_validates_itself_is_stated_as_aws_states_it() {
             "must have length less than or equal to 256".to_string(),
         ),
         (
+            // The same class with no value at all: a required member left out is stated in
+            // the same voice too, the voice following from the value's CLASS and not from
+            // which of its requirements the request missed.
             "a required member that is absent",
             "CreateRepository",
             json!({}),
             "repositoryName",
-            "Member must not be null".to_string(),
+            "must not be null".to_string(),
         ),
     ];
 

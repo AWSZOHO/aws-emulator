@@ -152,6 +152,17 @@ pub fn image_digest_malformed() -> Fault {
     )
 }
 
+/// The expression ECR PUBLISHES for the TAG an image is addressed by: the characters a tag
+/// may be made of and the number of them it may run to.
+///
+/// The model constrains this class by length alone —
+/// `smithy_query(query="shape", shape="ImageTag")` gives `@length(min: 1, max: 300)` and no
+/// `@pattern` — so the grammar a refusal states is the one ECR'S OWN validator holds for the
+/// class, which is the expression listed here: it carries that bound inline, so a tag longer
+/// than the class admits and a tag carrying a character it does not are stated as the one
+/// requirement.
+pub const IMAGE_TAG_EXPRESSION: &str = "^[a-zA-Z0-9-_.]{1,300}$";
+
 /// The requirement words ECR states a value outside the expression it polices for the
 /// value's class with: what the value had to satisfy, named as an expression.
 const EXPRESSION_REQUIREMENT: &str = "must satisfy regular expression";
