@@ -18,10 +18,9 @@
 //! Two of the three scalar lists this service's inputs declare are driven here
 //! (`smithy_query(query="shape", shape="ConfigurationCheckTypeList,InstanceList,TagKeyList")`):
 //! `ConfigurationCheckTypeList` and `InstanceList`. The third, `TagKeyList`, declares on its
-//! element only `TagKey`'s `@pattern`, whose negative lookahead the constraint walk's regex
-//! engine cannot compile — such a pattern admits every value rather than refusing one — so no
-//! request can make its element constraint fire; that list's wording is covered at the clause
-//! level in `src/service.rs`'s own table instead.
+//! element only `TagKey`'s `@pattern`; the same clause wording over that list is driven, for
+//! every form a tag key can take, in `tests/all/tag_key_form.rs`, which owns the rule about
+//! what that expression admits.
 //!
 //! Every case goes through the real router (the harness `tests/all/application_lifecycle.rs`
 //! owns), so the restJson1 routing, the boundary constraint walk and this service's refusal

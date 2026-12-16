@@ -135,8 +135,7 @@ fn requirement(kind: &ViolationKind) -> Option<String> {
 ///
 /// Named on its own because a handler states it too: the ONE constraint class no walk
 /// ahead of a handler can apply is a `@pattern` on a map's KEY (the walk treats a key as a
-/// path segment), and this service's key expression is one the walk's regex engine cannot
-/// compile either — so the sentence a handler-stated refusal carries
+/// path segment) — so the sentence a handler-stated refusal carries
 /// ([`map_key_pattern_refusal`], [`element_pattern_refusal`]) is this same one rather than
 /// a second spelling of it.
 fn pattern_requirement(pattern: &str) -> String {
@@ -368,9 +367,9 @@ pub(crate) fn map_key_pattern_refusal(member_path: &str, pattern: &str) -> Strin
 }
 
 /// The whole `ValidationException` message for a LIST one of whose ELEMENTS is outside the
-/// `@pattern` the element shape declares, when the walk could not apply that expression
-/// itself — this service's tag-key expression is one its regex engine cannot compile, so
-/// every value satisfies it there and the handler applies it instead.
+/// `@pattern` the element shape declares, for a handler that applies that expression itself
+/// — the one reading of a tag key's form this service holds, whichever member a key
+/// arrived on.
 ///
 /// Worded by the SAME renderer every refused request of this service is worded by
 /// ([`constraint_message`]), handed the violation the walk would have reported — at the
@@ -693,11 +692,7 @@ mod tests {
         ),
         ("SID", r"^[A-Z][A-Z0-9]{2}$", r"[A-Z][A-Z0-9]{2}"),
         ("SAPInstanceNumber", r"^[0-9]{2}$", r"[0-9]{2}"),
-        (
-            "TagKey",
-            r"^(?!aws:)[a-zA-Z+-=._:/]+$",
-            r"(?!aws:)[a-zA-Z+-=._:/]+",
-        ),
+        ("TagKey", r"^[a-zA-Z+-=._:/]+$", r"[a-zA-Z+-=._:/]+"),
         // `DatabaseId` spells only the end anchor, which is still an outer one.
         ("DatabaseId", r"[\w\d]+$", r"[\w\d]+"),
         // Only the OUTER anchors go: the `$` and `^` either side of `SsmSapArn`'s

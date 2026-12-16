@@ -264,7 +264,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(RegisterApplicationErrorModeled::ValidationException)?;
 
         // Every tag key the registration carries has to be one the model's `TagKey` admits
-        // — no reserved `aws:` prefix, and nothing outside its character class — which
+        // — at least one character, nothing outside its character class — which
         // nothing ahead of this handler applies to the KEYS of a map
         // (`crate::state::tags_within_modelled_form` says why). Refused before anything is
         // written, so a registration carrying such a key attaches no tag and registers no

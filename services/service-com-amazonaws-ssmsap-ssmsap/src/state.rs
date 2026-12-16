@@ -556,21 +556,18 @@ pub const MAX_PERMISSION_SOURCES_PER_RESOURCE: usize = 100;
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
 /// The expression the model declares for a tag key
-/// (`smithy_query(query="shape", shape="TagKey")`: `^(?!aws:)[a-zA-Z+-=._:/]+$`), which
-/// is the key shape of the one `TagMap` every tagging path of this service carries.
+/// (`smithy_query(query="shape", shape="TagKey")`: `^[a-zA-Z+-=._:/]+$`), which is the
+/// key shape of the one `TagMap` every tagging path of this service carries.
 ///
-/// Re-stated here because NOTHING ahead of a handler applies it. The validating walk
-/// treats a map's KEY as a path segment rather than as a constrained leaf, so it applies
-/// no constraint a key shape declares at all; and this expression opens with a negative
-/// lookahead, which the walk's regex engine does not compile, so even where a tag key
-/// IS a constrained leaf (the `TagKeyList` `UntagResource` binds to its query string)
-/// every value satisfies it. So the rule is the handler's to apply, and
-/// [`tag_key_within_modelled_form`] is the one reading of it.
-pub const TAG_KEY_PATTERN: &str = r"^(?!aws:)[a-zA-Z+-=._:/]+$";
-
-/// The prefix [`TAG_KEY_PATTERN`]'s lookahead excludes: AWS reserves `aws:`-prefixed tag
-/// keys for the tags it sets itself, so no caller may attach, change or remove one.
-pub const RESERVED_TAG_KEY_PREFIX: &str = "aws:";
+/// Re-stated here because the validating walk treats a map's KEY as a path segment rather
+/// than as a constrained leaf, so it applies no constraint a key shape declares at all:
+/// wherever a tag key arrives as a map key, the rule is the handler's to apply, and
+/// [`tag_key_within_modelled_form`] is the one reading of it. Where a tag key IS a
+/// constrained leaf — the `TagKeyList` `UntagResource` binds to its query string — the
+/// walk applies this expression itself, and states it in the same words
+/// ([`crate::service::element_pattern_refusal`] is worded by the same renderer), so both
+/// readings refuse the same keys with the same message.
+pub const TAG_KEY_PATTERN: &str = r"^[a-zA-Z+-=._:/]+$";
 
 /// The member path a clause names a `TagMap` at: both calls that carry one bind it to a
 /// `Tags` member, which a message states in the lowerCamel the validating walk spells a
@@ -583,13 +580,11 @@ pub const TAG_KEYS_MEMBER_PATH: &str = "tagKeys";
 
 /// Whether `key` is a tag key [`TAG_KEY_PATTERN`] admits.
 ///
-/// The expression read as it is written: at least one character, every one of them inside
-/// its character class — the ASCII letters, `_`, and the `+`-to-`=` range its `+-=`
-/// spells, which covers `+ , - . / 0-9 : ; < =` — and not the reserved prefix its
-/// lookahead excludes ([`RESERVED_TAG_KEY_PREFIX`]).
+/// The expression read as it is written: at least one character, and every one of them
+/// inside its character class — the ASCII letters, `_`, and the `+`-to-`=` range its
+/// `+-=` spells, which covers `+ , - . / 0-9 : ; < =`.
 pub fn tag_key_within_modelled_form(key: &str) -> bool {
     !key.is_empty()
-        && !key.starts_with(RESERVED_TAG_KEY_PREFIX)
         && key
             .chars()
             .all(|character| matches!(character, 'a'..='z' | 'A'..='Z' | '_' | '+'..='='))
@@ -606,7 +601,8 @@ pub fn tag_key_within_modelled_form(key: &str) -> bool {
 /// a reported collection states one requirement once.
 ///
 /// The caller must apply this BEFORE writing anything, so a refused call attaches no tag
-/// — which is what keeps a reserved key out of the set every later read reports.
+/// — which is what keeps a key outside the modelled form out of the set every later read
+/// reports.
 pub fn tags_within_modelled_form(
     tags: &HashMap<String, String>,
 ) -> Result<(), ValidationException> {
@@ -621,7 +617,8 @@ pub fn tags_within_modelled_form(
 
 /// Refuse a `tagKeys` list naming a key outside the modelled form ([`TAG_KEY_PATTERN`]) —
 /// the SAME rule [`tags_within_modelled_form`] applies to the keys of a map, for the one
-/// call that names keys in a list.
+/// call that names keys in a list, so one reading of the expression serves every entry
+/// point a key arrives by.
 ///
 /// Stated at the LIST member with the requirement its ELEMENTS have to satisfy nested in
 /// it and the whole list quoted ([`crate::service::element_pattern_refusal`]), which is

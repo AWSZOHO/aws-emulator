@@ -151,9 +151,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // partition, so a resource tagged at one regional endpoint is neither reported
         // nor altered through another.
         let region = crate::state::request_region(ctx.parts());
-        // Every tag key this call carries has to be one the model's `TagKey` admits — no
-        // reserved `aws:` prefix, and nothing outside its character class — which nothing
-        // ahead of this handler applies to the KEYS of a map
+        // Every tag key this call carries has to be one the model's `TagKey` admits — at
+        // least one character, nothing outside its character class — which nothing ahead
+        // of this handler applies to the KEYS of a map
         // (`crate::state::tags_within_modelled_form` says why). Stated FIRST, like every
         // other constraint on what the request carries: a request the service will not
         // read is refused for what it holds rather than for the resource it names.

@@ -50,7 +50,7 @@ const TAGGING_NOT_FOUND_CODE: &str =
 pub(crate) const TAG_VALUE_MAX_LENGTH: usize = 256;
 
 /// Key forms drawn from the modelled `TagKey` character class
-/// (`smithy_query(query="shape", shape="TagKey")`: `^(?!aws:)[a-zA-Z+-=._:/]+$`, whose
+/// (`smithy_query(query="shape", shape="TagKey")`: `^[a-zA-Z+-=._:/]+$`, whose
 /// `+-=` range spans `+ , - . / 0-9 : ; < =`), so the rule is read off the class rather
 /// than off one key: lower and upper case letters, a dot, an underscore, a slash, a
 /// colon, a hyphen, a plus, an equals sign and a digit.

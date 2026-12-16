@@ -4,13 +4,15 @@
 //!
 //! RULE under test: a tag key a request carries has to satisfy the expression the model
 //! declares for `TagKey` (`smithy_query(query="shape", shape="TagKey")`:
-//! `^(?!aws:)[a-zA-Z+-=._:/]+$`) — so a key that opens with the reserved `aws:` prefix
-//! that expression's lookahead excludes, or that carries a character outside its class, is
-//! refused with the modelled `ValidationException` (HTTP 400) and NOTHING the call asked
-//! for is written. Nothing ahead of a handler applies that expression: the validating walk
-//! treats a map's key as a path segment rather than as a constrained leaf, and the
-//! expression's lookahead is one its regex engine does not compile, so the rule is the
-//! service's own to state wherever a key arrives.
+//! `^[a-zA-Z+-=._:/]+$`) — at least one character, every one of them inside that
+//! expression's character class — so a key carrying a character outside the class, or no
+//! character at all, is refused with the modelled `ValidationException` (HTTP 400) and
+//! NOTHING the call asked for is written. The expression places no other requirement on a
+//! key: it reserves no prefix, so a key opening with `aws:` is a key like any other. For a
+//! key that arrives as a map KEY nothing ahead of a handler applies the expression — the
+//! validating walk treats a map's key as a path segment rather than as a constrained leaf
+//! — so the rule is the service's own to state wherever a key arrives, in the one wording
+//! the walk itself would use.
 //!
 //! Every case goes through the real router (the harness `tests/all/application_lifecycle.rs`
 //! owns), so the restJson1 routing, the boundary constraint walk, the handler and the
@@ -18,13 +20,13 @@
 //! reaches into `crate::state`: what a resource holds is only believed when a
 //! `ListTagsForResource` call reports it back.
 //!
-//! The table spans what the rule generalises over rather than one key: the reserved prefix
-//! (alone, with a suffix, with the colon-separated name AWS's own stack tag carries), a key
-//! that merely STARTS with those three letters, the prefix in other cases than the one the
-//! expression spells, characters inside the class (its letters, `_`, and every edge of the
-//! `+`-to-`=` range it spells) and characters outside it (a space, `@`, `!`, `~`, a
-//! non-ASCII letter), and the empty key. Each row is driven through all three entry points
-//! a tag key reaches this service by — `RegisterApplication$Tags`, `TagResource$tags` and
+//! The table spans what the rule generalises over rather than one key: characters inside
+//! the class (its letters, `_`, and every edge of the `+`-to-`=` range it spells),
+//! characters outside it (a space, `@`, `!`, `~`, a non-ASCII letter), the empty key, and
+//! keys built from the `aws:` prefix AWS's own tags carry — alone, with a name, with a
+//! colon-separated name and with the rest of a path — which this expression admits on its
+//! character class like any other. Each row is driven through all three entry points a tag
+//! key reaches this service by — `RegisterApplication$Tags`, `TagResource$tags` and
 //! `UntagResource$tagKeys` — so the rule cannot hold at one of them and not the others.
 
 use serde_json::{json, Map, Value};
@@ -110,25 +112,24 @@ const fn refused(name: &'static str, key: &'static str) -> Case {
 /// The rows.
 fn cases() -> Vec<Case> {
     vec![
-        // The reserved prefix the expression's lookahead excludes. The first row is the
-        // key AWS's own CloudFormation stack tag carries.
-        refused(
-            "the reserved prefix with a colon-separated name",
+        // The `aws:` prefix AWS's own tags carry: the expression declares no reserved
+        // prefix, so such a key is admitted on its character class like any other. The
+        // first row is the key AWS's own CloudFormation stack tag carries.
+        admitted(
+            "the aws prefix with a colon-separated name",
             "aws:cloudformation:stack-name",
         ),
-        refused("the reserved prefix alone", "aws:"),
-        refused("the reserved prefix with a name", "aws:env"),
-        refused(
-            "the reserved prefix with the rest of a path",
+        admitted("the aws prefix alone", "aws:"),
+        admitted("the aws prefix with a name", "aws:env"),
+        admitted(
+            "the aws prefix with the rest of a path",
             "aws:ec2launchtemplate/id",
         ),
-        // Only the prefix is reserved, not the letters: the lookahead is `aws:`, so a key
-        // that merely starts with them is a key like any other.
-        admitted("three letters that are not the prefix", "awsome"),
+        // The three letters on their own, and before another separator.
+        admitted("three letters and more", "awsome"),
         admitted("the letters with no colon after them", "aws"),
         admitted("the letters before another separator", "aws.account"),
-        // The lookahead the model spells is those four characters, so a key carrying them
-        // in another case is outside it and admitted on its class alone.
+        // Upper and mixed case are inside the class too.
         admitted("the prefix in upper case", "AWS:env"),
         admitted("the prefix in mixed case", "Aws:env"),
         // Inside the class: its letters, `_`, and the edges and interior of the `+`-to-`=`
@@ -343,6 +344,67 @@ async fn untagging_is_refused_for_a_tag_key_outside_the_modelled_form() {
             Some("dev"),
             "case {:?}: a refused call must remove nothing, got {held:?}",
             case.name
+        );
+    }
+}
+
+/// Keys built from the `aws:` prefix AWS's own tags carry, none of them a key this
+/// service's own records mention: every character of each is inside the modelled class,
+/// so the expression admits them like any other key.
+const AWS_PREFIXED_KEYS: &[&str] = &[
+    "aws:",
+    "aws:sap:workload",
+    "aws:autoscaling/groupName",
+    "aws:elasticmapreduce:job-flow-id",
+];
+
+/// RULE: the modelled expression states a character class and nothing else — it reserves no
+/// prefix — so a key opening with `aws:` travels the WHOLE tagging surface like any other
+/// admitted key: registered with the application, reported back by `ListTagsForResource`,
+/// removed when `UntagResource` names it, and attached again by `TagResource`.
+#[tokio::test]
+async fn a_key_opening_with_the_aws_prefix_travels_like_any_other_admitted_key() {
+    for (index, key) in AWS_PREFIXED_KEYS.iter().enumerate() {
+        // One emulator per row: each row registers an application of its own, and an
+        // account is allotted only so many registered applications per Region.
+        let emulator = Emulator::new();
+        let application_id = format!("aws-prefixed-{index}");
+        register(
+            &emulator,
+            key,
+            registration(&application_id, &pairs(&[(key, "registered")]), None),
+        )
+        .await;
+        let arn = application_arn(REGION, &application_id);
+
+        let held = tag_pairs(list_tags(&emulator, &arn).await.member("tags"));
+        assert_eq!(
+            held.get(*key).map(String::as_str),
+            Some("registered"),
+            "case {key:?}: expected the registered tag to be reported, got {held:?}"
+        );
+
+        let removal = untag(&emulator, &arn, &[(*key).to_string()]).await;
+        assert_eq!(
+            removal.status, 200,
+            "case {key:?}: expected 200 from UntagResource, got {removal:?}"
+        );
+        let held = tag_pairs(list_tags(&emulator, &arn).await.member("tags"));
+        assert!(
+            !held.contains_key(*key),
+            "case {key:?}: expected the named key to be removed, got {held:?}"
+        );
+
+        let attached = tag(&emulator, &arn, &pairs(&[(key, "attached")])).await;
+        assert_eq!(
+            attached.status, 200,
+            "case {key:?}: expected 200 from TagResource, got {attached:?}"
+        );
+        let held = tag_pairs(list_tags(&emulator, &arn).await.member("tags"));
+        assert_eq!(
+            held.get(*key).map(String::as_str),
+            Some("attached"),
+            "case {key:?}: expected the attached tag to be reported, got {held:?}"
         );
     }
 }

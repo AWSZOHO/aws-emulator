@@ -154,13 +154,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // partition, so a resource registered at one regional endpoint is neither
         // reported nor altered through another.
         let region = crate::state::request_region(ctx.parts());
-        // Every key this call NAMES has to be one the model's `TagKey` admits — no
-        // reserved `aws:` prefix, and nothing outside its character class — which the
-        // boundary walk cannot apply here either
-        // (`crate::state::named_tag_keys_within_modelled_form` says why). Stated FIRST,
-        // like every other constraint on what the request carries: a request the service
-        // will not read is refused for what it holds rather than for the resource it
-        // names.
+        // Every key this call NAMES has to be one the model's `TagKey` admits — at least
+        // one character, nothing outside its character class — which the service states in
+        // the same words wherever a key arrives
+        // (`crate::state::named_tag_keys_within_modelled_form`). Stated FIRST, like every
+        // other constraint on what the request carries: a request the service will not
+        // read is refused for what it holds rather than for the resource it names.
         crate::state::named_tag_keys_within_modelled_form(&input.tag_keys)
             .map_err(UntagResourceErrorModeled::ValidationException)?;
         // Nothing this operation can answer with describes an unreachable store: the
