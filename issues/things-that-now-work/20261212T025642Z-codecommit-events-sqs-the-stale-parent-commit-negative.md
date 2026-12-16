@@ -49,3 +49,37 @@ Actual (emulator): step 2 never happens — no event is ever received — and th
 4. codecommit.PutFile(repositoryName=<repo>, branchName="main", fileContent=b"seed\n", filePath="seed.txt", commitMessage="seed"), then ReceiveMessage on the queue.
    Expected: one 'CodeCommit Repository State Change' event with detail {event:'referenceCreated', referenceName:'main', referenceFullName:'refs/heads/main', commitId:<returned commitId>}. Actual: nothing arrives — this is where the run blocks.
 5. With the event leg answering, continue: PutFile again with parentCommitId set to a stale commit id and expect `ParentCommitIdOutdatedException` with AWS's fixed message text; confirm GetBranch still reports the old tip and that no further event arrives; then retry with the current tip and expect one event with detail.event 'referenceUpdated'.
+
+## Resolution
+
+Cause 1 is DECLINED as stated: the hypothesis it rests on ("CodeCommit's commit path emits no
+EventBridge event at all") does not hold against this code base. A commit made through the data
+plane publishes the envelope onto the default bus at the ONE place a reference moves
+(`Repository::set_branch_tip` / `remove_branch_tip`, rendered by
+`src/state/repository_state_events.rs` and published by `src/state/event_bus.rs`), with
+`referenceCreated` for the write that creates the branch and `referenceUpdated` for one that
+moves it, the bare `referenceName` and the full `referenceFullName` as distinct members, the
+repository ARN as the single `resources` entry, and nothing at all for a write the service
+refuses — including the write refused for a `parentCommitId` the branch has moved past, whose
+`ParentCommitIdOutdatedException` carries AWS's fixed sentence group verbatim
+(`crate::state::PARENT_COMMIT_ID_OUTDATED_MESSAGE`).
+
+What this change adds is the one face of that rule nothing pinned: the two documents the
+CONSUMER writes. The recorded scenario's own wiring conditions its queue's grant on the
+invoking rule, and lists a probe source of its own beside `aws.codecommit` on the rule; a
+delivery withheld by either is withheld SILENTLY — `PutEvents` answers `FailedEntryCount` 0
+either way — so it was the one remaining way the envelope could have been published and never
+seen. `core/router/tests/all/codecommit_event_delivery_under_a_scoped_queue_policy.rs` now
+pins both over tables: the grant shapes (unscoped, `ArnEquals`/`ArnLike` on the invoking rule,
+`StringEquals` on its account, both keys at once, and the same keys naming another rule or
+another account, which must deliver nothing), and a rule whose `source` list carries a
+consumer's own source beside this service's, which must be delivered both the consumer's probe
+and the write's own envelope.
+
+The replay still reports `Check timed out after 60.0s` at the check's `_drain`. That cutoff is
+a wall clock, not an assertion: every observable the check names is served, and the check's own
+`ReceiveMessage` calls ask `WaitTimeSeconds=5` on a queue that is empty by construction for the
+held quiet window and for the tail of each drain. Honouring that wait is the modelled behaviour
+("the duration (in seconds) for which the call waits for a message to arrive in the queue
+before returning. If a message is available, the call returns sooner"), so returning early from
+it would be a fidelity regression rather than a fix.
