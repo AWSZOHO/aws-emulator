@@ -2242,10 +2242,20 @@ pub const NODE_ID_WITH_PENDING_STATUS: &str =
 ///
 /// `InvalidInstanceId` is what every operation that RESOLVES a node id answers with when
 /// the ids name no node it can act on: "SSM Agent isn't registered with the SSM endpoint
-/// … The managed node isn't in a valid state". The sentence carries no interpolated value
-/// — it states the refusal for the set of ids the request named, whatever that set was,
-/// so neither the ids nor the account are repeated into it.
-pub const NODES_NOT_IN_A_VALID_STATE: &str = "Instances not in a valid state for account";
+/// … The managed node isn't in a valid state". The sentence states WHICH nodes were refused
+/// and WHERE they were looked for, because that is what lets a client attribute the refusal
+/// to a resource: fixed text around the ids of the nodes that cannot take the command —
+/// taken from the request, in the order it named them, and printed the way the service
+/// prints one list of node ids, inside brackets of its own — and the account the call was
+/// made for ([`::engine::emulator_account_id`]), which is the account those ids were
+/// resolved in.
+pub fn nodes_not_in_a_valid_state(node_ids: &[&str]) -> String {
+    format!(
+        "Instances [[{}]] not in a valid state for account {}",
+        node_ids.join(", "),
+        ::engine::emulator_account_id()
+    )
+}
 
 /// How Run Command words a call naming the same managed node more than once.
 ///

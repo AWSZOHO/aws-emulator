@@ -282,7 +282,7 @@ async fn nodes_that_cannot_take_the_command_are_refused_once_the_parameters_sati
     let (router, engine) = sending().await;
 
     // (case, the send, the error code it is refused with, the message that error carries)
-    let rows: Vec<(&str, Value, &str, Option<&str>)> = vec![
+    let rows: Vec<(&str, Value, &str, Option<String>)> = vec![
         (
             "an unregistered node id",
             json!({
@@ -291,13 +291,13 @@ async fn nodes_that_cannot_take_the_command_are_refused_once_the_parameters_sati
                 "Parameters": {"Operation": ["Scan"]},
             }),
             "InvalidInstanceId",
-            Some(commands::NODES_NOT_IN_A_VALID_STATE),
+            Some(commands::nodes_not_in_a_valid_state(&[UNREGISTERED])),
         ),
         (
             "a node whose agent has stopped reporting",
             json!({"DocumentName": AGENT, "InstanceIds": [OFFLINE]}),
             "InvalidInstanceId",
-            Some(commands::NODES_NOT_IN_A_VALID_STATE),
+            Some(commands::nodes_not_in_a_valid_state(&[OFFLINE])),
         ),
         (
             "a node registered only in another Region",
@@ -307,7 +307,7 @@ async fn nodes_that_cannot_take_the_command_are_refused_once_the_parameters_sati
                 "Parameters": {"commands": ["echo hello"]},
             }),
             "InvalidInstanceId",
-            Some(commands::NODES_NOT_IN_A_VALID_STATE),
+            Some(commands::nodes_not_in_a_valid_state(&[OTHER_ONLY])),
         ),
         (
             "the same node named twice",
@@ -332,7 +332,7 @@ async fn nodes_that_cannot_take_the_command_are_refused_once_the_parameters_sati
                 "Targets": [{"Key": "InstanceIds", "Values": [UNREGISTERED]}],
             }),
             "InvalidInstanceId",
-            Some(commands::NODES_NOT_IN_A_VALID_STATE),
+            Some(commands::nodes_not_in_a_valid_state(&[UNREGISTERED])),
         ),
         (
             "a target that names a registered node beside an unregistered one",
@@ -341,7 +341,7 @@ async fn nodes_that_cannot_take_the_command_are_refused_once_the_parameters_sati
                 "Targets": [{"Key": "InstanceIds", "Values": [LINUX, UNREGISTERED]}],
             }),
             "InvalidInstanceId",
-            Some(commands::NODES_NOT_IN_A_VALID_STATE),
+            Some(commands::nodes_not_in_a_valid_state(&[UNREGISTERED])),
         ),
         (
             "a target that names a node registered only in another Region",
@@ -350,7 +350,7 @@ async fn nodes_that_cannot_take_the_command_are_refused_once_the_parameters_sati
                 "Targets": [{"Key": "AWS::EC2::Instance", "Values": [OTHER_ONLY]}],
             }),
             "InvalidInstanceId",
-            Some(commands::NODES_NOT_IN_A_VALID_STATE),
+            Some(commands::nodes_not_in_a_valid_state(&[OTHER_ONLY])),
         ),
         (
             "a target that names a node whose agent has stopped reporting",
@@ -359,7 +359,7 @@ async fn nodes_that_cannot_take_the_command_are_refused_once_the_parameters_sati
                 "Targets": [{"Key": "InstanceIds", "Values": [OFFLINE]}],
             }),
             "InvalidInstanceId",
-            Some(commands::NODES_NOT_IN_A_VALID_STATE),
+            Some(commands::nodes_not_in_a_valid_state(&[OFFLINE])),
         ),
     ];
 
