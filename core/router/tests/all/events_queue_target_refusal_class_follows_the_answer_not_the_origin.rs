@@ -130,32 +130,16 @@ struct AnswerClass {
     status: u16,
 }
 
-/// The two answers a refused delivery to a queue target can read.
+/// The answer a refused delivery to a queue target reads.
 ///
-/// `AWS.SimpleQueueService.NonExistentQueue` is `QueueDoesNotExist`'s `awsQueryError` code
-/// and `AccessDenied` the code an authorization refusal is answered under; a dead letter
-/// has to quote exactly one of them, which is what makes an answer naming two a failure of
-/// this suite rather than a detail it ignores.
-const ANSWER_CLASSES: [AnswerClass; 2] = [
-    AnswerClass {
-        code: "AWS.SimpleQueueService.NonExistentQueue",
-        status: 400,
-    },
-    AnswerClass {
-        code: ACCESS_DENIED_CODE,
-        status: 403,
-    },
-];
-
-/// The code an authorization refusal of a send is answered under, which is what a queue
-/// carrying NO resource policy at all answers: there is no document whose existence an
-/// undisclosed answer could protect.
-const ACCESS_DENIED_CODE: &str = "AccessDenied";
-
-/// The clause that answer states, which the undisclosed one never does: which action the
-/// caller lacks on the queue it names.
-const UNAUTHORIZED_SENTENCE_CLAUSE: &str =
-    "because no resource-based policy allows the sqs:sendmessage action";
+/// `AWS.SimpleQueueService.NonExistentQueue` is `QueueDoesNotExist`'s `awsQueryError` code,
+/// which is what that service answers every send the documents in force over the queue leave
+/// ungranted; a dead letter has to quote exactly one answer, which is what makes a message
+/// naming two a failure of this suite rather than a detail it ignores.
+const ANSWER_CLASSES: [AnswerClass; 1] = [AnswerClass {
+    code: "AWS.SimpleQueueService.NonExistentQueue",
+    status: 400,
+}];
 
 /// How long the arrival of what a row expects is waited for, and how long between two
 /// looks. Generous: each wait is on the CONDITION (the message is there), and the deadline
@@ -198,11 +182,10 @@ impl Document {
     /// answer alone can say.
     fn class(self) -> &'static str {
         match self {
-            // A queue carrying NO document at all is answered under that service's
-            // authorization code, which is the permission class; one whose document admits
-            // the send nowhere is not disclosed at all, under its not-found code.
-            Self::ScopedToAnotherRule | Self::None => NO_PERMISSIONS,
-            Self::DenyBesideGrant | Self::Grants => NO_RESOURCE,
+            // A queue carrying NO document at all admits the send nowhere either, so it is
+            // not disclosed to the sender and reads that service's not-found code.
+            Self::ScopedToAnotherRule => NO_PERMISSIONS,
+            Self::None | Self::DenyBesideGrant | Self::Grants => NO_RESOURCE,
         }
     }
 }
@@ -789,17 +772,11 @@ fn assert_withheld_class(case: &str, message: &Value, class: &str) {
         "case {case:?}: expected the class {class:?} for a send the queue's \
          documents withheld, got {reported_class:?} with {reported:?}"
     );
-    // WHICH sentence that answer states follows the code it came under: a queue whose
-    // document withholds the send is not disclosed to the sender at all, while one carrying
-    // NO document is told which permission it lacks.
-    let stated = if answer.code == ACCESS_DENIED_CODE {
-        UNAUTHORIZED_SENTENCE_CLAUSE
-    } else {
-        QUEUE_NOT_DISCLOSED_SENTENCE
-    };
+    // That answer states the ONE sentence it carries however the documents withheld the
+    // send: a queue it will not let the caller write to is not disclosed to the sender.
     assert!(
-        reported.contains(stated),
-        "case {case:?}: expected the sentence {stated:?}, got {reported:?}"
+        reported.contains(QUEUE_NOT_DISCLOSED_SENTENCE),
+        "case {case:?}: expected the sentence {QUEUE_NOT_DISCLOSED_SENTENCE:?}, got {reported:?}"
     );
 }
 

@@ -926,11 +926,10 @@ pub const FAILED_TO_ASSUME_ROLE: &str = "FAILED_TO_ASSUME_ROLE";
 /// not a verdict this service reaches: a service that answered its AUTHORIZATION
 /// code refused the call on a target that is there, which is this class, while
 /// [`NO_RESOURCE`] is the class of every answer given under a service's NOT-FOUND
-/// code — including Amazon SQS's refusal of a send the queue's own `Policy` does
-/// not admit, which that service answers without disclosing the queue
-/// ([`SQS_QUEUE_UNDISCLOSED_CODE`]). A send on a queue carrying NO document at all
-/// is answered under that service's authorization code instead
-/// ([`SQS_ACCESS_DENIED_CODE`]), so it is this class.
+/// code — including Amazon SQS's refusal of a send the documents in force over the
+/// queue leave ungranted, which that service answers without disclosing the queue
+/// ([`SQS_QUEUE_UNDISCLOSED_CODE`]), whether the queue's `Policy` denies the send,
+/// admits it nowhere, or is not there at all.
 ///
 /// One withheld delivery is this class whatever the target's service answered,
 /// because its own document established the target: a document carrying a grant of
@@ -2911,18 +2910,18 @@ fn target_invocation_request<T>(
 /// reached about why that service refused: ONE answer fills the condition and the
 /// sentence beside it, so the two can never name two different failures.
 ///
-/// So a send Amazon SQS refused because the queue's own `Policy` does not admit
-/// this service's send on it is this class, not the permission one: that
+/// So a send Amazon SQS refused because the documents in force over the queue do
+/// not admit this service's send on it is this class, not the permission one: that
 /// service does not disclose a queue it will not let the caller write to, and
 /// answers under its own
 /// not-found code ([`SQS_QUEUE_UNDISCLOSED_CODE`]) — which is what the delivery
 /// saw and so what the dead letter reports, both in the `ERROR_MESSAGE` carrying
-/// that answer and in the condition read off its code. A document that DOES admit
+/// that answer and in the condition read off its code. A queue whose `Policy`
+/// denies the send, one whose `Policy` admits it nowhere and one carrying no
+/// `Policy` at all are alike here: none of them establishes the queue or the
+/// caller to a principal that may not write to it. A document that DOES admit
 /// that send and withheld this delivery through a `Condition` on the grant is the
-/// permission class instead, for the reason [`NO_PERMISSIONS`] gives — and so is a
-/// send on a queue carrying NO document at all, which that service answers under
-/// its authorization code instead ([`SQS_ACCESS_DENIED_CODE`]), there being no
-/// document whose existence an undisclosed answer could protect. A refusal
+/// permission class instead, for the reason [`NO_PERMISSIONS`] gives. A refusal
 /// THIS service
 /// decides instead of reading off an answer (a role's documents, an event bus's
 /// policy, an HTTP endpoint's status) names its own condition, which for a
@@ -2962,37 +2961,6 @@ pub(crate) const SQS_QUEUE_UNDISCLOSED_STATUS: u16 = 400;
 /// classes of the one code word differently, so neither is used for the other.
 pub(crate) const SQS_QUEUE_UNDISCLOSED_MESSAGE: &str =
     "The specified queue does not exist or you do not have access to it.";
-
-/// The error code and the status Amazon SQS answers a send on a queue that
-/// carries NO resource policy AT ALL: the authorization class, `AccessDenied`
-/// under HTTP 403.
-///
-/// RECORDED behaviour, and the one case that answer differs from the undisclosed
-/// one above: a queue whose own `Policy` WITHHOLDS the send is not disclosed to
-/// the caller at all ([`SQS_QUEUE_UNDISCLOSED_CODE`]), while a queue that carries
-/// no document for anything to be read out of is refused as the permission it is
-/// — the caller is told which action it lacks on which queue
-/// ([`queue_send_unauthorized_message`]), because there is no document whose
-/// existence that answer could disclose.
-pub(crate) const SQS_ACCESS_DENIED_CODE: &str = "AccessDenied";
-pub(crate) const SQS_ACCESS_DENIED_STATUS: u16 = 403;
-
-/// The sentence that answer carries: the one AWS words when the RESOURCE a call
-/// names grants the calling principal nothing
-/// (`::service_common::iam_authorization::not_authorized_by_resource_policy`,
-/// the tree's one statement of it), naming the principal the delivery was made
-/// as, the call it made and the queue it made it on.
-///
-/// `action` is spelled the way Amazon SQS words it in this sentence — in LOWER
-/// CASE, as the recorded answer carries it — so the action a client matches on is
-/// the one that answer states rather than the one the grant is written with.
-pub(crate) fn queue_send_unauthorized_message(action: &str, queue_arn: &str) -> String {
-    ::service_common::iam_authorization::not_authorized_by_resource_policy(
-        SERVICE_PRINCIPAL,
-        &action.to_lowercase(),
-        queue_arn,
-    )
-}
 
 /// The IAM action publishing an event onto an event bus performs — the action an
 /// event bus's resource policy grants or denies a publisher, and the one

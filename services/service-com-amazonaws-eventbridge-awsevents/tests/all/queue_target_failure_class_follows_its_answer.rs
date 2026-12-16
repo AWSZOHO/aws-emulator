@@ -50,9 +50,8 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 
 use crate::target_dispatch::{
     answered_request_id, drain, emulator, given_queue, given_queue_with_policy, given_rule,
-    is_request_id, not_disclosed_answer_head, publish, queue_unauthorized_sentence, sqs, Emulator,
-    QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_CODE, QUEUE_NOT_DISCLOSED_SENTENCE,
-    QUEUE_UNAUTHORIZED_CODE, REGION,
+    is_request_id, not_disclosed_answer_head, publish, sqs, Emulator, QUEUE_ABSENT_SENTENCE,
+    QUEUE_NOT_DISCLOSED_CODE, QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
 };
 
 /// The rule every row below publishes through.
@@ -78,11 +77,6 @@ const TARGET_ARN_ATTRIBUTE: &str = "TARGET_ARN";
 /// model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`).
 /// No row here encrypts its queue, so no row may read it.
 const KEY_ACCESS_DENIED: &str = "KMS.AccessDeniedException";
-
-/// The fixed head of the sentence Amazon SQS answers a send on a queue carrying NO
-/// document at all: everything up to the queue it names, which the row asserts beside it.
-const UNAUTHORIZED_SENTENCE_HEAD: &str =
-    "User: events.amazonaws.com is not authorized to perform: sqs:sendmessage on resource: ";
 
 /// The account every resource below belongs to.
 fn account() -> &'static str {
@@ -235,12 +229,11 @@ async fn a_dead_letters_class_and_message_come_from_one_answer() {
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            // No document at all: that service answers under its authorization code, naming
-            // the principal, the call and the queue, because there is no document whose
-            // existence an undisclosed answer could protect.
-            code: QUEUE_UNAUTHORIZED_CODE,
-            sentence: UNAUTHORIZED_SENTENCE_HEAD,
-            class: NO_PERMISSIONS,
+            // No document at all grants the send nowhere, so that service answers without
+            // disclosing the queue, exactly as it does for one whose document withholds it.
+            code: QUEUE_NOT_DISCLOSED_CODE,
+            sentence: QUEUE_NOT_DISCLOSED_SENTENCE,
+            class: NO_RESOURCE,
         },
         Row {
             case: "a queue whose policy denies the send beside granting it",
@@ -339,15 +332,6 @@ async fn a_dead_letters_class_and_message_come_from_one_answer() {
                 reported.contains(stated),
                 "case {case:?}: expected the answer that service gave to state {stated:?}, got \
                  {reported:?}"
-            );
-        }
-        // The authorization answer names the QUEUE the send was refused on, which the
-        // undisclosed one never does.
-        if row.code == QUEUE_UNAUTHORIZED_CODE {
-            let stated = queue_unauthorized_sentence(&target_arn);
-            assert!(
-                reported.contains(&stated),
-                "case {case:?}: expected the answer to state {stated:?}, got {reported:?}"
             );
         }
         // The class is the one this service's single classifier puts that answer's own

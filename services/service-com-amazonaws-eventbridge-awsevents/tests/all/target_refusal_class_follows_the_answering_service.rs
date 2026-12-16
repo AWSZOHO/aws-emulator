@@ -18,7 +18,8 @@
 //!   (`smithy_query(query="operation", operation="SendMessage",
 //!   model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`):
 //!   it does not disclose a queue it will not let the caller write to, so a send the
-//!   queue's own document does not permit is answered `QueueDoesNotExist` (HTTP 400,
+//!   documents in force over the queue do not permit — none at all included — is answered
+//!   `QueueDoesNotExist` (HTTP 400,
 //!   `awsQueryError` code `AWS.SimpleQueueService.NonExistentQueue`) — the same NOT-FOUND
 //!   code that service answers for a queue that is not THERE, under its own sentence for
 //!   each of the two. So both are the RESOURCE class, and the SENTENCE is what tells them
@@ -71,11 +72,6 @@ const PUBLISH: &str = "sns:Publish";
 /// The error code Amazon SNS reports its refusal of a publish under
 /// (`AuthorizationErrorException`'s `awsQueryError` code).
 const AUTHORIZATION_ERROR: &str = "AuthorizationError";
-
-/// The fixed head of the sentence Amazon SQS answers a send on a queue carrying NO document at
-/// all: everything up to the queue it names.
-const UNAUTHORIZED_SENTENCE_HEAD: &str =
-    "User: events.amazonaws.com is not authorized to perform: sqs:sendmessage on resource: ";
 
 /// A statement list wrapped as a policy document.
 fn document(statements: Value) -> String {
@@ -222,9 +218,9 @@ async fn a_withheld_deliverys_class_is_the_one_the_answering_services_code_belon
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            // No document at all: that service answers under its authorization code, which is
-            // the permission class.
-            expected: Some((UNAUTHORIZED_SENTENCE_HEAD, NO_PERMISSIONS)),
+            // No document admits the send, so that service answers without disclosing the
+            // queue — its not-found code, which is the resource class.
+            expected: Some((QUEUE_NOT_DISCLOSED_SENTENCE, NO_RESOURCE)),
         },
         Row {
             case: "a queue whose policy denies the send beside granting it",

@@ -28,12 +28,12 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    DEFAULT_RULE_STATE, NO_PERMISSIONS, RULE_STATE_DISABLED, RULE_STATE_ENABLED,
+    DEFAULT_RULE_STATE, NO_RESOURCE, RULE_STATE_DISABLED, RULE_STATE_ENABLED,
 };
 
 use crate::target_dispatch::{
     answered_request_id, drain, emulator, events, given_queue, given_queue_with_policy,
-    unauthorized_answer_head, Emulator, DETAIL_TYPE, SOURCE,
+    not_disclosed_answer_head, Emulator, DETAIL_TYPE, SOURCE,
 };
 
 /// The dead-letter attributes naming the delivery that failed and why.
@@ -51,11 +51,11 @@ const EXHAUSTED_RETRY_CONDITION_ATTRIBUTE: &str =
     service_com_amazonaws_eventbridge_awsevents::state::retry_bounds::EXHAUSTED_RETRY_CONDITION;
 
 /// What a dead letter of a send the target queue carries no `Policy` for opens
-/// with: the answer Amazon SQS gives such a caller — its authorization code at HTTP 403
-/// naming the principal, the call and the queue, there being no document whose existence an
-/// undisclosed answer could protect.
-fn withheld_send_answer(queue_arn: &str) -> String {
-    unauthorized_answer_head(queue_arn)
+/// with: the answer Amazon SQS gives such a caller — its not-found code at HTTP 400
+/// disclosing neither the queue nor the caller, because a queue carrying no document
+/// grants that send nowhere.
+fn withheld_send_answer() -> String {
+    not_disclosed_answer_head()
 }
 
 /// The rule every row below publishes through.
@@ -322,12 +322,12 @@ async fn a_rule_that_is_not_enabled_neither_delivers_nor_dead_letters() {
                 );
                 assert_eq!(
                     attribute(message, ERROR_CODE_ATTRIBUTE),
-                    NO_PERMISSIONS,
+                    NO_RESOURCE,
                     "case {case:?} (granted {granted}): expected the class of the answer that \
                      service gave a send on a queue carrying no document, got {message:?}"
                 );
                 let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
-                let head = withheld_send_answer(&target_arn);
+                let head = withheld_send_answer();
                 assert!(
                     answered_request_id(&reported, &head).is_some(),
                     "case {case:?} (granted {granted}): expected {head:?} then \

@@ -63,9 +63,9 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 
 use crate::target_dispatch::{
     answered_request_id, drain, emulator, given_queue, given_queue_with_policy, given_rule,
-    granting_events, is_request_id, not_disclosed_answer_head, publish, sqs,
-    unauthorized_answer_head, Emulator, QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_CODE,
-    QUEUE_NOT_DISCLOSED_SENTENCE, QUEUE_NOT_DISCLOSED_STATUS, REGION,
+    granting_events, is_request_id, not_disclosed_answer_head, publish, sqs, Emulator,
+    QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_CODE, QUEUE_NOT_DISCLOSED_SENTENCE,
+    QUEUE_NOT_DISCLOSED_STATUS, REGION,
 };
 
 /// The id the one target of every rule below carries.
@@ -142,12 +142,11 @@ fn attribute(message: &Value, name: &str) -> String {
 }
 
 /// Which answer a withheld send read back: the one that service gives without disclosing
-/// the queue, and the authorization one it gives a send on a queue carrying NO document at
-/// all, which names the principal, the call and the queue.
+/// the queue, which every send the documents in force over the queue leave ungranted reads,
+/// and the one it words for a queue that is simply not there.
 #[derive(Clone, Copy)]
 enum Answer {
     NotDisclosed,
-    Unauthorized,
 }
 
 /// Assert the dead letter `message` reports the withheld send on `queue_arn` by the
@@ -169,7 +168,6 @@ fn assert_withheld(
     );
     let head = match answer {
         Answer::NotDisclosed => withheld_answer_head(),
-        Answer::Unauthorized => unauthorized_answer_head(queue_arn),
     };
     let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
     let request_id = answered_request_id(&reported, &head).unwrap_or_else(|| {
@@ -183,7 +181,6 @@ fn assert_withheld(
     // answer is the sentence that service keeps for a queue which is simply gone.
     let withheld_of: &[&str] = match answer {
         Answer::NotDisclosed => &[queue_arn, SERVICE_PRINCIPAL, SEND_MESSAGE],
-        Answer::Unauthorized => &[],
     };
     for withheld in withheld_of
         .iter()
@@ -381,10 +378,10 @@ async fn the_withholding_class_follows_the_document_and_the_queue_is_still_there
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
             withheld: true,
-            // No document at all: nothing whose existence an undisclosed answer could
-            // protect, so the send is refused as the permission it lacks.
-            class: NO_PERMISSIONS,
-            answer: Answer::Unauthorized,
+            // No document at all grants this service's send nowhere, so the queue is not
+            // disclosed to the sender and the class is the resource one that answer names.
+            class: NO_RESOURCE,
+            answer: Answer::NotDisclosed,
             repairable: true,
         },
         Row {

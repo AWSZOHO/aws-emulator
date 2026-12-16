@@ -28,10 +28,8 @@
 //! model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`)
 //! because it does not disclose a queue it will not let the caller write to, so the answer
 //! the dead letter's `ERROR_MESSAGE` carries comes back under that service's own not-found
-//! code and the class beside it is read off that same code. A send on a queue carrying NO
-//! document at all is the permission class again, under that service's authorization code
-//! (`AccessDenied`): there is no document whose existence an undisclosed answer could
-//! protect, so the refusal names the principal, the call and the queue.
+//! code and the class beside it is read off that same code — a queue carrying NO document at
+//! all included, since it grants the send nowhere either.
 //!
 //! The rows therefore differ along the SERVICE that answered and along WHAT it was
 //! asked (a publish its topic's document withholds, an execution the invoking role's
@@ -47,12 +45,12 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    FAILED_TO_ASSUME_ROLE, NO_PERMISSIONS, SERVICE_PRINCIPAL,
+    FAILED_TO_ASSUME_ROLE, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
     drain, emulator, given_queue, given_queue_with_policy, given_role, given_rule,
-    given_state_machine, publish, sns, xml_text, Emulator, QUEUE_UNAUTHORIZED_CODE,
+    given_state_machine, publish, sns, xml_text, Emulator, QUEUE_NOT_DISCLOSED_CODE,
 };
 
 /// The rule every row below publishes through.
@@ -200,11 +198,11 @@ async fn the_permission_class_is_the_class_of_a_withheld_delivery() {
         Row {
             case: "a queue carrying no policy at all",
             refused: Refused::QueueGrantingNothing,
-            // A queue with no document at all has nothing whose existence an undisclosed
-            // answer could protect, so that service answers the send as the permission it
-            // lacks — the authorization code, which is this class.
-            class: NO_PERMISSIONS,
-            states: Some(QUEUE_UNAUTHORIZED_CODE),
+            // A queue whose documents grant the send nowhere is not disclosed to the
+            // sender, so that service answers under its not-found code — the resource
+            // class, which is what bounds this one.
+            class: NO_RESOURCE,
+            states: Some(QUEUE_NOT_DISCLOSED_CODE),
         },
     ];
 

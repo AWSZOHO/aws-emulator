@@ -58,8 +58,8 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 
 use crate::target_dispatch::{
     answered_request_id, drain, emulator, given_queue, given_queue_with_policy, given_rule,
-    granting_events, is_request_id, metric_sum, not_disclosed_answer_head, publish,
-    unauthorized_answer_head, Emulator, REGION,
+    granting_events, is_request_id, metric_sum, not_disclosed_answer_head, publish, Emulator,
+    REGION,
 };
 
 /// The rule every row below publishes through.
@@ -187,16 +187,16 @@ async fn a_withheld_queue_delivery_is_attempted_once_under_every_retry_policy() 
             case: "a target configuring no RetryPolicy, on a queue carrying no document",
             retry: None,
             policy: None,
-            // No document at all: that service answers the send as the permission it lacks,
-            // naming the caller, the call and the queue.
-            class: NO_PERMISSIONS,
+            // No document at all grants the send nowhere, so that service answers without
+            // disclosing the queue and the class is the resource one.
+            class: NO_RESOURCE,
             admits: false,
         },
         Row {
             case: "both retry bounds at their published minima",
             retry: Some(json!({ "MaximumRetryAttempts": 0, "MaximumEventAgeInSeconds": 60 })),
             policy: None,
-            class: NO_PERMISSIONS,
+            class: NO_RESOURCE,
             admits: false,
         },
         Row {
@@ -321,14 +321,9 @@ async fn a_withheld_queue_delivery_is_attempted_once_under_every_retry_policy() 
         );
         // The sentence beside it is that service's own answer, in full: its fixed text
         // inside the metadata block of the one refused call, whose id is the only part
-        // that varies. WHICH answer that is follows the document: a queue carrying none at
-        // all is told which permission it lacks, while one whose document withholds the
-        // send is not disclosed at all.
-        let head = if row.policy.is_none() {
-            unauthorized_answer_head(&target_arn)
-        } else {
-            not_disclosed_answer_head()
-        };
+        // that varies. It is the same answer however the documents withheld the send — a
+        // queue carrying no document at all is not disclosed either.
+        let head = not_disclosed_answer_head();
         let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
         let id = answered_request_id(&reported, &head).unwrap_or_else(|| {
             panic!("case {case:?}: expected {head:?} then the id of the refused call, got {reported:?}")

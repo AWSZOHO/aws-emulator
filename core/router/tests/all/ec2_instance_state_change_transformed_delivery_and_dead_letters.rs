@@ -76,12 +76,12 @@ const ERROR_CODE_ATTRIBUTE: &str = "ERROR_CODE";
 const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
 
 /// The class a dead letter carries for a delivery a queue target's own service answered: the
-/// class of that answer's error code — a queue that is not there at all is answered under
-/// Amazon SQS's not-found code, the resource class, while a queue carrying NO document at all
-/// is answered under its authorization code, the permission class. Stated
+/// class of that answer's error code — both a queue that is not there at all and one whose
+/// documents grant this service's send nowhere are answered under Amazon SQS's not-found code,
+/// the resource class, since that service does not disclose a queue it will not let the caller
+/// write to. Stated
 /// here rather than imported for the same reason the source and detail-type above are.
 const NO_RESOURCE: &str = "NO_RESOURCE";
-const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
 
 /// The EC2 API version an ec2Query body carries.
 const EC2_API_VERSION: &str = "2016-11-15";
@@ -491,15 +491,10 @@ impl Wiring {
                     "case {case:?}: the dead letter names the rule {}, got {letter}",
                     self.rule_arn
                 );
-                // The class is the one the answer that service gave belongs to: the ARN no
-                // queue was created for is answered under its not-found code, the resource
-                // class, while the queue carrying NO document at all is answered under its
-                // authorization code, the permission class.
-                let expected_class = if target_arn == &self.refusing_arns[0] {
-                    NO_PERMISSIONS
-                } else {
-                    NO_RESOURCE
-                };
+                // The class is the one the answer that service gave belongs to: both the ARN no
+                // queue was created for and the queue whose documents grant the send nowhere
+                // are answered under that service's not-found code, the resource class.
+                let expected_class = NO_RESOURCE;
                 assert_eq!(
                     attribute(letter, ERROR_CODE_ATTRIBUTE),
                     expected_class,

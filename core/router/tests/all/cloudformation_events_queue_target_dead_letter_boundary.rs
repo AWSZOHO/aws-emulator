@@ -9,13 +9,15 @@
 //! The rule pinned here: EventBridge invokes an Amazon SQS target by calling
 //! `sqs:SendMessage` as the service principal `events.amazonaws.com`, so the TARGET queue's
 //! own resource policy is what admits the send; a send on a queue that carries NO such
-//! document at all is refused by that service as the permission it lacks — there is nothing
-//! whose existence an undisclosed answer could protect, so it answers `AccessDenied`
-//! (HTTP 403) naming the principal, the call and the queue — nothing is
+//! document at all is refused by that service without disclosing the queue — nothing in such a
+//! document grants it, and that service does not disclose a queue it will not let the caller
+//! write to, so it answers `QueueDoesNotExist` (HTTP 400, `awsQueryError` code
+//! `AWS.SimpleQueueService.NonExistentQueue`) under the fixed sentence that states the
+//! absence and the want of access without saying which holds — nothing is
 //! enqueued on the target, and — because the target carries a `DeadLetterConfig` — the
 //! envelope is written to that queue instead with the message attributes `RULE_ARN`,
 //! `TARGET_ARN`, `ERROR_CODE` and `ERROR_MESSAGE`, under the class that answer's own code
-//! belongs to (`NO_PERMISSIONS`) and with no retries. None of that depends on how
+//! belongs to (`NO_RESOURCE`) and with no retries. None of that depends on how
 //! the rule, its target or the queue policy came to exist: a stack's `AWS::Events::Rule` and
 //! `AWS::SQS::QueuePolicy` leave behind the same rule, target and document a client's own
 //! `PutRule`/`PutTargets`/`SetQueueAttributes` do, and a stack UPDATE that adds the missing
@@ -105,29 +107,28 @@ const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
 const RETRY_ATTEMPTS_ATTRIBUTE: &str = "RETRY_ATTEMPTS";
 const EXHAUSTED_RETRY_CONDITION_ATTRIBUTE: &str = "EXHAUSTED_RETRY_CONDITION";
 
-/// The class EventBridge records for a delivery the target's own document refused: the class
-/// of the code that service answered under, which for a queue carrying NO document at all is
-/// its authorization one — there is nothing whose existence an undisclosed answer could
-/// protect.
-const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
+/// The class EventBridge records for a delivery the target's own documents refused: the class
+/// of the code that service answered under, which for a queue whose documents grant the send
+/// nowhere — one carrying NO document at all included — is its not-found one, because it does
+/// not disclose such a queue.
+const NO_RESOURCE: &str = "NO_RESOURCE";
 
 /// The error code and status that answer carries, and the sentence beside it — stated here
 /// rather than read from any implementation, so a wrong answer cannot make this suite pass.
-/// Its one variable part is the queue it names.
-const UNAUTHORIZED_CODE: &str = "AccessDenied";
-const UNAUTHORIZED_STATUS: u16 = 403;
-const ANSWERED_SEND_MESSAGE: &str = "sqs:sendmessage";
-const EVENTS_SERVICE_PRINCIPAL: &str = "events.amazonaws.com";
+/// It is fixed text in its entirety: nothing of the request, of the queue or of the account
+/// appears in it.
+const UNDISCLOSED_CODE: &str = "AWS.SimpleQueueService.NonExistentQueue";
+const UNDISCLOSED_STATUS: u16 = 400;
+const UNDISCLOSED_SENTENCE: &str =
+    "The specified queue does not exist or you do not have access to it.";
 
-/// The answer Amazon SQS gives a sender on a queue carrying no document at all, up to the id
-/// of the refused call: who was refused, which action, on which queue, inside the metadata
-/// block naming that service, the status and the code.
-fn withheld_answer_head(queue_arn: &str) -> String {
+/// The answer Amazon SQS gives a sender whose send no document in force over the queue
+/// permits, up to the id of the refused call: that sentence inside the metadata block naming
+/// that service, the status and the code.
+fn withheld_answer_head() -> String {
     format!(
-        "User: {EVENTS_SERVICE_PRINCIPAL} is not authorized to perform: \
-         {ANSWERED_SEND_MESSAGE} on resource: {queue_arn} because no resource-based policy \
-         allows the {ANSWERED_SEND_MESSAGE} action (Service: AmazonSQS; Status Code: \
-         {UNAUTHORIZED_STATUS}; Error Code: {UNAUTHORIZED_CODE}; Request ID: "
+        "{UNDISCLOSED_SENTENCE} (Service: AmazonSQS; Status Code: \
+         {UNDISCLOSED_STATUS}; Error Code: {UNDISCLOSED_CODE}; Request ID: "
     )
 }
 
@@ -770,7 +771,7 @@ async fn a_deployed_queue_target_without_a_policy_dead_letters_until_an_update_g
         for (name, expected) in [
             (RULE_ARN_ATTRIBUTE, rule_arn.clone()),
             (TARGET_ARN_ATTRIBUTE, target_arn.clone()),
-            (ERROR_CODE_ATTRIBUTE, NO_PERMISSIONS.to_string()),
+            (ERROR_CODE_ATTRIBUTE, NO_RESOURCE.to_string()),
         ] {
             let actual = attribute(parked, name);
             assert_eq!(
@@ -780,11 +781,11 @@ async fn a_deployed_queue_target_without_a_policy_dead_letters_until_an_update_g
             );
         }
         let reported = attribute(parked, ERROR_MESSAGE_ATTRIBUTE);
-        let head = withheld_answer_head(&target_arn);
+        let head = withheld_answer_head();
         assert!(
             reported.starts_with(head.as_str()) && reported.ends_with(ANSWER_TAIL),
-            "case {case:?}: expected the answer that service gives a send on a queue carrying \
-             no document at all, got {reported:?}"
+            "case {case:?}: expected the answer that service gives a send no document in force \
+             over the queue permits, got {reported:?}"
         );
         // What varies in that answer is the id of the ONE refused call, and nothing else: an
         // AWS request id is a UUID in the canonical 8-4-4-4-12 form.
@@ -799,12 +800,13 @@ async fn a_deployed_queue_target_without_a_policy_dead_letters_until_an_update_g
             "case {case:?}: expected the refused call's own request id between the fixed text, \
              got {request_id:?}"
         );
-        // That answer names the one refused call in full: which principal lacks which action
-        // on which queue, so an operator reading the letter knows what to grant.
+        // That answer discloses nothing of the one refused call: not the queue it was asked
+        // about and not the principal that asked, which is what makes it the resource class.
         for named in [target_arn.as_str(), EVENTS_PRINCIPAL] {
             assert!(
-                reported.contains(named),
-                "case {case:?}: expected {named:?} to be named by that answer, got {reported:?}"
+                !reported.contains(named),
+                "case {case:?}: expected {named:?} NOT to be named by that answer, got \
+                 {reported:?}"
             );
         }
         // A refusal of the send is not retryable, so the target's `RetryPolicy` adds no

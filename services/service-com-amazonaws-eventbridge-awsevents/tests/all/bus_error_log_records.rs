@@ -34,7 +34,7 @@ use service_com_amazonaws_eventbridge_awsevents::state::bus_logs::{
     INVOCATION_FAILURE, LOG_LEVEL_ERROR, LOG_LEVEL_INFO, LOG_LEVEL_OFF, LOG_LEVEL_TRACE,
 };
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, NO_PERMISSIONS, SERVICE_PRINCIPAL,
+    rule_arn, NO_PERMISSIONS, NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 use service_com_amazonaws_eventbridge_awsevents::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -641,11 +641,10 @@ async fn every_withheld_handover_is_reported_through_a_delivery_that_carries_thi
             case: "a queue granting nothing",
             target: Target::Queue { granted: false },
             log_type: Some(ERROR_LOGS_LOG_TYPE),
-            // The queue carries no document at all, so Amazon SQS answers that send under
-            // its authorization code — there being nothing whose existence an undisclosed
-            // answer could protect — and the class read off that answer is the permission
-            // one.
-            reports: Some(NO_PERMISSIONS),
+            // The queue's documents grant that send nowhere, so Amazon SQS answers it
+            // without disclosing the queue — its not-found code — and the class read off
+            // that answer is the resource one.
+            reports: Some(NO_RESOURCE),
         },
         Row {
             case: "a queue granting the send",

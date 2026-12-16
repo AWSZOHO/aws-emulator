@@ -91,11 +91,6 @@ const OTHER_ACTION: &str = "sqs:ReceiveMessage";
 /// any implementation, so a wrong answer cannot make this suite pass.
 const AUTHORIZATION_ERROR: &str = "AuthorizationError";
 
-/// The fixed head of the sentence Amazon SQS answers a send on a queue carrying NO document at
-/// all: everything up to the queue it names, which the row's target-ARN assertion covers.
-const UNAUTHORIZED_SENTENCE_HEAD: &str =
-    "User: events.amazonaws.com is not authorized to perform: sqs:sendmessage on resource: ";
-
 /// A statement list wrapped as a policy document.
 fn document(statements: Value) -> String {
     json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
@@ -340,9 +335,9 @@ async fn the_class_of_a_withheld_delivery_follows_what_the_documents_granted() {
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            // No document at all: that service answers under its authorization code instead,
-            // naming the principal, the call and the queue.
-            expected: Some((NO_PERMISSIONS, UNAUTHORIZED_SENTENCE_HEAD)),
+            // No document at all admits the send nowhere either, so it reads the same
+            // undisclosed answer and the class that answer's own code belongs to.
+            expected: Some((NO_RESOURCE, QUEUE_NOT_DISCLOSED_SENTENCE)),
         },
         Row {
             case: "a grant of the send to another service principal",

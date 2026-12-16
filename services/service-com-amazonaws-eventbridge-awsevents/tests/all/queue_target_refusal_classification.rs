@@ -16,17 +16,15 @@
 //! (`smithy_query(query="operation",
 //! operation="SendMessage",
 //! model_path="services/service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`)
-//! and answers a send the queue's own document WITHHOLDS under its own
+//! and answers a send the documents in force over the queue leave ungranted under its own
 //! not-found code, the code it answers an absent queue under too, with a different
-//! SENTENCE for each — while a send on a queue carrying no document at all is answered
-//! under its authorization code instead (`AccessDenied`, HTTP 403), naming the caller, the
-//! call and the queue, there being no document whose existence that answer could protect.
+//! SENTENCE for each — a queue carrying no document at all included, since it grants that
+//! send nowhere either.
 //! The class beside that one answer is what tells the failures apart: a
 //! document admitting this service's send NOWHERE establishes neither the queue nor the
 //! caller, so the delivery is the resource class (`NO_RESOURCE`) that code belongs to, while
 //! one that GRANTS that send and reaches only other deliveries named both, so what this
-//! delivery lacks is a permission (`NO_PERMISSIONS`) — which is also the class of the
-//! authorization answer above. Each row
+//! delivery lacks is a permission (`NO_PERMISSIONS`). Each row
 //! states the sentence its answer must carry beside the class, so the two kinds of
 //! answer stay told apart by what that service said as well.
 //!
@@ -60,8 +58,7 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 
 use crate::target_dispatch::{
     drain, emulator, given_queue, given_queue_with_policy, given_rule, granting_events, publish,
-    queue_unauthorized_sentence, sqs, Emulator, QUEUE_ABSENT_SENTENCE,
-    QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
+    sqs, Emulator, QUEUE_ABSENT_SENTENCE, QUEUE_NOT_DISCLOSED_SENTENCE, REGION,
 };
 
 /// The rule every row publishes through.
@@ -132,22 +129,20 @@ struct Row {
 }
 
 /// Which answer a row's refused send reads back: the two sentences that service's one
-/// not-found code carries, and the authorization answer it gives a send on a queue that
-/// carries no document at all.
+/// not-found code carries — the one that discloses neither the queue nor the caller, and
+/// the one it words for a queue that is simply not there.
 #[derive(Clone, Copy)]
 enum Answer {
     NotDisclosed,
     Absent,
-    Unauthorized,
 }
 
 impl Answer {
-    /// The sentence this answer states for a send on the queue `queue_arn`.
-    fn sentence(self, queue_arn: &str) -> String {
+    /// The sentence this answer states.
+    fn sentence(self) -> String {
         match self {
             Self::NotDisclosed => QUEUE_NOT_DISCLOSED_SENTENCE.to_string(),
             Self::Absent => QUEUE_ABSENT_SENTENCE.to_string(),
-            Self::Unauthorized => queue_unauthorized_sentence(queue_arn),
         }
     }
 }
@@ -271,11 +266,10 @@ async fn a_queue_targets_failure_class_is_the_one_its_own_state_puts_it_in() {
         Row {
             case: "a queue carrying no policy at all",
             setup: Setup::Queue(None),
-            // There is no document whose existence an undisclosed answer could protect,
-            // so that service answers the send as the permission it lacks, naming the
-            // caller, the call and the queue.
-            class: NO_PERMISSIONS,
-            sentence: Answer::Unauthorized,
+            // No document grants this service's send, so the queue is not disclosed to the
+            // sender: the same answer, and the same class, as a document that withholds it.
+            class: NO_RESOURCE,
+            sentence: Answer::NotDisclosed,
         },
         Row {
             case: "a queue whose document states no statement",
@@ -394,7 +388,7 @@ async fn a_queue_targets_failure_class_is_the_one_its_own_state_puts_it_in() {
         // The answer beside the class is the one that service worded for what it
         // answered, which is how the two kinds of answer under one code stay apart.
         let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
-        let stated = row.sentence.sentence(&target_arn);
+        let stated = row.sentence.sentence();
         assert!(
             reported.contains(&stated),
             "case {case:?}: expected the answer to state {stated:?}, got {reported:?}"
@@ -435,8 +429,8 @@ async fn the_queue_a_withheld_delivery_names_receives_once_its_policy_grants_the
     );
     let code = attribute(&dead_lettered[0], ERROR_CODE_ATTRIBUTE);
     assert_eq!(
-        code, NO_PERMISSIONS,
-        "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_PERMISSIONS:?}, got \
+        code, NO_RESOURCE,
+        "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} {NO_RESOURCE:?}, got \
          {code:?} in {:?}",
         dead_lettered[0]
     );

@@ -8,14 +8,15 @@
 //!
 //! The RULE asserted here: a delivery to a queue target is the `sqs:SendMessage` this
 //! service makes as its own principal, and what a dead letter reports for one that failed is
-//! the ANSWER Amazon SQS gave that send. For a queue that carries no document at all there
-//! is nothing whose existence an undisclosed answer could protect, so that service answers
-//! under its AUTHORIZATION code — HTTP 403 `AccessDenied` — stating which principal lacks
-//! which action on which queue; the class beside it is therefore the permission one
-//! (`NO_PERMISSIONS`), and the `ERROR_MESSAGE` is that whole answer, whose only varying part
-//! is the id of the one refused call. A queue whose document EXISTS and withholds the send
-//! is not disclosed to the sender at all and keeps that service's not-found answer in the
-//! resource class; that half of the rule is
+//! the ANSWER Amazon SQS gave that send. A queue that carries no document at all grants that
+//! send nowhere, and that service does not disclose a queue it will not let the caller write
+//! to: it answers under its NOT-FOUND code — HTTP 400
+//! `AWS.SimpleQueueService.NonExistentQueue`, stating neither the queue nor the caller — so
+//! the class beside it is the resource one (`NO_RESOURCE`), exactly as it is for a queue
+//! whose document denies the send or admits it nowhere, and the `ERROR_MESSAGE` is that whole
+//! answer, whose only varying part is the id of the one refused call. The one withheld send
+//! that is NOT this class is a document that grants it and scoped the grant past this
+//! delivery; that half of the rule is
 //! `tests/all/queue_target_refusal_classification.rs`' and is not re-asserted here.
 //!
 //! The rows span what the rule generalises over rather than the one recorded case: which bus
@@ -35,7 +36,7 @@
 use serde_json::{json, Value};
 
 use crate::target_dispatch::{
-    drain, emulator, events, given_queue_with_policy, is_request_id, unauthorized_answer_head,
+    drain, emulator, events, given_queue_with_policy, is_request_id, not_disclosed_answer_head,
     Emulator, DETAIL_TYPE, SOURCE,
 };
 
@@ -47,9 +48,9 @@ const SERVICE_PRINCIPAL: &str = "events.amazonaws.com";
 /// The IAM action a delivery to a queue target performs on that queue.
 const SEND_MESSAGE: &str = "sqs:SendMessage";
 
-/// The class EventBridge dead-letters such a refusal under: the one its authorization code
+/// The class EventBridge dead-letters such a refusal under: the one its not-found code
 /// belongs to.
-const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
+const NO_RESOURCE: &str = "NO_RESOURCE";
 
 /// The dead-letter message attributes a consumer triages on.
 const RULE_ARN_ATTRIBUTE: &str = "RULE_ARN";
@@ -60,20 +61,20 @@ const ERROR_MESSAGE_ATTRIBUTE: &str = "ERROR_MESSAGE";
 /// What closes the metadata block of a relayed answer, after the id of the ONE refused call.
 const ANSWER_TAIL: &str = "; Proxy: null)";
 
-/// The answer such a send reads back, up to the id of that one refused call: who was
-/// refused, which action, on which queue, inside the metadata block an AWS error carries.
-/// The sentence and its metadata are the harness's
-/// ([`crate::target_dispatch::unauthorized_answer_head`]), which is where this crate's
+/// The answer such a send reads back, up to the id of that one refused call: the sentence
+/// that discloses neither the queue nor the caller, inside the metadata block an AWS error
+/// carries. The sentence and its metadata are the harness's
+/// ([`crate::target_dispatch::not_disclosed_answer_head`]), which is where this crate's
 /// suites state that one answer, so the two cannot drift.
-fn answer_head(queue_arn: &str) -> String {
-    unauthorized_answer_head(queue_arn)
+fn answer_head() -> String {
+    not_disclosed_answer_head()
 }
 
 /// The id of the refused call `reported` names, where it is that answer with an id in place
 /// of the call it names.
-fn refused_call_id(reported: &str, queue_arn: &str) -> Option<String> {
+fn refused_call_id(reported: &str) -> Option<String> {
     reported
-        .strip_prefix(&answer_head(queue_arn))
+        .strip_prefix(&answer_head())
         .and_then(|rest| rest.strip_suffix(ANSWER_TAIL))
         .map(str::to_string)
 }
@@ -163,10 +164,11 @@ fn markers(messages: &[Value]) -> Vec<String> {
 }
 
 /// RULE: a queue target carrying no resource policy at all refuses the delivery with the
-/// AUTHORIZATION answer Amazon SQS gives such a send, and the dead letter parks that answer
-/// in full beside the permission class and the rule and target it failed for.
+/// UNDISCLOSED answer Amazon SQS gives a send no document in force over the queue permits,
+/// and the dead letter parks that answer in full beside the resource class and the rule and
+/// target it failed for.
 #[tokio::test]
-async fn a_queue_target_with_no_document_is_dead_lettered_as_a_missing_permission() {
+async fn a_queue_target_with_no_document_is_dead_lettered_as_an_undisclosed_queue() {
     let rows = [
         Row {
             case: "the account's default bus, an unconditioned dead-letter grant",
@@ -287,16 +289,16 @@ async fn a_queue_target_with_no_document_is_dead_lettered_as_a_missing_permissio
         for message in &parked {
             let class = attribute(message, ERROR_CODE_ATTRIBUTE);
             assert_eq!(
-                class, NO_PERMISSIONS,
+                class, NO_RESOURCE,
                 "case {case:?}: expected the dead-letter {ERROR_CODE_ATTRIBUTE} \
-                 {NO_PERMISSIONS:?}, got {class:?} in {message:?}"
+                 {NO_RESOURCE:?}, got {class:?} in {message:?}"
             );
             let reported = attribute(message, ERROR_MESSAGE_ATTRIBUTE);
-            let id = refused_call_id(&reported, &target_arn).unwrap_or_else(|| {
+            let id = refused_call_id(&reported).unwrap_or_else(|| {
                 panic!(
                     "case {case:?}: expected {:?} then the id of the refused call and \
                      {ANSWER_TAIL:?}, got {reported:?}",
-                    answer_head(&target_arn)
+                    answer_head()
                 )
             });
             assert!(

@@ -427,9 +427,9 @@ fn rows() -> Vec<Row> {
             kind: Kind::Queue,
             role: None,
             target_policy: TargetPolicy::None,
-            // A queue carrying NO document at all is answered under that service's
-            // authorization code, which is the permission class.
-            expected: Expect::Withheld(NO_PERMISSIONS),
+            // A queue whose documents grant the send nowhere is not disclosed to the sender,
+            // so that service answers under its not-found code: the resource class.
+            expected: Expect::Withheld(NO_RESOURCE),
         },
     ]
 }

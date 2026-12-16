@@ -104,24 +104,15 @@ const QUEUE_NOT_DISCLOSED_SENTENCE: &str =
 const KEY_WITHHELD_CODE: &str = "KMS.AccessDeniedException";
 const DATA_KEY_ACTION: &str = "kms:GenerateDataKey";
 
-/// The answer that service gives a send on a queue carrying NO document at all: its
-/// authorization class, naming the principal, the call — as that answer words it, in lower
-/// case — and the queue.
-const UNAUTHORIZED_CODE: &str = "AccessDenied";
-const UNAUTHORIZED_STATUS: &str = "403";
-const ANSWERED_SEND_MESSAGE: &str = "sqs:sendmessage";
-
 /// WHICH codes a queue target's service answers a withheld send under, stated here in the test:
-/// the answers above — the not-found code it gives a sender whose send its document withholds,
-/// because it does not disclose such a queue, the authorization code it answers a send on a
-/// queue carrying no document at all, and the authorization code it relays for the key an
+/// the answers above — the not-found code it gives a sender whose documents withhold the send,
+/// because it does not disclose such a queue, and the authorization code it relays for the key an
 /// encrypted queue is encrypted under. The class beside the answer is the one THAT code belongs
-/// to, so the first is the resource class and the others the permission one; a code outside this
+/// to, so the first is the resource class and the second the permission one; a code outside this
 /// list is a refusal no service of a queue delivery answers.
-const WITHHELD_SEND_CODES: [&str; 4] = [
+const WITHHELD_SEND_CODES: [&str; 3] = [
     QUEUE_NOT_DISCLOSED_CODE,
     "QueueDoesNotExist",
-    UNAUTHORIZED_CODE,
     KEY_WITHHELD_CODE,
 ];
 
@@ -688,12 +679,9 @@ async fn until_counted(
 #[derive(Clone, Copy, Debug)]
 enum Answer {
     /// Amazon SQS's own not-found refusal, which it answers a sender its documents did not permit
-    /// without disclosing the queue: fixed text in its entirety, in one metadata block.
+    /// without disclosing the queue: fixed text in its entirety, in one metadata block. A queue
+    /// carrying NO document at all reads it too, since it grants that send nowhere either.
     QueueNotDisclosed,
-    /// The authorization refusal that service answers a send on a queue carrying NO document
-    /// at all: there is nothing whose existence an undisclosed answer could protect, so it
-    /// names the principal, the call and the queue.
-    QueueUnauthorized,
     /// The refusal the KEY an encrypted queue is encrypted under decided, relayed by that service
     /// under its own code: the one authorization failure a send really is answered with.
     KeyWithheld,
@@ -753,8 +741,8 @@ async fn an_alarm_change_a_queue_target_withholds_is_classed_by_that_services_an
             case: "a queue carrying no document at all",
             policy: |_, _, _| None,
             encrypted: false,
-            answer: Answer::QueueUnauthorized,
-            class: NO_PERMISSIONS,
+            answer: Answer::QueueNotDisclosed,
+            class: NO_RESOURCE,
         },
         Row {
             case: "a grant of the send to another service principal",
@@ -974,23 +962,6 @@ async fn an_alarm_change_a_queue_target_withholds_is_classed_by_that_services_an
                 assert_eq!(
                     message, expected,
                     "case {case:?}: expected the destination's own not-found refusal, got \
-                     {message:?}"
-                );
-            }
-            Answer::QueueUnauthorized => {
-                // The authorization answer, whose only variable parts are the queue it names
-                // and the id of the one refused call.
-                let expected = format!(
-                    "User: {EVENTS_PRINCIPAL} is not authorized to perform: \
-                     {ANSWERED_SEND_MESSAGE} on resource: {target_arn} because no \
-                     resource-based policy allows the {ANSWERED_SEND_MESSAGE} action \
-                     {BLOCK_HEAD}{SQS_SERVICE_NAME}; Status Code: {UNAUTHORIZED_STATUS}; Error \
-                     Code: {UNAUTHORIZED_CODE}; Request ID: {}{BLOCK_TAIL}",
-                    answered.request_id
-                );
-                assert_eq!(
-                    message, expected,
-                    "case {case:?}: expected the destination's own authorization refusal, got \
                      {message:?}"
                 );
             }
