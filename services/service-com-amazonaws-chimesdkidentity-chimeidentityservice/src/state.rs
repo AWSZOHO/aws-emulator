@@ -65,6 +65,11 @@ pub mod unresolved_arn;
 /// of the service that owns applications rather than answered from this store.
 pub mod pinpoint_application;
 
+/// The one rule that decides how a listing answers a `NextToken` it did not issue, and the
+/// one way a listing's token scope is built, which every paginated handler resolves through
+/// rather than each stating them again.
+pub mod page_token;
+
 /// The one rule that decides when an `AppInstanceUser` carrying `ExpirationSettings` stops
 /// existing, and the collection that materialises the deletion the clock has made due.
 pub mod user_expiration;
@@ -73,6 +78,11 @@ pub use tagging_arn::{
     create_time_tag_pairs, lock_store_and_tag_directory, persisted_tag_pairs,
     tagged_request_fingerprint, tagging_arn_refusal, too_many_tags_message, withdrawal_for,
     write_tags, TaggingArnRefusal, TooManyTagsRefusal, RESOURCE_LIMIT_EXCEEDED_CODE,
+};
+
+pub use page_token::{
+    listing_scope, page_position, unissued_page_token_refusal, UnissuedPageTokenRefusal,
+    UNISSUED_PAGE_TOKEN_CODE, UNISSUED_PAGE_TOKEN_MESSAGE,
 };
 
 pub use unresolved_arn::{

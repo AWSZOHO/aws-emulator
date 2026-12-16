@@ -210,24 +210,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|record| (record.admin_arn.clone(), record.clone()))
             .collect();
 
-        // `NextToken` is opaque, authenticated under this store's own key and scoped to
-        // the listing that issued it, so one this listing never issued is a bad request
-        // rather than an empty page or a page position nobody was offered.
+        // Which refusal a `NextToken` this listing did not issue earns — the class, the
+        // `Code` and the sentence — is the crate's ONE page-token rule
+        // ([`crate::state::page_position`]), and the scope the token is minted and verified
+        // under is built by the one function that states it
+        // ([`crate::state::listing_scope`]); all this handler adds is the variant of its OWN
+        // error enum.
         let token_key = store.page_token_key();
-        let scope = format!("{}:{}", Self::NAME, input.app_instance_arn);
-        let after = match input.next_token.as_deref() {
-            Some(token) => Some(
-                crate::state::decode_page_token(&token_key, &scope, token).ok_or_else(|| {
-                    ListAppInstanceAdminsErrorModeled::BadRequestException(BadRequestException {
-                        code: Some("BadRequest".to_string()),
-                        message: Some(
-                            "NextToken is not a token this listing issued".to_string(),
-                        ),
-                    })
-                })?,
-            ),
-            None => None,
-        };
+        let scope = crate::state::listing_scope(Self::NAME, Some(&input.app_instance_arn));
+        let after = crate::state::page_position(&token_key, &scope, input.next_token.as_deref())
+            .map_err(|refusal| {
+                ListAppInstanceAdminsErrorModeled::BadRequestException(BadRequestException {
+                    code: Some(refusal.code.to_string()),
+                    message: Some(refusal.message.to_string()),
+                })
+            })?;
 
         let page = crate::state::paginate(
             &administrators,
