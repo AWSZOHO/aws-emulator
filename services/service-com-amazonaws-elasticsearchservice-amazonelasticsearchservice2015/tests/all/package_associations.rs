@@ -20,6 +20,13 @@
 //! 4. Each list reports only the associations of the resource it names, in a
 //!    stable order, and `MaxResults`/`NextToken` page that set.
 //! 5. A package or a domain the Region does not hold is not found.
+//! 6. An associate naming a package the domain ALREADY holds asks for no change
+//!    and is refused with the modelled 409 `ConflictException`, whatever status
+//!    the held association is in.
+//! 7. That refusal WRITES NOTHING and is stable: however many times it is
+//!    repeated, the held association's stored members are exactly what they
+//!    were — `LastUpdated` included, so no repeat re-stamps the record — and the
+//!    association still settles on the schedule its own install started.
 
 use std::time::Duration;
 
@@ -813,4 +820,107 @@ fn assert_refused_as_held(answer: &Answer, case: &str) {
         "case {case:?}: expected the service's own sentence, got {}",
         answer.body
     );
+}
+
+/// How many repeats one row of RULE 7 issues against the held association.
+///
+/// The rows differ along the repeat COUNT, so a refusal that wrote on the first
+/// call and one that wrote only on a later call are both caught; the recorded
+/// case (a single repeat) is the first row.
+const REPEAT_COUNTS: [usize; 3] = [1, 3, 5];
+
+/// RULE 7: the refusal of a repeat is WRITE-FREE and stable — the held
+/// association keeps every stored member it had, `LastUpdated` included, and
+/// still settles on the schedule its own install started.
+#[tokio::test]
+async fn a_refused_repeat_leaves_the_held_association_exactly_as_it_was() {
+    let router = router();
+    for repeats in REPEAT_COUNTS {
+        let case = format!("{repeats} repeat(s)");
+        let package_id = package(&router, &format!("assoc-stable-dict-{repeats}")).await;
+        let domain_name = domain(&router, &format!("assoc-stable-dom-{repeats}")).await;
+        let installed = associate_when_ready(&router, &package_id, &domain_name).await;
+        assert_eq!(
+            installed.status, 200,
+            "case {case:?}: the install must answer 200, got {} {}",
+            installed.status, installed.body
+        );
+
+        // The record the store holds the instant the install returned: every
+        // later read of this association is a projection of it.
+        let before = held_entry(&router, &domain_name, &case).await;
+        assert!(
+            before.iter().any(|(member, _)| member == "LastUpdated"),
+            "case {case:?}: the stored record must carry LastUpdated for this rule to bite, \
+             got {before:?}"
+        );
+
+        // Every repeat is refused, and none of them touches the record: a
+        // refusal that re-stamped `LastUpdated` or re-versioned the association
+        // would show up here as a difference from what the install stored.
+        for round in 1..=repeats {
+            let refused = associate(&router, &package_id, &domain_name).await;
+            assert_refused_as_held(&refused, &format!("{case}: repeat {round}"));
+            assert_eq!(
+                held_entry(&router, &domain_name, &case).await,
+                before,
+                "case {case:?}: repeat {round} must leave the stored association as it was"
+            );
+        }
+
+        // The clock still owes the move the install started: the refusals
+        // neither restarted the span nor cancelled it.
+        assert_eq!(
+            poll_until_status(&router, &domain_name, "ACTIVE").await,
+            vec!["ACTIVE".to_string()],
+            "case {case:?}: the install must still settle on ACTIVE"
+        );
+        let settled = associate(&router, &package_id, &domain_name).await;
+        assert_refused_as_held(&settled, &format!("{case}: the repeat once settled"));
+        assert_eq!(
+            held_entry(&router, &domain_name, &case).await,
+            before,
+            "case {case:?}: the settled association must still carry the install's own members"
+        );
+
+        // Both reads answer from that one record, so the package is still on
+        // exactly the one domain that installed it.
+        assert_eq!(
+            member_of(
+                &listed(&domains_for_package(&router, &package_id, "").await, &case),
+                "DomainName"
+            ),
+            vec![domain_name.clone()],
+            "case {case:?}: the refusals must leave the package on exactly the domain that \
+             installed it"
+        );
+    }
+}
+
+/// The members of the ONE association `domain_name` holds, minus the single
+/// member the clock moves (`DomainPackageStatus`): what a call that writes
+/// nothing must leave exactly as it found it.
+async fn held_entry(
+    router: &MultiServiceRouter,
+    domain_name: &str,
+    case: &str,
+) -> Vec<(String, Value)> {
+    let entries = listed(&packages_for_domain(router, domain_name, "").await, case);
+    assert_eq!(
+        entries.len(),
+        1,
+        "case {case:?}: expected exactly one held association, got {entries:?}"
+    );
+    entries[0]
+        .as_object()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: an association entry must be an object, got {entry}",
+                entry = entries[0]
+            )
+        })
+        .iter()
+        .filter(|(member, _)| member.as_str() != "DomainPackageStatus")
+        .map(|(member, value)| (member.clone(), value.clone()))
+        .collect()
 }
