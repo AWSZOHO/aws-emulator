@@ -19,9 +19,9 @@
 //! `Emulator` harness `config_setup_and_rule_loop` defines — over a TABLE of inputs
 //! rather than one recorded call: the rows differ along which resource types the request
 //! names and how many (none, one, several, the same one twice, one the account has
-//! nothing of, and the modelled maximum of twenty), which compliance each resource was
-//! placed at, how many rules placed the same resource, and how many resources of a type
-//! there are around the published cap.
+//! nothing of, one no published catalogue entry names at all, and the modelled maximum of
+//! twenty), which compliance each resource was placed at, how many rules placed the same
+//! resource, and how many resources of a type there are around the published cap.
 //!
 //! Recording an evaluation result for a MANAGED rule is something Config does itself
 //! from the configuration state it recorded, which this emulator does not evaluate, so
@@ -92,6 +92,14 @@ const TWENTY_RESOURCE_TYPES: [&str; 20] = [
     "AWS::S3::Bucket",
     "AWS::::Account",
 ];
+
+/// The most characters one requested resource type carries: the input member
+/// `GetComplianceSummaryByResourceTypeRequest$ResourceTypes` is a list of
+/// `StringWithCharLimit256` (`@length(min: 1, max: 256)`) and NOT of the enumerated
+/// `ResourceType`, from `smithy_query(query="operation",
+/// operation="GetComplianceSummaryByResourceType")`, so any string within those bounds is
+/// a resource type a request may ask about.
+const REQUESTED_TYPE_MAX_CHARS: usize = 256;
 
 /// The cap a `ComplianceSummary` counts RESOURCES up to
 /// (`ComplianceSummary$CompliantResourceCount`: "The number of Config rules or Amazon
@@ -340,6 +348,71 @@ async fn every_resource_type_the_request_names_is_summarised_over_its_own_resour
         };
 
         let actual = summaries(case, &emulator, &request).await;
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the summaries {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_requested_type_no_catalogue_entry_names_is_answered_at_zero_in_request_order() {
+    // The request member admits any `StringWithCharLimit256` (see
+    // [`REQUESTED_TYPE_MAX_CHARS`]), so a name outside the published `ResourceType`
+    // catalogue is a type the account simply tracks nothing of: it is answered with
+    // zero-valued counts at its own position, not refused and not dropped. Rows differ
+    // along the name asked about — one shaped like a resource type but naming a service no
+    // catalogue entry carries, one of no such shape at all, the shortest and the longest
+    // the member admits — and along where such names sit among tracked ones.
+    let emulator = emulator_holding(&seeded_rules()).await;
+
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        (
+            "a resource type naming a service the catalogue does not carry",
+            vec!["AWS::Nowhere::Thing".to_string()],
+        ),
+        (
+            "a name of no resource-type shape at all",
+            vec!["not-a-resource-type".to_string()],
+        ),
+        (
+            "the shortest name the member admits",
+            vec!["x".to_string()],
+        ),
+        (
+            "the longest name the member admits",
+            vec!["A".repeat(REQUESTED_TYPE_MAX_CHARS)],
+        ),
+        (
+            "uncatalogued names interleaved with tracked ones",
+            vec![
+                "AWS::Nowhere::Thing".to_string(),
+                EC2_VOLUME.to_string(),
+                "AWS::Nowhere::Other".to_string(),
+                S3_BUCKET.to_string(),
+                "AWS::Nowhere::Thing".to_string(),
+            ],
+        ),
+        (
+            "a tracked type behind an uncatalogued one",
+            vec!["AWS::Nowhere::Thing".to_string(), ACCOUNT.to_string()],
+        ),
+    ];
+
+    for (case, names) in cases {
+        // One summary per ENTRY named, in the order named, each echoing the name the
+        // request supplied; a name nothing tracked is of counts zero either way.
+        let expected: Vec<Summary> = names
+            .iter()
+            .map(|name| expected_for(name.as_str()))
+            .collect();
+        let actual = summaries(case, &emulator, &json!({ "ResourceTypes": names })).await;
+        assert_eq!(
+            actual.len(),
+            names.len(),
+            "case {case:?}: expected one summary per requested type ({:?}), got {actual:?}",
+            names.len()
+        );
         assert_eq!(
             actual, expected,
             "case {case:?}: expected the summaries {expected:?}, got {actual:?}"
