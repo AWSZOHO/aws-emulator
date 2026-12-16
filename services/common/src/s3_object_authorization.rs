@@ -121,6 +121,56 @@ pub fn withholds(
     )
 }
 
+/// The sentence a call the permissions in force WITHHELD is refused with: who was refused, which
+/// IAM action, on which resource, and which of the documents in force withheld the grant.
+///
+/// Stated beside the decision for the reason [`crate::iam_authorization`] states its own wordings
+/// beside the rule: the sentence is one rule, so two services that reach the same decision about
+/// an object call must word it the same way. The object store itself answers a direct request in
+/// exactly this sentence, so a service that decides the call ITSELF — a guest's own command line,
+/// a script a notebook runs — reports what its caller would have read had the call gone through
+/// that service's own front door, which is what tells a client WHICH permission is missing rather
+/// than only that something was denied.
+///
+/// `principal` is the spelling the call was made under (the assumed-role session, not the role),
+/// `action` the fully qualified IAM action ([`crate::iam_authorization::iam_action`]) and
+/// `resource` the ARN of the object the call addressed; the ARN is written in double quotes,
+/// which is how the object store writes it in this sentence (see
+/// [`crate::vpc_endpoint_calls::AddressedCall::quotes_resource`]). WHICH clause closes it follows
+/// what each side said, in IAM's own order: an explicit `Deny` in the resource's own policy, then
+/// one among the identity's documents, then the implicit deny a request no document allows falls
+/// to. Every value comes from the request and from the policies in force.
+///
+/// One service's guest CLI still words such a refusal with the code's own published description
+/// instead of this sentence — `service-com-amazonaws-sagemaker-sagemaker`'s
+/// `state::notebook_hook_cli` — and is to be MIGRATED onto this one, in the change that owns that
+/// service; its reading answers whether the call was withheld without saying which side withheld
+/// it, so the migration is that service's own.
+#[must_use]
+pub fn withheld_call_denial(
+    principal: &str,
+    action: &str,
+    resource: &str,
+    from_role: Option<crate::iam_authorization::Decision>,
+    from_bucket: crate::iam_authorization::Decision,
+) -> String {
+    let reason = if from_bucket == crate::iam_authorization::Decision::Denied {
+        crate::iam_authorization::RESOURCE_POLICY_EXPLICIT_DENY.to_string()
+    } else if from_role == Some(crate::iam_authorization::Decision::Denied) {
+        crate::iam_authorization::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
+    } else {
+        crate::iam_authorization::no_identity_policy_allows(action)
+    };
+    format!(
+        "{} {reason}",
+        crate::iam_authorization::not_authorized_to_perform(
+            principal,
+            action,
+            &format!("\"{resource}\"")
+        )
+    )
+}
+
 /// What the bucket policy `document` says about `action` on `resource` made as `role_arn` —
 /// [`crate::iam_authorization::Decision::NotStated`] for a bucket with no policy, no bucket, or
 /// no object store to ask.
@@ -350,6 +400,79 @@ mod tests {
                 refused, row.withheld,
                 "case {case:?}: expected withheld {}, got {refused}",
                 row.withheld
+            );
+        }
+    }
+
+    /// RULE: a withheld call is refused in AWS's own sentence — the principal that made it, the
+    /// action it asked for, the resource it addressed in double quotes, and the clause naming
+    /// which document withheld the grant, which follows what each side said.
+    ///
+    /// The rows differ along what the rule generalises over: the reading that withheld the call
+    /// (an explicit deny on either side, no grant at all) and the action it withheld.
+    #[test]
+    fn a_withheld_call_is_refused_in_the_sentence_aws_words_such_a_refusal_in() {
+        let principal = format!(
+            "arn:aws:sts::{}:assumed-role/delivery/i-0123456789abcdef0",
+            ::engine::emulator_account_id()
+        );
+        let object = "arn:aws:s3:::archive/data/record";
+        // (case, action, what the role said, what the bucket said, the clause it must close with)
+        // The clauses are IAM's own: "an explicit deny in any policy overrides the allow", and a
+        // request no policy allows falls to the implicit deny ("Policy evaluation logic").
+        let rows = [
+            (
+                "a write no document allows",
+                "s3:PutObject",
+                Some(Decision::NotStated),
+                Decision::NotStated,
+                "because no identity-based policy allows the s3:PutObject action",
+            ),
+            (
+                "a read no document allows",
+                "s3:GetObject",
+                Some(Decision::NotStated),
+                Decision::NotStated,
+                "because no identity-based policy allows the s3:GetObject action",
+            ),
+            (
+                "a call the identity's own documents explicitly deny",
+                "s3:PutObject",
+                Some(Decision::Denied),
+                Decision::NotStated,
+                "with an explicit deny in an identity-based policy",
+            ),
+            (
+                "a call the bucket's own policy explicitly denies",
+                "s3:DeleteObject",
+                Some(Decision::Allowed),
+                Decision::Denied,
+                "with an explicit deny in a resource-based policy",
+            ),
+            (
+                "a call BOTH sides deny, which the resource's own policy is blamed for first",
+                "s3:PutObject",
+                Some(Decision::Denied),
+                Decision::Denied,
+                "with an explicit deny in a resource-based policy",
+            ),
+            (
+                "a call nothing was established about the role for, denied by the bucket",
+                "s3:PutObject",
+                None,
+                Decision::Denied,
+                "with an explicit deny in a resource-based policy",
+            ),
+        ];
+        for (case, action, from_role, from_bucket, reason) in rows {
+            let said = withheld_call_denial(&principal, action, object, from_role, from_bucket);
+            let expected = format!(
+                "User: {principal} is not authorized to perform: {action} on resource: \
+                 \"{object}\" {reason}"
+            );
+            assert_eq!(
+                said, expected,
+                "case {case:?}: expected {expected:?}, got {said:?}"
             );
         }
     }

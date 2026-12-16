@@ -107,20 +107,41 @@ const REPORT_KEY: &str = "report/record";
 /// nothing ever writes to it.
 const OTHER_BUCKET: &str = "asgscope-elsewhere";
 
-/// The code Amazon S3 answers a call its authorization refuses with, and the sentence that code
-/// carries (Amazon S3 "Error responses", list of error codes: "AccessDenied — Access Denied").
+/// The code Amazon S3 answers a call its authorization refuses with (Amazon S3 "Error
+/// responses", list of error codes: "AccessDenied").
 const ACCESS_DENIED: &str = "AccessDenied";
-const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
+
+/// The IAM action an object write is judged under, which is also the action a refusal names.
+const PUT_OBJECT_ACTION: &str = "s3:PutObject";
+
+/// The clause IAM closes its refusal with when a document in force EXPLICITLY DENIES the call
+/// ("an explicit deny in any policy overrides the allow"), and the one for a call no document
+/// allows, which falls to the implicit deny (IAM User Guide, *Policy evaluation logic*).
+const IDENTITY_DENY_CLAUSE: &str = "with an explicit deny in an identity-based policy";
+const NO_GRANT_CLAUSE: &str = "because no identity-based policy allows the {action} action";
 
 /// The whole LINE the AWS CLI reports a refused call in — its own diagnostic prefix
 /// (`aws: [ERROR]: `, the program's name and the severity it reports under) in front of the
 /// sentence the call came back with, "An error occurred (<code>) when calling the <operation>
 /// operation: <message>" — for the write under test, which is the line each refused row's machine
 /// carries onward in its report.
-fn refusal_sentence() -> String {
+///
+/// The message is the object store's own account of WHY: the session the machine's calls are made
+/// as, the action it asked for, the object it addressed, and the clause naming which document
+/// withheld the grant — an explicit `Deny` where the row's own document carries one about the
+/// write, and otherwise the implicit deny a call no statement allows falls to. Every value comes
+/// from the row and from this emulator's own account id.
+fn refusal_sentence(role: &str, instance: &str, bucket: &str, key: &str, denied: bool) -> String {
+    let reason = if denied {
+        IDENTITY_DENY_CLAUSE.to_string()
+    } else {
+        NO_GRANT_CLAUSE.replace("{action}", PUT_OBJECT_ACTION)
+    };
     format!(
         "aws: [ERROR]: An error occurred ({ACCESS_DENIED}) when calling the PutObject operation: \
-         {ACCESS_DENIED_MESSAGE}"
+         User: arn:aws:sts::{account}:assumed-role/{role}/{instance} is not authorized to \
+         perform: {PUT_OBJECT_ACTION} on resource: \"arn:aws:s3:::{bucket}/{key}\" {reason}",
+        account = engine::emulator_account_id()
     )
 }
 
@@ -807,6 +828,9 @@ struct Launched {
     row: Row,
     bucket: String,
     group: String,
+    /// The instance profile the machine runs as, whose own role is what a refusal names the
+    /// session of ([`create_profile`] names that role after it).
+    profile: String,
 }
 
 #[test]
@@ -858,6 +882,7 @@ fn an_asg_guests_write_is_served_exactly_where_its_instance_roles_policy_covers_
                     row: *row,
                     bucket,
                     group,
+                    profile,
                 });
             }
 
@@ -879,7 +904,16 @@ fn an_asg_guests_write_is_served_exactly_where_its_instance_roles_policy_covers_
                 let sentence = if held.row.admitted {
                     String::new()
                 } else {
-                    refusal_sentence()
+                    refusal_sentence(
+                        &format!("{}-role", held.profile),
+                        &instance,
+                        &held.bucket,
+                        held.row.probe,
+                        held.row
+                            .scope
+                            .iter()
+                            .any(|statement| statement.effect == "Deny"),
+                    )
                 };
                 // The report's first line is what the program observed about the call, and the
                 // lines after it are the diagnostics the command wrote verbatim: the whole

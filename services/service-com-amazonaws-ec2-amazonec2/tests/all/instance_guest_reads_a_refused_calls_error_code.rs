@@ -21,6 +21,16 @@
 //! in a pipeline) and WHICH utility read the code out of that text (the stream editor over a
 //! basic and over an extended expression, `cut` between the parentheses, `grep -o` with `tr`).
 //!
+//! The second rule here is about the MESSAGE that code carries
+//! ([`a_guest_reads_why_the_permissions_in_force_withheld_its_call`]): a request the permissions
+//! in force do not allow is refused in the sentence AWS words such a refusal in — who was refused,
+//! which IAM action, on which resource, and which of the documents in force withheld the grant —
+//! so the guest's capture says WHICH permission is missing rather than only that something was
+//! denied. Its rows differ along the reading that withheld the call (no grant at all, an explicit
+//! deny in the identity's own documents, an explicit deny in the bucket's own policy), along the
+//! action it withheld (`s3:PutObject`, `s3:GetObject`) and along the command group that asked for
+//! it.
+//!
 //! Nothing here waits a fixed time: the boot is a stored due instant, so a case LOOKS AGAIN
 //! until the object is there or [`DEADLINE`] passes, and no assertion is made about elapsed
 //! time.
@@ -61,6 +71,13 @@ const BUCKET: &str = "guest-observed-refusals";
 /// client's own least-privilege policy for a machine that writes exactly one artefact.
 const ALLOWED_PREFIX: &str = "allowed";
 const OTHER_PREFIX: &str = "other";
+
+/// The prefix the role's own documents explicitly DENY the write under, and the one the BUCKET's
+/// own policy denies it under — the two readings that withhold a call beside the absence of any
+/// grant ([`OTHER_PREFIX`]), each of which a refusal names differently because each needs a
+/// different fix.
+const IDENTITY_DENIED_PREFIX: &str = "identity-denied";
+const BUCKET_DENIED_PREFIX: &str = "bucket-denied";
 
 /// The instance profile every launch runs as.
 const PROFILE: &str = "refusal-observer";
@@ -340,4 +357,211 @@ async fn a_guest_carries_the_code_the_call_its_role_withheld_was_refused_with() 
             row.case
         );
     }
+}
+
+/// The second inline document the role carries: it ALLOWS the write under the two prefixes whose
+/// refusal is a DENY rather than a missing grant, so what withholds each of those calls is the
+/// deny itself and not the absence of a grant.
+fn grants_the_denied_prefixes() -> String {
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[\
+         {{\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\
+         \"Resource\":\"arn:aws:s3:::{BUCKET}/{IDENTITY_DENIED_PREFIX}/*\"}},\
+         {{\"Effect\":\"Deny\",\"Action\":\"s3:PutObject\",\
+         \"Resource\":\"arn:aws:s3:::{BUCKET}/{IDENTITY_DENIED_PREFIX}/*\"}},\
+         {{\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\
+         \"Resource\":\"arn:aws:s3:::{BUCKET}/{BUCKET_DENIED_PREFIX}/*\"}}]}}"
+    )
+}
+
+/// The bucket's OWN policy: one statement denying the account the write under
+/// [`BUCKET_DENIED_PREFIX`], which is the resource-based half of the same decision. A statement
+/// naming the account covers every principal of it, so it reaches the session the machine's calls
+/// are made as.
+fn bucket_denies_its_own_prefix() -> String {
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Deny\",\
+         \"Principal\":{{\"AWS\":\"arn:aws:iam::{account}:root\"}},\
+         \"Action\":\"s3:PutObject\",\
+         \"Resource\":\"arn:aws:s3:::{BUCKET}/{BUCKET_DENIED_PREFIX}/*\"}}]}}",
+        account = engine::emulator_account_id()
+    )
+}
+
+/// One row: a command whose call the permissions in force withhold, and the clause the refusal of
+/// it closes with.
+struct Withheld {
+    case: &'static str,
+    /// The command line the program runs, with `{bucket}` and `{key}` still to fill in.
+    command: &'static str,
+    /// The prefix the call addresses, which decides WHICH reading withholds it.
+    prefix: &'static str,
+    /// The leaf of the key under that prefix.
+    name: &'static str,
+    /// The API operation the call is — also the name of the action it is judged under
+    /// (`s3:<operation>`).
+    operation: &'static str,
+    /// The clause the sentence closes with, `{action}` still to fill in.
+    reason: &'static str,
+}
+
+/// The clause IAM closes the sentence with when NO document in force allows the action, which is
+/// the implicit deny a request falls to ("if the applicable policies don't include an Allow
+/// action, then the request is denied", IAM User Guide, *Policy evaluation logic*).
+const NO_GRANT_CLAUSE: &str = "because no identity-based policy allows the {action} action";
+
+/// The clause for an explicit `Deny` in one of the documents in force — "an explicit deny in any
+/// policy overrides the allow" — stated for each side of the decision, since each names a
+/// different document to fix.
+const IDENTITY_DENY_CLAUSE: &str = "with an explicit deny in an identity-based policy";
+const RESOURCE_DENY_CLAUSE: &str = "with an explicit deny in a resource-based policy";
+
+/// RULE: a call the permissions in force withhold is refused in the sentence AWS words such a
+/// refusal in — the principal that made it, the action it asked for, the resource it addressed and
+/// the document that withheld the grant — so a guest's own capture of its command's diagnostics
+/// names the missing permission.
+#[tokio::test]
+async fn a_guest_reads_why_the_permissions_in_force_withheld_its_call() {
+    let rows: &[Withheld] = &[
+        Withheld {
+            case: "a write no statement of the role's documents covers",
+            command: "aws s3api put-object --bucket {bucket} --key {key} --body /tmp/payload",
+            prefix: OTHER_PREFIX,
+            name: "api-write",
+            operation: "PutObject",
+            reason: NO_GRANT_CLAUSE,
+        },
+        Withheld {
+            case: "the same write asked for by the file-oriented transfer command",
+            command: "aws s3 cp /tmp/payload s3://{bucket}/{key}",
+            prefix: OTHER_PREFIX,
+            name: "copied-write",
+            operation: "PutObject",
+            reason: NO_GRANT_CLAUSE,
+        },
+        Withheld {
+            case: "a READ no statement of the role's documents covers",
+            command: "aws s3api get-object --bucket {bucket} --key {key} /tmp/fetched",
+            prefix: OTHER_PREFIX,
+            name: "read",
+            operation: "GetObject",
+            reason: NO_GRANT_CLAUSE,
+        },
+        Withheld {
+            case: "a write the role's own documents explicitly deny",
+            command: "aws s3api put-object --bucket {bucket} --key {key} --body /tmp/payload",
+            prefix: IDENTITY_DENIED_PREFIX,
+            name: "write",
+            operation: "PutObject",
+            reason: IDENTITY_DENY_CLAUSE,
+        },
+        Withheld {
+            case: "a write the bucket's own policy explicitly denies",
+            command: "aws s3api put-object --bucket {bucket} --key {key} --body /tmp/payload",
+            prefix: BUCKET_DENIED_PREFIX,
+            name: "write",
+            operation: "PutObject",
+            reason: RESOURCE_DENY_CLAUSE,
+        },
+    ];
+    let (router, engine) = emulator();
+    let image_id = {
+        let store = engine.state::<Ec2State>();
+        let mut guard = store.lock();
+        guard.insert_image(ImageSpec {
+            name: IMAGE_NAME.to_string(),
+            ..ImageSpec::default()
+        })
+    };
+    let (status, body) = s3_request(&router, "PUT", &format!("/{BUCKET}"), Bytes::new()).await;
+    assert_eq!(
+        status, 200,
+        "setup: CreateBucket({BUCKET}) must be served, got {status} with {body}"
+    );
+    let document = bucket_denies_its_own_prefix();
+    let (status, body) = s3_request(
+        &router,
+        "PUT",
+        &format!("/{BUCKET}?policy"),
+        Bytes::from(document),
+    )
+    .await;
+    assert!(
+        (200..300).contains(&status),
+        "setup: PutBucketPolicy({BUCKET}) must be served, got {status} with {body}"
+    );
+    held_profile(&router).await;
+    let document = grants_the_denied_prefixes();
+    iam_call(
+        &router,
+        "PutRolePolicy",
+        &[
+            ("RoleName", PROFILE),
+            ("PolicyName", "denied-prefix-grants"),
+            ("PolicyDocument", &document),
+        ],
+    )
+    .await;
+    // Every instance is launched FIRST, so the boots of the rows run side by side.
+    let mut launched: Vec<Launched<'_>> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let key = format!("{}/{}", row.prefix, row.name);
+        let observed = format!("{ALLOWED_PREFIX}/why-{index}");
+        let command = row
+            .command
+            .replace("{bucket}", BUCKET)
+            .replace("{key}", &key);
+        let program = format!(
+            "#!/bin/bash\n\
+             echo payload > /tmp/payload\n\
+             ERR=$({command} 2>&1)\n\
+             echo \"$ERR\" > /tmp/err\n\
+             aws s3 cp /tmp/err s3://{BUCKET}/{observed}\n"
+        );
+        let instance = launch(&router, row.case, &image_id, &program).await;
+        launched.push(Launched {
+            row,
+            key,
+            instance,
+            observed,
+        });
+    }
+    for Launched {
+        row,
+        key,
+        instance,
+        observed,
+    } in &launched
+    {
+        let written = object_once_written(&router, row.case, observed).await;
+        // The sentence the refusal carries, built from the request and from this emulator's own
+        // identity: the session the machine's calls are made as, the action the command asked
+        // for, the object it addressed, and the clause naming what withheld the grant.
+        let action = format!("s3:{}", row.operation);
+        let session = format!(
+            "arn:aws:sts::{}:assumed-role/{PROFILE}/{instance}",
+            engine::emulator_account_id()
+        );
+        let sentence = format!(
+            "An error occurred ({ACCESS_DENIED}) when calling the {} operation: User: {session} \
+             is not authorized to perform: {action} on resource: \"arn:aws:s3:::{BUCKET}/{key}\" \
+             {}",
+            row.operation,
+            row.reason.replace("{action}", &action)
+        );
+        assert!(
+            written.contains(&sentence),
+            "case {:?}: expected the guest's capture to carry {sentence:?}, got {written:?}",
+            row.case
+        );
+    }
+}
+
+/// One row's launched machine: the machine, the key its withheld call addressed and the key it
+/// leaves what it captured under.
+struct Launched<'a> {
+    row: &'a Withheld,
+    key: String,
+    instance: String,
+    observed: String,
 }

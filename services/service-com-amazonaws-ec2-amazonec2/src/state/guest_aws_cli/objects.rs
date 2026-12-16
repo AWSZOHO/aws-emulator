@@ -57,7 +57,12 @@
 //!   nothing was established about leaves the bucket's own policy as the only thing in force.
 //!   What this module adds is where the role's documents are READ: off the store that holds
 //!   them, because the boot that makes the call is performed under this service's own guard and
-//!   has no request of its own to ask over.
+//!   has no request of its own to ask over. A call they withhold is refused in the words that
+//!   service refuses one in — the sentence naming the session the call was made as, the action it
+//!   asked for, the object it addressed and which document withheld the grant
+//!   ([`authorization::withheld_call_denial`]) — so a program that captures its command's
+//!   diagnostics learns
+//!   WHICH permission is missing rather than only that something was denied.
 //!
 //! # Where it runs, and what it locks
 //!
@@ -604,7 +609,8 @@ impl GuestObjectCli {
 
     /// Whether the permissions in force allow `operation` on the object `address` names at all —
     /// and the sentence the CLI reports where they do not, which is the refusal's own code and
-    /// message in the words the CLI reports a service's refusal in.
+    /// message ([`authorization::withheld_call_denial`], the sentence the object store words such
+    /// a refusal in) in the words the CLI reports a service's refusal in.
     ///
     /// Both sides are weighed through the workspace's ONE reading of that question
     /// ([`authorization::bucket_policy_decision`] for the destination bucket's own policy and
@@ -643,7 +649,13 @@ impl GuestObjectCli {
             return Err(cli::service_answered(
                 operation,
                 ACCESS_DENIED_CODE,
-                ACCESS_DENIED_MESSAGE,
+                &authorization::withheld_call_denial(
+                    &caller.session_arn,
+                    &action,
+                    &resource,
+                    from_role,
+                    from_bucket,
+                ),
             ));
         }
         Ok(())
@@ -665,11 +677,12 @@ impl GuestObjectCli {
     }
 }
 
-/// The code Amazon S3 answers a call its authorization refuses with, and the sentence that code
-/// carries (Amazon S3 "Error responses", list of error codes: "AccessDenied — Access Denied").
+/// The code Amazon S3 answers a call its authorization refuses with (Amazon S3 "Error
+/// responses", list of error codes: "AccessDenied — Access Denied"), at HTTP 403. The SENTENCE
+/// it carries is the workspace's one statement of that refusal
+/// ([`authorization::withheld_call_denial`]), so a guest reads the same words the object store
+/// answers a direct request with.
 const ACCESS_DENIED_CODE: &str = "AccessDenied";
-/// See [`ACCESS_DENIED_CODE`].
-const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
 /// What the CLI prints for one call: the members the service answered, as the document that
 /// group's member list builds ([`cli::printed_document`]).
