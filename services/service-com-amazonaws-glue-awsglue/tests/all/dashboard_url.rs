@@ -16,16 +16,35 @@
 //! The rows below differ along what the rule generalises over: the resource type asked for
 //! (every value of the modelled enum), whether a resource of that name exists, the form of
 //! the `ResourceId`, and whether the call carries a `RequestOrigin`.
+//!
+//! THE ADDRESS half of the rule: the `Url` a served `SESSION` is answered with is the address
+//! of THAT session's dashboard ON THIS EMULATOR — presigned against this emulator's own signer
+//! for the bounded span this service signs a session's own documents for — which a client then
+//! fetches that session's dashboard from, and never a console host this emulator does not
+//! serve. Those rows differ along the runtime the session was created with, the form of its id
+//! (including one whose characters have to be encoded into a URL), and how far the clock and
+//! the statements submitted to it have got.
+//!
+//! Nothing here waits for a fixed span: a test that needs a status the clock owes makes that
+//! transition DUE in the store and reads the session back, so no outcome depends on how fast
+//! the host runs.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::messages::{
     dashboard_url_not_supported, DASHBOARD_URL_RESOURCE_NOT_FOUND,
 };
-use smithy_server_runtime::MultiServiceRouter;
+use service_com_amazonaws_glue_awsglue::state::{
+    SESSION_DASHBOARD_MEDIA_TYPE, SESSION_DASHBOARD_URL_VALIDITY,
+};
+use smithy_server_runtime::{MultiServiceRouter, MAX_SIGNED_URL_EXPIRY, UNSERVED_URL_BASE};
 
 use crate::job_runs::{already_past, job_body};
+use crate::session_system_logs::{
+    addressed_location, download, query_fields, SIGNATURE_FIELDS,
+};
 use crate::statements::{create_session, set_session_due};
 use crate::wire::{call, emulator, emulator_on, error_code, error_message, ok};
 
@@ -238,6 +257,239 @@ async fn a_deleted_session_is_refused_with_this_operations_own_miss_text() {
             "case {id}: the dashboard miss and the session read's miss must differ"
         );
     }
+}
+
+/// The `Url` the operation answers for the session `id`, which must be served.
+async fn served_dashboard_url(router: &MultiServiceRouter, case: &str, id: &str) -> String {
+    let (status, body) = dashboard_url(router, id, SESSION, None).await;
+    assert_eq!(
+        status, 200,
+        "case {case}: a session this endpoint holds must be answered with its dashboard URL, \
+         got {status} with {body}"
+    );
+    body["Url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: the answer must carry a Url, got {body}"))
+        .to_string()
+}
+
+/// THE ADDRESS half of the rule, asserted on one URL: an address this emulator hands a caller
+/// to follow later leads BACK to this emulator rather than to a console host it does not serve,
+/// is signed for this service, addresses the dashboard of the session it was asked for, and
+/// carries the bounded validity this service gives such an address.
+fn assert_dashboard_address_of(case: &str, url: &str, id: &str) {
+    assert!(
+        url.starts_with(UNSERVED_URL_BASE),
+        "case {case}: a dashboard URL leads back to this emulator ({UNSERVED_URL_BASE}), got \
+         {url}"
+    );
+    assert!(
+        !url.contains("amazonaws.com") && !url.contains("console.aws.amazon.com"),
+        "case {case}: the address must not announce a host this emulator does not serve, got \
+         {url}"
+    );
+    let location = addressed_location(url);
+    assert!(
+        location.ends_with("/dashboard"),
+        "case {case}: the address must name the session's dashboard, got {url}"
+    );
+    let fields = query_fields(case, url);
+    for field in SIGNATURE_FIELDS {
+        assert!(
+            fields.get(field).is_some_and(|value| !value.is_empty()),
+            "case {case}: a presigned URL carries {field}, got {url}"
+        );
+    }
+    assert!(
+        fields
+            .get("X-Amz-Credential")
+            .is_some_and(|scope| scope.contains("glue")),
+        "case {case}: the URL must be signed for this service, got {url}"
+    );
+    let expires = fields["X-Amz-Expires"].parse::<u64>().unwrap_or_else(|error| {
+        panic!("case {case}: X-Amz-Expires counts seconds, got {error} in {url}")
+    });
+    assert_eq!(
+        expires,
+        SESSION_DASHBOARD_URL_VALIDITY.as_secs(),
+        "case {case}: the URL must declare the validity this service gives a dashboard \
+         address, got {url}"
+    );
+    assert!(
+        expires > 0 && Duration::from_secs(expires) <= MAX_SIGNED_URL_EXPIRY,
+        "case {case}: the validity must be bounded (0 < {expires}s <= {}s), got {url}",
+        MAX_SIGNED_URL_EXPIRY.as_secs()
+    );
+    // The location names the session the dashboard is of, so no two sessions share an address.
+    // The id travels percent-encoded where its characters need it, which is why the comparison
+    // is made on the DECODED location.
+    let decoded = location.replace("%20", " ");
+    assert!(
+        decoded.contains(id),
+        "case {case}: the address must name the session {id} it is the dashboard of, got {url}"
+    );
+}
+
+/// RULE: a served `SESSION` is answered with the presigned address of that session's own
+/// dashboard on this emulator, and a fetch of that address serves this emulator's record of
+/// THAT session.
+///
+/// The rows differ along the runtime the session was created with and the form of its id.
+#[tokio::test]
+async fn the_dashboard_url_addresses_that_sessions_dashboard_on_this_emulator() {
+    let router = emulator();
+
+    // (case, the session id, the create members over the required ones, a figure the dashboard
+    // must report for it)
+    let rows: [(&str, &str, Value, &str); 5] = [
+        (
+            "a session created with no capacity or version named",
+            "dashboard-default",
+            json!({}),
+            "SessionType: LIVY",
+        ),
+        (
+            "a session on a named Glue version with a worker configuration",
+            "dashboard-versioned",
+            json!({ "GlueVersion": "5.0", "WorkerType": "G.2X", "NumberOfWorkers": 5 }),
+            "GlueVersion: 5.0",
+        ),
+        (
+            "a session asking for DPU capacity",
+            "dashboard.capacity.9",
+            json!({ "MaxCapacity": 2.0 }),
+            "MaxCapacity: 2",
+        ),
+        (
+            "a Spark Connect session",
+            "dashboard-spark-connect",
+            json!({ "SessionType": "SPARK_CONNECT" }),
+            "SessionType: SPARK_CONNECT",
+        ),
+        (
+            "a session whose id has to be encoded into a URL",
+            "team dashboard 7",
+            json!({}),
+            "SessionType: LIVY",
+        ),
+    ];
+
+    let mut addresses: Vec<String> = Vec::new();
+    for (case, id, extra, reported) in rows {
+        create_session(&router, id, extra).await;
+        let url = served_dashboard_url(&router, case, id).await;
+        assert_dashboard_address_of(case, &url, id);
+        addresses.push(addressed_location(&url).to_string());
+
+        let served = download(&router, &url).await;
+        assert_eq!(
+            served.status, 200,
+            "case {case}: the address must serve the dashboard, got {} with {:?}",
+            served.status, served.text
+        );
+        assert_eq!(
+            served.content_type.as_deref(),
+            Some(SESSION_DASHBOARD_MEDIA_TYPE),
+            "case {case}: the dashboard is served as text, got {:?}",
+            served.content_type
+        );
+        assert!(
+            served.text.contains(&format!("session {id}")),
+            "case {case}: the dashboard must name the session it reports on, got {}",
+            served.text
+        );
+        assert!(
+            served.text.contains(reported),
+            "case {case}: the dashboard must report the runtime the create asked for \
+             ({reported}), got {}",
+            served.text
+        );
+        assert!(
+            served.text.contains("Status: PROVISIONING since "),
+            "case {case}: a session whose provisioning is not due yet is reported as such, got \
+             {}",
+            served.text
+        );
+    }
+
+    // No two sessions share a dashboard address: the id is part of the location.
+    let mut located = addresses.clone();
+    located.sort();
+    located.dedup();
+    assert_eq!(
+        located.len(),
+        addresses.len(),
+        "two sessions must not share a dashboard address, got {addresses:?}"
+    );
+}
+
+/// RULE: the dashboard follows the session's own record, so a status the clock has since made
+/// due and a statement the session has taken are reported by the fetch — and the address of a
+/// session this endpoint no longer holds serves nothing.
+#[tokio::test]
+async fn the_dashboard_follows_the_sessions_status_and_statements() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator_on(engine.clone());
+    let id = "dashboard-statements";
+    let case = "a session that has taken a statement";
+    create_session(&router, id, json!({})).await;
+
+    // The provisioning the clock owed is made DUE and read back, so the session is READY
+    // without anything waiting for a span to pass.
+    set_session_due(&engine, id, already_past());
+    let read = ok(&router, "GetSession", &json!({ "Id": id })).await;
+    assert_eq!(
+        read["Session"]["Status"].as_str(),
+        Some("READY"),
+        "case {case}: the session must be ready once its provisioning is due, got {read}"
+    );
+
+    let code = "print(1 + 1)";
+    let submitted = ok(
+        &router,
+        "RunStatement",
+        &json!({ "SessionId": id, "Code": code }),
+    )
+    .await;
+    let statement_id = submitted["Id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("case {case}: RunStatement must answer an Id, got {submitted}"));
+
+    let url = served_dashboard_url(&router, case, id).await;
+    assert_dashboard_address_of(case, &url, id);
+    let served = download(&router, &url).await;
+    assert_eq!(
+        served.status, 200,
+        "case {case}: the address must serve the dashboard, got {} with {:?}",
+        served.status, served.text
+    );
+    assert!(
+        served.text.contains("Status: READY since "),
+        "case {case}: the dashboard must report the status the clock had reached, got {}",
+        served.text
+    );
+    assert!(
+        served.text.contains("Statements: 1")
+            && served.text.contains(&format!("Statement {statement_id}: ")),
+        "case {case}: the dashboard must report the statement the session took, got {}",
+        served.text
+    );
+    assert!(
+        !served.text.contains(code),
+        "case {case}: the dashboard must not write the submitted code out, got {}",
+        served.text
+    );
+
+    // The address of a session this endpoint no longer holds serves nothing: the dashboard is
+    // the session's own record, so there is none once the session is gone.
+    ok(&router, "DeleteSession", &json!({ "Id": id })).await;
+    let gone = download(&router, &url).await;
+    assert_eq!(
+        gone.status, 404,
+        "case {case}: a deleted session's dashboard address must serve nothing, got {} with \
+         {:?}",
+        gone.status, gone.text
+    );
 }
 
 /// Every value of the modelled resource-type enum is answered with ONE of the operation's

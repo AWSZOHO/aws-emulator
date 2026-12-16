@@ -46,7 +46,10 @@ const OPERATION: &str = "GetSystemLogsForSession";
 
 /// The fields a SigV4 query-signed URL carries: what makes it verifiable, and what bounds how
 /// long it verifies for.
-const SIGNATURE_FIELDS: [&str; 6] = [
+///
+/// One copy, shared with every suite that reads an address this service presigned
+/// ([`crate::dashboard_url`]).
+pub(crate) const SIGNATURE_FIELDS: [&str; 6] = [
     "X-Amz-Algorithm",
     "X-Amz-Credential",
     "X-Amz-Date",
@@ -87,15 +90,18 @@ fn emulator_and_engine() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
 
 /// What one download of an address this service handed out answered: its status, the media
 /// type it was served under, and its bytes as text.
-struct Downloaded {
-    status: u16,
-    content_type: Option<String>,
-    text: String,
+///
+/// One copy, shared with every suite that follows an address this service handed out
+/// ([`crate::dashboard_url`]).
+pub(crate) struct Downloaded {
+    pub(crate) status: u16,
+    pub(crate) content_type: Option<String>,
+    pub(crate) text: String,
 }
 
 /// Follow an ABSOLUTE URL this service handed out, the way a client follows one: a bare `GET`
 /// of the address itself, with no `Authorization` header and no body.
-async fn download(router: &MultiServiceRouter, url: &str) -> Downloaded {
+pub(crate) async fn download(router: &MultiServiceRouter, url: &str) -> Downloaded {
     let request = smithy_server_runtime::http::Request::builder()
         .method("GET")
         .uri(url)
@@ -127,12 +133,12 @@ async fn system_logs_url(router: &MultiServiceRouter, case: &str, id: &str) -> S
 }
 
 /// Everything before the query a URL carries: the location it addresses.
-fn addressed_location(url: &str) -> &str {
+pub(crate) fn addressed_location(url: &str) -> &str {
     url.split('?').next().unwrap_or(url)
 }
 
 /// The query fields a URL carries, `name` to `value`, each as the URL spells it.
-fn query_fields(case: &str, url: &str) -> BTreeMap<String, String> {
+pub(crate) fn query_fields(case: &str, url: &str) -> BTreeMap<String, String> {
     let query = url
         .split_once('?')
         .unwrap_or_else(|| panic!("case {case}: expected a presigned URL carrying a query, got {url}"))

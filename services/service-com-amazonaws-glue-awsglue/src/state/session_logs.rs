@@ -178,7 +178,10 @@ fn log_line(at: SystemTime, level: &str, source: &str, message: &str) -> String 
 /// An instant as a log line states it: the ISO 8601 form at the resolution this service states
 /// an instant to ([`to_date_time`], whole milliseconds), so a line's time and the same instant
 /// reported by `GetSession` name one moment.
-fn log_instant(at: SystemTime) -> String {
+///
+/// Shared with the other document this service renders off a session's record
+/// ([`super::session_dashboard`]), so the two state one instant the same way.
+pub(super) fn log_instant(at: SystemTime) -> String {
     to_date_time(at)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .unwrap_or_default()

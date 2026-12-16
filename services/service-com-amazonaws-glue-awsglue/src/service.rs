@@ -117,6 +117,11 @@ pub mod unreadable_values;
 /// [`Service::override_operation`] below rather than through the generated routing table.
 pub mod session_system_logs;
 
+/// Serves the presigned address `GetDashboardUrl` hands out for a session's Spark monitoring
+/// DASHBOARD: the model binds no operation to that path either, so the route is claimed in
+/// [`Service::override_operation`] below beside the system-log one.
+pub mod session_dashboard;
+
 /// The predefined worker types this service accepts, and the clause a value outside them is
 /// refused with: the one statement of that value set, which several operations judge a
 /// request against.
@@ -172,6 +177,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// system log. Claimed through [`Service::override_operation`], which hands it the
     /// requests it claims (see [`session_system_logs`]).
     session_system_logs: session_system_logs::SessionSystemLogsRoute<Eng>,
+    /// Serves a fetch of the presigned address this service hands out for a session's Spark
+    /// monitoring dashboard. Claimed the same way, and for the same reason, as
+    /// [`Self::session_system_logs`] (see [`session_dashboard`]).
+    session_dashboard: session_dashboard::SessionDashboardRoute<Eng>,
     /// Serves the operations this service answers in the REST/JSON MEDIA TYPE
     /// ([`REST_JSON_MEDIA_TYPE_OPERATIONS`]) exactly as the generated routing table would,
     /// and reports the request id on the answer the same way [`Self::request_id`] does —
@@ -192,7 +201,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             input_refusals: glue_input_validation_table::<Eng>(),
             request_id: RequestIdHeaderOperation,
             rest_json_media_type: RequestIdReportedOperation::new(with_rest_json_media_type),
-            session_system_logs: session_system_logs::SessionSystemLogsRoute::new(engine),
+            session_system_logs: session_system_logs::SessionSystemLogsRoute::new(Arc::clone(
+                &engine,
+            )),
+            session_dashboard: session_dashboard::SessionDashboardRoute::new(engine),
         }
     }
 }
@@ -242,6 +254,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             .is_some()
         {
             return Some(&self.session_system_logs as &dyn ErasedOperation);
+        }
+        // The FETCH of a session's Spark monitoring dashboard, which the generated table cannot
+        // serve either: the dashboard is the artifact a `GetDashboardUrlResponse` member points
+        // at rather than an API call (see [`session_dashboard`]).
+        if self
+            .session_dashboard
+            .claims(req, self.entry.identity().signing_name())
+            .is_some()
+        {
+            return Some(&self.session_dashboard as &dyn ErasedOperation);
         }
         // Serve the operations whose own input validation this service words itself
         // through their [`GlueInputValidation`] wrapper, so a request that leaves one of

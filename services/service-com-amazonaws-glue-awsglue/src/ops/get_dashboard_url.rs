@@ -15,7 +15,11 @@
 //!   resource KIND, not about the resource.
 //! * `SESSION` is looked up in the Region the request is served in
 //!   ([`crate::state::ComAmazonawsGlueAwsglueState::sessions`]): a session this endpoint
-//!   holds is answered with the dashboard URL of THAT session, and a `ResourceId` no
+//!   holds is answered with the dashboard URL of THAT session — the PRESIGNED address of its
+//!   dashboard on this emulator ([`crate::state::session_dashboard_url`]), which the route
+//!   beside it serves ([`crate::service::session_dashboard`]), so a caller that follows the
+//!   URL reaches the endpoint that answered rather than a console host this emulator does not
+//!   serve — and a `ResourceId` no
 //!   session of this endpoint has is the modelled `EntityNotFoundException` with this
 //!   operation's fixed, generic miss text, which discloses neither the id nor the kind
 //!   ([`crate::state::messages::DASHBOARD_URL_RESOURCE_NOT_FOUND`]). Handing out a URL for
@@ -95,20 +99,6 @@ use super::types::*;
 /// The one `GlueResourceType` whose resource this operation resolves: of the modelled enum
 /// (`JOB | SESSION`, from `smithy_query shape=GlueResourceType`), the interactive session.
 const SESSION_RESOURCE_TYPE: &str = "SESSION";
-
-/// The Spark monitoring dashboard URL of the session `session_id`, served in `region`.
-///
-/// AWS publishes no format for it — the model says only that `Url` is "The URL for the Spark
-/// monitoring dashboard" of the resource the request named — so what is pinned here is what
-/// a caller can act on: an `https` URL on the regional console host that names the session it
-/// was asked for, built from the Region the request was served in and the id it addressed.
-/// Two calls for one session therefore answer one URL, and no two sessions share one.
-fn session_dashboard_url(region: &str, session_id: &str) -> String {
-    format!(
-        "https://{region}.console.aws.amazon.com/gluestudio/home?region={region}\
-         #/session/{session_id}/dashboard"
-    )
-}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -215,9 +205,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                Ok(GetDashboardUrlOutput {
-                    url: session_dashboard_url(&region, &input.resource_id),
-                })
+                // "The URL for the Spark monitoring dashboard": the presigned address of THIS
+                // session's dashboard on this emulator, which the route beside it serves
+                // ([`crate::state::session_dashboard_url`]) — never a console host this
+                // emulator does not serve.
+                let Some(url) = crate::state::session_dashboard_url(ctx, &region, &input.resource_id)
+                else {
+                    return Err(GetDashboardUrlErrorModeled::InternalServiceException(
+                        InternalServiceException {
+                            message: Some(
+                                "the dashboard URL for this session could not be signed".into(),
+                            ),
+                        },
+                    )
+                    .into());
+                };
+                Ok(GetDashboardUrlOutput { url })
             }
             // Every other kind of resource — `JOB`, and anything a later model version
             // adds — has no dashboard this operation serves, which is a refusal about the

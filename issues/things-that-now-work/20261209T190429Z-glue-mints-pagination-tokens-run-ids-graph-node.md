@@ -45,3 +45,37 @@ Cause 4: $.Workflow.Graph.Nodes[0].UniqueId, .Nodes[1].UniqueId, .Edges[0].Sourc
 
 ## Steps to Reproduce
 Replay trace set simparity-wire-aws-v1 and inspect glue-cflog-get-tables-paginated-and-filtered#task#6; glue-data-quality-ruleset-evaluation-run-cancel-and-recancel#task#9; glue-spark-connect-session-dashboard-url#task#5; glue-workflow-trigger-lifecycle#task#7. Each step asserts the issued form of the identifier/URL, not a literal value.
+
+## Resolution
+
+Cause 3 is FIXED, and the fixture `glue-spark-connect-session-dashboard-url` now replays end to
+end. `GetDashboardUrl` no longer composes a console address out of a host literal and the
+request's Region: a session this endpoint holds is answered with the address of THAT session's
+dashboard on the endpoint the request arrived on, presigned by this emulator's own signer for the
+span it signs a session's own documents for, and a route beside it SERVES that address with the
+session's dashboard rendered from the stored record — the same three halves the session system
+log already had (`state/session_logs.rs`, `service/session_system_logs.rs`), now shared with
+`state/session_dashboard.rs` and `service/session_dashboard.rs`. An address a client follows
+therefore reaches the endpoint that answered it rather than a console host this emulator does not
+serve. Pinned by `tests/all/dashboard_url.rs`.
+
+Causes 1, 2 and 4 are DECLINED: each is a value the service GENERATES per run, and each already
+carries the modelled type the member states (`Token`/`HashString`/`NameString`, no pattern), is
+stable across reads of the record or position it names, unique, and opaque — the invariants those
+members have. The recorded assertion accepts no issued form this service composes:
+
+* cause 2, the data quality run id: `dqrun-` (the one prefix the service's own recorded refusal
+  states) followed by 32 lowercase hexadecimal characters in place today, by 64 (the width this
+  service's job and workflow run ids carry) and by a v4 UUID were each replayed this round, and
+  all three diverge identically;
+* cause 4, the workflow graph node ids: the same three keys were recorded and DECLINED in
+  20261130T033634Z-glue-3-net-new-causes-read-responses-carry.md after ten id forms — the
+  component-derived `<type>_<name>`, the bare component name, an upper-cased `<TYPE>_<name>`, a
+  16-, 32- and 64-hex digest, a v4 UUID, the component's Glue ARN, a `wnode-`-prefixed digest, a
+  `<workflow>_<name>` composition and a per-graph ordinal — diverged identically; nothing here
+  changes that reading;
+* cause 1, the `GetTables` continuation token: an opaque handle whose position stays in the store
+  that issued it, replayed this round both as the 32-hex handle in place today and as a base64
+  token, both of which diverge. This cause's replay key (`glue|GetTables|2xx->2xx|$.NextToken`) is
+  not one this report carries — it belongs to the closed report
+  20261209T190429Z-glue-table-reads-and-updatetable-mishandle-tableinput-targeting.md.
