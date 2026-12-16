@@ -39,10 +39,11 @@ use service_com_amazonaws_billing_awsbilling::state::{
     amount as amount_text, contract_arn, AttestationApprover, AttestedDistribution,
     ContractualInvestment, ContractualInvestmentAttestation, ContractualInvestmentSummary,
     ContractualInvestmentTerms, MilestoneBasedTerms, OutcomeBasedTerms, PrivatePricingContract,
-    ARN_NOT_FOUND_MESSAGE, ATTESTATION_STATUS_CANCELLED, ATTESTATION_STATUS_DISBURSED,
+    ATTESTATION_STATUS_CANCELLED, ATTESTATION_STATUS_DISBURSED,
     ATTESTATION_STATUS_PENDING_CANCELLATION, ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL,
     ATTESTATION_STATUS_PENDING_REVIEW, ATTESTATION_STATUS_REJECTED, CONTRACT_RESOURCE_TYPE,
     INVESTMENT_SUMMARY_RESOURCE_TYPE, INVESTMENT_TYPE_OUTCOME_BASED,
+    PRIVATE_PRICING_NOT_FOUND_MESSAGE,
 };
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
@@ -925,7 +926,10 @@ async fn an_identifier_that_resolves_to_nothing_is_refused_rather_than_answered_
             request: json!({ "contractArn": absent_contract.clone() }),
             status: 404,
             error: "ResourceNotFoundException",
-            resource: Some((CONTRACT_RESOURCE_TYPE, ARN_NOT_FOUND_MESSAGE.to_string())),
+            resource: Some((
+                CONTRACT_RESOURCE_TYPE,
+                PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
+            )),
         },
         Refusal {
             case: "an investment summary the contract records nothing under",
@@ -937,7 +941,7 @@ async fn an_identifier_that_resolves_to_nothing_is_refused_rather_than_answered_
             error: "ResourceNotFoundException",
             resource: Some((
                 INVESTMENT_SUMMARY_RESOURCE_TYPE,
-                "The specified investment summary in the request doesn't exist.".to_string(),
+                PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
             )),
         },
     ];

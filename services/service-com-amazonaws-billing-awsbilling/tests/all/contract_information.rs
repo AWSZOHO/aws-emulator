@@ -37,8 +37,8 @@ use service_com_amazonaws_billing_awsbilling::ops::types::{
     CONTRACT_RESTRICTION_VALUES, CONTRACT_TYPE_VALUES,
 };
 use service_com_amazonaws_billing_awsbilling::state::{
-    caller_account_id, contract_arn, PrivatePricingContract, ARN_NOT_FOUND_MESSAGE,
-    CONTRACT_RESOURCE_TYPE, CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED,
+    caller_account_id, contract_arn, PrivatePricingContract, CONTRACT_RESOURCE_TYPE,
+    CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED, PRIVATE_PRICING_NOT_FOUND_MESSAGE,
 };
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
@@ -467,8 +467,8 @@ async fn an_own_account_arn_nothing_is_stored_under_is_refused_as_the_missing_co
         );
         assert_eq!(
             body["message"].as_str(),
-            Some(ARN_NOT_FOUND_MESSAGE),
-            "case {case:?}: expected the sentence the error class documents, got {body}"
+            Some(PRIVATE_PRICING_NOT_FOUND_MESSAGE),
+            "case {case:?}: expected this surface's fixed not-found sentence, got {body}"
         );
         assert_eq!(
             body["resourceId"].as_str(),

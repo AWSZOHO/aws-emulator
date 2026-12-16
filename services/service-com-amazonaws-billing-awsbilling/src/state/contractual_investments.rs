@@ -92,19 +92,6 @@ pub const INVESTMENT_RESOURCE_TYPE: &str = "investment";
 /// The `resourceType` an error reports for a submitted attestation.
 pub const ATTESTATION_RESOURCE_TYPE: &str = "attestation";
 
-/// The sentence the modeled `ResourceNotFoundException` carries for one of
-/// these identifiers resolving to nothing: "The specified `<kind>` in the
-/// request doesn't exist.", where `kind` names what did not resolve (an
-/// investment summary, an investment, an attestation).
-///
-/// Stated once, beside the resource types the same error reports, so the
-/// operations that resolve the same identifier cannot word its refusal two
-/// ways — the reason [`super::ARN_NOT_FOUND_MESSAGE`] is stated once for a
-/// contract ARN.
-pub fn not_found_message(kind: &str) -> String {
-    format!("The specified {kind} in the request doesn't exist.")
-}
-
 /// The sentence stating that a value does not fit under a ceiling the contract
 /// records, or `None` when it fits.
 ///
@@ -115,7 +102,8 @@ pub fn not_found_message(kind: &str) -> String {
 /// resource the cap belongs to as the message states it
 /// ([`investment_cap_subject`], [`summary_cap_subject`]).
 ///
-/// Stated once, for the same reason [`not_found_message`] is: the submission
+/// Stated once, for the same reason
+/// [`super::PRIVATE_PRICING_NOT_FOUND_MESSAGE`] is: the submission
 /// that is refused for exceeding a cap and the review that rejects an
 /// attestation for the same reason cannot word it two ways.
 pub fn cap_exceeded_message(

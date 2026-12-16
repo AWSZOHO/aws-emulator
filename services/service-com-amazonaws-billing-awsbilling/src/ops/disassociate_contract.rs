@@ -207,14 +207,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The association is cleared on the stored record, so a later read reports
         // the contract as one the account does not hold. An ARN this account holds
-        // no contract under is the modeled 404 instead, with the sentence the model
-        // documents for the error class and the ARN and resource type in the error's
-        // own members.
+        // no contract under is the modeled 404 instead, with this surface's fixed
+        // not-found sentence and the ARN and resource type in the error's own
+        // members.
         let removal = state.clear_contract_association(&input.contract_arn).ok_or_else(
             || {
                 DisassociateContractErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+                        message: crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
                         resource_id: input.contract_arn.clone(),
                         resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
                     },

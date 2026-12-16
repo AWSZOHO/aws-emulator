@@ -53,11 +53,21 @@ pub const CONTRACT_RESOURCE_TYPE: &str = "contract";
 pub const CONTRACT_RESTRICTION_ATTESTATION_SELF_SERVICE_BLOCKED: &str =
     "ATTESTATION_SELF_SERVICE_BLOCKED";
 
-/// The message the modeled `ResourceNotFoundException` documents for this
-/// service: "The specified ARN in the request doesn't exist." Fixed for the
-/// error class, so it names nothing of the request — which ARN did not resolve
-/// is reported by the error's own `resourceId` and `resourceType`.
-pub const ARN_NOT_FOUND_MESSAGE: &str = "The specified ARN in the request doesn't exist.";
+/// The message this service answers a `ResourceNotFoundException` of its
+/// private pricing surface with — the contracts themselves and the investment
+/// summaries, investments and attestations recorded under them.
+///
+/// Fixed text for the error class: the sentence names nothing of the request,
+/// so WHICH identifier resolved to nothing is reported by the error's own
+/// `resourceId`, and what KIND of resource it was by its `resourceType`. The
+/// model states no message text for the error — the sentence documented on the
+/// `ResourceNotFoundException` shape describes the error class to a reader of
+/// the model and is not what the wire carries — so the text is this service's
+/// recorded behavior. Stated once, so no two refusals of this surface can word
+/// the same condition two ways. The billing-view and tagging surfaces of this
+/// service answer their own recorded sentences
+/// ([`super::invalid_billing_view_arn`], [`super::RESOURCE_NOT_FOUND_MESSAGE`]).
+pub const PRIVATE_PRICING_NOT_FOUND_MESSAGE: &str = "The requested resource was not found";
 
 /// One private pricing contract, as the store holds it.
 ///

@@ -42,7 +42,7 @@ use service_com_amazonaws_billing_awsbilling::state::{
     caller_account_id, contract_arn, encode_page_token, ContractualInvestment,
     ContractualInvestmentSummary, ContractualInvestmentTerms, InvestmentMultiplierTerm,
     MilestoneBasedTerms, MultiplierKind, OutcomeBasedTerms, PrivatePricingContract,
-    ARN_NOT_FOUND_MESSAGE, INVESTMENT_TYPE_OUTCOME_BASED,
+    INVESTMENT_TYPE_OUTCOME_BASED, PRIVATE_PRICING_NOT_FOUND_MESSAGE,
 };
 use service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState;
 use smithy_server_runtime::MultiServiceRouter;
@@ -994,8 +994,8 @@ async fn an_identifier_that_resolves_to_nothing_is_refused() {
     record_contract(&engine, &bare_contract);
 
     // Columns: case, the contract ARN, the summary id, and what the refusal
-    // reports — the resource type, the id that resolved to nothing, and the
-    // sentence the model documents for that error class.
+    // reports — the resource type, the id that resolved to nothing, and this
+    // surface's fixed not-found sentence.
     let unknown_contract = contract_arn("never-negotiated");
     let rows = [
         (
@@ -1004,7 +1004,7 @@ async fn an_identifier_that_resolves_to_nothing_is_refused() {
             "stored-sum".to_string(),
             "contract",
             unknown_contract.clone(),
-            ARN_NOT_FOUND_MESSAGE.to_string(),
+            PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "a summary id the stored contract carries no summary under",
@@ -1012,7 +1012,7 @@ async fn an_identifier_that_resolves_to_nothing_is_refused() {
             "absent-sum".to_string(),
             "investmentsummary",
             "absent-sum".to_string(),
-            "The specified investment summary in the request doesn't exist.".to_string(),
+            PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
         ),
         (
             "a summary id of another contract",
@@ -1020,7 +1020,7 @@ async fn an_identifier_that_resolves_to_nothing_is_refused() {
             "stored-sum".to_string(),
             "investmentsummary",
             "stored-sum".to_string(),
-            "The specified investment summary in the request doesn't exist.".to_string(),
+            PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
         ),
     ];
 
@@ -1043,7 +1043,7 @@ async fn an_identifier_that_resolves_to_nothing_is_refused() {
         assert_eq!(
             message(&body),
             expected,
-            "case {case:?}: expected the sentence the model documents for the error class, \
+            "case {case:?}: expected this surface's fixed not-found sentence, \
              got {body}"
         );
     }

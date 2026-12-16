@@ -169,19 +169,22 @@ const SCOPE_CONTRACT: &str = "contract";
 const SCOPE_INVESTMENT_SUMMARY: &str = "investment summary";
 
 /// The modeled 404 `ResourceNotFoundException` for an identifier this read
-/// could not resolve, naming what kind of resource did not resolve in the
-/// sentence ([`crate::state::not_found_message`], the crate's one wording for
-/// it) and which one in the error's own members — so this read,
-/// `ListContractualInvestments` and `CreateContractualInvestmentAttestation`
-/// refuse the same identifier alike.
+/// could not resolve — the `contractArn` no contract of this account is stored
+/// under, or the `investmentSummaryId` that contract records nothing under.
+///
+/// ONE refusal for both, because this surface's not-found sentence is fixed for
+/// the error class ([`crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE`]): it
+/// names nothing of the request, and which identifier resolved to nothing and
+/// what kind of resource it was are reported by the error's own members — so
+/// this read, `ListContractualInvestments` and
+/// `CreateContractualInvestmentAttestation` refuse the same identifiers alike.
 fn resource_not_found(
-    kind: &str,
     resource_id: &str,
     resource_type: &str,
 ) -> ListContractualInvestmentAttestationsError {
     ListContractualInvestmentAttestationsErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {
-            message: crate::state::not_found_message(kind),
+            message: crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
             resource_id: resource_id.to_string(),
             resource_type: resource_type.to_string(),
         },
@@ -189,19 +192,10 @@ fn resource_not_found(
     .into()
 }
 
-/// The modeled 404 for a `contractArn` this store holds no private pricing
-/// contract under: the sentence the model documents for the error class
-/// ([`crate::state::ARN_NOT_FOUND_MESSAGE`]), which names nothing of the
-/// request, beside the ARN and resource type the error's own members report.
+/// The refusal of a `contractArn` this store holds no private pricing contract
+/// under.
 fn contract_not_found(contract_arn: &str) -> ListContractualInvestmentAttestationsError {
-    ListContractualInvestmentAttestationsErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
-            resource_id: contract_arn.to_string(),
-            resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
-        },
-    )
-    .into()
+    resource_not_found(contract_arn, crate::state::CONTRACT_RESOURCE_TYPE)
 }
 
 /// Refuse a request member as invalid, in the modeled `ValidationException`
@@ -464,7 +458,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .is_none()
             {
                 return Err(resource_not_found(
-                    "investment summary",
                     investment_summary_id,
                     crate::state::INVESTMENT_SUMMARY_RESOURCE_TYPE,
                 ));

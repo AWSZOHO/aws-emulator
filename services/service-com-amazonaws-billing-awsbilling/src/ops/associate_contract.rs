@@ -144,12 +144,13 @@ fn not_authorized<Eng: Send + Sync + 'static>(
 }
 
 /// The modeled 404 `ResourceNotFoundException` for an own-account ARN this store
-/// holds no private pricing contract under: the sentence the model documents for
-/// the error class, with the ARN that resolved to nothing and its resource type in
-/// the error's own members.
+/// holds no private pricing contract under: this surface's fixed not-found
+/// sentence ([`crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE`]), which names
+/// nothing of the request, with the ARN that resolved to nothing and its
+/// resource type in the error's own members.
 fn arn_not_found(contract_arn: &str) -> AssociateContractError {
     AssociateContractErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+        message: crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
         resource_id: contract_arn.to_string(),
         resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
     })

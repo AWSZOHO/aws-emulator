@@ -44,10 +44,12 @@ use crate::private_pricing_contracts::{
 };
 use crate::rejection_fidelity::message;
 
-/// The sentence the model documents for this service's `ResourceNotFoundException`:
-/// "The specified ARN in the request doesn't exist." Fixed for the error class, so
-/// it names nothing of the request.
-const ARN_NOT_FOUND_MESSAGE: &str = "The specified ARN in the request doesn't exist.";
+/// The sentence this service answers a not-found refusal of its private pricing surface
+/// with, written out here rather than read back from the crate so this suite checks the
+/// text independently of what the implementation holds. Recorded behavior: the model
+/// declares `ResourceNotFoundException` (HTTP 404) but states no message text for it, and
+/// the whole sentence is fixed — it carries no value of the request.
+const NOT_FOUND_MESSAGE: &str = "The requested resource was not found";
 
 /// The `resourceType` an error reports for a private pricing contract — the
 /// resource segment the modeled `contractArn` pattern carries
@@ -488,8 +490,8 @@ async fn an_own_account_arn_no_contract_is_stored_under_is_refused_as_not_found(
         );
         assert_eq!(
             message(&body),
-            ARN_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected the sentence the model documents for the error class, \
+            NOT_FOUND_MESSAGE,
+            "case {case:?}: expected this surface's fixed not-found sentence, \
              got {body}"
         );
         assert_eq!(

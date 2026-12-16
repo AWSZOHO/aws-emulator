@@ -35,11 +35,11 @@ use service_com_amazonaws_billing_awsbilling::ops::types::INVESTMENT_ATTESTATION
 use service_com_amazonaws_billing_awsbilling::state::{
     contract_arn, AttestationApprover, AttestedDistribution, ContractualInvestment,
     ContractualInvestmentAttestation, ContractualInvestmentSummary, ContractualInvestmentTerms,
-    OutcomeBasedTerms, PrivatePricingContract, ARN_NOT_FOUND_MESSAGE, ATTESTATION_RESOURCE_TYPE,
+    OutcomeBasedTerms, PrivatePricingContract, ATTESTATION_RESOURCE_TYPE,
     ATTESTATION_STATUS_CANCELLED, ATTESTATION_STATUS_DISBURSED,
     ATTESTATION_STATUS_PENDING_CANCELLATION, ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL,
     ATTESTATION_STATUS_PENDING_REVIEW, ATTESTATION_STATUS_REJECTED, CONTRACT_RESOURCE_TYPE,
-    INVESTMENT_TYPE_OUTCOME_BASED,
+    INVESTMENT_TYPE_OUTCOME_BASED, PRIVATE_PRICING_NOT_FOUND_MESSAGE,
 };
 use service_com_amazonaws_billing_awsbilling::{ComAmazonawsBillingAwsbillingState, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
@@ -773,7 +773,10 @@ async fn a_cancellation_naming_something_that_resolves_to_nothing_is_refused() {
             }),
             status: 404,
             error: "ResourceNotFoundException",
-            resource: Some((CONTRACT_RESOURCE_TYPE, ARN_NOT_FOUND_MESSAGE.to_string())),
+            resource: Some((
+                CONTRACT_RESOURCE_TYPE,
+                PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
+            )),
         },
         Refusal {
             case: "an attestation the contract records nothing under",
@@ -782,7 +785,7 @@ async fn a_cancellation_naming_something_that_resolves_to_nothing_is_refused() {
             error: "ResourceNotFoundException",
             resource: Some((
                 ATTESTATION_RESOURCE_TYPE,
-                "The specified attestation in the request doesn't exist.".to_string(),
+                PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
             )),
         },
         Refusal {

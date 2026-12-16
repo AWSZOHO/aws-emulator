@@ -150,36 +150,39 @@ impl From<CancelContractualInvestmentAttestationErrorModeled> for CancelContract
     }
 }
 
-/// The modeled 404 `ResourceNotFoundException` for a `contractArn` this store
-/// holds no private pricing contract under: the sentence the model documents
-/// for the error class ([`crate::state::ARN_NOT_FOUND_MESSAGE`]), beside the
-/// ARN and resource type the error's own members report — the wording
-/// `ListContractualInvestmentAttestations` and
-/// `CreateContractualInvestmentAttestation` refuse the same ARN with.
-fn contract_not_found(contract_arn: &str) -> CancelContractualInvestmentAttestationError {
+/// The modeled 404 `ResourceNotFoundException` for an identifier this request
+/// named that resolves to nothing — the `contractArn` no contract of this
+/// account is stored under, or the `attestationId` that contract records
+/// nothing under.
+///
+/// ONE refusal for both, because this surface's not-found sentence is fixed for
+/// the error class ([`crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE`]): it
+/// names nothing of the request, and which identifier resolved to nothing and
+/// what kind of resource it was are reported by the error's own members.
+fn resource_not_found(
+    resource_id: &str,
+    resource_type: &str,
+) -> CancelContractualInvestmentAttestationError {
     CancelContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {
-            message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
-            resource_id: contract_arn.to_string(),
-            resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
+            message: crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
+            resource_id: resource_id.to_string(),
+            resource_type: resource_type.to_string(),
         },
     )
     .into()
 }
 
-/// The modeled 404 `ResourceNotFoundException` for an `attestationId` the
-/// contract records nothing under, naming what kind of resource did not resolve
-/// in the sentence ([`crate::state::not_found_message`], the crate's one
-/// wording for it) and which one in the error's own members.
+/// The refusal of a `contractArn` this store holds no private pricing contract
+/// under — the wording `ListContractualInvestmentAttestations` and
+/// `CreateContractualInvestmentAttestation` refuse the same ARN with.
+fn contract_not_found(contract_arn: &str) -> CancelContractualInvestmentAttestationError {
+    resource_not_found(contract_arn, crate::state::CONTRACT_RESOURCE_TYPE)
+}
+
+/// The refusal of an `attestationId` the contract records nothing under.
 fn attestation_not_found(attestation_id: &str) -> CancelContractualInvestmentAttestationError {
-    CancelContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
-        ResourceNotFoundException {
-            message: crate::state::not_found_message("attestation"),
-            resource_id: attestation_id.to_string(),
-            resource_type: crate::state::ATTESTATION_RESOURCE_TYPE.to_string(),
-        },
-    )
-    .into()
+    resource_not_found(attestation_id, crate::state::ATTESTATION_RESOURCE_TYPE)
 }
 
 /// The modeled 409 `ConflictException` for an attestation whose outcome is

@@ -324,13 +324,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.contract_arn)
             .cloned()
             .ok_or_else(|| {
-                CreateContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
-                        resource_id: input.contract_arn.clone(),
-                        resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
-                    },
-                )
+                resource_not_found(&input.contract_arn, crate::state::CONTRACT_RESOURCE_TYPE)
             })?;
 
         // The investment being attested, and the summary that is its parent.
@@ -343,7 +337,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned()
             .ok_or_else(|| {
                 resource_not_found(
-                    "investment summary",
                     &input.investment_summary_id,
                     crate::state::INVESTMENT_SUMMARY_RESOURCE_TYPE,
                 )
@@ -352,11 +345,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .investment(&input.investment_id)
             .cloned()
             .ok_or_else(|| {
-                resource_not_found(
-                    "investment",
-                    &input.investment_id,
-                    crate::state::INVESTMENT_RESOURCE_TYPE,
-                )
+                resource_not_found(&input.investment_id, crate::state::INVESTMENT_RESOURCE_TYPE)
             })?;
         // Only an outcome-based investment is claimed by an attestation; a
         // milestone-based one is disbursed on the contract's own schedule.
@@ -856,18 +845,22 @@ fn not_authorized<Eng: Send + Sync + 'static>(
     .into()
 }
 
-/// The modeled 404 `ResourceNotFoundException` for an identifier the contract
-/// records nothing under, naming what kind of resource did not resolve in the
-/// sentence ([`crate::state::not_found_message`], the crate's one wording for
-/// it) and which one in the error's own members.
+/// The modeled 404 `ResourceNotFoundException` for an identifier this
+/// submission named that resolves to nothing — the contract ARN, the investment
+/// summary under it or the investment under that summary.
+///
+/// ONE refusal for all of them, because this surface's not-found sentence is
+/// fixed for the error class
+/// ([`crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE`]): it names nothing of
+/// the request, and which identifier resolved to nothing and what kind of
+/// resource it was are reported by the error's own members.
 fn resource_not_found(
-    kind: &str,
     resource_id: &str,
     resource_type: &str,
 ) -> CreateContractualInvestmentAttestationError {
     CreateContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {
-            message: crate::state::not_found_message(kind),
+            message: crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
             resource_id: resource_id.to_string(),
             resource_type: resource_type.to_string(),
         },

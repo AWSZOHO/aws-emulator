@@ -158,15 +158,15 @@ const NEXT_TOKEN_FIELD: &str = "nextToken";
 const SCOPE_CONTRACT: &str = "contract";
 
 /// The modeled 404 for a `contractArn` this store holds no private pricing
-/// contract under: the sentence the model documents for the error class
-/// ([`crate::state::ARN_NOT_FOUND_MESSAGE`]), which names nothing of the
-/// request, beside the ARN and resource type the error's own members report —
+/// contract under: this surface's fixed not-found sentence
+/// ([`crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE`]), which names nothing of
+/// the request, beside the ARN and resource type the error's own members report —
 /// so this read, `ListContractualInvestments` and
 /// `ListContractualInvestmentAttestations` refuse the same ARN alike.
 fn contract_not_found(contract_arn: &str) -> ListContractualInvestmentSummariesError {
     ListContractualInvestmentSummariesErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {
-            message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+            message: crate::state::PRIVATE_PRICING_NOT_FOUND_MESSAGE.to_string(),
             resource_id: contract_arn.to_string(),
             resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
         },

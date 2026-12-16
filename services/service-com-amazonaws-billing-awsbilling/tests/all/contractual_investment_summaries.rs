@@ -37,8 +37,9 @@ use service_com_amazonaws_billing_awsbilling::ops::types::INVESTMENT_TYPE_VALUES
 use service_com_amazonaws_billing_awsbilling::state::{
     caller_account_id, contract_arn, encode_page_token, ContractualInvestment,
     ContractualInvestmentSummary, ContractualInvestmentTerms, InvestmentDisbursementCeiling,
-    MilestoneBasedTerms, OutcomeBasedTerms, PrivatePricingContract, ARN_NOT_FOUND_MESSAGE,
-    CONTRACT_RESOURCE_TYPE, INVESTMENT_TYPE_MILESTONE_BASED, INVESTMENT_TYPE_OUTCOME_BASED,
+    MilestoneBasedTerms, OutcomeBasedTerms, PrivatePricingContract, CONTRACT_RESOURCE_TYPE,
+    INVESTMENT_TYPE_MILESTONE_BASED, INVESTMENT_TYPE_OUTCOME_BASED,
+    PRIVATE_PRICING_NOT_FOUND_MESSAGE,
 };
 use service_com_amazonaws_billing_awsbilling::ComAmazonawsBillingAwsbillingState;
 use smithy_server_runtime::MultiServiceRouter;
@@ -703,8 +704,8 @@ async fn a_contract_arn_that_resolves_to_nothing_is_refused() {
         );
         assert_eq!(
             message(&body),
-            ARN_NOT_FOUND_MESSAGE,
-            "case {case:?}: expected the sentence the model documents for the error class, \
+            PRIVATE_PRICING_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected this surface's fixed not-found sentence, \
              got {body}"
         );
     }
