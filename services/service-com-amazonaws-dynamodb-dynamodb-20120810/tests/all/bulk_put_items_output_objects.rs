@@ -9,10 +9,13 @@
 //! records" (`OutputS3Configuration$S3Bucket`, `$S3KeyPrefix`) — under the operation's own
 //! folder `<S3KeyPrefix>/AWSDynamoDB/BulkOperation/<account>:<operationId>/`, so a client
 //! that lists that prefix is answered one entry per object the task wrote and never an empty
-//! listing: the manifest naming the data files, and one data file per kind of output the
+//! listing: the manifest of the input it read, and one data file per kind of output the
 //! request asked for that the task has records of. A task whose source could not be read at
 //! all reports no output and leaves the prefix empty, and a destination the task cannot write
 //! to fails the operation.
+//!
+//! What those objects SAY — the manifest's per-input-object coverage and the error report's
+//! per-record location — is pinned by `tests/all/bulk_put_items_output_manifest.rs`.
 //!
 //! The rows span what the rule generalises over: WHETHER the request names an output key
 //! prefix at all and in WHICH form (none, one segment, one with a trailing slash, two
@@ -45,7 +48,7 @@ const OUTPUT_BUCKET: &str = "bulk-put-output-reports";
 const TABLE: &str = "BulkPutItemsOutput";
 
 /// The manifest a bulk operation that ran leaves in its output location — the object a
-/// consumer reads to find the data files the task wrote.
+/// consumer reads to find which input objects the task consumed and how far through each.
 const MANIFEST: &str = "manifest-files.json";
 
 /// The output kind under which the records the task could not apply are reported, and the
@@ -377,48 +380,42 @@ async fn a_bulk_put_writes_its_output_objects_where_the_request_names() {
              written, got {entry:?}"
         );
 
-        // The manifest names one data file per kind of output the task has records of, and
-        // each file it names is an object the bucket really holds.
+        // The manifest carries the one input object this row staged, and the data file the
+        // task wrote beside it holds one record per input record it could not apply, each
+        // locating that record inside the object it was read from.
         let manifest = object_text(&router, row.output_bucket, &manifest_key).await;
         let lines: Vec<&str> = manifest.lines().filter(|line| !line.is_empty()).collect();
         assert_eq!(
             lines.len(),
-            expected - 1,
-            "case {case:?}: the manifest names one data file per output the task wrote, got \
+            1,
+            "case {case:?}: the manifest carries one entry per input object the task read, got \
              {manifest:?}"
         );
-        for line in lines {
-            let named: Value = serde_json::from_str(line).unwrap_or_else(|error| {
-                panic!("case {case:?}: every manifest line is one JSON record, got {line:?}: \
-                        {error}")
-            });
-            let data_key = named["dataFileS3Key"].as_str().unwrap_or_default().to_string();
-            assert!(
-                keys.contains(&data_key),
-                "case {case:?}: the manifest names a data file the bucket holds, got {named} \
-                 against {keys:?}"
-            );
-            assert_eq!(
-                named["outputType"],
-                json!(ERROR_OUTPUT),
-                "case {case:?}: the records this task has are the ones it could not apply, got \
-                 {named}"
-            );
-            assert_eq!(
-                named["itemCount"],
-                json!(row.dropped),
-                "case {case:?}: the manifest counts the records the data file holds, got {named}"
-            );
-            assert!(
-                named["md5Checksum"].as_str().is_some_and(|value| !value.is_empty())
-                    && named["etag"].as_str().is_some_and(|value| !value.is_empty()),
-                "case {case:?}: the manifest carries the data file's digest and entity tag, got \
-                 {named}"
-            );
+        let entry: Value = serde_json::from_str(lines[0]).unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: every manifest line is one JSON record, got {:?}: {error}",
+                lines[0]
+            )
+        });
+        assert_eq!(
+            (
+                entry["inputSourceArn"].clone(),
+                entry["fileProcessingStatus"].clone(),
+                entry["processedRanges"].clone(),
+            ),
+            (
+                json!(format!("arn:aws:s3:::{SOURCE_BUCKET}/{}", row.source_key())),
+                json!("FULLY_PROCESSED"),
+                json!([[0, row.lines.len() - 1]]),
+            ),
+            "case {case:?}: the manifest names the input object it read and the record indices \
+             it covered, got {entry}"
+        );
 
+        for data_key in keys.iter().filter(|key| **key != manifest_key) {
             // The data file holds ONE record per input record the task could not apply, each
             // naming where it was read from and why it was dropped.
-            let data = object_text(&router, row.output_bucket, &data_key).await;
+            let data = object_text(&router, row.output_bucket, data_key).await;
             let records: Vec<&str> = data.lines().filter(|line| !line.is_empty()).collect();
             assert_eq!(
                 records.len(),
@@ -434,27 +431,22 @@ async fn a_bulk_put_writes_its_output_objects_where_the_request_names() {
                     )
                 });
                 assert_eq!(
-                    reported["itemS3Pointer"]["s3Bucket"],
-                    json!(SOURCE_BUCKET),
+                    reported["itemLocation"]["inputSourceArn"],
+                    json!(format!("arn:aws:s3:::{SOURCE_BUCKET}/{}", row.source_key())),
                     "case {case:?}: an output record names the source object it was read from, \
                      got {reported}"
-                );
-                assert_eq!(
-                    reported["itemS3Pointer"]["s3Key"],
-                    json!(row.source_key()),
-                    "case {case:?}: an output record names the source object it was read from, \
-                     got {reported}"
-                );
-                assert_eq!(
-                    reported["bulkOperationArn"],
-                    json!(arn),
-                    "case {case:?}: an output record names the operation that wrote it, got \
-                     {reported}"
                 );
                 assert!(
-                    reported["errorMessage"]
-                        .as_str()
-                        .is_some_and(|message| !message.is_empty()),
+                    reported["itemLocation"]["itemIndex"].as_i64().is_some(),
+                    "case {case:?}: an output record names the record's index inside that \
+                     object, got {reported}"
+                );
+                assert!(
+                    reported["errorMessages"].as_array().is_some_and(|messages| {
+                        messages.iter().any(|message| {
+                            message.as_str().is_some_and(|text| !text.is_empty())
+                        })
+                    }),
                     "case {case:?}: an output record says why the input record was dropped, got \
                      {reported}"
                 );

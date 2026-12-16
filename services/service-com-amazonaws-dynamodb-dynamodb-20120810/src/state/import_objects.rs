@@ -200,6 +200,21 @@ pub struct ImportItemError {
     pub reason: String,
 }
 
+/// ONE source object the task read, with HOW MANY records it read out of it.
+///
+/// The record ordinals of one object run from 1 to `record_count` ([`ImportRecordLocation`]),
+/// so this is what says which records of that object a task covered — the coverage a bulk
+/// operation reports per input object ([`super::bulk_operation_objects`]). An object whose
+/// bytes carried no record the reader could count at all is read with a count of zero.
+#[derive(Debug, Clone)]
+pub struct ImportedSource {
+    /// The object's key, as the source bucket holds it.
+    pub s3_key: ::std::sync::Arc<str>,
+    /// How many records the task read out of it, counted whether each one could be decoded
+    /// or not — the ordinal of its last record.
+    pub record_count: i64,
+}
+
 /// One item an import decoded, with where it was read from kept beside it: an item the
 /// TABLE then turns out not to be able to hold is reported against the record it came from
 /// ([`keyed_items`]), which is what the import's log names.
@@ -269,6 +284,9 @@ pub struct ImportedData {
     /// (`$ProcessedSizeBytes`): the bytes of the objects the task read, as the object
     /// store holds them.
     pub processed_size_bytes: i64,
+    /// The source objects the task read, in the order it read them, with how many records it
+    /// read out of each ([`ImportedSource`]).
+    pub sources: Vec<ImportedSource>,
 }
 
 /// Why an import could not be read even though its source exists: it asks for more than
@@ -355,10 +373,14 @@ pub fn imported_items(
                 ImportRecordLocation::object(&s3_key),
                 uncompressed_object_reason(input_compression_type),
             );
+            read.sources.push(ImportedSource {
+                s3_key,
+                record_count: 0,
+            });
             continue;
         };
         budget.spend(decoded.len())?;
-        match input_format {
+        let record_count = match input_format {
             INPUT_FORMAT_CSV => read_csv_object(
                 &decoded,
                 &s3_key,
@@ -372,7 +394,11 @@ pub fn imported_items(
             // values that reach here are the ones the model declares, and `ION` is
             // refused before the import is recorded.
             _ => read_dynamodb_json_object(&decoded, &s3_key, &mut read, &mut budget)?,
-        }
+        };
+        read.sources.push(ImportedSource {
+            s3_key,
+            record_count,
+        });
     }
     Ok(read)
 }
@@ -542,12 +568,15 @@ fn decompressed(
 ///
 /// A line that is not an item of that form is counted as an error, which is what an
 /// import task does with a record it cannot read.
+///
+/// Answers HOW MANY records it read out of the object, which is the ordinal of its last one
+/// ([`ImportedSource`]).
 fn read_dynamodb_json_object(
     body: &[u8],
     s3_key: &::std::sync::Arc<str>,
     read: &mut ImportedData,
     budget: &mut ImportBudget,
-) -> Result<(), ImportTooLarge> {
+) -> Result<i64, ImportTooLarge> {
     // The record's own ordinal inside THIS object, which is what names it in the import's
     // log: a blank line carries no record, so it is not one.
     let mut record_index: i64 = 0;
@@ -574,7 +603,7 @@ fn read_dynamodb_json_object(
             ),
         }
     }
-    Ok(())
+    Ok(record_index)
 }
 
 /// Read one CSV source object: one item per row, each column an attribute of the item
@@ -591,6 +620,9 @@ fn read_dynamodb_json_object(
 /// cell per header whether that header applies to the row or not, so a row that leaves one
 /// blank is an item without that attribute. A row that cannot be read, or whose cell count
 /// does not match the headers, is counted as an error.
+///
+/// Answers HOW MANY rows it read out of the object, which is the ordinal of its last one
+/// ([`ImportedSource`]).
 fn read_csv_object(
     body: &[u8],
     s3_key: &::std::sync::Arc<str>,
@@ -598,7 +630,7 @@ fn read_csv_object(
     key_attribute_types: &BTreeMap<String, String>,
     read: &mut ImportedData,
     budget: &mut ImportBudget,
-) -> Result<(), ImportTooLarge> {
+) -> Result<i64, ImportTooLarge> {
     let headers: Option<Vec<String>> = options
         .and_then(|options| options.header_list.clone())
         .filter(|headers| !headers.is_empty());
@@ -619,7 +651,7 @@ fn read_csv_object(
             Ok(row) => row.iter().map(str::to_string).collect(),
             // A file whose first line cannot be read as a header row carries no item
             // this import can name the attributes of.
-            Err(_) => return Ok(()),
+            Err(_) => return Ok(0),
         },
     };
     // The row's own ordinal inside THIS object, which is what names it in the import's log.
@@ -682,7 +714,7 @@ fn read_csv_object(
             }
         }
     }
-    Ok(())
+    Ok(record_index)
 }
 
 /// Why a CSV cell the table's own `AttributeDefinitions` declare a type for was not read as

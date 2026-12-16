@@ -45,8 +45,9 @@
 //! task that RAN materializes those objects there, through Amazon S3's own store on this
 //! engine and with the calling principal's own permissions, so a client that lists the
 //! operation's output prefix and reads the manifest it holds reads what this task wrote
-//! ([`crate::state::write_bulk_operation_output`]): the manifest naming the data files, and
-//! one data file per kind of output the request asked for that the task has records of — the
+//! ([`crate::state::write_bulk_operation_output`]): the manifest naming the input objects it
+//! read and how far it got through each, and one data file per kind of output the request
+//! asked for that the task has records of — the
 //! input records it could not apply. A destination the task cannot report into fails it, the
 //! way an unreadable source does. `MaxWriteRequestUnits` is the throughput the operation may
 //! consume while it runs and `PerformanceTier` the tier it runs in: both are read and held to
@@ -352,6 +353,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // dropped: what the operation REPORTS into its output location
         // ([`crate::state::bulk_operation_output_objects`]).
         let mut dropped: Vec<crate::state::ImportItemError> = Vec::new();
+        // The input objects the task read, with how far it got through each: the coverage the
+        // operation REPORTS in its manifest
+        // ([`crate::state::bulk_operation_output_objects`]).
+        let mut sources: Vec<crate::state::ImportedSource> = Vec::new();
         // Why the task could not read its source at all, where it could not: what a FAILED
         // operation reports as its own failure.
         let mut failure = None;
@@ -371,6 +376,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 written.extend(keyed.items);
                 dropped.extend(read.errors);
                 dropped.extend(keyed.errors);
+                sources = read.sources;
             }
             Err(reason) => failure = Some(reason),
         }
@@ -438,6 +444,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &*self.engine,
                 &caller,
                 &settled,
+                &sources,
                 &dropped,
             );
             if let Some(refused) = refused {

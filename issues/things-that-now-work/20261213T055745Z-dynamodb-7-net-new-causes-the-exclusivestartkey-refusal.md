@@ -31,6 +31,30 @@ Issue-Commit: fb9ada0e8c1e47c1cf8b000d5fa503a0a516d228
 
 # dynamodb: 7 net-new causes — the ExclusiveStartKey refusal carries an extra detail clause, the numeric-conversion refusal drops the echoed value, an index-bearing table still never settles ACTIVE, bulk-operation reports are empty/mis-keyed, a CREATING vector index can be deleted, and TransactGetItems emits Item:{}
 
+> _Resolution. Causes 4 and 5 are FIXED: a bulk operation's `manifest-files.json` now carries one
+> entry per INPUT object its task read (`inputSourceArn`, `fileProcessingStatus`,
+> `processedRanges`), and its `ERROR` report locates every record the task could not apply under
+> `itemLocation` (`inputSourceArn`, 0-based `itemIndex`) with `errorMessages` beside it — the
+> reader now keeps which objects it read and how many records each held
+> (`state/import_objects.rs`), and the writer renders the report from them
+> (`state/bulk_operation_objects.rs`), pinned by `tests/all/bulk_put_items_output_manifest.rs`.
+> Causes 1, 2, 6 and 7 were already repaired by the drift between the commit this report was filed
+> against and mainline's tip: their replay keys pass unchanged
+> (`ExclusiveStartKey` refusals carry the fixed sentence alone, the numeric-conversion refusal
+> echoes the submitted literal in both envelopes, a `CREATING` vector index refuses its own delete,
+> and a `TransactGetItems` slot whose projection matched nothing omits `Item`). Cause 3 is
+> DECLINED as not a defect of this emulator, for the fourth time: the converged state it asks for —
+> `TableStatus` `ACTIVE` with every `GlobalSecondaryIndexes[].IndexStatus` `ACTIVE` — is what the
+> FIRST `DescribeTable` after the create answers, for every shape of index-bearing table including
+> the one those six checks build (`tests/all/secondary_index_first_poll.rs`,
+> `tests/all/new_table_polling.rs`, `tests/all/index_bearing_table_capacity_arms.rs`), the report's
+> claim that both index lists carry an `IndexStatus` is contradicted by the model
+> (`LocalSecondaryIndexDescription` declares none), and three of the six waits report their last
+> description as `None` — no poll was answered at all, which the attempt recorded on
+> `20261205T000000Z-…` confirmed by logging those checks' complete request stream (`CreateTable`
+> then the cleanup `DeleteTable` 8–9 ms later, with no `DescribeTable` in between). No answer this
+> emulator gives can change a wait that never polls._
+
 > _Note: this issue was identified against the code base at commit `fb9ada0e8c1e47c1cf8b000d5fa503a0a516d228`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

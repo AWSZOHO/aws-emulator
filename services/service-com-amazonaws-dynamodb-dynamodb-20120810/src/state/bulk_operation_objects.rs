@@ -7,28 +7,27 @@
 //! (`OutputS3Configuration$S3Bucket`), under "an optional key prefix under which DynamoDB
 //! writes the output records" (`$S3KeyPrefix`): a bulk operation REPORTS what its task made
 //! of each input record into that location, so a client that drives a load and then reads
-//! its result — list the operation's output prefix, read the manifest, read the data files
-//! it names — finds the objects there. They are Amazon S3's resources, so they exist only if
-//! that service really holds them, which is why they are recorded through its own store on
-//! this same engine, exactly as a table export's objects are
+//! its result — list the operation's output prefix, read the manifest, read the records the
+//! task could not apply — finds the objects there. They are Amazon S3's resources, so they
+//! exist only if that service really holds them, which is why they are recorded through its
+//! own store on this same engine, exactly as a table export's objects are
 //! ([`write_exported_objects`]).
 //!
-//! WHAT IS WRITTEN. One manifest per operation ([`BULK_OPERATION_MANIFEST_NAME`]), naming
-//! the data files the task wrote, and one data file per kind of output the request ASKED for
+//! WHAT IS WRITTEN. One manifest per operation ([`BULK_OPERATION_MANIFEST_NAME`]), carrying
+//! ONE entry per INPUT object the task read and how far it got through it
+//! ([`manifest_line`]), and one data file per kind of output the request ASKED for
 //! ([`OutputS3Configuration$OutputType`], "include one or both values") that the task has
-//! records of. An operation whose every record landed therefore leaves the manifest alone,
-//! naming no data file: that is what says the task produced no per-record output, and it is
-//! the one object such an operation's output prefix holds. Nothing is synthesised — each
-//! output record is one input record the task really could not apply, named by the source
-//! object and the ordinal inside it the task read it from
-//! ([`ImportItemError`]), beside the sentence this service states for the defect.
+//! records of. An operation whose every record landed therefore writes the manifest alone,
+//! with no data file beside it: that is what says the task produced no per-record output.
+//! Nothing is synthesised — the manifest's entries are the objects the task really read, and
+//! each output record is one input record it really could not apply, located by the source
+//! object and the ordinal inside it the task read it from ([`ImportItemError`]), beside the
+//! sentences this service states for the defect.
 //!
 //! WHERE THEY GO: `<S3KeyPrefix>/AWSDynamoDB/BulkOperation/<account>:<operationId>/`
 //! ([`bulk_operation_output_prefix`]) — the folder DynamoDB writes its bulk-operation output
 //! under, with the operation's own id below it, which is what keeps two operations reporting
 //! into one bucket apart.
-
-use ::service_com_amazonaws_s3_amazons3::state::ObjectEncryption;
 
 use super::*;
 
@@ -38,9 +37,17 @@ use super::*;
 pub const BULK_OPERATION_OBJECT_FOLDER: &str = "BulkOperation";
 
 /// The manifest every bulk operation that RAN leaves in its output location: the object a
-/// consumer reads to find the data files the task wrote, named the way every DynamoDB task's
-/// manifest of data files is.
+/// consumer reads to find which input objects the task consumed and how far through each it
+/// got, named the way every DynamoDB task's manifest of files is.
 pub const BULK_OPERATION_MANIFEST_NAME: &str = "manifest-files.json";
+
+/// What the manifest reports for an input object the task read THROUGH: a bulk operation of
+/// this emulator applies its whole source under the call that started it, so every object it
+/// reads is one it got to the end of, and this is the only processing status it reports.
+///
+/// Recorded behavior: the manifest's entry per input object carries the object's own ARN, this
+/// token, and the record-index ranges the task covered inside it.
+pub const FILE_PROCESSING_STATUS_FULLY_PROCESSED: &str = "FULLY_PROCESSED";
 
 /// The `OutputType` under which a bulk operation reports the input records its task could
 /// not apply: "reports input records or input objects that DynamoDB couldn't process. This
@@ -55,10 +62,6 @@ pub const OUTPUT_TYPE_ERROR: &str = "ERROR";
 /// fail one and the task has no record of this kind to report — a request that asks for it
 /// gets the manifest and no data file for it.
 pub const OUTPUT_TYPE_CONDITION_CHECK_FAILURE: &str = "CONDITION_CHECK_FAILURE";
-
-/// What a record of ONE input record the task could not apply names itself, under the member
-/// an output record's kind is reported by.
-const ITEM_OUTPUT_EVENT: &str = "ITEM_BULK_PUT_ERROR";
 
 /// The `FailureCode` of a bulk operation whose output the object store could not hold —
 /// this emulator's own store running out rather than anything the request got wrong, so the
@@ -91,49 +94,47 @@ pub fn bulk_operation_output_prefix(s3_key_prefix: Option<&str>, operation_id: &
 
 /// The objects `operation` writes for what its task made of its input, in the order they are
 /// written: a data file per kind of output the request asked for and the task has records of,
-/// then the manifest naming them.
+/// then the manifest of the input it read.
+///
+/// `sources` are the input objects the task read, in the order it read them, with how many
+/// records it read out of each ([`ImportedSource`]) — which is what the manifest reports, one
+/// entry per object.
 ///
 /// `dropped` are the input records the task read and could not apply, with the reason each
 /// was dropped ([`ImportItemError`]) — empty for a task that applied every record it read,
-/// which still writes the manifest, naming no data file.
-///
-/// `encryption` is what the destination seals these objects with: the ENTITY TAG the manifest
-/// reports for a data file is the tag the object store records for an object sealed that way,
-/// so what a consumer reads out of the manifest is the tag Amazon S3 answers for that very
-/// object.
+/// which still writes the manifest, with no data file beside it.
 pub fn bulk_operation_output_objects(
     operation: &BulkOperation,
+    sources: &[ImportedSource],
     dropped: &[ImportItemError],
-    encryption: &ObjectEncryption,
 ) -> Vec<ExportedObject> {
     let operation_id = bulk_operation_id(&operation.arn);
     let prefix = bulk_operation_output_prefix(
         operation.output_s3_configuration.s3_key_prefix.as_deref(),
         operation_id,
     );
+    let bucket = operation.input_s3_configuration.s3_bucket.as_str();
     let mut objects: Vec<ExportedObject> = Vec::new();
-    let mut manifest = String::new();
     // One data file per kind of output the request asked for, in the order it asked for
     // them, and none for a kind the task has no record of.
     for output_type in &operation.output_s3_configuration.output_type {
-        let records = reported_records(operation, dropped, output_type);
+        let records = reported_records(bucket, dropped, output_type);
         if records.is_empty() {
             continue;
         }
-        let key = format!(
-            "{prefix}data/{operation_id}-{}.json",
-            output_type.to_ascii_lowercase()
-        );
-        let body = records.join("\n").into_bytes();
-        manifest.push_str(&manifest_line(
-            output_type,
-            records.len(),
-            &key,
-            &body,
-            encryption,
-        ));
-        objects.push(ExportedObject { key, body });
+        objects.push(ExportedObject {
+            key: format!(
+                "{prefix}data/{operation_id}-{}.json",
+                output_type.to_ascii_lowercase()
+            ),
+            body: records.join("\n").into_bytes(),
+        });
     }
+    // ...and the manifest, one entry per input object the task read.
+    let manifest: String = sources
+        .iter()
+        .map(|source| manifest_line(bucket, source))
+        .collect();
     objects.push(ExportedObject {
         key: format!("{prefix}{BULK_OPERATION_MANIFEST_NAME}"),
         body: manifest.into_bytes(),
@@ -149,85 +150,112 @@ pub fn bulk_operation_output_objects(
 /// kind the model does not declare has none either — `OutputType` is a modelled enum, so no
 /// other value reaches here.
 fn reported_records(
-    operation: &BulkOperation,
+    bucket: &str,
     dropped: &[ImportItemError],
     output_type: &str,
 ) -> Vec<String> {
     if output_type != OUTPUT_TYPE_ERROR {
         return Vec::new();
     }
-    dropped
-        .iter()
-        .map(|record| output_record(operation, record))
+    // ONE record per input record the task could not apply, in the order it read them, with
+    // every message that record earned under it: a record can be turned down for more than
+    // one reason, and the reasons are reported against the record they are about rather than
+    // as records of their own ([`output_record`]).
+    //
+    // Grouped through an index of the records already seen, so the work is one step per
+    // dropped record whatever the task dropped: a task may hold as many of them as
+    // [`MAX_LOGGED_IMPORT_ERRORS`] allows, and a walk of the groups per record would be the
+    // square of that.
+    let mut at: ::std::collections::HashMap<(&str, Option<i64>), usize> =
+        ::std::collections::HashMap::new();
+    let mut located: Vec<(&ImportRecordLocation, Vec<&str>)> = Vec::new();
+    for record in dropped {
+        let group = (&*record.location.s3_key, record.location.record_index);
+        match at.get(&group) {
+            Some(index) => {
+                if let Some((_, messages)) = located.get_mut(*index) {
+                    messages.push(record.reason.as_str());
+                }
+            }
+            None => {
+                at.insert(group, located.len());
+                located.push((&record.location, vec![record.reason.as_str()]));
+            }
+        }
+    }
+    located
+        .into_iter()
+        .map(|(location, messages)| output_record(bucket, location, &messages))
         .collect()
 }
 
 /// One output record as the data file carries it: the JSON object on a single line, which is
 /// how a consumer reads one record of the file.
 ///
-/// What it names is WHERE the input record came from — the source object and its ordinal
-/// inside it ([`ImportRecordLocation`]) — and the sentence this service states for the defect
-/// it was dropped for, under the names this service reports a dropped record's facts by
-/// ([`super::import_logs`], the same record an import leaves in its error log). Rendered by
-/// the JSON writer, so a value the REQUEST supplied — a source object's key, an attribute
-/// name inside a reason — is escaped and cannot shape the record it sits in.
-fn output_record(operation: &BulkOperation, dropped: &ImportItemError) -> String {
-    let mut record = ::serde_json::Map::new();
-    record.insert("eventType".to_string(), ITEM_OUTPUT_EVENT.into());
-    record.insert(
-        "bulkOperationArn".to_string(),
-        operation.arn.clone().into(),
-    );
-    record.insert("tableName".to_string(), operation.table_name.clone().into());
-    record.insert(
-        "tableArn".to_string(),
-        table_arn(&operation.region, &operation.table_name).into(),
-    );
+/// What it names is WHERE the input record came from — `itemLocation`, the ARN of the source
+/// object and the record's own index inside it — and `errorMessages`, the sentences this
+/// service states for the defects it was dropped for. Rendered by the JSON writer, so a value
+/// the REQUEST supplied — a source object's key, an attribute name inside a reason — is
+/// escaped and cannot shape the record it sits in.
+fn output_record(bucket: &str, location: &ImportRecordLocation, messages: &[&str]) -> String {
     let mut pointer = ::serde_json::Map::new();
     pointer.insert(
-        "s3Bucket".to_string(),
-        operation.input_s3_configuration.s3_bucket.clone().into(),
+        "inputSourceArn".to_string(),
+        input_source_arn(bucket, &location.s3_key).into(),
     );
-    pointer.insert(
-        "s3Key".to_string(),
-        dropped.location.s3_key.to_string().into(),
-    );
-    if let Some(index) = dropped.location.record_index {
-        pointer.insert("recordIndex".to_string(), index.into());
+    if let Some(index) = item_index(location) {
+        pointer.insert("itemIndex".to_string(), index.into());
     }
+    let mut record = ::serde_json::Map::new();
     record.insert(
-        "itemS3Pointer".to_string(),
+        "itemLocation".to_string(),
         ::serde_json::Value::Object(pointer),
     );
-    record.insert("errorMessage".to_string(), dropped.reason.clone().into());
+    record.insert(
+        "errorMessages".to_string(),
+        ::serde_json::Value::Array(messages.iter().map(|message| (*message).into()).collect()),
+    );
     ::serde_json::Value::Object(record).to_string()
 }
 
-/// The manifest's line for ONE data file: the kind of output it carries, how many records it
-/// holds, its digest, the entity tag the object store records for it and its key — the same
-/// members a DynamoDB task's manifest of data files names each file by.
-fn manifest_line(
-    output_type: &str,
-    records: usize,
-    key: &str,
-    body: &[u8],
-    encryption: &ObjectEncryption,
-) -> String {
-    // The tag the stored object carries, which is the digest of its bytes only for an object
-    // stored unencrypted or under SSE-S3: one sealed with a key answers a tag that is not
-    // that digest, and the manifest reports the tag of the object the bucket really holds.
-    let etag = ::service_com_amazonaws_s3_amazons3::state::stored_object_etag(
-        &::service_com_amazonaws_s3_amazons3::state::object_etag(body),
-        encryption,
-    );
+/// How an output record and a manifest entry name one INPUT object: by its own ARN in Amazon
+/// S3, `arn:aws:s3:::<bucket>/<key>` — spelled by that service, so the two surfaces cannot
+/// disagree about how an object of it is named.
+fn input_source_arn(bucket: &str, s3_key: &str) -> String {
+    ::service_com_amazonaws_s3_amazons3::state::object_arn(bucket, s3_key)
+}
+
+/// The INDEX a record of one input object is reported under, counting from 0.
+///
+/// The reader ordinals its records from 1 ([`ImportRecordLocation`]), which is the line of a
+/// DynamoDB JSON object and the row of a CSV one; what a bulk operation reports is the
+/// record's index inside that object, so the first record is index 0. `None` where the
+/// failure is the OBJECT's own rather than one record's, so nothing names a record that was
+/// never read.
+fn item_index(location: &ImportRecordLocation) -> Option<i64> {
+    location
+        .record_index
+        .map(|ordinal| ordinal.saturating_sub(1))
+}
+
+/// The manifest's line for ONE input object the task read: the object's own ARN, how far the
+/// task got through it and which of its records it covered.
+///
+/// `processedRanges` are the record-index ranges the task read, counting from 0 — one range
+/// `[0, <last index>]` for an object this emulator read whole, which is every object it reads
+/// ([`FILE_PROCESSING_STATUS_FULLY_PROCESSED`]), and no range at all for an object that
+/// carried no record to cover.
+fn manifest_line(bucket: &str, source: &ImportedSource) -> String {
+    let ranges: Vec<[i64; 2]> = match source.record_count {
+        0 => Vec::new(),
+        counted => vec![[0, counted.saturating_sub(1)]],
+    };
     format!(
         "{}\n",
         ::serde_json::json!({
-            "outputType": output_type,
-            "itemCount": records,
-            "md5Checksum": ::service_com_amazonaws_s3_amazons3::state::content_md5(body),
-            "etag": ::service_com_amazonaws_s3_amazons3::state::unquoted_etag(&etag),
-            "dataFileS3Key": key,
+            "inputSourceArn": input_source_arn(bucket, &source.s3_key),
+            "fileProcessingStatus": FILE_PROCESSING_STATUS_FULLY_PROCESSED,
+            "processedRanges": ranges,
         })
     )
 }
@@ -250,6 +278,7 @@ pub fn write_bulk_operation_output<Eng: Send + Sync + 'static>(
     engine: &Eng,
     caller: &authorization::Caller,
     operation: &BulkOperation,
+    sources: &[ImportedSource],
     dropped: &[ImportItemError],
 ) -> Option<ImportFailure> {
     let destination = &operation.output_s3_configuration;
@@ -258,8 +287,7 @@ pub fn write_bulk_operation_output<Eng: Send + Sync + 'static>(
     // for the output objects" (`$S3SseAlgorithm`) and the key named beside it
     // (`$S3SseKmsKeyId`), resolved against that bucket's own default encryption configuration
     // and against KMS — the one resolution every write this service makes into that store
-    // settles by. Settled BEFORE the objects are rendered, because the entity tag the
-    // manifest reports is the tag the store records for an object sealed this way.
+    // settles by.
     let encryption = match destination_object_encryption(
         engine,
         &operation.region,
@@ -270,7 +298,7 @@ pub fn write_bulk_operation_output<Eng: Send + Sync + 'static>(
         Ok(encryption) => encryption,
         Err(refused) => return Some(reported_failure(refused)),
     };
-    let objects = bulk_operation_output_objects(operation, dropped, &encryption);
+    let objects = bulk_operation_output_objects(operation, sources, dropped);
     if let Some(denied) = export_write_denial(engine, caller, &bucket, &objects) {
         return Some(reported_failure(denied));
     }
