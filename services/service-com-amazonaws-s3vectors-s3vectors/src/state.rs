@@ -1497,6 +1497,7 @@ enum FilterOperator {
     In,
     Nin,
     Exists,
+    StartsWith,
 }
 
 impl FilterOperator {
@@ -1519,11 +1520,15 @@ impl FilterOperator {
             "$in" => Self::In,
             "$nin" => Self::Nin,
             "$exists" => Self::Exists,
+            "$startsWith" => Self::StartsWith,
             _ => return Err(invalid_filter()),
         };
         match operator {
             Self::In | Self::Nin if !matches!(operand, Document::Array(_)) => Err(invalid_filter()),
             Self::Exists if !matches!(operand, Document::Bool(_)) => Err(invalid_filter()),
+            // A prefix is a string, so an operand of any other kind is not a prefix this
+            // operator could compare against.
+            Self::StartsWith if !matches!(operand, Document::String(_)) => Err(invalid_filter()),
             _ => Ok(operator),
         }
     }
@@ -1679,13 +1684,13 @@ fn too_wide() -> LookupError {
 /// and `$or` (each taking an array of filters); several keys at one level are
 /// ANDed. A metadata key maps either to a literal, which is an equality test, or
 /// to an object of the comparison operators `$eq`, `$ne`, `$gt`, `$gte`, `$lt`,
-/// `$lte`, `$in`, `$nin` and `$exists`. Any other `$`-prefixed key is refused
+/// `$lte`, `$in`, `$nin`, `$exists` and `$startsWith`. Any other `$`-prefixed key is refused
 /// rather than ignored, so a filter this emulator cannot evaluate never silently
 /// returns unfiltered matches.
 ///
 /// A metadata key the vector does not carry is compared as `null`: it is not
-/// equal to any literal, is in no `$in` list, orders against nothing, and
-/// `$exists` reports it absent.
+/// equal to any literal, is in no `$in` list, orders against nothing, carries no
+/// prefix, and `$exists` reports it absent.
 ///
 /// Call [`validate_filter`] ONCE before evaluating, which is where the size
 /// bounds live. The `depth_left` counters below are the explicit recursion bound
@@ -1768,6 +1773,7 @@ fn operator_matches(
             FilterOperator::Lte => ordering_matches(actual, operand, |ord| ord.is_le()),
             FilterOperator::In => in_list(actual, operand),
             FilterOperator::Nin => !in_list(actual, operand),
+            FilterOperator::StartsWith => prefix_matches(actual, operand),
             FilterOperator::Exists => {
                 let present = actual.is_some_and(|value| !matches!(value, Document::Null));
                 // `parse` has already refused a non-boolean operand.
@@ -1779,6 +1785,20 @@ fn operator_matches(
         }
     }
     Ok(true)
+}
+
+/// `$startsWith`: whether the vector's value is a string beginning with the operand.
+///
+/// A STRING comparison, like the ordering operators: the operand is a string —
+/// [`FilterOperator::parse`] refused anything else — and only a string value has a
+/// prefix, so any other pairing, an absent metadata key included, does not match.
+fn prefix_matches(actual: Option<&Document>, operand: &Document) -> bool {
+    match (actual, operand) {
+        (Some(Document::String(value)), Document::String(prefix)) => {
+            value.starts_with(prefix.as_str())
+        }
+        _ => false,
+    }
 }
 
 /// `$in` / `$nin`: whether the vector's value equals any element of the list.
