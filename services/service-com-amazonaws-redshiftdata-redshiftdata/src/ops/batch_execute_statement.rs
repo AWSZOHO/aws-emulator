@@ -404,6 +404,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => None,
         };
 
+        // A batch authorizing as a NAMED database user connects with a credential
+        // minted for that user, and a credential for a user the database holds
+        // none of opens no connection at all — the same gate `ExecuteStatement`
+        // applies, and not a synchronous rejection here either.
+        let refused_login = match refused_login {
+            Some(refusal) => Some(refusal),
+            None => {
+                crate::state::absent_database_user(
+                    &*self.engine,
+                    &state,
+                    &connection.target,
+                    &connection.database,
+                    input.db_user.as_deref(),
+                )
+                .await
+            }
+        };
+
         // "If set to TRANSACTION (the default), all SQL statements are run as a
         // single transaction". A value outside the modelled set names no mode.
         let execution_mode = match non_empty(input.execution_mode.as_ref()) {

@@ -30,6 +30,17 @@ use service_com_amazonaws_redshiftdata_redshiftdata::EmulatedService;
 /// minted with.
 pub const ABSENT_ID: &str = "00000000-0000-0000-0000-000000000000";
 
+/// The admin user every cluster this harness creates is created with, and so a
+/// DATABASE USER of that cluster's database from the moment the cluster exists.
+///
+/// It is the `DbUser` the suites authenticate their requests as: a `DbUser` names
+/// a database user of the warehouse, and a credential for a user the warehouse's
+/// database holds none of opens no connection at all
+/// (`GetClusterCredentials$DbUser`: "the command succeeds but the connection
+/// attempt will fail because the user doesn't exist in the database"), so a
+/// suite's requests and the clusters it creates name one database user.
+pub const ADMIN_USER: &str = "awsuser";
+
 /// A statement whose execution takes long enough to be observed WHILE it runs,
 /// so the transient `SUBMITTED` state and the state-dependent behaviour that
 /// goes with it (`CancelStatement` stops it, `GetStatementResult` refuses) are
@@ -721,6 +732,30 @@ impl Warehouses {
             .await;
     }
 
+    /// Call one awsQuery operation of Amazon Redshift — the protocol that
+    /// service's wire speaks — and answer its status and the body it wrote.
+    pub async fn redshift_query(&self, body: String) -> (u16, String) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://redshift.{REGION}.amazonaws.com/"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential=AKIAEMULATORTEST/20260101/{REGION}/redshift/aws4_request, \
+                     SignedHeaders=host, Signature=00"
+                ),
+            )
+            .body(bytes::Bytes::from(body))
+            .expect("build the request");
+        let response = self.router.dispatch(request).await;
+        (
+            response.status().as_u16(),
+            String::from_utf8_lossy(response.body()).into_owned(),
+        )
+    }
+
     /// Create a provisioned cluster of a node type and node count of the
     /// caller's choosing, so a suite can drive a warehouse whose compute has a
     /// published SHAPE of its own: how many slices a node type has, and how many
@@ -743,30 +778,13 @@ impl Warehouses {
             .unwrap_or_default();
         let body = format!(
             "Action=CreateCluster&Version=2012-12-01&ClusterIdentifier={identifier}\
-             &NodeType={node_type}&MasterUsername=admin\
+             &NodeType={node_type}&MasterUsername={ADMIN_USER}\
              &MasterUserPassword=Probe-Passw0rd{shape}{named_database}"
         );
-        let request = http::Request::builder()
-            .method("POST")
-            .uri(format!("https://redshift.{REGION}.amazonaws.com/"))
-            .header("content-type", "application/x-www-form-urlencoded")
-            .header(
-                "authorization",
-                format!(
-                    "AWS4-HMAC-SHA256 \
-                     Credential=AKIAEMULATORTEST/20260101/{REGION}/redshift/aws4_request, \
-                     SignedHeaders=host, Signature=00"
-                ),
-            )
-            .body(bytes::Bytes::from(body))
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
+        let (status, body) = self.redshift_query(body).await;
         assert_eq!(
-            response.status().as_u16(),
-            200,
-            "CreateCluster {identifier}: expected 200, got {} {}",
-            response.status().as_u16(),
-            String::from_utf8_lossy(response.body())
+            status, 200,
+            "CreateCluster {identifier}: expected 200, got {status} {body}"
         );
     }
 

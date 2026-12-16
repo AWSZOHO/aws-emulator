@@ -47,8 +47,9 @@ pub const REGION: &str = "us-east-1";
 /// with when its create names none.
 pub const DATABASE: &str = "dev";
 
-/// The database user every statement here runs as.
-pub const DB_USER: &str = "awsuser";
+/// The database user every statement here runs as: the admin user its clusters
+/// are created with, which is a database user of their databases.
+pub const DB_USER: &str = crate::emulator::ADMIN_USER;
 
 /// The wait every submit asks for: the modelled ceiling, which outlasts the
 /// engine's own execution bound, so a statement's recorded outcome is the
@@ -242,7 +243,7 @@ impl Harness {
             &[
                 ("ClusterIdentifier", identifier),
                 ("NodeType", "ra3.xlplus"),
-                ("MasterUsername", "admin"),
+                ("MasterUsername", DB_USER),
                 ("MasterUserPassword", "Probe-Passw0rd"),
                 ("DBName", DATABASE),
             ],

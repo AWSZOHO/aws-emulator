@@ -219,15 +219,16 @@ impl WarehouseDatabase {
         transactions::retire_connection(&mut database, connection);
     }
 
-    /// Record that this database holds the USER `name`, which the warehouse's
-    /// control plane has just created.
+    /// Record that this database holds the USER `name`, which the warehouse has
+    /// just created.
     ///
-    /// The one way a database user reaches the database: the control plane of a
-    /// warehouse is what creates one — a cluster's admin user comes with the
-    /// cluster, and `GetClusterCredentials$AutoCreate` "creates a new database
-    /// user" — and the database's own catalog of users is what every front end of
-    /// it then reports. Asking again for a user the database already holds
-    /// changes nothing.
+    /// The one way a database user reaches the database: a cluster's admin user
+    /// comes with the cluster, and the connection presenting a credential
+    /// `GetClusterCredentials$AutoCreate` minted creates "a database user with the
+    /// name specified for the user named in DbUser if one does not exist" — and
+    /// the database's own catalog of users is what every front end of it then
+    /// reports. Asking again for a user the database already holds changes
+    /// nothing.
     pub fn record_user(&self, name: &str, superuser: bool) {
         let Ok(handle) = self.reserve() else {
             return;

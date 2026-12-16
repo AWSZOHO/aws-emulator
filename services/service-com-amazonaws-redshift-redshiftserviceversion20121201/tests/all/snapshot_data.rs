@@ -35,12 +35,17 @@ use crate::cluster_lifecycle::{Emulator, REGION};
 /// catalog offers, as `CreateCluster` requires.
 const NODE_TYPE: &str = "ra3.xlplus";
 
-/// The admin user every cluster is created with.
-const MASTER_USERNAME: &str = "admin";
+/// The admin user every cluster is created with — the same one the sibling suite
+/// that drives this cluster's own endpoint creates its clusters with, so a suite
+/// that builds a cluster there and runs statements here names one admin user.
+const MASTER_USERNAME: &str = crate::cluster_engine_endpoint::MASTER_USER;
 
-/// The `DbUser` every statement authenticates as. Any name does: the Data API's
-/// engine addresses a database by cluster and database name.
-const DB_USER: &str = "awsuser";
+/// The `DbUser` every statement authenticates as: the admin user the clusters
+/// here are created with. A `DbUser` names a DATABASE USER of the cluster — the
+/// Data API connects as that user's cluster-local identity and a user the
+/// database holds none of makes the connection fail — and the admin user is the
+/// one every cluster holds from the moment it exists.
+const DB_USER: &str = MASTER_USERNAME;
 
 /// The `WaitTimeSeconds` every statement asks for: inside the modelled range and
 /// far longer than the SQL engine's own deadline, so what decides a statement's

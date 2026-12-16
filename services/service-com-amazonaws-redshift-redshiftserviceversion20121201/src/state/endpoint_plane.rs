@@ -186,6 +186,20 @@ impl ClusterLookup {
         store.settle(now);
         locate_cluster(&store, &self.key).map(body)
     }
+
+    /// Run `body` against that same cluster so it can be CHANGED — what a login
+    /// the cluster admits records on it.
+    ///
+    /// Reaches the record through its position rather than through a borrow,
+    /// because the store is read for the cluster and then written through the
+    /// same guard.
+    pub fn with_cluster_mut<R>(&self, body: impl FnOnce(&mut StoredCluster) -> R) -> Option<R> {
+        let now = self.clock.lock().now();
+        let mut store = self.state.lock();
+        store.settle(now);
+        let position = locate_cluster_position(&store, &self.key)?;
+        store.clusters.get_mut(position).map(body)
+    }
 }
 
 /// Written by hand rather than derived: a handle on the store has no rendering
@@ -222,6 +236,20 @@ fn locate_cluster<'a>(
     store
         .cluster_with_namespace_arn(key)
         .or_else(|| store.cluster(key))
+}
+
+/// Where in the store the cluster a plane's key names sits, resolved exactly as
+/// [`locate_cluster`] resolves the record itself — so a login that CHANGES the
+/// cluster changes the one every read of this plane reads.
+fn locate_cluster_position(
+    store: &ComAmazonawsRedshiftRedshiftserviceversion20121201State,
+    key: &str,
+) -> Option<usize> {
+    store
+        .clusters
+        .iter()
+        .position(|stored| stored.cluster.cluster_namespace_arn.as_deref() == Some(key))
+        .or_else(|| store.cluster_position(key))
 }
 
 impl ServedDatabase for ClusterFacts {
@@ -379,8 +407,7 @@ fn cluster_identifier_of(lookup: &ClusterLookup) -> Option<String> {
 /// database's catalog of users reports it.
 ///
 /// The one way a user the CONTROL PLANE created reaches the database: a cluster's
-/// admin user comes with the cluster and
-/// `GetClusterCredentials$AutoCreate` "creates a new database user", and what a
+/// admin user comes with the cluster, and what a
 /// client then reads back — `PG_USER` through the Redshift Data API, which is
 /// where this emulator serves that catalog view — is the database's own catalogue
 /// of principals. Call it with NO store guard held: it takes the locks of the

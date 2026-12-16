@@ -393,6 +393,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => None,
         };
 
+        // A submission authorizing as a NAMED database user connects with a
+        // credential minted for that user, and a credential for a user the
+        // database holds none of opens no connection at all: not a synchronous
+        // rejection either, so the submission is accepted and the statement FAILS
+        // with the fatal line naming the identity it would have logged on as.
+        let refused_login = match refused_login {
+            Some(refusal) => Some(refusal),
+            None => {
+                crate::state::absent_database_user(
+                    &*self.engine,
+                    &state,
+                    &connection.target,
+                    &connection.database,
+                    input.db_user.as_deref(),
+                )
+                .await
+            }
+        };
+
         let client_token = non_empty(input.client_token.as_ref());
 
         // Whether this submission is answered with the execution state it has

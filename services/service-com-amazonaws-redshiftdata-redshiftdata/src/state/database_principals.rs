@@ -260,10 +260,12 @@ struct Group {
 ///
 /// A user is a PRINCIPAL of the database like a group is: it is granted
 /// privileges, it joins groups, and the database's own catalog lists it. Who
-/// CREATES one is the warehouse's control plane — a provisioned cluster's admin
-/// user comes with the cluster and `GetClusterCredentials$AutoCreate` "creates a
-/// new database user" — so the names are recorded here by the service that mints
-/// them and read back by every front end of this database.
+/// CREATES one is the warehouse itself — a provisioned cluster's admin user comes
+/// with the cluster, and the connection presenting a credential
+/// `GetClusterCredentials$AutoCreate` minted "creates a database user with the
+/// name specified for the user named in DbUser if one does not exist" — so the
+/// names are recorded here by the service that serves those connections and read
+/// back by every front end of this database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseUser {
     /// The user's name, as the service that created it spelled it.

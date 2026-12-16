@@ -40,7 +40,7 @@ use crate::statement_status_change_events::{
 /// authenticates as.
 const CLUSTER: &str = "policy-spelling-cluster";
 const DATABASE: &str = "devdb";
-const DB_USER: &str = "adminuser";
+const DB_USER: &str = crate::emulator::ADMIN_USER;
 
 /// A statement the engine runs to completion.
 const SQL: &str = "SELECT 1";

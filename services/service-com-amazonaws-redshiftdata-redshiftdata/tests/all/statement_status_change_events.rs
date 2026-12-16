@@ -48,7 +48,7 @@ pub(crate) const DEFAULT_BUS: &str = "default";
 const CLUSTER: &str = "statement-event-cluster";
 const WORKGROUP: &str = "statement-event-workgroup";
 const DATABASE: &str = "devdb";
-const DB_USER: &str = "adminuser";
+const DB_USER: &str = crate::emulator::ADMIN_USER;
 
 /// A statement the engine runs to completion, and one it refuses.
 const FINISHING_SQL: &str = "SELECT 1";

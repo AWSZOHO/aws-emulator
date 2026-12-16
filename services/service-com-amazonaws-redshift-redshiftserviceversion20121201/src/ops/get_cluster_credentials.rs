@@ -264,32 +264,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(crate::scaffolded::Scaffolded::invalid_parameter_value)?;
 
         // "Create a database user with the name specified for the user named in
-        // DbUser if one does not exist": the one state change this call makes,
-        // and only when the request asked for it. An absent member asks for
-        // nothing — the operation documents the `IAM:` prefix for a request whose
-        // `AutoCreate` is not true — so a silent request creates no user. A
-        // database that holds as many users as it may creates none and says so,
-        // which is settled here, before anything is minted.
+        // DbUser if one does not exist": this call creates NO user. The same
+        // member states what a credential for a user the database does not hold
+        // does — "the command succeeds but the connection attempt will fail
+        // because the user doesn't exist in the database" — so the mint is a pure
+        // issuance and the auto-create belongs to the first connection that
+        // presents the credential, which is where it happens
+        // (`crate::state::endpoint_plane`). What `AutoCreate` decides HERE is the
+        // prefix the issued credential logs on under
+        // ([`st::credential_db_user`]).
         let auto_create = input.auto_create.unwrap_or(false);
-        if auto_create {
-            // `position` was resolved out of this same locked store above, so the
-            // record is still there; reaching for it rather than indexing keeps
-            // the handler free of a panicking construct either way.
-            if let Some(stored) = store.clusters.get_mut(position) {
-                let cluster_identifier = stored
-                    .cluster
-                    .cluster_identifier
-                    .clone()
-                    .unwrap_or_default();
-                if stored.create_database_user(&input.db_user, &db_groups)
-                    == st::DatabaseUserCreation::QuotaExceeded
-                {
-                    return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
-                        st::database_user_quota_message(&cluster_identifier),
-                    ));
-                }
-            }
-        }
 
         // The password is minted by the emulator's credential store, the one
         // component that generates secrets, and is never derived from the
@@ -351,40 +335,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "issued temporary database credentials for a provisioned cluster"
         );
 
-        // A user this call CREATED is a user of the cluster's own DATABASE from
-        // now on, so that database's catalog of users reports it — which is what
-        // a client reads `PG_USER` for. Read out of the record here and recorded
-        // with THIS store released, because recording it takes the locks of the
-        // store that holds the database.
-        let created = auto_create
-            .then(|| {
-                store.clusters.get(position).map(|stored| {
-                    (
-                        stored
-                            .cluster
-                            .cluster_identifier
-                            .clone()
-                            .unwrap_or_default(),
-                        stored.cluster.db_name.clone().unwrap_or_default(),
-                    )
-                })
-            })
-            .flatten();
+        // Nothing is written to the cluster's DATABASE here: a mint issues a
+        // credential and creates no database user, so the catalog of users a
+        // client reads `PG_USER` for is unchanged by this call — whether it
+        // succeeded or was refused. The user `AutoCreate` promises is created by
+        // the connection that presents this credential.
         drop(store);
-        if let Some((cluster_identifier, db_name)) = created {
-            // The user the request named, which is the name "a database user
-            // with the name specified for the user named in DbUser" is created
-            // under — not the prefixed name the response reports it logs on as.
-            // It is a user of the database and not its admin account, so it is
-            // no superuser.
-            st::publish_database_user(
-                &*self.engine,
-                &cluster_identifier,
-                &db_name,
-                &input.db_user,
-                false,
-            );
-        }
 
         Ok(GetClusterCredentialsOutput {
             // "A database user name that is authorized to log on to the database

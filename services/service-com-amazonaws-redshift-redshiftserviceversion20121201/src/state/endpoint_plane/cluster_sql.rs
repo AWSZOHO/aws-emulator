@@ -317,14 +317,75 @@ impl ClusterSql {
     /// where that cluster could not be read at all.
     ///
     /// The users are the control plane's: the admin user the create named and
-    /// every user `GetClusterCredentials$AutoCreate` added
-    /// (`StoredCluster::database_users`). A statement that puts a user in a
-    /// group is resolved against them, so a membership for a user this database
-    /// does not hold is refused rather than recorded.
+    /// every user a connection presenting an auto-create credential added
+    /// ([`Self::create_database_user`], `StoredCluster::database_users`). A
+    /// statement that puts a user in a group is resolved against them, so a
+    /// membership for a user this database does not hold is refused rather than
+    /// recorded.
     fn database_users(&self) -> Option<BTreeSet<String>> {
         self.cluster
             .as_ref()?
             .with_cluster(|stored| stored.database_users.keys().cloned().collect())
+    }
+
+    /// Create the database user `name` on this cluster, which the connection
+    /// presenting an auto-create credential for it is what does.
+    ///
+    /// `GetClusterCredentials$AutoCreate` is "create a database user with the
+    /// name specified for the user named in DbUser if one does not exist", and
+    /// the mint itself creates none: a credential for a user the database holds
+    /// none of leaves the mint successful and makes the CONNECTION fail, so the
+    /// create belongs to the connection that succeeds. The user is recorded in
+    /// both places one database user is held: the cluster's own record of its
+    /// users, which a statement about a group is resolved against, and the
+    /// database's catalog of users, which is what a client reads `PG_USER` for.
+    /// It is a user of the database and not its admin account, so it is no
+    /// superuser, and it joins only PUBLIC — the groups a credential names are
+    /// the SESSION's ([`StoredCluster::session_groups`]), not the user's.
+    ///
+    /// A cluster whose database holds as many users as this emulator serves
+    /// creates none, and the session then runs as an identity the database holds
+    /// no user for.
+    fn create_database_user(&self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        let created = self.cluster.as_ref().and_then(|lookup| {
+            lookup.with_cluster_mut(|stored| {
+                (
+                    stored.create_database_user(name, &[]),
+                    stored
+                        .cluster
+                        .cluster_identifier
+                        .clone()
+                        .unwrap_or_default(),
+                )
+            })
+        });
+        let Some((created, cluster_identifier)) = created else {
+            return;
+        };
+        match created {
+            crate::state::DatabaseUserCreation::Created => {}
+            // The database already holds this user, so there is nothing to
+            // create: "if one does not exist" is the whole of what the create
+            // does.
+            crate::state::DatabaseUserCreation::AlreadyPresent => return,
+            crate::state::DatabaseUserCreation::QuotaExceeded => {
+                ::tracing::warn!(
+                    db_user = %name,
+                    "{}",
+                    crate::state::database_user_quota_message(&cluster_identifier)
+                );
+                return;
+            }
+        }
+        // The cluster's own database, reached with the control-plane store
+        // released: recording the user there takes the locks of the store that
+        // holds the database.
+        if let Some(database) = self.database.as_ref() {
+            database.record_user(name, false);
+        }
     }
 
     /// The groups the session running as `user` belongs to: the ones the
@@ -914,12 +975,22 @@ impl SqlDialect for ClusterSql {
     /// runs as that user, which is what the engine's session functions answer
     /// and what a `GRANT` to it names. Every other login runs as the name it
     /// logged on under.
+    ///
+    /// This is also WHERE the user is created: the mint writes no user
+    /// ("the command succeeds but the connection attempt will fail because the
+    /// user doesn't exist in the database" is what `GetClusterCredentials$DbUser`
+    /// states for a credential whose user the database holds none of), so the
+    /// connection that presents an auto-create credential is the one that
+    /// creates it. Called once per session, on an admitted login.
     fn session_user(&self, login: &str) -> String {
         match login.strip_prefix(super::AUTO_CREATED_DB_USER_PREFIX) {
-            Some(name) => format!(
-                "{}{name}",
-                ::service_common::redshift_database_users::IAM_IDENTITY_DB_USER_PREFIX
-            ),
+            Some(name) => {
+                self.create_database_user(name);
+                format!(
+                    "{}{name}",
+                    ::service_common::redshift_database_users::IAM_IDENTITY_DB_USER_PREFIX
+                )
+            }
             None => login.to_string(),
         }
     }

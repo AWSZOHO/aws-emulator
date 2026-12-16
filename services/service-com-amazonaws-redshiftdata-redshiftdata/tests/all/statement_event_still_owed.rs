@@ -42,7 +42,7 @@ use crate::statement_status_change_events::{wait_for_terminal, POLL_BUDGET, POLL
 const CLUSTER: &str = "owed-event-cluster";
 const WORKGROUP: &str = "owed-event-workgroup";
 const DATABASE: &str = "devdb";
-const DB_USER: &str = "adminuser";
+const DB_USER: &str = crate::emulator::ADMIN_USER;
 
 /// A statement the engine runs to completion, and one it refuses.
 const FINISHING_SQL: &str = "SELECT 1";

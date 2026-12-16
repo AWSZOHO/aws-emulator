@@ -300,6 +300,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(validation(&refusal));
         }
 
+        // A request authorizing as a NAMED database user connects with a
+        // credential minted for that user, and a credential for a user the
+        // database holds none of opens no connection either, so the caller is
+        // answered the fatal line that attempt ended on.
+        if let Some(refusal) = crate::state::absent_database_user(
+            &*self.engine,
+            &state,
+            &connection.target,
+            &connection.database,
+            input.db_user.as_deref(),
+        )
+        .await
+        {
+            return Err(validation(&refusal));
+        }
+
         let schema = non_empty(input.schema.as_ref());
         let table = non_empty(input.table.as_ref());
 

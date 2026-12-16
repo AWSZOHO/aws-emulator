@@ -3035,16 +3035,20 @@ impl StoredCluster {
     ///
     /// The rule is `GetClusterCredentials$AutoCreate`, "Create a database user
     /// with the name specified for the user named in DbUser IF ONE DOES NOT
-    /// EXIST", together with `GetClusterCredentials$DbGroups`: the groups a
+    /// EXIST", carried out by the CONNECTION that presents the credential the
+    /// mint issued — `GetClusterCredentialsMessage$DbUser` states that a mint for
+    /// a user the database holds none of leaves the mint successful and makes the
+    /// connection attempt fail, so the mint writes no user and the connection is
+    /// what creates one. Beside it `GetClusterCredentials$DbGroups`: the groups a
     /// request names are joined "for the current session, IN ADDITION TO any
     /// group memberships for an existing user", so a user the database already
     /// holds keeps exactly the memberships it has — a session's groups are the
     /// session's, not a change to the user — and a new one "is added only to
-    /// PUBLIC" when the request names none.
+    /// PUBLIC" when the connection joins it to none.
     ///
-    /// A created user outlives the call that created it and is released only
-    /// with the cluster, so the count is bounded by
-    /// [`DATABASE_USERS_PER_CLUSTER_QUOTA`]: a request that would take the
+    /// A created user outlives the connection that created it and is released
+    /// only with the cluster, so the count is bounded by
+    /// [`DATABASE_USERS_PER_CLUSTER_QUOTA`]: a connection that would take the
     /// database past it creates nothing and is told so.
     pub fn create_database_user(
         &mut self,
@@ -3208,20 +3212,20 @@ pub enum DatabaseUserCreation {
     QuotaExceeded,
 }
 
-/// How many users one cluster's database holds before `GetClusterCredentials`
-/// refuses to create another.
+/// How many users one cluster's database holds before a connection presenting an
+/// auto-create credential can add another.
 ///
 /// The same reasoning as [`CLUSTER_QUOTA`]: neither the model nor the shape docs
 /// state a number, so this is the emulator's OWN bound on
 /// [`StoredCluster::database_users`] rather than a claim about any account's
 /// published limit. It is what stops that map growing without end — a database
-/// user outlives the call that created it and is released only when the cluster
-/// is deleted — and it is far above any workflow an emulator serves.
+/// user outlives the connection that created it and is released only when the
+/// cluster is deleted — and it is far above any workflow an emulator serves.
 pub const DATABASE_USERS_PER_CLUSTER_QUOTA: usize = 1_000;
 
-/// Why a request whose `AutoCreate` would take a cluster's database past
-/// [`DATABASE_USERS_PER_CLUSTER_QUOTA`] is refused, naming the cluster and the
-/// bound.
+/// Why a connection whose auto-create would take a cluster's database past
+/// [`DATABASE_USERS_PER_CLUSTER_QUOTA`] creates no user, naming the cluster and
+/// the bound.
 pub fn database_user_quota_message(cluster_identifier: &str) -> String {
     format!(
         "Emulator limit, not a defect in this request: the database of cluster \

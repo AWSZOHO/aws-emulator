@@ -9,10 +9,12 @@
 //! request's `DbUser` prefixed `IAMA:` when its `AutoCreate` is true and `IAM:`
 //! otherwise, a freshly minted password, and an `Expiration` of the call's own
 //! instant plus the lifetime the request asked for inside the documented
-//! 900..=3600 second window. `AutoCreate` is the one thing the call writes: it
-//! creates the named database user in that cluster's database when the database
-//! holds none under that name, joined to PUBLIC and to the groups the request
-//! named.
+//! 900..=3600 second window. The call writes NO database user: `AutoCreate`
+//! decides the prefix the credential logs on under, and the user it promises is
+//! created by the first connection that presents the credential — which is why
+//! `GetClusterCredentials$DbUser` states that for a user the database holds none
+//! of "the command succeeds but the connection attempt will fail because the user
+//! doesn't exist in the database".
 //!
 //! The class the rule generalises over is therefore the request's `AutoCreate`,
 //! its `DurationSeconds`, its database names (`DbUser`, `DbName`, each
@@ -116,6 +118,30 @@ fn database_users(emulator: &Emulator, cluster: &str) -> BTreeMap<String, Vec<St
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// How many database groups the credential one cluster holds for `db_user`
+/// joined its session to, and `None` when the cluster holds no credential for
+/// that user at all — read straight out of the shared store, because a minted
+/// credential is reported by no read operation.
+///
+/// The user is matched under every spelling one database user is known by, since
+/// the credential is held under the name it logs on with.
+fn issued_credential_groups(emulator: &Emulator, cluster: &str, db_user: &str) -> Option<usize> {
+    let spellings = state::database_user_spellings(db_user);
+    let store = state::service_state(&*emulator.engine).expect("the Redshift store");
+    let store = store.lock();
+    store.cluster(cluster).and_then(|stored| {
+        stored
+            .issued_credentials
+            .iter()
+            .find(|issued| {
+                spellings
+                    .iter()
+                    .any(|spelling| spelling.eq_ignore_ascii_case(&issued.db_user))
+            })
+            .map(|issued| issued.db_groups.len())
+    })
 }
 
 /// The `Expiration` a response reports, in seconds since the Unix epoch.
@@ -269,18 +295,17 @@ async fn every_call_mints_credentials_the_documented_shape() {
         );
     }
 
-    // The admin user the cluster was created with was never replaced by an
-    // issuance, and the one user `AutoCreate` asked for is the only one added.
+    // No issuance wrote a database user: the mint creates none, whatever its
+    // `AutoCreate` asked for, so the database still holds exactly the admin user
+    // the cluster was created with. The user `AutoCreate` promises is created by
+    // the connection that presents the credential
+    // (`cluster_engine_endpoint::a_temporary_credential_logs_on_to_the_published_endpoint`).
     let users = database_users(&emulator, cluster);
     assert_eq!(
         users.keys().cloned().collect::<Vec<String>>(),
-        vec![
-            "Loader.Service+1@example-corp".to_string(),
-            MASTER_USERNAME.to_string(),
-            "analyst".to_string(),
-        ],
-        "case the database after the table: expected only the admin and the auto-created \
-         users, got {:?}",
+        vec![MASTER_USERNAME.to_string()],
+        "case the database after the table: expected the mint to have created no database \
+         user, got {:?}",
         users.keys().collect::<Vec<&String>>()
     );
 }
@@ -600,8 +625,8 @@ async fn what_one_request_can_add_to_the_store_is_bounded() {
     create_cluster(&emulator, cluster).await;
 
     // How many groups one session may join is bounded, so one request cannot
-    // copy an unbounded list into a created user's memberships. Both sides of
-    // the bound, and a short list for contrast.
+    // copy an unbounded list into the credential it mints. Both sides of the
+    // bound, and a short list for contrast.
     for (case, count, accepted) in [
         ("a short group list", 3usize, true),
         ("a group list at the bound", state::MAX_DB_GROUPS_PER_SESSION, true),
@@ -629,15 +654,14 @@ async fn what_one_request_can_add_to_the_store_is_bounded() {
                 "case {case} ({count} groups): expected 200, got {} with body {}",
                 answered.status, answered.body
             );
-            let joined = database_users(&emulator, cluster)
-                .get(&format!("joiner_{count}"))
-                .map(Vec::len)
-                .unwrap_or_default();
+            // The groups are the SESSION's: they are held on the credential the
+            // call minted, which is the only thing it wrote.
+            let joined = issued_credential_groups(&emulator, cluster, &format!("joiner_{count}"));
             assert_eq!(
                 joined,
-                count + 1,
-                "case {case} ({count} groups): expected the created user to join the {count} \
-                 groups and PUBLIC, got {joined} memberships"
+                Some(count),
+                "case {case} ({count} groups): expected the minted credential to carry the \
+                 {count} groups, got {joined:?}"
             );
         } else {
             assert_eq!(
@@ -649,19 +673,28 @@ async fn what_one_request_can_add_to_the_store_is_bounded() {
                 answered.error_code(),
                 answered.body
             );
-            assert!(
-                !database_users(&emulator, cluster).contains_key(&format!("joiner_{count}")),
-                "case {case} ({count} groups): expected the refusal to create no user, got {:?}",
-                database_users(&emulator, cluster)
-                    .keys()
-                    .collect::<Vec<&String>>()
+            assert_eq!(
+                issued_credential_groups(&emulator, cluster, &format!("joiner_{count}")),
+                None,
+                "case {case} ({count} groups): expected the refusal to mint no credential"
             );
         }
+        // Whatever the list said, the mint created no database user at all.
+        assert!(
+            !database_users(&emulator, cluster).contains_key(&format!("joiner_{count}")),
+            "case {case} ({count} groups): expected the mint to create no user, got {:?}",
+            database_users(&emulator, cluster)
+                .keys()
+                .collect::<Vec<&String>>()
+        );
     }
 
-    // How many users one cluster's database holds is bounded too. The database
-    // is filled to the quota straight in the store — a request per user would
-    // say nothing more about the rule than the boundary does.
+    // How many users one cluster's database holds is bounded too — a bound the
+    // CONNECTION that creates a user is held to, because that is what creates
+    // one. A mint writes no user, so a database filled to the quota is still
+    // minted for and is left exactly as it stands. The database is filled
+    // straight in the store: a request per user would say nothing more about the
+    // rule than the boundary does.
     {
         let store = state::service_state(&*emulator.engine).expect("the Redshift store");
         let mut store = store.lock();
@@ -684,36 +717,12 @@ async fn what_one_request_can_add_to_the_store_is_bounded() {
         state::DATABASE_USERS_PER_CLUSTER_QUOTA
     );
 
-    let past_quota = credentials(
-        &emulator,
-        &[
-            ("ClusterIdentifier".to_string(), cluster.to_string()),
-            ("DbUser".to_string(), "one_user_too_many".to_string()),
-            ("AutoCreate".to_string(), "true".to_string()),
-        ],
-    )
-    .await;
-    assert_eq!(
-        (past_quota.status, past_quota.error_code()),
-        (400, Some("InvalidParameterValue".to_string())),
-        "case AutoCreate past the users-per-database quota: expected 400 \
-         InvalidParameterValue, got {} / {:?} with body {}",
-        past_quota.status,
-        past_quota.error_code(),
-        past_quota.body
-    );
-    assert_eq!(
-        database_users(&emulator, cluster).len(),
-        held,
-        "case AutoCreate past the users-per-database quota: expected the database to be \
-         unchanged at {held} users, got {}",
-        database_users(&emulator, cluster).len()
-    );
-
-    // The bound stops the database GROWING, and nothing else: a user it already
-    // holds, and a request that asks for no user at all, are still served.
+    // The bound stops the DATABASE growing, and nothing else: a user it already
+    // holds, a user it does not, and a request that asks for no user at all are
+    // all minted for, and the database is unchanged by any of them.
     for (case, db_user, auto_create) in [
         ("a user the full database already holds", "seeded_user_0", Some("true")),
+        ("a user past the quota, with AutoCreate", "one_user_too_many", Some("true")),
         ("a new user, with no AutoCreate", "one_user_too_many", None),
     ] {
         let mut params: Vec<(String, String)> = vec![
@@ -729,11 +738,17 @@ async fn what_one_request_can_add_to_the_store_is_bounded() {
             "case {case}: expected 200, got {} with body {}",
             answered.status, answered.body
         );
+        assert_eq!(
+            database_users(&emulator, cluster).len(),
+            held,
+            "case {case}: expected the database to be unchanged at {held} users, got {}",
+            database_users(&emulator, cluster).len()
+        );
     }
 }
 
 #[tokio::test]
-async fn auto_create_creates_one_database_user_and_leaves_an_existing_one() {
+async fn a_mint_creates_no_database_user_whatever_its_auto_create_asks() {
     let emulator = Emulator::new();
     let cluster = "auto-create-cluster";
     let bystander = "bystander-cluster";
@@ -777,8 +792,9 @@ async fn auto_create_creates_one_database_user_and_leaves_an_existing_one() {
         );
     }
 
-    // `AutoCreate` true creates the user, joined to PUBLIC and to the groups the
-    // request named.
+    // `AutoCreate` true creates no user either: it decides the prefix the
+    // credential logs on under, and the user it promises is created by the
+    // connection that presents the credential.
     let created = credentials(
         &emulator,
         &[
@@ -796,34 +812,35 @@ async fn auto_create_creates_one_database_user_and_leaves_an_existing_one() {
          with body {}",
         created.status, created.body
     );
-    let expected_new_user = vec![
-        state::PUBLIC_DATABASE_GROUP.to_string(),
-        "analysts".to_string(),
-        "loaders".to_string(),
-    ];
     assert_eq!(
         database_users(&emulator, cluster).get("analyst"),
-        Some(&expected_new_user),
-        "case AutoCreate true for a user the database does not hold: expected the user to \
-         join {expected_new_user:?}, got {:?}",
+        None,
+        "case AutoCreate true for a user the database does not hold: expected the mint to \
+         create no user, got {:?}",
         database_users(&emulator, cluster).get("analyst")
     );
+    // The groups it named are the SESSION's, so they are held on the credential
+    // the call minted.
+    assert_eq!(
+        issued_credential_groups(&emulator, cluster, "analyst"),
+        Some(2),
+        "case AutoCreate true for a user the database does not hold: expected the credential \
+         to carry the two groups, got {:?}",
+        issued_credential_groups(&emulator, cluster, "analyst")
+    );
 
-    // A second issuance for a user the database already holds changes nothing
-    // about that user: the groups a request names are the SESSION's, in addition
-    // to the memberships the user has.
-    for (case, db_user, groups, expected) in [
+    // A second issuance changes nothing about the database's users either — for
+    // a user it holds or for one it does not.
+    for (case, db_user, groups) in [
         (
             "a second AutoCreate for the same user, naming another group",
             "analyst",
             &["reporting"][..],
-            expected_new_user.clone(),
         ),
         (
             "AutoCreate for the admin user the cluster was created with",
             MASTER_USERNAME,
             &["analysts"][..],
-            vec![state::PUBLIC_DATABASE_GROUP.to_string()],
         ),
     ] {
         let mut params: Vec<(String, String)> = vec![
@@ -844,15 +861,17 @@ async fn auto_create_creates_one_database_user_and_leaves_an_existing_one() {
             answered.status, answered.body
         );
         assert_eq!(
-            database_users(&emulator, cluster).get(db_user),
-            Some(&expected),
-            "case {case}: expected the existing user to keep {expected:?}, got {:?}",
-            database_users(&emulator, cluster).get(db_user)
+            database_users(&emulator, cluster),
+            BTreeMap::from([(
+                MASTER_USERNAME.to_string(),
+                vec![state::PUBLIC_DATABASE_GROUP.to_string()],
+            )]),
+            "case {case}: expected the database to hold only the admin user, got {:?}",
+            database_users(&emulator, cluster)
         );
     }
 
-    // The user is created in the database of the cluster the request named, and
-    // of no other.
+    // No cluster's database was touched, the one the request named included.
     assert_eq!(
         database_users(&emulator, bystander),
         BTreeMap::from([(

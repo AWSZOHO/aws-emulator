@@ -410,10 +410,11 @@ impl CatalogueFacts<'_> {
 
 /// `PG_USER`: the catalog view of the DATABASE USERS the warehouse holds.
 ///
-/// One row per user the warehouse's control plane created — a provisioned
-/// cluster's admin user comes with the cluster and
-/// `GetClusterCredentials$AutoCreate` "creates a new database user" — recorded on
-/// the database by that control plane and read back here
+/// One row per user the warehouse holds — a provisioned cluster's admin user
+/// comes with the cluster, and the connection presenting a credential
+/// `GetClusterCredentials$AutoCreate` minted "creates a database user with the
+/// name specified for the user named in DbUser if one does not exist" — recorded
+/// on the database by the warehouse and read back here
 /// ([`super::database_principals::Principals::users`]). A user nothing created
 /// is in no answer.
 ///
