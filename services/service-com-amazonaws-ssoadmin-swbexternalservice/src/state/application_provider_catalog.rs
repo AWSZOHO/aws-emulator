@@ -414,19 +414,28 @@ const fn published_consent_text(
 pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
     // ---- The head of the published catalog --------------------------------------------
     // The entries the recorded catalog publishes first, in the order it publishes them.
-    // SOURCE for the asset ids written out here: the recorded catalog publishes the
-    // Statuspage entry's icon under `app-d77638588eff9057`, the Glue provider's under
-    // `app-f6f06139684c6ff5`, the Dmarcian entry's under `app-e033e0abe6cf11d2`, the Athena
-    // provider's under `app-ef2b73498322a6ec` and the custom provider's under
-    // `app-efbe0dd582ec4f87`. An asset id is per-entry data, so an entry no recorded address
-    // names is published under the asset derived from its own id
+    // SOURCE for the asset ids written out here: the published catalog publishes the
+    // Statuspage entry's icon under `app-d77638588eff9057`, the Duo Network Gateway entry's
+    // under `app-d26e3c96d66ddb5c`, the DruvaInSync entry's under `app-8a46821382494630`,
+    // the Glue provider's under `app-f6f06139684c6ff5`, the Adobe Connect entry's under
+    // `app-8169e7e8bc808e26`, the CMNTY entry's under `app-f30329fdb4bfce81`, the Dmarcian
+    // entry's under `app-e033e0abe6cf11d2`, the Athena provider's under
+    // `app-ef2b73498322a6ec` and the custom provider's under `app-efbe0dd582ec4f87`. An asset
+    // id is per-entry data, so an entry whose published asset id is not written out here is
+    // published under the asset derived from its own id
     // (`BuiltInApplicationProvider::icon_asset_id`).
     recorded_icon(
         catalog_application("catalog/Statuspage", "Statuspage"),
         "d77638588eff9057",
     ),
-    catalog_application("catalog/DuoNetworkGateway", "Duo Network Gateway"),
-    catalog_application("catalog/DruvaInSync", "DruvaInSync"),
+    recorded_icon(
+        catalog_application("catalog/DuoNetworkGateway", "Duo Network Gateway"),
+        "d26e3c96d66ddb5c",
+    ),
+    recorded_icon(
+        catalog_application("catalog/DruvaInSync", "DruvaInSync"),
+        "8a46821382494630",
+    ),
     recorded_icon(
         aws_managed_provider(
             "glue",
@@ -435,8 +444,14 @@ pub const BUILT_IN_APPLICATION_PROVIDERS: &[BuiltInApplicationProvider] = &[
         ),
         "f6f06139684c6ff5",
     ),
-    catalog_application("catalog/AdobeConnect", "Adobe Connect"),
-    catalog_application("catalog/CMNTY", "CMNTY"),
+    recorded_icon(
+        catalog_application("catalog/AdobeConnect", "Adobe Connect"),
+        "8169e7e8bc808e26",
+    ),
+    recorded_icon(
+        catalog_application("catalog/CMNTY", "CMNTY"),
+        "f30329fdb4bfce81",
+    ),
     recorded_icon(
         catalog_application("catalog/Dmarcian", "Dmarcian"),
         "e033e0abe6cf11d2",

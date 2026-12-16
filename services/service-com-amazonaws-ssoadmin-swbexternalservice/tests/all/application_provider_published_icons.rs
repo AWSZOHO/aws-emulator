@@ -34,7 +34,7 @@
 //! recorded address names and entries it does not, both id forms (`catalog/<Name>` and a
 //! service slug), the positions a client picks an entry by (the head of the catalogue and the
 //! last entry of a page), and entries the recorded cases cite (`custom`, `catalog/Statuspage`,
-//! `glue`, `athena`) beside entries they do not (`catalog/AdobeConnect`, `catalog/Zoom`).
+//! `glue`, `athena`) beside entries they do not (`catalog/Buildkite`, `catalog/Zoom`).
 //!
 //! Every call goes through `MultiServiceRouter::dispatch`, so the modelled constraints and
 //! the `X-Amz-Target` routing are exercised rather than bypassed. The harness is the one
@@ -72,11 +72,11 @@ const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 /// the entry's own id.
 const PUBLISHED_HEAD: &[(&str, Option<&str>)] = &[
     ("catalog/Statuspage", Some("d77638588eff9057")),
-    ("catalog/DuoNetworkGateway", None),
-    ("catalog/DruvaInSync", None),
+    ("catalog/DuoNetworkGateway", Some("d26e3c96d66ddb5c")),
+    ("catalog/DruvaInSync", Some("8a46821382494630")),
     ("glue", Some("f6f06139684c6ff5")),
-    ("catalog/AdobeConnect", None),
-    ("catalog/CMNTY", None),
+    ("catalog/AdobeConnect", Some("8169e7e8bc808e26")),
+    ("catalog/CMNTY", Some("f30329fdb4bfce81")),
     ("catalog/Dmarcian", Some("e033e0abe6cf11d2")),
     ("catalog/Buildkite", None),
     ("athena", Some("ef2b73498322a6ec")),
@@ -693,8 +693,8 @@ async fn a_listed_position_round_trips_through_describe() {
 ///
 /// The rows are [`PUBLISHED_HEAD`] — entries of both id forms, with a recorded and with a
 /// derived asset id, including entries no recorded case of this fix cites
-/// (`catalog/Statuspage`, `glue`, `catalog/AdobeConnect`, `catalog/CMNTY`) — plus the custom
-/// provider, which the head does not hold and whose asset a recorded address names.
+/// (`catalog/Statuspage`, `glue`, `catalog/Buildkite`) — plus the custom provider, which the
+/// head does not hold and whose asset a recorded address names.
 #[tokio::test]
 async fn the_published_head_of_the_catalog_is_served_in_its_published_order() {
     let router = router();
