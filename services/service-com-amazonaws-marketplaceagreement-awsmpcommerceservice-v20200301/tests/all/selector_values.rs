@@ -120,12 +120,20 @@ fn filters() -> Vec<FilterValues> {
         FilterValues {
             name: "AgreementType",
             published: PUBLISHED_AGREEMENT_TYPES,
-            outside: outside(
-                "NotAType",
-                "purchaseagreement",
-                "PrincipalPurchase",
-                "PurchaseAgreements",
-            ),
+            outside: {
+                let mut values = outside(
+                    "NotAType",
+                    "purchaseagreement",
+                    "PrincipalPurchase",
+                    "PurchaseAgreements",
+                );
+                // A type the model does NOT document is refused however
+                // plausible it reads: this one names a kind of agreement AWS
+                // Marketplace has, and `DescribeAgreementOutput$agreementType`
+                // does not publish it for this service.
+                values.push("VendorInsightsAgreement".to_string());
+                values
+            },
             reason: "INVALID_AGREEMENT_TYPE",
         },
         FilterValues {

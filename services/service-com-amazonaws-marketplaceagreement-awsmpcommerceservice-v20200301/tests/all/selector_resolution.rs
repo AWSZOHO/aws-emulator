@@ -57,13 +57,15 @@ pub(crate) const OTHER_CATALOGS: &[&str] = &[
 /// Agreement types outside the documented pair. `AgreementType` is
 /// `@length(1, 64)` with `^[A-Za-z]+$`, so each is a bare word the boundary
 /// validator admits: an unrelated word, the right word differently cased, a
-/// prefix of each documented value, and a pluralised one.
+/// prefix of each documented value, a pluralised one, and a type AWS Marketplace
+/// has that this service's model does not document for the member.
 pub(crate) const OTHER_AGREEMENT_TYPES: &[&str] = &[
     "NotAType",
     "purchaseagreement",
     "Purchase",
     "PrincipalPurchase",
     "PurchaseAgreements",
+    "VendorInsightsAgreement",
 ];
 
 /// Agreement ids no agreement of the store carries, derived from `known` so the

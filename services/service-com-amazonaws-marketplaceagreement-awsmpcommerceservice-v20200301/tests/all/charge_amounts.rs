@@ -1193,3 +1193,149 @@ async fn a_charge_is_computed_at_the_override_of_the_region_it_is_quoted_in() {
         cards.len()
     );
 }
+
+/// Which side of the agreement value one commitment row is the greater of.
+#[derive(Debug, PartialEq, Eq)]
+enum Greater {
+    /// The amount the commitment term commits.
+    Commitment,
+    /// The sum of the charges the quote priced.
+    Charges,
+    /// A term the published rates do not price, so neither side is known.
+    Neither,
+}
+
+/// The amount the commitment term of the request `request_id` commits, as
+/// `GetAgreementRequestTerms` reports it — read back through the API rather than
+/// from the emulator's own document.
+async fn committed_amount(router: &MultiServiceRouter, case: &str, request_id: &str) -> u128 {
+    let answer = call(
+        router,
+        "GetAgreementRequestTerms",
+        json!({"agreementRequestId": request_id}),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: proposing the terms must succeed, got {} with {:?}",
+        answer.status, answer.body
+    );
+    let committed: Vec<Value> = answer.body["terms"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|term| term["commitmentTerm"]["totalAmount"].as_str().map(str::to_string))
+        .map(Value::from)
+        .collect();
+    assert_eq!(
+        committed.len(),
+        1,
+        "case {case:?}: the request proposes one commitment term, got {:?}",
+        answer.body
+    );
+    minor(case, "commitmentTerm.totalAmount", &committed[0])
+}
+
+/// A commitment term sets the FLOOR of the agreement value:
+/// `EstimatedCharges$agreementValue` states that "if the accepted terms contain
+/// `CommitmentTerm`, the agreement value is the greater of that sum and the
+/// commitment's `totalAmount`" — the sum being the upfront and scheduled charges
+/// the other accepted terms imply, which count toward the commitment rather than
+/// adding to it.
+///
+/// The rows differ along which side is the greater one: a commitment with no
+/// charged term beside it, one beside a smaller sum of charges, one beside a
+/// larger sum, and one beside a term the published rates do not price, where
+/// neither side is known at all. Both the sum and the committed amount are read
+/// back from the quote's own reports, so no row agrees with a handler that
+/// invents either.
+#[tokio::test]
+async fn a_commitment_term_sets_the_floor_of_the_agreement_value() {
+    let router = emulator();
+    let rows: Vec<(&str, Vec<Value>, Greater)> = vec![
+        (
+            "a commitment with no charged term beside it",
+            vec![term("CommitmentTerm")],
+            Greater::Commitment,
+        ),
+        (
+            "a commitment beside one upfront charge",
+            vec![term("CommitmentTerm"), term("FixedUpfrontPricingTerm")],
+            Greater::Commitment,
+        ),
+        (
+            "a commitment beside a payment schedule and an upfront charge",
+            vec![
+                term("CommitmentTerm"),
+                term("PaymentScheduleTerm"),
+                term("FixedUpfrontPricingTerm"),
+            ],
+            Greater::Commitment,
+        ),
+        (
+            // A large prepaid purchase: the published rates price it well above
+            // what the document commits, so here the sum is the greater side.
+            "a commitment beside a prepaid purchase larger than it",
+            vec![
+                term("CommitmentTerm"),
+                upfront_term("cfg", "P36M", &[("Users", 1000)]),
+            ],
+            Greater::Charges,
+        ),
+        (
+            "a commitment beside a term the rates do not price",
+            vec![
+                term("CommitmentTerm"),
+                upfront_term("cfg", "P12M", &[(UNPUBLISHED_DIMENSION, 1)]),
+            ],
+            Greater::Neither,
+        ),
+    ];
+
+    for (case, terms, greater) in rows {
+        let answer = quote_over(&router, case, "ap-commitments", terms).await;
+        let summary = &answer.body["chargeSummary"];
+        if greater == Greater::Neither {
+            assert!(
+                summary["newAgreementValue"].is_null(),
+                "case {case:?}: a term the rates do not price leaves the value unknown, \
+                 got {summary:?}"
+            );
+            continue;
+        }
+
+        let charged: u128 = expected_charges(&answer)
+            .iter()
+            .filter(|charge| !charge["amount"].is_null())
+            .map(|charge| minor(case, "expectedCharges[].amount", &charge["amount"]))
+            .sum();
+        let committed =
+            committed_amount(&router, case, &answer.str_at("/agreementRequestId")).await;
+        match greater {
+            Greater::Commitment => assert!(
+                committed > charged,
+                "case {case:?}: this row is about a commitment above the charges {}, got {}",
+                as_amount(charged),
+                as_amount(committed)
+            ),
+            Greater::Charges => assert!(
+                charged > committed,
+                "case {case:?}: this row is about charges above the commitment {}, got {}",
+                as_amount(committed),
+                as_amount(charged)
+            ),
+            Greater::Neither => unreachable!("handled above"),
+        }
+        let expected = charged.max(committed);
+        assert_eq!(
+            summary["newAgreementValue"].as_str(),
+            Some(as_amount(expected).as_str()),
+            "case {case:?}: expected the greater {} of the charges {} and the commitment {}, \
+             got {summary:?}",
+            as_amount(expected),
+            as_amount(charged),
+            as_amount(committed)
+        );
+    }
+}

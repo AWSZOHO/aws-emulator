@@ -1374,6 +1374,84 @@ async fn a_replacement_supersedes_the_agreement_it_acts_upon() {
     );
 }
 
+/// An agreement reports the proposal members its own TYPE publishes:
+/// `ProposalSummary$offerId` is "present only for a `PurchaseAgreement`", its
+/// `resources` are "the list of resources involved in the agreement" and are
+/// "empty for a `PrincipalPurchaseAgreement`, which covers no resources", and
+/// `principalOfferId` is "present only for a `PrincipalPurchaseAgreement`". Every
+/// agreement this crate mints is a `PurchaseAgreement`, so each one names the
+/// offer its request quoted and the resources it involves, and none of them names
+/// a principal offer.
+///
+/// The rows differ along the intent the agreement was derived with, so a derived
+/// agreement is shown to report the proposal the same way the first one does.
+#[tokio::test]
+async fn a_purchase_agreement_reports_the_proposal_members_its_type_publishes() {
+    let router = emulator();
+    let first = agreement_over(&router, "ap-proposal1", vec![term("eula.v1")]).await;
+
+    let mut agreements: Vec<(&str, String, &str)> =
+        vec![("a new agreement", first.clone(), "ap-proposal1")];
+    for (case, intent, proposal) in [
+        ("an amendment", "AMEND", None),
+        ("a replacement", "REPLACE", Some("ap-proposal2")),
+    ] {
+        let mut request = json!({
+            "intent": intent,
+            "sourceAgreementIdentifier": first,
+            "requestedTerms": [term("eula.v2")],
+        });
+        if let Some(proposal) = proposal {
+            request["agreementProposalIdentifier"] = json!(proposal);
+        }
+        let created = create(&router, request).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the request must be created, got {} with {:?}",
+            created.status, created.body
+        );
+        let accepted = accept(
+            &router,
+            json!({"agreementRequestId": created.str_at("/agreementRequestId")}),
+        )
+        .await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case:?}: accepting the request must succeed, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+        // An amendment carries no proposal of its own, so it keeps the one the
+        // agreement it acts upon named.
+        agreements.push((case, accepted.str_at("/agreementId"), proposal.unwrap_or("ap-proposal1")));
+    }
+
+    for (case, agreement, proposal) in agreements {
+        let described = describe(&router, &agreement).await;
+        let body = &described.body;
+        assert_eq!(
+            body["agreementType"].as_str(),
+            Some("PurchaseAgreement"),
+            "case {case:?}: this crate mints the purchase type, got {body:?}"
+        );
+        assert_eq!(
+            described.str_at("/proposalSummary/offerId"),
+            proposal,
+            "case {case:?}: a purchase agreement names the offer its request quoted, got {body:?}"
+        );
+        assert!(
+            body["proposalSummary"]["resources"]
+                .as_array()
+                .is_some_and(|resources| !resources.is_empty()),
+            "case {case:?}: a purchase agreement covers resources, got {body:?}"
+        );
+        assert!(
+            described.at_is_absent("/proposalSummary/principalOfferId"),
+            "case {case:?}: a principal offer is named only by a principal purchase agreement, \
+             got {body:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // GetAgreementTerms
 // ---------------------------------------------------------------------------

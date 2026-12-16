@@ -1024,7 +1024,7 @@ impl ComAmazonawsMarketplaceagreementAwsmpcommerceserviceV20200301State {
         let mut committed_total: u128 = 0;
         let mut commits = false;
         let mut unpriced = false;
-        for (requested, kind) in requested_terms.iter().zip(kinds) {
+        for (requested, kind) in requested_terms.iter().zip(kinds.iter().copied()) {
             let Some(timing) = charge_timing(kind) else {
                 continue;
             };
@@ -1073,14 +1073,32 @@ impl ComAmazonawsMarketplaceagreementAwsmpcommerceserviceV20200301State {
             }
         }
 
+        // "If the accepted terms contain `CommitmentTerm`, the agreement value is
+        // the greater of that sum and the commitment's `totalAmount`"
+        // (`EstimatedCharges$agreementValue`). A commitment term carries no
+        // charge of its own — the charges under the other accepted terms count
+        // toward it — so its amount is read from the requested terms here rather
+        // than from the charge loop above, and it is the amount the published
+        // document commits for that kind, the same one the accepted term reports
+        // ([`principal_terms::COMMITMENT_AMOUNT`]). `None` when the request asks
+        // for no commitment term at all.
+        let commitment: Option<u128> = kinds
+            .contains(&COMMITMENT_TERM)
+            .then(|| u128::from(principal_terms::COMMITMENT_AMOUNT));
+
         ChargeSummary {
             currency_code: Some(CURRENCY_CODE.to_string()),
-            new_agreement_value: if !commits {
-                Some(ZERO_AGREEMENT_VALUE.to_string())
-            } else if unpriced {
+            new_agreement_value: if unpriced {
+                // A term commits an amount the published rates do not price, so
+                // neither the sum nor the greater of it and a commitment is
+                // known.
                 None
             } else {
-                Some(amount(committed_total))
+                match (commitment, commits) {
+                    (Some(commitment), _) => Some(amount(committed_total.max(commitment))),
+                    (None, true) => Some(amount(committed_total)),
+                    (None, false) => Some(ZERO_AGREEMENT_VALUE.to_string()),
+                }
             },
             new_agreement_value_after_tax: None,
             expected_charges: (!expected_charges.is_empty()).then_some(expected_charges),

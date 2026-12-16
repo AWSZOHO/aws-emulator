@@ -621,7 +621,7 @@ pub const REGIONAL_RATE_CARD: &[PublishedRegionalRate] = &[
 /// units of [`CURRENCY_CODE`], keyed by the kind of term:
 /// `FixedUpfrontPricingTerm$price` is the "fixed amount to be charged to the
 /// customer when this term is accepted", `RecurringPaymentTerm$price` the
-/// "amount charged to the buyer every billing period", and a
+/// "amount charged to the buyer every billing period", a
 /// `PaymentScheduleTerm`'s is the total of the installments its "schedule"
 /// lists ("the sum of all invoice charges in the payment schedule",
 /// `EstimatedCharges$agreementValue`).
