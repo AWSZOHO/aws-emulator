@@ -1639,6 +1639,12 @@ pub(super) enum Provisioner {
     /// declaration is travels with the variant, the one set of arms serving them all
     /// ([`backup_resources::Resource`]).
     BackupResource(backup_resources::Resource),
+    /// `AWS::Backup::LegalHold`: the hold that prevents the deletion of the recovery points it
+    /// selects, which `CreateLegalHold` places under the identity AWS Backup mints for it and
+    /// `CancelLegalHold` RELEASES when the stack is deleted — that service publishing no delete
+    /// for a hold at all ([`backup_legal_holds`]). Everything about a hold but its tags is fixed
+    /// when it is created, so a changed declaration of any of it replaces the hold.
+    BackupLegalHold,
     /// `AWS::Bedrock::Guardrail`: a guardrail of Amazon Bedrock's own control plane, which
     /// `CreateGuardrail` creates under the name the template states, `UpdateGuardrail`
     /// changes and `DeleteGuardrail` removes. Amazon Bedrock MINTS the `guardrailId` and
@@ -3323,6 +3329,16 @@ use backup_resources::{
     backup_resource_readiness, backup_resource_ready_attributes, create_backup_resource,
     delete_backup_resource, describe_backup_resource, retag_backup_resource,
     update_backup_resource,
+};
+/// The AWS Backup LEGAL HOLD arms: the hold a template declares, placed in the service that owns
+/// it so a client's own `GetLegalHold` resolves the identity the stack published, and released
+/// through that service's own `CancelLegalHold` when the stack is deleted. Visible to the rest of
+/// this service's state because the catalogue of declarable types, the replacement rules and the
+/// return values each key an entry for the type these arms provision.
+pub(in crate::state) mod backup_legal_holds;
+use backup_legal_holds::{
+    backup_legal_hold_readiness, backup_legal_hold_ready_attributes, cancel_backup_legal_hold,
+    create_backup_legal_hold, describe_backup_legal_hold, retag_backup_legal_hold,
 };
 use amplify_ui_builder::*;
 use amplify_apps::*;

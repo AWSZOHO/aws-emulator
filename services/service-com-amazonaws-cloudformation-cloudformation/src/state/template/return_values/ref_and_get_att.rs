@@ -96,6 +96,9 @@ pub(crate) use rows::*;
 // The names of the AWS Backup types those rows are for, which live beside the arms that
 // provision them, so this catalogue and those arms cannot name the same type differently.
 use crate::state::provisioner::backup_resources as backup;
+// The AWS Backup LEGAL HOLD's own name, which lives beside the arms that provision it, for the
+// same reason.
+use crate::state::provisioner::backup_legal_holds as legal_holds;
 
 use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live

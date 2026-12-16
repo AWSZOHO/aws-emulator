@@ -407,6 +407,11 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // four types of that family are identified by their names, or — for a restore testing
         // SELECTION — by the pair its composite identifier is, so each falls through.)
         crate::state::provisioner::backup_resources::BACKUP_REPORT_PLAN => "ReportPlanArn",
+        // An AWS Backup LEGAL HOLD, identified by the `LegalHoldArn` that service minted for it
+        // ("Ref returns the LegalHoldArn") — the ARN built around the `LegalHoldId` its read and
+        // its cancellation take as their `@httpLabel`. The hold's `Title` is only what it is
+        // called, and two holds may share one.
+        crate::state::provisioner::backup_legal_holds::BACKUP_LEGAL_HOLD => "LegalHoldArn",
         // An IAM Access Analyzer analyzer, identified by the ARN that service records for it
         // ("Ref returns the ARN of the analyzer"), and an ARCHIVE RULE of one by the identity
         // built around that ARN and the rule's own name. Either type's own name property is

@@ -983,6 +983,11 @@ impl Provisioner {
             Self::BackupResource(resource_kind) => {
                 delete_backup_resource(ctx, region, resource_kind, resource).await
             }
+            // A legal hold is RELEASED rather than deleted: `CancelLegalHold` is the one call
+            // that undoes its create, and the cancelled hold's record is kept, so AWS Backup
+            // still reports the hold a deleted stack leaves behind
+            // ([`backup_legal_holds::cancel_backup_legal_hold`]).
+            Self::BackupLegalHold => cancel_backup_legal_hold(ctx, region, resource).await,
             // The delete addresses the guardrail by the identifier Amazon Bedrock keyed it
             // by, which is this resource's physical id.
             Self::BedrockGuardrail => {

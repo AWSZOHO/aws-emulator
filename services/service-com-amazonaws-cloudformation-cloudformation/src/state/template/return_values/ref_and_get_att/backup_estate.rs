@@ -2,9 +2,9 @@
 
 //! What `Ref` returns for one of the AWS Backup resources beyond the vault, the plan and the
 //! selection the table in [`super`] carries, and what `Fn::GetAtt` reads off it: the LOGICALLY
-//! AIR-GAPPED vault, the audit REPORT PLAN, the RESTORE TESTING plan and the TIERING
-//! configuration. One concern of [`super`], carried here so that family's rows live together and
-//! the table they came out of stays well inside the line bound this project holds a file to.
+//! AIR-GAPPED vault, the audit REPORT PLAN, the RESTORE TESTING plan, the TIERING configuration
+//! and the LEGAL HOLD. One concern of [`super`], carried here so that family's rows live together
+//! and the table they came out of stays well inside the line bound this project holds a file to.
 //!
 //! (A RESTORE TESTING SELECTION carries no row at all: its primary identifier is the pair of the
 //! plan's name and its own, which [`super::super::composite_identity_properties`] computes, and
@@ -31,6 +31,7 @@ const AIR_GAPPED_VAULT_ARN_PATH: &str = "backup-vault";
 const REPORT_PLAN_ARN_PATH: &str = "report-plan";
 const RESTORE_TESTING_PLAN_ARN_PATH: &str = "restore-testing-plan";
 const TIERING_CONFIGURATION_ARN_PATH: &str = "tiering-configuration";
+const LEGAL_HOLD_ARN_PATH: &str = "legal-hold";
 
 /// What `Ref` returns for a resource of one of these four types, and what `Fn::GetAtt` reads off
 /// it.
@@ -81,6 +82,23 @@ pub(super) fn row(
             attributes.insert("ReportPlanArn".to_string(), arn.clone());
             (arn, attributes)
         }
+        // "Ref returns the LegalHoldArn" (the type's primary identifier); Fn::GetAtt:
+        // LegalHoldArn, LegalHoldId, Status. AWS Backup MINTS that identity — `CreateLegalHold`
+        // takes no identifier for the hold at all — so the id and the ARN built around it are
+        // both stand-ins of the form that service answers
+        // ([`crate::state::provisioning`] re-points them at what the create really answered,
+        // exactly as it re-points every minted identifier), and the STATE a created hold is in is
+        // the transient one its create answers
+        // ([`crate::state::provisioner::backup_legal_holds`] reads it off the hold once that
+        // service reports it in force).
+        legal_holds::BACKUP_LEGAL_HOLD => {
+            let id = generated_uuid(resource_type, name);
+            let arn = backup_arn(region, LEGAL_HOLD_ARN_PATH, &id);
+            attributes.insert("LegalHoldArn".to_string(), arn.clone());
+            attributes.insert("LegalHoldId".to_string(), id);
+            attributes.insert("Status".to_string(), LEGAL_HOLD_CREATING.to_string());
+            (arn, attributes)
+        }
         // "Ref returns the restore testing plan name" (the type's primary identifier);
         // Fn::GetAtt: RestoreTestingPlanArn. The plan is created under the name the declaration
         // states — the `@httpLabel` every call of that service on it takes — while the ARN
@@ -129,3 +147,8 @@ fn uniquified_backup_arn(resource_type: &str, region: &str, path: &str, name: &s
 /// (`VaultState`, `VaultType`), the first the transient state that service's create answers.
 const AIR_GAPPED_VAULT_CREATING: &str = "CREATING";
 const LOGICALLY_AIR_GAPPED_VAULT_TYPE: &str = "LOGICALLY_AIR_GAPPED_BACKUP_VAULT";
+
+/// The `LegalHoldStatus` a created legal hold is reported in: the transient state
+/// `CreateLegalHold` answers, in which the hold restrains nothing yet (that service's own
+/// `LegalHoldStatus`: `CREATING | ACTIVE | CANCELING | CANCELED`).
+const LEGAL_HOLD_CREATING: &str = "CREATING";

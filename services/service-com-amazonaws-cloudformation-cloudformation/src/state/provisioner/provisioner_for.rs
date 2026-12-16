@@ -328,6 +328,10 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         | backup_resources::BACKUP_TIERING_CONFIGURATION => {
             backup_resources::resource_of(resource_type).map(Provisioner::BackupResource)
         }
+        // The LEGAL HOLD is reached through its own arms: its identity is the one AWS Backup
+        // mints, it takes no update at all, and what undoes its create is that service's own
+        // cancellation rather than a delete ([`backup_legal_holds`]).
+        backup_legal_holds::BACKUP_LEGAL_HOLD => Some(Provisioner::BackupLegalHold),
         BEDROCK_GUARDRAIL => Some(Provisioner::BedrockGuardrail),
         BEDROCK_KNOWLEDGE_BASE => Some(Provisioner::BedrockKnowledgeBase),
         BEDROCK_DATA_SOURCE => Some(Provisioner::BedrockDataSource),

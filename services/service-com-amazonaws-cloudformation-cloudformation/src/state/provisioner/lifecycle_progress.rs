@@ -345,6 +345,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateLegalHold` answers the hold `CREATING`, in which it restrains no recovery
+            // point and a cancellation of it is refused, so the resource is held open until AWS
+            // Backup reports the hold in force
+            // ([`backup_legal_holds::backup_legal_hold_readiness`]).
+            Self::BackupLegalHold => {
+                Box::pin(backup_legal_hold_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // `CreatePipe` answers the pipe `CREATING` and `UpdatePipe` answers it
             // `UPDATING` — "the state the pipe is in" — and in neither does the pipe carry
             // the configuration the declaration asked for, so the resource is held open
@@ -965,6 +977,19 @@ impl Provisioner {
                     ctx,
                     region,
                     resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // A legal hold publishes the three read-only values AWS Backup decides for it: its
+            // identity, the ARN built around it and the state it is in — the create having
+            // answered the transient state — so all three are read off the hold once that
+            // service reports it in force
+            // ([`backup_legal_holds::backup_legal_hold_ready_attributes`]).
+            Self::BackupLegalHold => {
+                Box::pin(backup_legal_hold_ready_attributes(
+                    ctx,
+                    region,
                     physical_resource_id,
                 ))
                 .await

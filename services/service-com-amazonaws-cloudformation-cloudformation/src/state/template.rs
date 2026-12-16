@@ -3338,6 +3338,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::backup_resources::BACKUP_REPORT_PLAN,
     crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_PLAN,
     crate::state::provisioner::backup_resources::BACKUP_TIERING_CONFIGURATION,
+    // The LEGAL HOLD, publishing the identity AWS Backup minted for it, the ARN built around it
+    // and the state the hold is in.
+    crate::state::provisioner::backup_legal_holds::BACKUP_LEGAL_HOLD,
     BATCH_COMPUTE_ENVIRONMENT,
     BATCH_JOB_QUEUE,
     // The two types of the same service's SHARING plane: the policy a queue is scheduled by

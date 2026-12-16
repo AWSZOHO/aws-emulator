@@ -1420,6 +1420,19 @@ pub const MESSAGE_LEGAL_HOLD_NOT_ACTIVE_PREFIX: &str =
 /// request. No `Code`: this condition has no observed token.
 pub const MESSAGE_MISSING_RESOURCE_SELECTION: &str = "Missing Resource Selection.";
 
+/// The sentence AWS states for "a `DateRange` bound of the selection reaches into the
+/// future": the fixed text naming the selection that is invalid, followed by the BOUND
+/// that broke the rule ([`DATE_RANGE_FROM_LABEL`], [`DATE_RANGE_TO_LABEL`]) and what it
+/// may not be. "Both values are required. Future DateTime values are not permitted" (the
+/// model doc for `DateRange`), and the refusal names which of the two reached forward
+/// rather than the instant submitted.
+pub const MESSAGE_DATE_RANGE_INVALID_PREFIX: &str = "Date Range Selection is invalid: ";
+/// How that sentence spells each bound of the range it names.
+pub const DATE_RANGE_FROM_LABEL: &str = "From date";
+pub const DATE_RANGE_TO_LABEL: &str = "To date";
+/// What a bound of the range may not be, closing the sentence.
+pub const MESSAGE_DATE_RANGE_FUTURE_SUFFIX: &str = " can not be future date.";
+
 /// The values the model's `AggregationPeriod` enum admits, in model order
 /// (`smithy_query(query="shape", shape="AggregationPeriod")`). The summary
 /// operations name this list in the message they refuse an unknown period with,
@@ -2852,13 +2865,16 @@ pub fn rejected_recovery_point_selection(
         }
     }
     let range = selection.date_range.as_ref()?;
-    for (member, at) in [("FromDate", range.from_date), ("ToDate", range.to_date)] {
+    for (label, at) in [
+        (DATE_RANGE_FROM_LABEL, range.from_date),
+        (DATE_RANGE_TO_LABEL, range.to_date),
+    ] {
         let in_future = SystemTime::try_from(at).is_ok_and(|at| at > now);
         if in_future {
             return Some(InvalidParameterValueException {
                 message: Some(format!(
-                    "RecoveryPointSelection DateRange {member} is in the future, and future \
-                     DateTime values are not permitted"
+                    "{MESSAGE_DATE_RANGE_INVALID_PREFIX}{label}\
+                     {MESSAGE_DATE_RANGE_FUTURE_SUFFIX}"
                 )),
                 ..Default::default()
             });

@@ -323,6 +323,15 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_SELECTION => {
             &["ProtectedResourceType"]
         }
+        // A LEGAL HOLD keeps everything it was placed with: AWS Backup publishes no update of a
+        // hold at all — a hold that exists can only be RELEASED — so a declaration restating its
+        // title, its description, the recovery points it selects or the window a released hold's
+        // record is kept for asks for a DIFFERENT hold, which CloudFormation replaces. (Its tags
+        // travel through that service's own tagging calls, and its identity, its ARN and its
+        // state are read-only.)
+        crate::state::provisioner::backup_legal_holds::BACKUP_LEGAL_HOLD => {
+            crate::state::provisioner::backup_legal_holds::BACKUP_LEGAL_HOLD_CREATE_ONLY_PROPERTIES
+        }
         // A MediaConvert queue keeps the PRICING PLAN it was created with: `pricingPlan` is a
         // member of `CreateQueue` and of no member of `UpdateQueue` — which takes a queue's
         // description, status, concurrency and reservation plan and no pricing plan at all

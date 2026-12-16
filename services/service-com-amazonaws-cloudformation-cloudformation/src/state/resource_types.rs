@@ -496,6 +496,9 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_PLAN,
     crate::state::provisioner::backup_resources::BACKUP_RESTORE_TESTING_SELECTION,
     crate::state::provisioner::backup_resources::BACKUP_TIERING_CONFIGURATION,
+    // The LEGAL HOLD, placed in that service itself by its own `CreateLegalHold` and released by
+    // its own `CancelLegalHold` (`super::provisioner::backup_legal_holds`).
+    crate::state::provisioner::backup_legal_holds::BACKUP_LEGAL_HOLD,
     // AWS Backup Gateway. A hypervisor is the on-premises host that service's own
     // `ImportHypervisorConfiguration` connects to, which `super::provisioner` imports there.
     BACKUP_GATEWAY_HYPERVISOR,

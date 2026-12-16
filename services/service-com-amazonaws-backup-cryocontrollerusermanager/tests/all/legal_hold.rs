@@ -63,6 +63,14 @@ const MISSING_RESOURCE_SELECTION: &str = "Missing Resource Selection.";
 /// this service words once (`crate::state`'s `MESSAGE_LEGAL_HOLD_NOT_FOUND`).
 const LEGAL_HOLD_NOT_FOUND: &str = "Can not find Legal Hold ARN.";
 
+/// The sentences AWS states for a `RecoveryPointSelection` whose `DateRange`
+/// reaches into the future — "both values are required. Future DateTime values
+/// are not permitted" (`smithy_query` shape `DateRange`) — one per bound, which
+/// this service words once (`crate::state`'s
+/// `MESSAGE_DATE_RANGE_INVALID_PREFIX` and `MESSAGE_DATE_RANGE_FUTURE_SUFFIX`).
+const FUTURE_FROM_DATE: &str = "Date Range Selection is invalid: From date can not be future date.";
+const FUTURE_TO_DATE: &str = "Date Range Selection is invalid: To date can not be future date.";
+
 /// `POST /legal-holds` — `CreateLegalHold`'s HTTP binding.
 async fn create_legal_hold(router: &MultiServiceRouter, request: &Value) -> (u16, Value) {
     call(router, "POST", "/legal-holds", Some(&request.to_string())).await
@@ -580,7 +588,7 @@ async fn a_create_outside_what_aws_accepts_is_refused_and_stores_nothing() {
                 },
             }),
             "InvalidParameterValueException",
-            None,
+            Some(FUTURE_FROM_DATE),
         ),
         (
             "a DateRange ToDate in the future",
@@ -595,7 +603,7 @@ async fn a_create_outside_what_aws_accepts_is_refused_and_stores_nothing() {
                 },
             }),
             "InvalidParameterValueException",
-            None,
+            Some(FUTURE_TO_DATE),
         ),
         (
             "a ResourceIdentifiers entry that is not an ARN",

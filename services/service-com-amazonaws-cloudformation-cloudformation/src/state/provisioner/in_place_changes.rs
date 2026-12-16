@@ -2055,6 +2055,20 @@ impl Provisioner {
                 ))
                 .await
             }
+            // A legal hold's tags are reconciled the same way and for the same reason —
+            // `CreateLegalHold`'s `Tags` map applies to the hold that call creates and to no hold
+            // that already exists — by the ARN AWS Backup minted, which the type publishes as an
+            // attribute ([`backup_legal_holds::retag_backup_legal_hold`]).
+            Self::BackupLegalHold => {
+                Box::pin(retag_backup_legal_hold(
+                    ctx,
+                    region,
+                    resource,
+                    declared,
+                    propagated,
+                ))
+                .await
+            }
             // Every Amazon RDS resource's tags are that service's own `AddTagsToResource` and
             // `RemoveTagsFromResource`, addressed by the resource's ARN: each create's `Tags`
             // list applies to the resource that call creates, and no call that changes a

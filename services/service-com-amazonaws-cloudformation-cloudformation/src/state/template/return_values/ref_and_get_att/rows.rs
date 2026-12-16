@@ -4645,13 +4645,14 @@ pub(crate) fn return_values(
             attributes.insert("BackupVaultName".to_string(), name.to_string());
             (name.to_string(), attributes)
         }
-        // The other four AWS Backup rows — the logically air-gapped vault, the audit report
-        // plan, the restore testing plan and the tiering configuration — live beside the
-        // others ([`backup_estate`]) rather than inline here.
+        // The other five AWS Backup rows — the logically air-gapped vault, the audit report
+        // plan, the restore testing plan, the tiering configuration and the legal hold —
+        // live beside the others ([`backup_estate`]) rather than inline here.
         backup::BACKUP_LOGICALLY_AIR_GAPPED_BACKUP_VAULT
         | backup::BACKUP_REPORT_PLAN
         | backup::BACKUP_RESTORE_TESTING_PLAN
-        | backup::BACKUP_TIERING_CONFIGURATION => {
+        | backup::BACKUP_TIERING_CONFIGURATION
+        | legal_holds::BACKUP_LEGAL_HOLD => {
             backup_estate::row(resource_type, name, region, attributes)
         }
         // "Ref returns the Amazon Resource Name (ARN) of the private CA"; Fn::GetAtt: Arn,

@@ -1227,6 +1227,12 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `AWS::Backup::LegalHold` publishes `Tags`, and `CreateLegalHold` takes the map of
+            // its own, so a hold a stack creates carries the tags CloudFormation gives it beside
+            // the ones the declaration asks for. BOXED for the reason the arm above is.
+            Self::BackupLegalHold => {
+                Box::pin(create_backup_legal_hold(ctx, region, resource, propagated)).await
+            }
             // `AWS::Bedrock::Guardrail` publishes `Tags`, and `CreateGuardrail` takes the
             // `TagList` of its own, so a guardrail a stack creates carries the tags
             // CloudFormation gives it beside the ones the declaration asks for.

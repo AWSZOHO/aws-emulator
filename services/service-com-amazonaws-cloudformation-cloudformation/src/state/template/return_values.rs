@@ -248,6 +248,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         backup_resources::BACKUP_TIERING_CONFIGURATION => {
             backup_resources::BACKUP_TIERING_CONFIGURATION_ATTRIBUTES
         }
+        // The LEGAL HOLD publishes the three values AWS Backup decides for it: the identity it
+        // minted, the ARN built around it and the state the hold is in.
+        crate::state::provisioner::backup_legal_holds::BACKUP_LEGAL_HOLD => {
+            crate::state::provisioner::backup_legal_holds::BACKUP_LEGAL_HOLD_ATTRIBUTES
+        }
         "AWS::SNS::Topic" => &["TopicArn", "TopicName"],
         SQS_QUEUE => &["Arn", "QueueName", "QueueUrl"],
         // Each of the SageMaker AI types publishes the one attribute that carries the
@@ -1835,6 +1840,11 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // TESTING plan and a TIERING configuration are not: each one's identifier is the name
         // the template states.)
         || resource_type == backup_resources::BACKUP_REPORT_PLAN
+        // An AWS Backup LEGAL HOLD is one more: `CreateLegalHold` takes no identifier for the
+        // hold at all — a declaration states its title, its description and the recovery points
+        // it selects — and answers the `LegalHoldArn` AWS Backup minted around the `LegalHoldId`
+        // it assigned, which is the type's primary identifier and what its `Ref` returns.
+        || resource_type == crate::state::provisioner::backup_legal_holds::BACKUP_LEGAL_HOLD
         // An Amazon Bedrock guardrail is one more: `CreateGuardrail` takes the guardrail's
         // NAME and answers the `guardrailId` Amazon Bedrock minted (`^[a-z0-9]+$`) with the
         // ARN built around it, which is the identity every guardrail API takes as its

@@ -931,6 +931,16 @@ impl Provisioner {
                 ))
                 .await
             }
+            // AWS Backup's own read of the legal hold the stack placed, by the identity it minted
+            // for it ([`backup_legal_holds::describe_backup_legal_hold`]).
+            Self::BackupLegalHold => {
+                Box::pin(describe_backup_legal_hold(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Amazon Redshift's own read of the cluster the stack created, by the
             // identifier it was created under.
             Self::RedshiftCluster => {
