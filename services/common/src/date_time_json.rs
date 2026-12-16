@@ -63,8 +63,12 @@
 //! fractional digits on every date-time, an instant on the second included, is built with
 //! the `milliseconds` constructor ([`FractionalSeconds::Milliseconds`]); one whose answers
 //! carry digits only where the instant has them keeps the default
-//! ([`FractionalSeconds::Canonical`]). The choice belongs to the service, is read off what
-//! that service serves, and applies to every date-time member it writes — reading is
+//! ([`FractionalSeconds::Canonical`]). A service that publishes its instants at millisecond
+//! resolution but leaves the component OFF an instant that falls on the second — the
+//! rendering a date-time formatter that writes whole milliseconds and omits an empty fraction
+//! produces — is built with the `optional_milliseconds` constructor
+//! ([`FractionalSeconds::OptionalMilliseconds`]). The choice belongs to the service, is read
+//! off what that service serves, and applies to every date-time member it writes — reading is
 //! unaffected either way, since a date-time is parsed at whatever precision it was sent with.
 //!
 //! A service whose own records are published at DIFFERENT resolutions — one record's value
@@ -156,6 +160,14 @@ pub enum FractionalSeconds {
     /// Always three digits — millisecond precision — whatever the instant holds: an instant
     /// on the second closes `.000Z`, and a finer one is truncated to its milliseconds.
     Milliseconds,
+    /// Millisecond precision where the instant HAS milliseconds — three digits, a finer
+    /// instant truncated to them — and no fractional component at all for an instant that
+    /// falls on the second, which RFC 3339 writes `2024-01-01T00:00:00Z`.
+    ///
+    /// This is what a service whose instants are stored at millisecond resolution answers
+    /// when its formatter omits an empty fractional group: the same whole milliseconds
+    /// [`Self::Milliseconds`] writes, without the `.000` padding on a whole second.
+    OptionalMilliseconds,
 }
 
 /// Where the width of ONE date-time comes from when it is not one width for the whole
@@ -212,6 +224,13 @@ pub fn date_time_text_with(value: &DateTime, fraction: FractionalSeconds) -> Opt
     match fraction {
         FractionalSeconds::Canonical => date_time_text(value),
         FractionalSeconds::Milliseconds => millisecond_text(value),
+        FractionalSeconds::OptionalMilliseconds => {
+            if value.subsec_nanos() / 1_000_000 == 0 {
+                date_time_text(&DateTime::from_secs(value.secs()))
+            } else {
+                millisecond_text(value)
+            }
+        }
     }
 }
 
@@ -711,6 +730,19 @@ impl DateTimeRestJson {
         }
     }
 
+    /// The same protocol, rendering every date-time it writes at MILLISECOND precision with
+    /// the fractional group left OFF an instant that falls on the second
+    /// ([`FractionalSeconds::OptionalMilliseconds`]) — which is what a service whose records
+    /// hold whole milliseconds and whose formatter omits an empty fraction answers. Reading is
+    /// unchanged: a date-time is parsed at whatever precision it was sent with.
+    #[must_use]
+    pub fn optional_milliseconds() -> Self {
+        Self {
+            fraction: FractionalSeconds::OptionalMilliseconds,
+            ..Self::with_members(DateTimeMembers::Every)
+        }
+    }
+
     fn with_members(members: DateTimeMembers) -> Self {
         Self {
             inner: RestJsonServerProtocol::new(&[]),
@@ -1091,6 +1123,50 @@ mod tests {
             let rendered = date_time_text_with(
                 &DateTime::from_fractional_secs(seconds, fraction),
                 FractionalSeconds::Milliseconds,
+            );
+            assert_eq!(
+                rendered.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: at optional-millisecond precision an instant carrying milliseconds is reported
+    /// with exactly three fractional-second digits, and one that falls on the second with no
+    /// fractional component at all. The rows span what the rendering generalises over: an
+    /// instant on the second, one carrying milliseconds, one finer than a millisecond but
+    /// holding whole milliseconds, one whose whole sub-second part is finer than a
+    /// millisecond, and one before the epoch.
+    #[test]
+    fn an_optional_millisecond_rendering_drops_the_fraction_on_a_whole_second() {
+        let rows: [(&str, i64, f64, &str); 6] = [
+            ("the Unix epoch", 0, 0.0, "1970-01-01T00:00:00Z"),
+            ("a whole second", 1_704_067_200, 0.0, "2024-01-01T00:00:00Z"),
+            (
+                "a quarter of a second",
+                1_704_067_200,
+                0.25,
+                "2024-01-01T00:00:00.250Z",
+            ),
+            (
+                "a single millisecond",
+                1_704_067_200,
+                0.001,
+                "2024-01-01T00:00:00.001Z",
+            ),
+            (
+                "finer than a millisecond",
+                1_704_067_200,
+                0.000_456,
+                "2024-01-01T00:00:00Z",
+            ),
+            ("before the epoch", -1, 0.0, "1969-12-31T23:59:59Z"),
+        ];
+        for (case, seconds, fraction, expected) in rows {
+            let rendered = date_time_text_with(
+                &DateTime::from_fractional_secs(seconds, fraction),
+                FractionalSeconds::OptionalMilliseconds,
             );
             assert_eq!(
                 rendered.as_deref(),

@@ -61,10 +61,11 @@ const SCHEDULE_START: &str = "2026-01-01T00:00:00Z";
 const SCHEDULE_END: &str = "2026-01-02T00:00:00Z";
 
 /// The two instants above as this service REPORTS them: it publishes every date-time at
-/// millisecond precision, so an instant on the second closes `.000Z`
+/// millisecond resolution with the fractional group left off an instant that falls on the
+/// second, so each of these comes back exactly as it was sent
 /// (`tests/all/date_time_wire_form.rs` owns that rule).
-const SCHEDULE_START_REPORTED: &str = "2026-01-01T00:00:00.000Z";
-const SCHEDULE_END_REPORTED: &str = "2026-01-02T00:00:00.000Z";
+const SCHEDULE_START_REPORTED: &str = "2026-01-01T00:00:00Z";
+const SCHEDULE_END_REPORTED: &str = "2026-01-02T00:00:00Z";
 
 /// A `CreateBudget` body carrying `actions`, with every other member the model requires.
 fn create_body(display_name: &str, queue_id: &str, actions: Value) -> Value {
@@ -106,6 +107,14 @@ fn stored_thresholds(body: &Value) -> Vec<f64> {
                 .unwrap_or_else(|| panic!("expected a thresholdPercentage in {a}"))
         })
         .collect()
+}
+
+/// `thresholds` ordered from the highest down, which is the order a budget read reports its
+/// actions in (`crate::budget_action_reporting` owns that rule).
+fn descending(thresholds: &[f64]) -> Vec<f64> {
+    let mut ordered = thresholds.to_vec();
+    ordered.sort_by(|left, right| right.total_cmp(left));
+    ordered
 }
 
 /// A farm with one queue to track usage against.
@@ -371,8 +380,9 @@ async fn an_action_threshold_at_or_inside_the_modeled_range_is_accepted() {
         );
         assert_eq!(
             stored_thresholds(&read),
-            thresholds,
-            "case {case:?}: expected the thresholds to read back as sent, got {read}"
+            descending(&thresholds),
+            "case {case:?}: expected the thresholds to read back from the highest down, got \
+             {read}"
         );
         let schedule = fixed_schedule_of(&read);
         for (member, sent) in [
@@ -402,7 +412,13 @@ async fn an_action_threshold_at_or_inside_the_modeled_range_is_accepted() {
             "case {case:?}: expected UpdateBudget to answer 200, got {status} with {updated}"
         );
         let (_, read) = emu.get(&path).await;
-        let expected: Vec<f64> = thresholds.iter().chain(thresholds.iter()).copied().collect();
+        let expected: Vec<f64> = descending(
+            &thresholds
+                .iter()
+                .chain(thresholds.iter())
+                .copied()
+                .collect::<Vec<f64>>(),
+        );
         assert_eq!(
             stored_thresholds(&read),
             expected,

@@ -199,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_by: budget.updated_by.clone(),
             updated_at: budget.updated_at.map(crate::state::timestamp),
             description: budget.description.clone(),
-            actions: budget.actions.clone(),
+            actions: budget.reported_actions(),
             schedule: budget.schedule.clone(),
             queue_stopped_at: budget.queue_stopped_at.map(crate::state::timestamp),
             // The budget's own ARN, built from the ids it is stored under

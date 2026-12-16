@@ -1133,6 +1133,37 @@ impl Budget {
     pub fn reactivation_refused(&self, status: &str) -> bool {
         self.status == BUDGET_STATUS_INACTIVE && status == BUDGET_STATUS_ACTIVE
     }
+
+    /// This budget's actions as a read of the budget reports them: ordered by threshold
+    /// percentage from the highest down, each one carrying a description.
+    ///
+    /// The stored list is in the order the calls that wrote it named — a create's list
+    /// followed by whatever later updates added — which is not the order a read answers: the
+    /// actions are an escalation ladder keyed by `thresholdPercentage`
+    /// (`smithy_query(query="shape", shape="ResponseBudgetAction")`), and a read reports that
+    /// ladder from its top, the highest threshold first. Equal thresholds keep the order the
+    /// store holds them in, so the reported order is settled for any list.
+    ///
+    /// `description` is optional on the shape but present on every action a read reports:
+    /// an action stored without one reports the empty string rather than no member at all,
+    /// so a client reading the member finds a value on every entry.
+    pub fn reported_actions(&self) -> Vec<crate::ops::types::ResponseBudgetAction> {
+        let mut reported: Vec<crate::ops::types::ResponseBudgetAction> = self
+            .actions
+            .iter()
+            .map(|action| crate::ops::types::ResponseBudgetAction {
+                r#type: action.r#type.clone(),
+                threshold_percentage: action.threshold_percentage,
+                description: Some(action.description.clone().unwrap_or_default()),
+            })
+            .collect();
+        reported.sort_by(|left, right| {
+            right
+                .threshold_percentage
+                .total_cmp(&left.threshold_percentage)
+        });
+        reported
+    }
 }
 
 /// The scheduling configuration a queue carries when its create named none.

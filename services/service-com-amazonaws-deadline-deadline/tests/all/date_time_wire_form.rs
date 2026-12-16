@@ -19,7 +19,8 @@
 //! storage-profile, limit, budget, worker, queue-fleet-association and job families. The
 //! third asserts the WIDTH every one of those instants is written at — RFC 3339 leaves the
 //! fractional-second component optional and its width to the writer, and this service
-//! publishes its instants at millisecond resolution. The fourth asserts the form for a
+//! publishes its instants at millisecond resolution, with the three-digit group left off an
+//! instant that falls on the second. The fourth asserts the form for a
 //! NESTED member — a budget's schedule reaches its two instants through a union and a
 //! structure — in both directions, since what a request carries for such a member is read
 //! with the same format it is written with.
@@ -508,72 +509,97 @@ pub(crate) fn fractional_digits(text: &str) -> Option<usize> {
 }
 
 /// The rule for the WIDTH of a date-time: RFC 3339 makes the fractional-second component
-/// optional and leaves its width to the writer, and this service publishes every instant at
-/// MILLISECOND resolution — exactly three digits, written even when they are `.000`, and
-/// never the five or six digits a finer instant holds.
+/// OPTIONAL and leaves its width to the writer, and this service publishes every instant at
+/// MILLISECOND resolution — a three-digit group where the instant carries milliseconds, no
+/// fractional component at all where it falls on the second, and never the five, six or nine
+/// digits a finer instant holds.
 ///
 /// The rows are every document an implemented path reports an instant in — the service's own
-/// minted instants — plus a budget whose caller-supplied schedule names one instant finer
-/// than a millisecond and one exactly on the second, so the table spans what the rule
-/// generalises over: who wrote the instant, and what width it was written at.
+/// minted instants — plus budgets whose caller-supplied schedule names instants that span what
+/// the width generalises over: finer than a millisecond, whole milliseconds whose group ends
+/// in zeros (which a trimming renderer would shorten), a single millisecond and an instant
+/// exactly on the second.
 #[tokio::test]
-async fn every_date_time_carries_a_three_digit_fractional_second() {
+async fn every_date_time_carries_at_most_a_three_digit_fractional_second() {
+    // case, startTime sent, endTime sent, startTime published, endTime published
+    let windows: [(&str, &str, &str, &str, &str); 3] = [
+        (
+            "finer than a millisecond beside a whole second",
+            "2026-03-04T05:06:07.123456Z",
+            "2026-03-05T05:06:07Z",
+            "2026-03-04T05:06:07.123Z",
+            "2026-03-05T05:06:07Z",
+        ),
+        (
+            "milliseconds whose group ends in zeros",
+            "2026-03-06T05:06:07.500Z",
+            "2026-03-07T05:06:07.120Z",
+            "2026-03-06T05:06:07.500Z",
+            "2026-03-07T05:06:07.120Z",
+        ),
+        (
+            "a single millisecond beside midnight",
+            "2026-03-08T05:06:07.001Z",
+            "2026-03-09T00:00:00Z",
+            "2026-03-08T05:06:07.001Z",
+            "2026-03-09T00:00:00Z",
+        ),
+    ];
+
     let names = timestamp_member_names(&model());
     let emulator = Emulator::new();
     let mut rows = reported_documents(&emulator).await;
 
-    // A caller-supplied window: a microsecond-precision start and a whole-second end. The
-    // width the read answers is this service's own, not the width the request carried.
     let farm_id = emulator.farm("Width farm").await;
     let queue_id = emulator.queue(&farm_id, "Width queue").await;
-    let (status, body) = emulator
-        .post(
-            &format!("/2023-10-12/farms/{farm_id}/budgets"),
-            budget_body(
-                "Width budget",
-                &queue_id,
-                "2026-03-04T05:06:07.123456Z",
-                "2026-03-05T05:06:07Z",
+    for (case, start, end, published_start, published_end) in windows {
+        let (status, body) = emulator
+            .post(
+                &format!("/2023-10-12/farms/{farm_id}/budgets"),
+                budget_body(case, &queue_id, start, end),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateBudget to answer 200, got {status} with {body}"
+        );
+        let budget_id = string_at(&body, "budgetId");
+        let (status, budget) = emulator
+            .get(&format!("/2023-10-12/farms/{farm_id}/budgets/{budget_id}"))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected GetBudget to answer 200, got {status} with {budget}"
+        );
+        let schedule = budget
+            .get("schedule")
+            .and_then(|schedule| schedule.get("fixed"))
+            .unwrap_or_else(|| panic!("case {case:?}: expected schedule.fixed in {budget}"));
+        assert_eq!(
+            (
+                schedule.get("startTime").and_then(Value::as_str),
+                schedule.get("endTime").and_then(Value::as_str),
             ),
-        )
-        .await;
-    assert_eq!(status, 200, "CreateBudget: expected 200, got {status} with {body}");
-    let budget_id = string_at(&body, "budgetId");
-    let (status, budget) = emulator
-        .get(&format!("/2023-10-12/farms/{farm_id}/budgets/{budget_id}"))
-        .await;
-    assert_eq!(status, 200, "GetBudget: expected 200, got {status} with {budget}");
-    let schedule = budget
-        .get("schedule")
-        .and_then(|schedule| schedule.get("fixed"))
-        .unwrap_or_else(|| panic!("expected schedule.fixed in {budget}"));
-    assert_eq!(
-        (
-            schedule.get("startTime").and_then(Value::as_str),
-            schedule.get("endTime").and_then(Value::as_str),
-        ),
-        (
-            Some("2026-03-04T05:06:07.123Z"),
-            Some("2026-03-05T05:06:07.000Z"),
-        ),
-        "case \"a caller-supplied window\": expected the finer instant truncated to its \
-         milliseconds and the whole-second one closed with .000, got {schedule}"
-    );
-    rows.push(Reported {
-        case: "a caller-supplied window".to_string(),
-        document: budget,
-    });
+            (Some(published_start), Some(published_end)),
+            "case {case:?}: expected the window published as \
+             {published_start:?}/{published_end:?}, got {schedule}"
+        );
+        rows.push(Reported {
+            case: case.to_string(),
+            document: budget,
+        });
+    }
 
     let mut checked = 0_usize;
     for row in &rows {
         let mut found = Vec::new();
         date_time_values(&names, "$", &row.document, &mut found);
         for (path, text) in found {
-            assert_eq!(
-                fractional_digits(&text),
-                Some(3),
-                "case {:?}: expected {path} to carry a three-digit fractional second, got \
-                 {text:?}",
+            let digits = fractional_digits(&text);
+            assert!(
+                digits.is_none_or(|digits| digits == 3),
+                "case {:?}: expected {path} to carry a three-digit fractional second or none at \
+                 all, got {text:?}",
                 row.case
             );
             checked += 1;

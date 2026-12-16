@@ -44,10 +44,10 @@
 //! shape of this model declares `@timestampFormat("date-time")`, so each instant it
 //! reports is an RFC 3339 string rather than the protocol's default epoch-seconds number,
 //! and a date-time string a request carries for one is read back the same way. RFC 3339
-//! leaves the width of the fractional-second component to the writer, and this service
-//! publishes its instants at MILLISECOND resolution — three fractional digits on every
-//! date-time it writes, an instant that falls on the second included — so the protocol is
-//! built with that width.
+//! leaves the width of the fractional-second component OPTIONAL and its width to the writer,
+//! and this service publishes its instants at MILLISECOND resolution — three fractional
+//! digits for an instant that carries milliseconds, and no fractional component at all for
+//! one that falls on the second — so the protocol is built with that width.
 //!
 //! `override_operation` is the other: every modelled operation is served behind this
 //! service's FRONT DOOR ([`service_common::front_door::FrontDoorTable`]), because a request a
@@ -288,7 +288,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         );
         Self {
             entry: ServedDefinition::new(crate::ServiceDefinition::new(engine)),
-            protocol: service_common::date_time_json::DateTimeRestJson::milliseconds(),
+            protocol: service_common::date_time_json::DateTimeRestJson::optional_milliseconds(
+            ),
             front_door: front_door.finish(),
         }
     }

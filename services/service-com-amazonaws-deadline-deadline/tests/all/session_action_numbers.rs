@@ -229,8 +229,8 @@ async fn a_value_outside_a_number_s_range_is_refused_and_changes_nothing() {
 #[tokio::test]
 async fn the_instants_of_a_reported_action_carry_three_fractional_digits() {
     // The rows differ along the width the worker reported its instants at: whole seconds,
-    // which AWS still publishes with a `.000` fraction, and an instant finer than a
-    // millisecond, which is published truncated to its milliseconds.
+    // which this service publishes with no fractional component at all, and an instant finer
+    // than a millisecond, which is published truncated to its milliseconds.
     //
     // (case, startedAt reported, endedAt reported, startedAt published, endedAt published)
     let rows: [(&str, &str, &str, &str, &str); 2] = [
@@ -238,8 +238,8 @@ async fn the_instants_of_a_reported_action_carry_three_fractional_digits() {
             "whole seconds",
             REPORTED_AT,
             REPORTED_LATER,
-            "2026-12-01T10:00:00.000Z",
-            "2026-12-01T10:00:05.000Z",
+            "2026-12-01T10:00:00Z",
+            "2026-12-01T10:00:05Z",
         ),
         (
             "finer than a millisecond",
@@ -279,13 +279,13 @@ async fn the_instants_of_a_reported_action_carry_three_fractional_digits() {
             "case {case:?}: expected the action's instants at millisecond resolution, got {read}"
         );
         // The instant this service stamped itself when the report arrived is published at the
-        // same width, whatever sub-second part the clock gave it.
+        // same resolution, whatever sub-second part the clock gave it: a three-digit
+        // millisecond group, or none at all for a reading that fell on the second.
         let worker_updated_at = string_at(&read, "workerUpdatedAt");
-        assert_eq!(
-            fractional_digits(&worker_updated_at),
-            Some(3),
-            "case {case:?}: expected workerUpdatedAt to carry a three-digit fractional second, \
-             got {worker_updated_at:?}"
+        assert!(
+            fractional_digits(&worker_updated_at).is_none_or(|digits| digits == 3),
+            "case {case:?}: expected workerUpdatedAt to carry a three-digit fractional second or \
+             none at all, got {worker_updated_at:?}"
         );
 
         // The listing publishes the same three instants the same way.
