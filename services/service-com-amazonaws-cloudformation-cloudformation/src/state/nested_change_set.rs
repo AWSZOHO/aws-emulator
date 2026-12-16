@@ -46,8 +46,9 @@
 //!
 //! Nothing: "to execute a change set for the entire stack hierarchy, you must execute the
 //! root change set" (`ExecuteChangeSet`), so a nested change set is created with its
-//! `ExecutionStatus` UNAVAILABLE and the refusal every non-executable change set earns is
-//! what `ExecuteChangeSet` answers for it.
+//! `ExecutionStatus` UNAVAILABLE, the `StatusReason` that says so
+//! ([`ONLY_FROM_THE_ROOT_REASON`]) once its creation has completed, and the refusal every
+//! non-executable change set earns is what `ExecuteChangeSet` answers for it.
 
 use std::collections::BTreeMap;
 
@@ -88,6 +89,19 @@ const PARAMETERS: &str = "Parameters";
 /// character `ChangeSetName`'s own pattern admits beside letters and digits
 /// (`^[a-zA-Z][-a-zA-Z0-9]*$`).
 const NAME_SEPARATOR: char = '-';
+
+/// The `StatusReason` a nested change set whose creation COMPLETED carries: why a plan that
+/// is ready still cannot be executed on its own.
+///
+/// `ExecutionStatus` is documented "if you can't execute the change set, the status indicates
+/// why" and `StatusReason` is "a description of the change set's status", and `UNAVAILABLE` is
+/// also the status of a change set still being computed — so a change set whose creation
+/// completed and which is nevertheless not offered for execution says which of the two it is,
+/// and a caller reads "execute the root" rather than polling a plan that will never become
+/// executable. Fixed text: it states the hierarchy's rule ("to execute a change set for the
+/// entire stack hierarchy, you must execute the root change set"), naming nothing of this
+/// request.
+pub const ONLY_FROM_THE_ROOT_REASON: &str = "Only executable from the root change set.";
 
 /// The separator between the logical ids of a child's PATH through the hierarchy, which is
 /// what keys [`Children`]: a logical id is unique within one template, not across the
@@ -511,7 +525,12 @@ fn record(
             change_set_status::FAILED,
             Some(super::NO_CHANGES_REASON.to_string()),
         ),
-        None => (change_set_status::CREATE_COMPLETE, None),
+        None => (
+            change_set_status::CREATE_COMPLETE,
+            // A plan that is ready and still not executable says why it is not: the
+            // hierarchy is executed through its root ([`ONLY_FROM_THE_ROOT_REASON`]).
+            Some(ONLY_FROM_THE_ROOT_REASON.to_string()),
+        ),
     };
     StoredChangeSet {
         change_set_id,
