@@ -57,9 +57,10 @@ use service_com_amazonaws_apigatewayv2_apigatewayv2::ops::types::{
     Api, CreateApiOutput, CreateDeploymentOutput, CreatePortalOutput, CreatePortalProductOutput,
     CreateProductPageOutput, CreateProductRestEndpointPageOutput, CreateStageOutput,
     CreateVpcLinkOutput, Deployment, GetApiOutput, GetApisOutput, GetDeploymentOutput,
-    GetPortalOutput, GetPortalProductOutput, GetProductPageOutput,
-    GetProductRestEndpointPageOutput, GetStageOutput, GetVpcLinkOutput, ImportApiOutput,
-    PortalContent, PortalProductSummary, PortalSummary, PortalTheme, ProductPageSummaryNoBody,
+    GetDeploymentsOutput, GetPortalOutput, GetPortalProductOutput, GetProductPageOutput,
+    GetProductRestEndpointPageOutput, GetStageOutput, GetStagesOutput, GetVpcLinkOutput,
+    ImportApiOutput, PortalContent, PortalProductSummary, PortalSummary, PortalTheme,
+    ProductPageSummaryNoBody,
     ProductRestEndpointPageSummaryNoBody, ReimportApiOutput, Stage, UpdateApiOutput,
     UpdateDeploymentOutput, UpdatePortalOutput, UpdatePortalProductOutput, UpdateProductPageOutput,
     UpdateProductRestEndpointPageOutput, UpdateStageOutput, UpdateVpcLinkOutput, VpcLink,
@@ -770,18 +771,31 @@ fn rendered(case: &str, schema: &Schema, value: &dyn SerializableStruct) -> Valu
         .unwrap_or_else(|error| panic!("case {case:?}: the rendering must be JSON: {error}"))
 }
 
+/// The first element of a paginated response's `items`, as the codec renders it: a list
+/// element is written against the ELEMENT's own schema, so this is the text a client reading
+/// one page's entry gets.
+fn first_item(case: &str, schema: &Schema, value: &dyn SerializableStruct) -> Value {
+    let page = rendered(case, schema, value);
+    page.get("items")
+        .and_then(|items| items.get(0))
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: the page must report its items, got {page}"))
+}
+
 /// RULE on the width the wire form states: a `date-time` member names its instant to the
 /// MILLISECOND — exactly three fractional-second digits, whatever sub-second part the
 /// instant holds — so an instant on the second closes `.000Z` and a finer one is truncated
 /// to its milliseconds.
 ///
 /// Rendered through the codec a response is serialized by, so this is the text a client
-/// reads. The columns span the shapes the rule reaches: the `Api` summary inside a `GetApis`
-/// page (a list element), a stage's two instants (two members of one shape) and a portal's
-/// `logoLastUploaded` (a member of a NESTED structure). The rows span what the rendering
-/// generalises over: no fraction at all, one whose trailing digits are zero, a millisecond
-/// fraction, a sub-millisecond remainder that is dropped, the largest fraction a clock can
-/// hold, the smallest, the epoch itself and an instant before it.
+/// reads. The columns span the shapes the rule reaches: the create and the read answer of
+/// each control-plane family that reports an instant (api, stage, deployment), the summary
+/// each of their pages reports (a list element, written against the element's own schema), a
+/// stage's two instants (two members of one shape) and a portal's `logoLastUploaded` (a
+/// member of a NESTED structure). The rows span what the rendering generalises over: no
+/// fraction at all, one whose trailing digits are zero, a millisecond fraction, a
+/// sub-millisecond remainder that is dropped, the largest fraction a clock can hold, the
+/// smallest, the epoch itself and an instant before it.
 #[test]
 fn every_date_time_member_states_the_instant_to_the_millisecond() {
     // One fixed second, so what a row varies is the fraction and not the clock. 2026-01-01
@@ -827,8 +841,23 @@ fn every_date_time_member_states_the_instant_to_the_millisecond() {
         ),
     ];
 
+    // The member sets the columns below assert, named once: an api and a deployment report
+    // the creation instant, a stage reports that one and the instant of its last update.
+    let created = &["createdDate"][..];
+    let created_and_updated = &["createdDate", "lastUpdatedDate"][..];
+
     for (case, instant, expected) in rows {
-        // A `GetApis` page: the member path the list reports its api summaries' instants at.
+        // The api: the create and the read answer, and the summary a `GetApis` page reports.
+        let created_api = CreateApiOutput {
+            api_id: Some("a1b2c3".to_string()),
+            created_date: Some(instant),
+            ..CreateApiOutput::default()
+        };
+        let fetched_api = GetApiOutput {
+            api_id: Some("a1b2c3".to_string()),
+            created_date: Some(instant),
+            ..GetApiOutput::default()
+        };
         let page = GetApisOutput {
             items: Some(vec![Api {
                 api_id: Some("a1b2c3".to_string()),
@@ -840,18 +869,44 @@ fn every_date_time_member_states_the_instant_to_the_millisecond() {
             }]),
             next_token: None,
         };
-        let listed = rendered(case, &GetApisOutput::SCHEMA, &page)
-            .get("items")
-            .and_then(|items| items.get(0))
-            .cloned()
-            .unwrap_or_else(|| panic!("case {case:?}: the page must report its items"));
 
-        // A stage: two date-time members of one shape.
+        // The stage: two date-time members of one shape, on the create, the read and the
+        // summary a `GetStages` page reports.
+        let created_stage = CreateStageOutput {
+            created_date: Some(instant),
+            last_updated_date: Some(instant),
+            stage_name: Some("live".to_string()),
+            ..CreateStageOutput::default()
+        };
         let stage = GetStageOutput {
             created_date: Some(instant),
             last_updated_date: Some(instant),
             stage_name: Some("live".to_string()),
             ..GetStageOutput::default()
+        };
+        let stages = GetStagesOutput {
+            items: Some(vec![Stage {
+                created_date: Some(instant),
+                last_updated_date: Some(instant),
+                stage_name: "live".to_string(),
+                ..Stage::default()
+            }]),
+            next_token: None,
+        };
+
+        // The deployment: the create answer and the summary a `GetDeployments` page reports.
+        let created_deployment = CreateDeploymentOutput {
+            created_date: Some(instant),
+            deployment_id: Some("d1e2f3".to_string()),
+            ..CreateDeploymentOutput::default()
+        };
+        let deployments = GetDeploymentsOutput {
+            items: Some(vec![Deployment {
+                created_date: Some(instant),
+                deployment_id: Some("d1e2f3".to_string()),
+                ..Deployment::default()
+            }]),
+            next_token: None,
         };
 
         // A portal's content: the instant sits on a NESTED structure.
@@ -866,14 +921,44 @@ fn every_date_time_member_states_the_instant_to_the_millisecond() {
 
         for (shape, document, members) in [
             (
+                "CreateApi",
+                rendered(case, &CreateApiOutput::SCHEMA, &created_api),
+                created,
+            ),
+            (
+                "GetApi",
+                rendered(case, &GetApiOutput::SCHEMA, &fetched_api),
+                created,
+            ),
+            (
                 "GetApis items[]",
-                listed,
-                &["createdDate"][..],
+                first_item(case, &GetApisOutput::SCHEMA, &page),
+                created,
+            ),
+            (
+                "CreateStage",
+                rendered(case, &CreateStageOutput::SCHEMA, &created_stage),
+                created_and_updated,
             ),
             (
                 "GetStage",
                 rendered(case, &GetStageOutput::SCHEMA, &stage),
-                &["createdDate", "lastUpdatedDate"][..],
+                created_and_updated,
+            ),
+            (
+                "GetStages items[]",
+                first_item(case, &GetStagesOutput::SCHEMA, &stages),
+                created_and_updated,
+            ),
+            (
+                "CreateDeployment",
+                rendered(case, &CreateDeploymentOutput::SCHEMA, &created_deployment),
+                created,
+            ),
+            (
+                "GetDeployments items[]",
+                first_item(case, &GetDeploymentsOutput::SCHEMA, &deployments),
+                created,
             ),
             (
                 "PortalContent",
