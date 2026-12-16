@@ -238,6 +238,42 @@ pub const GET_BUCKET_TAGGING_ACTION: &str = "s3:GetBucketTagging";
 /// [`GET_BUCKET_TAGGING_ACTION`] does not hold it.
 pub const PUT_BUCKET_TAGGING_ACTION: &str = "s3:PutBucketTagging";
 
+/// The IAM action a read of an OBJECT's tag set is authorized under: "to use this operation,
+/// you must have permission to perform the `s3:GetObjectTagging` action"
+/// (`GetObjectTagging`'s own documentation). It is a permission of its own: the permission to
+/// read the object's BYTES ([`GET_OBJECT_ACTION`]) does not carry it.
+pub const GET_OBJECT_TAGGING_ACTION: &str = "s3:GetObjectTagging";
+
+/// The IAM action a read of the tag set of a NAMED VERSION is authorized under: "to retrieve
+/// tags of any other version, use the `versionId` query parameter. You also need permission
+/// for the `s3:GetObjectVersionTagging` action" (`GetObjectTagging`'s own documentation) — so
+/// naming a version asks for THIS action instead of [`GET_OBJECT_TAGGING_ACTION`], exactly as
+/// naming one asks for the version-scoped read of the bytes.
+pub const GET_OBJECT_VERSION_TAGGING_ACTION: &str = "s3:GetObjectVersionTagging";
+
+/// The IAM action a WRITE of an object's tag set is authorized under: "to use this operation,
+/// you must have permission to perform the `s3:PutObjectTagging` action"
+/// (`PutObjectTagging`'s own documentation).
+pub const PUT_OBJECT_TAGGING_ACTION: &str = "s3:PutObjectTagging";
+
+/// The IAM action a write of the tag set of a NAMED VERSION is authorized under: "to put tags
+/// of any other version, use the `versionId` query parameter. You also need permission for the
+/// `s3:PutObjectVersionTagging` action" (`PutObjectTagging`'s own documentation).
+pub const PUT_OBJECT_VERSION_TAGGING_ACTION: &str = "s3:PutObjectVersionTagging";
+
+/// The IAM action a REMOVAL of an object's whole tag set is authorized under: "to use this
+/// operation, you must have permission to perform the `s3:DeleteObjectTagging` action"
+/// (`DeleteObjectTagging`'s own documentation) — its own action rather than the write's, which
+/// is what lets a policy leave a principal able to replace an object's tags without being able
+/// to clear them.
+pub const DELETE_OBJECT_TAGGING_ACTION: &str = "s3:DeleteObjectTagging";
+
+/// The IAM action a removal of the tag set of a NAMED VERSION is authorized under: "to delete
+/// tags of a specific object version, add the `versionId` query parameter in the request. You
+/// will need permission for the `s3:DeleteObjectVersionTagging` action"
+/// (`DeleteObjectTagging`'s own documentation).
+pub const DELETE_OBJECT_VERSION_TAGGING_ACTION: &str = "s3:DeleteObjectVersionTagging";
+
 /// The IAM action a listing of the ACCOUNT's buckets is authorized under: "to grant IAM
 /// permission to use this operation, you must add the `s3:ListAllMyBuckets` policy action"
 /// (`ListBuckets`'s own documentation). It is not covered by the permission to list ONE
@@ -1400,6 +1436,82 @@ pub fn delete_object_action(version_id: Option<&str>) -> &'static str {
         Some(_) => DELETE_OBJECT_VERSION_ACTION,
         None => DELETE_OBJECT_ACTION,
     }
+}
+
+/// What a call DOES to an object's TAG SET, which is what decides the action it is charged for
+/// ([`ObjectTaggingAccess::action`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectTaggingAccess {
+    /// Reports the tag set without changing it (`GetObjectTagging`).
+    Read,
+    /// Replaces it with the set the request carries (`PutObjectTagging`).
+    Write,
+    /// Removes the whole set (`DeleteObjectTagging`), which AWS publishes an action of its own
+    /// for rather than charging the write's.
+    Remove,
+}
+
+impl ObjectTaggingAccess {
+    /// The IAM action this access to the tag set of `version_id` is charged for: the
+    /// version-scoped action for a call that NAMES a version and the plain one for a call that
+    /// names none, each from the three pairs above.
+    ///
+    /// One place for the whole subresource, so each of the three operations that reach an
+    /// object's tag set is charged for the action AWS publishes for what IT does, and the
+    /// version-scoped reference asks for the version-scoped permission in all three — the same
+    /// rule [`get_object_action`] and [`delete_object_action`] state for an object's bytes.
+    #[must_use]
+    pub fn action(self, version_id: Option<&str>) -> &'static str {
+        match (self, version_id.is_some()) {
+            (Self::Read, false) => GET_OBJECT_TAGGING_ACTION,
+            (Self::Read, true) => GET_OBJECT_VERSION_TAGGING_ACTION,
+            (Self::Write, false) => PUT_OBJECT_TAGGING_ACTION,
+            (Self::Write, true) => PUT_OBJECT_VERSION_TAGGING_ACTION,
+            (Self::Remove, false) => DELETE_OBJECT_TAGGING_ACTION,
+            (Self::Remove, true) => DELETE_OBJECT_VERSION_TAGGING_ACTION,
+        }
+    }
+}
+
+/// Why the policies in force refuse `caller` this `access` to the TAG SET of the object
+/// `key` — at the version `version_id` names, or the key's current one when it names none — in
+/// the bucket held under `name`, and `None` when they leave the call to it.
+///
+/// One place for the whole subresource, for the reason
+/// [`encryption_configuration_denial`] is one for the bucket's encryption configuration: each
+/// of the three operations that reach an object's tag set is charged for the action AWS
+/// publishes for what it does ([`ObjectTaggingAccess`]), over the OBJECT the request
+/// addressed, against the documents in force on the principal that signed and the bucket's own
+/// policy in IAM's order (the module docs' rule).
+///
+/// `addressed` is the stored version the call is about, whose own tag set answers the
+/// existing-object-tag family for the decision, and `None` for an address this emulator holds
+/// nothing at — a decision taken before the address is resolved, which is why it cannot depend
+/// on whether the object is there.
+///
+/// Asked BEFORE anything about the tag set is reported or written, so a refused call leaves
+/// the object exactly as it was.
+#[must_use]
+pub fn object_tagging_denial(
+    caller: &Caller,
+    bucket: &Bucket,
+    name: &str,
+    key: &str,
+    version_id: Option<&str>,
+    addressed: Option<&Object>,
+    access: ObjectTaggingAccess,
+) -> Option<String> {
+    denial(
+        caller,
+        bucket.policy.as_deref(),
+        &AddressedTags::of(bucket).with_object(addressed),
+        access.action(version_id),
+        &state::object_arn(name, key),
+        // A tag-set call carries none of the write-header members a policy over an object
+        // write is conditioned on, so the context is the one every call that states no such
+        // member is judged under ([`authorization::read_conditions`]).
+        &authorization::read_conditions(),
+    )
 }
 
 #[cfg(test)]

@@ -8,9 +8,10 @@
 //! handler establishes about itself. The first is the token service's
 //! ([`super::aws_sts`]); the second is this service's — a handler reads the role it runs as
 //! (`GetRole`), the documents in force on it (`GetRolePolicy`, `ListRolePolicies`,
-//! `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion`) and the roles and policies
-//! of the account around it, and an automation handler WRITES them: the role-and-policy
-//! surface a function that provisions an identity for a workload drives. A handler that
+//! `ListAttachedRolePolicies`, `GetPolicy`, `GetPolicyVersion`) and the roles, policies and
+//! users of the account around it, and an automation handler WRITES them: the
+//! identity-administration surface a function that provisions an identity for a workload
+//! drives, over a ROLE a workload assumes and a USER the account holds alike. A handler that
 //! cannot reach this service can neither report what it is allowed to do nor administer an
 //! identity, and — because a call that cannot be made and a call the identity service
 //! refused come back the same way — a role that grants too much is indistinguishable from
@@ -78,32 +79,47 @@ const ENDPOINT: &str = "https://iam.amazonaws.com";
 /// One entry per operation [`call`] builds a request for: the surface a handler that
 /// establishes WHAT IT RUNS AS and what that identity may do reads — the role itself, the
 /// documents embedded in and attached to it, a managed policy and one of its versions, and
-/// the roles, policies and role tags of the account — and the role-and-policy surface an
-/// automation handler WRITES. A handler naming any other operation of the service is told the
-/// call was not made and why, because a request this module cannot bind is one it would
-/// otherwise be guessing at.
+/// the roles, policies and role tags of the account — and the IDENTITY-ADMINISTRATION surface
+/// an automation handler WRITES, over both kinds of principal an account's permissions hang
+/// off: a ROLE a workload assumes and a USER the account holds, each with the documents
+/// embedded in it, the managed policies attached to it, its permissions boundary and its tags.
+/// A handler naming any other operation of the service is told the call was not made and why,
+/// because a request this module cannot bind is one it would otherwise be guessing at.
 pub const BOUND_OPERATIONS: &[&str] = &[
     "GetRole",
     "GetUser",
     "GetRolePolicy",
+    "GetUserPolicy",
     "GetPolicy",
     "GetPolicyVersion",
     "ListRoles",
+    "ListUsers",
     "ListRolePolicies",
+    "ListUserPolicies",
     "ListAttachedRolePolicies",
+    "ListAttachedUserPolicies",
     "ListPolicies",
     "ListRoleTags",
+    "ListUserTags",
     "CreateRole",
+    "CreateUser",
     "DeleteRole",
+    "DeleteUser",
     "UpdateAssumeRolePolicy",
     "PutRolePolicy",
+    "PutUserPolicy",
     "DeleteRolePolicy",
+    "DeleteUserPolicy",
     "AttachRolePolicy",
+    "AttachUserPolicy",
     "DetachRolePolicy",
+    "DetachUserPolicy",
     "CreatePolicy",
     "DeletePolicy",
     "TagRole",
+    "TagUser",
     "UntagRole",
+    "UntagUser",
 ];
 
 /// Make ONE identity-service call: `operation`, with `body` as the operation's input document
@@ -122,26 +138,41 @@ pub async fn call(
         "GetRole" => get_role(&client, &input, &observed).await,
         "GetUser" => get_user(&client, &input, &observed).await,
         "GetRolePolicy" => get_role_policy(&client, &input, &observed).await,
+        "GetUserPolicy" => get_user_policy(&client, &input, &observed).await,
         "GetPolicy" => get_policy(&client, &input, &observed).await,
         "GetPolicyVersion" => get_policy_version(&client, &input, &observed).await,
         "ListRoles" => list_roles(&client, &input, &observed).await,
+        "ListUsers" => list_users(&client, &input, &observed).await,
         "ListRolePolicies" => list_role_policies(&client, &input, &observed).await,
+        "ListUserPolicies" => list_user_policies(&client, &input, &observed).await,
         "ListAttachedRolePolicies" => {
             list_attached_role_policies(&client, &input, &observed).await
         }
+        "ListAttachedUserPolicies" => {
+            list_attached_user_policies(&client, &input, &observed).await
+        }
         "ListPolicies" => list_policies(&client, &input, &observed).await,
         "ListRoleTags" => list_role_tags(&client, &input, &observed).await,
+        "ListUserTags" => list_user_tags(&client, &input, &observed).await,
         "CreateRole" => create_role(&client, &input, &observed).await,
+        "CreateUser" => create_user(&client, &input, &observed).await,
         "DeleteRole" => delete_role(&client, &input, &observed).await,
+        "DeleteUser" => delete_user(&client, &input, &observed).await,
         "UpdateAssumeRolePolicy" => update_assume_role_policy(&client, &input, &observed).await,
         "PutRolePolicy" => put_role_policy(&client, &input, &observed).await,
+        "PutUserPolicy" => put_user_policy(&client, &input, &observed).await,
         "DeleteRolePolicy" => delete_role_policy(&client, &input, &observed).await,
+        "DeleteUserPolicy" => delete_user_policy(&client, &input, &observed).await,
         "AttachRolePolicy" => attach_role_policy(&client, &input, &observed).await,
+        "AttachUserPolicy" => attach_user_policy(&client, &input, &observed).await,
         "DetachRolePolicy" => detach_role_policy(&client, &input, &observed).await,
+        "DetachUserPolicy" => detach_user_policy(&client, &input, &observed).await,
         "CreatePolicy" => create_policy(&client, &input, &observed).await,
         "DeletePolicy" => delete_policy(&client, &input, &observed).await,
         "TagRole" => tag_role(&client, &input, &observed).await,
+        "TagUser" => tag_user(&client, &input, &observed).await,
         "UntagRole" => untag_role(&client, &input, &observed).await,
+        "UntagUser" => untag_user(&client, &input, &observed).await,
         other => Err(Refusal::NotMade(format!(
             "the AWS SDK this runtime supplies binds no {other} call on {SERVICE}; the \
              operations it binds are {}",
@@ -229,18 +260,36 @@ async fn get_user(client: &Client, input: &Input, observed: &Observed) -> Result
         Err(error) => return observed.refused(&error),
     };
     let mut document = Map::new();
-    if let Some(user) = read.user() {
-        let mut held = Map::new();
-        insert_text(&mut held, "Path", Some(user.path()));
-        insert_text(&mut held, "UserName", Some(user.user_name()));
-        insert_text(&mut held, "UserId", Some(user.user_id()));
-        insert_text(&mut held, "Arn", Some(user.arn()));
-        insert_timestamp(&mut held, "CreateDate", Some(user.create_date()));
-        insert_timestamp(&mut held, "PasswordLastUsed", user.password_last_used());
-        insert_permissions_boundary(&mut held, user.permissions_boundary());
-        insert_tags(&mut held, user.tags());
-        document.insert("User".to_string(), Value::Object(held));
-    }
+    insert_user(&mut document, "User", read.user());
+    observed.answer(document)
+}
+
+/// `GetUserPolicy`: one document EMBEDDED in a user, which is one half of what that user may
+/// do — the user counterpart of [`get_role_policy`].
+async fn get_user_policy(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "PolicyName"])?;
+    let read = client
+        .get_user_policy()
+        .user_name(input.required_text("UserName")?)
+        .policy_name(input.required_text("PolicyName")?)
+        .send()
+        .await;
+    let read = match read {
+        Ok(read) => read,
+        Err(error) => return observed.refused(&error),
+    };
+    let mut document = Map::new();
+    insert_text(&mut document, "UserName", Some(read.user_name()));
+    insert_text(&mut document, "PolicyName", Some(read.policy_name()));
+    insert_text(
+        &mut document,
+        "PolicyDocument",
+        Some(read.policy_document()),
+    );
     observed.answer(document)
 }
 
@@ -712,6 +761,276 @@ async fn untag_role(
     }
 }
 
+/// `ListUsers`: one page of the account's users — the user counterpart of [`list_roles`].
+async fn list_users(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["PathPrefix", "Marker", "MaxItems"])?;
+    let listed = client
+        .list_users()
+        .set_path_prefix(input.text("PathPrefix")?)
+        .set_marker(input.text("Marker")?)
+        .set_max_items(input.integer("MaxItems")?)
+        .send()
+        .await;
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(error) => return observed.refused(&error),
+    };
+    let users: Vec<Value> = listed.users().iter().map(user_of).collect();
+    let mut document = Map::new();
+    document.insert("Users".to_string(), Value::Array(users));
+    insert_page(&mut document, listed.is_truncated(), listed.marker());
+    observed.answer(document)
+}
+
+/// `ListUserPolicies`: one page of the names of the documents EMBEDDED in a user.
+async fn list_user_policies(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "Marker", "MaxItems"])?;
+    let listed = client
+        .list_user_policies()
+        .user_name(input.required_text("UserName")?)
+        .set_marker(input.text("Marker")?)
+        .set_max_items(input.integer("MaxItems")?)
+        .send()
+        .await;
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(error) => return observed.refused(&error),
+    };
+    let names: Vec<Value> = listed
+        .policy_names()
+        .iter()
+        .map(|name| Value::String(name.clone()))
+        .collect();
+    let mut document = Map::new();
+    document.insert("PolicyNames".to_string(), Value::Array(names));
+    insert_page(&mut document, listed.is_truncated(), listed.marker());
+    observed.answer(document)
+}
+
+/// `ListAttachedUserPolicies`: one page of the MANAGED policies attached to a user.
+async fn list_attached_user_policies(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "PathPrefix", "Marker", "MaxItems"])?;
+    let listed = client
+        .list_attached_user_policies()
+        .user_name(input.required_text("UserName")?)
+        .set_path_prefix(input.text("PathPrefix")?)
+        .set_marker(input.text("Marker")?)
+        .set_max_items(input.integer("MaxItems")?)
+        .send()
+        .await;
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(error) => return observed.refused(&error),
+    };
+    let attached: Vec<Value> = listed
+        .attached_policies()
+        .iter()
+        .map(|policy| {
+            let mut held = Map::new();
+            insert_text(&mut held, "PolicyName", policy.policy_name());
+            insert_text(&mut held, "PolicyArn", policy.policy_arn());
+            Value::Object(held)
+        })
+        .collect();
+    let mut document = Map::new();
+    document.insert("AttachedPolicies".to_string(), Value::Array(attached));
+    insert_page(&mut document, listed.is_truncated(), listed.marker());
+    observed.answer(document)
+}
+
+/// `ListUserTags`: one page of the tags on a user, which is what an ABAC statement is decided
+/// against.
+async fn list_user_tags(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "Marker", "MaxItems"])?;
+    let listed = client
+        .list_user_tags()
+        .user_name(input.required_text("UserName")?)
+        .set_marker(input.text("Marker")?)
+        .set_max_items(input.integer("MaxItems")?)
+        .send()
+        .await;
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(error) => return observed.refused(&error),
+    };
+    let mut document = Map::new();
+    insert_tags(&mut document, listed.tags());
+    insert_page(&mut document, listed.is_truncated(), listed.marker());
+    observed.answer(document)
+}
+
+/// `CreateUser`: an identity of the account, with the ceiling its documents may grant under —
+/// the user counterpart of [`create_role`], and the call a handler that PROVISIONS an identity
+/// for a workload makes.
+async fn create_user(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["Path", "UserName", "PermissionsBoundary", "Tags"])?;
+    let created = client
+        .create_user()
+        .set_path(input.text("Path")?)
+        .user_name(input.required_text("UserName")?)
+        .set_permissions_boundary(input.text("PermissionsBoundary")?)
+        .set_tags(tags(input)?)
+        .send()
+        .await;
+    let created = match created {
+        Ok(created) => created,
+        Err(error) => return observed.refused(&error),
+    };
+    let mut document = Map::new();
+    insert_user(&mut document, "User", created.user());
+    observed.answer(document)
+}
+
+/// `DeleteUser`: the user given up, which takes every permission it carried with it.
+async fn delete_user(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName"])?;
+    let sent = client
+        .delete_user()
+        .user_name(input.required_text("UserName")?)
+        .send()
+        .await;
+    match sent {
+        Ok(_deleted) => observed.answer(Map::new()),
+        Err(error) => observed.refused(&error),
+    }
+}
+
+/// `PutUserPolicy`: one document embedded in a user, put there.
+async fn put_user_policy(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "PolicyName", "PolicyDocument"])?;
+    let sent = client
+        .put_user_policy()
+        .user_name(input.required_text("UserName")?)
+        .policy_name(input.required_text("PolicyName")?)
+        .policy_document(input.required_text("PolicyDocument")?)
+        .send()
+        .await;
+    match sent {
+        Ok(_put) => observed.answer(Map::new()),
+        Err(error) => observed.refused(&error),
+    }
+}
+
+/// `DeleteUserPolicy`: that same document removed.
+async fn delete_user_policy(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "PolicyName"])?;
+    let sent = client
+        .delete_user_policy()
+        .user_name(input.required_text("UserName")?)
+        .policy_name(input.required_text("PolicyName")?)
+        .send()
+        .await;
+    match sent {
+        Ok(_deleted) => observed.answer(Map::new()),
+        Err(error) => observed.refused(&error),
+    }
+}
+
+/// `AttachUserPolicy`: a managed policy attached to a user, which puts its statements in force
+/// on every call that user makes.
+async fn attach_user_policy(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "PolicyArn"])?;
+    let sent = client
+        .attach_user_policy()
+        .user_name(input.required_text("UserName")?)
+        .policy_arn(input.required_text("PolicyArn")?)
+        .send()
+        .await;
+    match sent {
+        Ok(_attached) => observed.answer(Map::new()),
+        Err(error) => observed.refused(&error),
+    }
+}
+
+/// `DetachUserPolicy`: that attachment removed.
+async fn detach_user_policy(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "PolicyArn"])?;
+    let sent = client
+        .detach_user_policy()
+        .user_name(input.required_text("UserName")?)
+        .policy_arn(input.required_text("PolicyArn")?)
+        .send()
+        .await;
+    match sent {
+        Ok(_detached) => observed.answer(Map::new()),
+        Err(error) => observed.refused(&error),
+    }
+}
+
+/// `TagUser`: tags written on a user, which an ABAC statement is decided against.
+async fn tag_user(client: &Client, input: &Input, observed: &Observed) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "Tags"])?;
+    let sent = client
+        .tag_user()
+        .user_name(input.required_text("UserName")?)
+        .set_tags(required_tags(input)?)
+        .send()
+        .await;
+    match sent {
+        Ok(_tagged) => observed.answer(Map::new()),
+        Err(error) => observed.refused(&error),
+    }
+}
+
+/// `UntagUser`: those tags removed, by key.
+async fn untag_user(
+    client: &Client,
+    input: &Input,
+    observed: &Observed,
+) -> Result<Answer, Refusal> {
+    input.only(&["UserName", "TagKeys"])?;
+    let sent = client
+        .untag_user()
+        .user_name(input.required_text("UserName")?)
+        .set_tag_keys(Some(input.required_text_list("TagKeys")?))
+        .send()
+        .await;
+    match sent {
+        Ok(_untagged) => observed.answer(Map::new()),
+        Err(error) => observed.refused(&error),
+    }
+}
+
 /// The `Tags` of a call, read as the key/value pairs the service takes; `None` where the call
 /// carries none, so the member is left off the request rather than sent emptied.
 fn tags(input: &Input) -> Result<Option<Vec<::aws_sdk_iam::types::Tag>>, Refusal> {
@@ -783,6 +1102,31 @@ fn role_of(role: &::aws_sdk_iam::types::Role) -> Value {
         insert_text(&mut last, "Region", used.region());
         held.insert("RoleLastUsed".to_string(), Value::Object(last));
     }
+    Value::Object(held)
+}
+
+/// Put a USER an answer reports on its document, under the member the operation names it by.
+fn insert_user(
+    document: &mut Map<String, Value>,
+    name: &str,
+    user: Option<&::aws_sdk_iam::types::User>,
+) {
+    if let Some(user) = user {
+        document.insert(name.to_string(), user_of(user));
+    }
+}
+
+/// One user, as the members its own model names them by.
+fn user_of(user: &::aws_sdk_iam::types::User) -> Value {
+    let mut held = Map::new();
+    insert_text(&mut held, "Path", Some(user.path()));
+    insert_text(&mut held, "UserName", Some(user.user_name()));
+    insert_text(&mut held, "UserId", Some(user.user_id()));
+    insert_text(&mut held, "Arn", Some(user.arn()));
+    insert_timestamp(&mut held, "CreateDate", Some(user.create_date()));
+    insert_timestamp(&mut held, "PasswordLastUsed", user.password_last_used());
+    insert_permissions_boundary(&mut held, user.permissions_boundary());
+    insert_tags(&mut held, user.tags());
     Value::Object(held)
 }
 
@@ -866,4 +1210,67 @@ fn insert_tags(document: &mut Map<String, Value>, tags: &[::aws_sdk_iam::types::
 fn insert_page(document: &mut Map<String, Value>, truncated: bool, marker: Option<&str>) {
     insert_flag(document, "IsTruncated", Some(truncated));
     insert_text(document, "Marker", marker);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BOUND_OPERATIONS;
+
+    /// RULE: the table names each bound operation once, so a handler naming one reaches one
+    /// arm of the call above.
+    #[test]
+    fn each_bound_operation_is_named_once() {
+        let mut names = BOUND_OPERATIONS.to_vec();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(
+            names.len(),
+            BOUND_OPERATIONS.len(),
+            "case {BOUND_OPERATIONS:?}: expected each bound operation once, got {names:?}"
+        );
+        for bound in BOUND_OPERATIONS {
+            assert!(
+                bound.starts_with(|first: char| first.is_ascii_uppercase()),
+                "case {bound:?}: expected the operation's own spelling"
+            );
+        }
+    }
+
+    /// RULE: the identity-administration surface is bound over BOTH kinds of principal an
+    /// account's permissions hang off — a role a workload assumes and a user the account holds
+    /// — so a handler that reads or writes one kind reaches the same call for the other.
+    ///
+    /// The rows are the pairs IAM publishes the same call in for each kind, spanning the read
+    /// of the entity, the document embedded in it, the names of those documents, the managed
+    /// policies attached to it, its tags, the listing of the account's own, the create, the
+    /// delete, the embedded-document write and removal, the attachment and its removal, and
+    /// the tag write and removal.
+    #[test]
+    fn the_surface_is_bound_for_a_role_and_for_a_user_alike() {
+        let pairs: &[(&str, &str)] = &[
+            ("GetRole", "GetUser"),
+            ("GetRolePolicy", "GetUserPolicy"),
+            ("ListRolePolicies", "ListUserPolicies"),
+            ("ListAttachedRolePolicies", "ListAttachedUserPolicies"),
+            ("ListRoleTags", "ListUserTags"),
+            ("ListRoles", "ListUsers"),
+            ("CreateRole", "CreateUser"),
+            ("DeleteRole", "DeleteUser"),
+            ("PutRolePolicy", "PutUserPolicy"),
+            ("DeleteRolePolicy", "DeleteUserPolicy"),
+            ("AttachRolePolicy", "AttachUserPolicy"),
+            ("DetachRolePolicy", "DetachUserPolicy"),
+            ("TagRole", "TagUser"),
+            ("UntagRole", "UntagUser"),
+        ];
+        for (of_a_role, of_a_user) in pairs {
+            for operation in [of_a_role, of_a_user] {
+                assert!(
+                    BOUND_OPERATIONS.contains(operation),
+                    "case {of_a_role:?}/{of_a_user:?}: expected {operation:?} among the bound \
+                     operations, got {BOUND_OPERATIONS:?}"
+                );
+            }
+        }
+    }
 }

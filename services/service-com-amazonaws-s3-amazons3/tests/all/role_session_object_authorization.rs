@@ -56,7 +56,11 @@ const REGION: &str = "us-east-1";
 /// The access-key id standing for the account's own published credential: neither STS nor IAM
 /// holds a record of it, so it resolves to the account's ambient identity — the position AWS
 /// account root credentials are in. It writes this suite's fixtures.
-const ACCOUNT_KEY: &str = "AKIDEMULATOR";
+///
+/// `pub(crate)`, like the harness below it: the suite over an object's TAG SET
+/// ([`super::object_tagging_authorization`]) writes its fixtures as the same credential, and a
+/// second spelling of it could drift from this one.
+pub(crate) const ACCOUNT_KEY: &str = "AKIDEMULATOR";
 
 /// The bytes every object in this suite holds. A policy is about who may reach an object, not
 /// about what is in it, so one payload serves every row.
@@ -101,14 +105,17 @@ pub(crate) struct Emulator {
 
 /// One role session a row calls as: the access key id its requests are signed with, and the
 /// two ARNs a resource-policy statement can name it by.
-struct Session {
+///
+/// `pub(crate)` with [`Emulator::assumed_role`] that mints it: every suite of this crate that
+/// judges a call made by a role session reads the same three values.
+pub(crate) struct Session {
     /// The session's access key id, which is where this emulator reads WHO is calling.
-    access_key_id: String,
+    pub(crate) access_key_id: String,
     /// The assumed-role session ARN `sts:GetCallerIdentity` reports, which a refusal names.
-    session_arn: String,
+    pub(crate) session_arn: String,
     /// The ARN of the role the session is of, which is the other spelling a policy names it
     /// by.
-    role_arn: String,
+    pub(crate) role_arn: String,
 }
 
 impl Emulator {
@@ -221,7 +228,11 @@ impl Emulator {
 
     /// Create an IAM role carrying `policy` as its inline policy (when one is given), assume
     /// it under `session_name`, and answer the session that assume minted.
-    async fn assumed_role(
+    ///
+    /// `pub(crate)`, like the harness it belongs to: a role, its inline policy and the session
+    /// it is assumed into are made with those services' own operations, so every suite that
+    /// judges such a session's calls mints it HERE rather than repeating the three calls.
+    pub(crate) async fn assumed_role(
         &self,
         role_name: &str,
         session_name: &str,

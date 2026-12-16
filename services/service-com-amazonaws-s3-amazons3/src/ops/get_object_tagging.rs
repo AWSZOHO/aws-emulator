@@ -177,9 +177,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A read needs nothing from the request beyond its deserialized input.
-        let _ = ctx;
-
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
         // denied)" — `GetObjectTaggingRequest$ExpectedBucketOwner`, judged exactly as
@@ -211,12 +208,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // WHO is asking is resolved BEFORE the store is locked, so the STS and IAM stores
+        // this service reads the calling principal and its policies from are never reached
+        // while this service's own guard is held.
+        let caller = crate::service::request_authorization::request_caller(&*self.engine, ctx);
         // Read-only: the guard is taken, the tag set is copied out, and nothing is
         // written — a later caller sees exactly what this one saw.
         let store = state.lock();
         let Some(bucket) = store.bucket(&input.bucket) else {
             return Err(GetObjectTaggingErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };
+        // "To use this operation, you must have permission to perform the
+        // `s3:GetObjectTagging` action" (this operation's own documentation), so a signed
+        // request is authorized against the documents in force on the principal it signed for
+        // and against the bucket's own policy, in IAM's order
+        // ([`crate::service::request_authorization`]) — before anything about the tag set is
+        // reported, so a caller that may not read it learns that rather than learning what the
+        // object carries.
+        if let Some(message) = crate::service::request_authorization::object_tagging_denial(
+            &caller,
+            bucket,
+            &input.bucket,
+            &input.key,
+            version_id,
+            bucket.addressed_object(&input.key, version_id),
+            crate::service::request_authorization::ObjectTaggingAccess::Read,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ACCESS_DENIED_CODE,
+                crate::state::ACCESS_DENIED_STATUS,
+                message,
+            ));
+        }
         // A delete marker is no object, so it carries no tag set to report: 405, the status
         // S3 answers an object-level call addressed to a marker with, as every other
         // version-addressed subresource of this service answers it — naming the marker in

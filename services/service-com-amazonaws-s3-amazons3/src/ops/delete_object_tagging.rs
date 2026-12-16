@@ -286,7 +286,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjectTaggi
             ));
         };
 
+        // WHO is asking is resolved BEFORE the store is locked, so the STS and IAM stores
+        // this service reads the calling principal and its policies from are never reached
+        // while this service's own guard is held.
+        let caller = crate::service::request_authorization::request_caller(&*self.engine, ctx);
         let mut store = state.lock();
+
+        // "To use this operation, you must have permission to perform the
+        // `s3:DeleteObjectTagging` action" (this operation's own documentation), so a signed
+        // request is authorized against the documents in force on the principal it signed for
+        // and against the bucket's own policy, in IAM's order
+        // ([`crate::service::request_authorization`]) — before anything is taken away, so a
+        // refused request leaves the object's tags exactly as they were. Asked BEFORE the
+        // address is resolved, so a caller that may not clear a tag set learns that rather
+        // than learning which keys the bucket holds.
+        let tagging_denial = store.bucket(&input.bucket).and_then(|bucket| {
+            crate::service::request_authorization::object_tagging_denial(
+                &caller,
+                bucket,
+                &input.bucket,
+                &input.key,
+                version_id,
+                bucket.addressed_object(&input.key, version_id),
+                crate::service::request_authorization::ObjectTaggingAccess::Remove,
+            )
+        });
+        if let Some(message) = tagging_denial {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ACCESS_DENIED_CODE,
+                crate::state::ACCESS_DENIED_STATUS,
+                message,
+            ));
+        }
 
         // The ADDRESS is resolved first, so a request naming a bucket or a key this
         // emulator does not hold answers that — the way every other object-tagging handler
