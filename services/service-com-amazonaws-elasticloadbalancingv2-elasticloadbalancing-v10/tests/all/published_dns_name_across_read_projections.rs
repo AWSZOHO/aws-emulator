@@ -131,7 +131,14 @@ async fn create(router: &MultiServiceRouter, row: &Row) -> (String, String) {
 
 /// The address the STORE holds as the one this emulator serves the load balancer `arn` names at
 /// — the socket its create opened for it, which is what the published member has to be.
-fn served_authority(engine: &Arc<engine::InMemoryEngine>, case: &str, arn: &str) -> String {
+///
+/// `pub(crate)` so every suite that judges a published member against the store reads that
+/// address one way.
+pub(crate) fn served_authority(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    arn: &str,
+) -> String {
     let state = engine.state::<ElbState>();
     let store = state.lock();
     store
