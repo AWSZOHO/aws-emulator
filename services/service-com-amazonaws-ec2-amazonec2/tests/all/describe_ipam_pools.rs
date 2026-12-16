@@ -30,8 +30,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ec2::state::{
-    ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, INVALID_IPAM_POOL_ID_MALFORMED,
-    INVALID_IPAM_POOL_ID_NOT_FOUND, INVALID_PAGINATION_TOKEN, INVALID_PARAMETER_VALUE,
+    ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, INVALID_FILTER, INVALID_IPAM_POOL_ID_MALFORMED,
+    INVALID_IPAM_POOL_ID_NOT_FOUND, INVALID_PAGINATION_TOKEN,
     IPAM_POOL_PUBLIC_IP_SOURCE_BYOIP, IPAM_POOL_STATE_CREATE_COMPLETE,
     IPAM_POOL_STATE_CREATE_IN_PROGRESS, TOP_LEVEL_IPAM_POOL_DEPTH, TRANSITION_DELAY,
 };
@@ -930,7 +930,7 @@ async fn describe_ipam_pools_refuses_what_the_contract_does_not_admit() {
                 param("Filter.1.Value.1", "blue"),
             ],
             400,
-            INVALID_PARAMETER_VALUE,
+            INVALID_FILTER,
         ),
         (
             // "Filter names are case-sensitive" (`Filter$Name`).
@@ -940,7 +940,7 @@ async fn describe_ipam_pools_refuses_what_the_contract_does_not_admit() {
                 param("Filter.1.Value.1", ADDRESS_FAMILY_IPV4),
             ],
             400,
-            INVALID_PARAMETER_VALUE,
+            INVALID_FILTER,
         ),
         (
             "a tag filter naming no key",
@@ -949,7 +949,7 @@ async fn describe_ipam_pools_refuses_what_the_contract_does_not_admit() {
                 param("Filter.1.Value.1", "anything"),
             ],
             400,
-            INVALID_PARAMETER_VALUE,
+            INVALID_FILTER,
         ),
         (
             "a page token this service did not mint",
@@ -984,7 +984,7 @@ async fn describe_ipam_pools_refuses_what_the_contract_does_not_admit() {
                 param("Filter.1.Value.1", "blue"),
             ],
             400,
-            INVALID_PARAMETER_VALUE,
+            INVALID_FILTER,
         ),
     ];
 

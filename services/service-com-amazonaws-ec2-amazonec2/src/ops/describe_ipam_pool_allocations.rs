@@ -140,9 +140,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            CompiledFilter, IPAM_POOL_ALLOCATION_FILTERS, MAX_FILTER_MATCH_STEPS,
-            MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES, MAX_FILTERS, MAX_PAGE_SIZE,
-            MAX_RESOURCE_IDS, MatchBudget,
+            CompiledFilter, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES,
+            MAX_FILTERS, MAX_PAGE_SIZE, MAX_RESOURCE_IDS, MatchBudget,
         };
 
         // `ctx` carries request metadata only; this operation reads none of it — an allocation
@@ -189,15 +188,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
-            // A filter name this operation does not resolve is refused whether or not any
-            // allocation would have matched it, so an unsupported filter can never read as "no
-            // results". The catalog is the store's own, so this read and the per-pool one
-            // resolve exactly the same names.
-            if !IPAM_POOL_ALLOCATION_FILTERS.contains(&name) {
-                return Err(crate::state::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
-            }
             let values = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {
                 return Err(crate::state::filter_limit_exceeded());
@@ -275,6 +265,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // budget, so the PRODUCT of stored allocations, filters, values and value length is
         // bounded however the caller combines them — which is also what bounds how long this
         // holds the state lock.
+        // A filter is READ against the allocations held, so a name this read does not resolve is
+        // reported once there is an allocation to compare it against, exactly as the per-pool
+        // read reports one: an account holding none answers the empty set, with nothing to
+        // compare and so no comparison to refuse.
+        if store
+            .ipam_pool_allocations
+            .values()
+            .any(|record| crate::state::ipam_pool_allocation_is_owned_by_caller(&record.view))
+        {
+            if let Some(unresolved) =
+                crate::state::unresolved_ipam_pool_allocation_filter(filters)
+            {
+                return Err(crate::state::unsupported_filter(unresolved));
+            }
+        }
         let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
         let mut selected: Vec<IpamPoolAllocation> = Vec::new();
         for record in store.ipam_pool_allocations.values() {

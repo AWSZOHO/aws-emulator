@@ -31,8 +31,8 @@ use std::collections::BTreeSet;
 
 use ec2::state::{
     ADDRESS_FAMILY_IPV4, DRY_RUN_OPERATION, DRY_RUN_OPERATION_MESSAGE, DRY_RUN_OPERATION_STATUS,
-    INVALID_IPAM_POOL_ALLOCATION_ID_MALFORMED, INVALID_IPAM_POOL_ALLOCATION_ID_NOT_FOUND,
-    INVALID_PAGINATION_TOKEN, INVALID_PARAMETER_VALUE,
+    INVALID_FILTER, INVALID_IPAM_POOL_ALLOCATION_ID_MALFORMED,
+    INVALID_IPAM_POOL_ALLOCATION_ID_NOT_FOUND, INVALID_PAGINATION_TOKEN,
     IPAM_POOL_ALLOCATION_RESOURCE_TYPE_CUSTOM, IPAM_POOL_ALLOCATION_RESOURCE_TYPE_IPAM_POOL,
     IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VPC,
 };
@@ -448,9 +448,10 @@ async fn describe_narrows_to_the_allocation_ids_the_request_names() {
 /// joined with an AND and one filter's values with an OR.
 ///
 /// The rows differ along which member the filter compares — the range, the caller's
-/// description, what holds the range, the holder's id, the Region, the owner, the allocation's
-/// own id — along whether the value is exact or carries EC2's wildcards, along how many values
-/// one filter names, and along how many filters are joined.
+/// description, the holder's id, the Region, the owner, the allocation's own id — along whether
+/// the value is exact or carries EC2's wildcards, along how many values one filter names, and
+/// along how many filters are joined. The resource TYPE is not among them: it is a name these
+/// reads do not resolve ([`describe_refuses_what_its_contract_does_not_admit`]).
 #[tokio::test]
 async fn describe_filters_select_by_the_reported_value() {
     let case = "filters over the reported members";
@@ -490,22 +491,19 @@ async fn describe_filters_select_by_the_reported_value() {
             vec!["10.90.128.0/24"],
         ),
         (
-            "what holds the range",
+            "the allocation's own id",
             vec![
-                param("Filter.1.Name", "resource-type"),
-                param("Filter.1.Value.1", IPAM_POOL_ALLOCATION_RESOURCE_TYPE_CUSTOM),
+                param("Filter.1.Name", "ipam-pool-allocation-id"),
+                param("Filter.1.Value.1", &named_id),
             ],
-            vec!["10.90.128.0/24", "10.91.0.0/24"],
+            vec!["10.90.128.0/24"],
         ),
         (
             "two values of one filter, joined with an OR",
             vec![
-                param("Filter.1.Name", "resource-type"),
-                param("Filter.1.Value.1", IPAM_POOL_ALLOCATION_RESOURCE_TYPE_VPC),
-                param(
-                    "Filter.1.Value.2",
-                    IPAM_POOL_ALLOCATION_RESOURCE_TYPE_IPAM_POOL,
-                ),
+                param("Filter.1.Name", "cidr"),
+                param("Filter.1.Value.1", "10.90.0.0/20"),
+                param("Filter.1.Value.2", "10.91.16.0/20"),
             ],
             vec!["10.90.0.0/20", "10.91.16.0/20"],
         ),
@@ -546,8 +544,8 @@ async fn describe_filters_select_by_the_reported_value() {
         (
             "two filters, joined with an AND",
             vec![
-                param("Filter.1.Name", "resource-type"),
-                param("Filter.1.Value.1", IPAM_POOL_ALLOCATION_RESOURCE_TYPE_CUSTOM),
+                param("Filter.1.Name", "resource-region"),
+                param("Filter.1.Value.1", REGION),
                 param("Filter.2.Name", "ipam-pool-allocation-id"),
                 param("Filter.2.Value.1", &named_id),
             ],
@@ -599,7 +597,7 @@ async fn describe_refuses_what_its_contract_does_not_admit() {
     let before = described(case, &fixture.router, &[]).await;
 
     // (case, the parameters, the status, the code)
-    let rows: [(&str, Vec<Param>, u16, &str); 6] = [
+    let rows: [(&str, Vec<Param>, u16, &str); 7] = [
         (
             "a value that is not an allocation id at all",
             vec![param("IpamPoolAllocationId.1", "my-allocation")],
@@ -634,7 +632,22 @@ async fn describe_refuses_what_its_contract_does_not_admit() {
                 param("Filter.1.Value.1", &fixture.pool_a),
             ],
             REFUSAL_STATUS,
-            INVALID_PARAMETER_VALUE,
+            INVALID_FILTER,
+        ),
+        (
+            // The one name EC2's filtering convention would give for a member of the reported
+            // shape that these reads do NOT resolve, which is a fact of the resource rather
+            // than of the convention.
+            "the resource type of an allocation",
+            vec![
+                param("Filter.1.Name", "resource-type"),
+                param(
+                    "Filter.1.Value.1",
+                    IPAM_POOL_ALLOCATION_RESOURCE_TYPE_CUSTOM,
+                ),
+            ],
+            REFUSAL_STATUS,
+            INVALID_FILTER,
         ),
         (
             "a page token this service did not mint",

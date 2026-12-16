@@ -164,11 +164,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
-            if !crate::state::IPAM_POOL_ALLOCATION_FILTERS.contains(&name) {
-                return Err(crate::state::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
-            }
             let values = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {
                 return Err(crate::state::filter_limit_exceeded());
@@ -234,9 +229,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // specify multiple filters, the filters are joined with an AND" — `Filter`). Every
         // comparison is charged to ONE budget, so the PRODUCT of stored allocations, filters,
         // values and value length is bounded however the caller combines them.
+        let held = store.ipam_pool_allocation_records(pool_id);
+        // A filter is READ against the allocations the pool holds, so a name this read does not
+        // resolve is reported once there is an allocation to compare it against — and a pool
+        // holding none answers the empty set, which is what its callers recorded: with nothing
+        // to compare, there is no comparison to refuse. Reported as the fault of the NAME it is,
+        // in EC2's dedicated code for an unusable filter, so it can never read to a client as
+        // "nothing matched".
+        if !held.is_empty() {
+            if let Some(unresolved) =
+                crate::state::unresolved_ipam_pool_allocation_filter(filters)
+            {
+                return Err(crate::state::unsupported_filter(unresolved));
+            }
+        }
         let mut budget = MatchBudget::new(MAX_FILTER_MATCH_STEPS);
         let mut selected: Vec<IpamPoolAllocation> = Vec::new();
-        for record in store.ipam_pool_allocation_records(pool_id) {
+        for record in held {
             if budget.exhausted() {
                 break;
             }
@@ -326,9 +335,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 // allocation, are `crate::state::IPAM_POOL_ALLOCATION_FILTERS` and
 // `crate::state::ipam_pool_allocation_filter_values`: both reads of this store report the same
 // `IpamPoolAllocation` shape, so the catalog and the lookup are defined once there rather than
-// once per handler.
+// once per handler. A name outside that catalog is reported as the fault of the NAME it is, in
+// EC2's dedicated code for an unusable filter (`crate::state::unsupported_filter`) and about the
+// first such entry the request named (`crate::state::unresolved_ipam_pool_allocation_filter`) —
+// once there is an allocation to compare it against, which is what this surface's callers
+// recorded.
 //
 // The AND/OR evaluation of the whole `Filters` member is `crate::state::matches_every_filter`,
 // the one place this crate defines it: "if you specify multiple filters, the filters are joined
 // with an AND" (`Filter`), and within one filter "if you specify multiple values for a filter,
 // the values are joined with an OR" (`Filter$Values`).
+//
+// The page size a request may ask for, and the sentence a value outside it is refused with, are
+// `crate::state::IPAM_POOL_ALLOCATION_PAGE_SIZE_RANGE` and the recorded wording keyed to this
+// operation's input shape (`crate::state::RECORDED_PAGE_SIZE_WORDINGS`): the modelled `@range`
+// is refused by the boundary walk before this handler runs, and that table is what words it in
+// EC2's sentence for THIS surface.

@@ -239,14 +239,13 @@ pub fn ipam_pool_cidr_payload_bytes(view: &IpamPoolCidr) -> usize {
     STORED_RECORD_OVERHEAD_BYTES + view.cidr.as_deref().map_or(0, str::len)
 }
 
-/// Spread `value` across all of its bits, so the second half of an id built out of the store's
-/// counter reads as the opaque identifier AWS hands out rather than as a count.
+/// Spread `value` across all of its bits, so a figure derived from the store's counter reads as
+/// an opaque value rather than as a count.
 ///
 /// Every step is invertible — a multiplication by an odd constant and a xor with a shift of
 /// the value itself — so this is a BIJECTION of its input: two counter values can never be
 /// spread onto one value. Nothing is read off a clock or a random source, so the same sequence
-/// of calls mints the same ids. `pub(super)` so the crate's one mint of an OPAQUE identifier
-/// ([`ComAmazonawsEc2Amazonec2State::mint_opaque_hex_id`]) spreads its counter this one way.
+/// of calls derives the same figures.
 pub(super) fn spread_counter(value: u64) -> u64 {
     let mut spread = value.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     spread ^= spread >> 30;

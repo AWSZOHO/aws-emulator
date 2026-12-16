@@ -195,7 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A filter name this operation does not resolve is refused whether or not any pool
-        // would have matched it, so an unsupported filter can never read as "no results".
+        // would have matched it, so an unsupported filter can never read as "no results" — in
+        // EC2's dedicated code for an unusable filter ([`crate::state::unsupported_filter`]),
+        // which this read's callers recorded, as the IPAM allocation reads' did.
+        //
+        // Asked BEFORE the store is read, which is where this read differs from those: what
+        // their callers recorded is a name reported only once there is an allocation to compare
+        // it against, and nothing records this read answering one over an account holding no
+        // pool at all. Until it does, the name is judged from the request alone here.
+        //
         // Each filter's values are parsed into their wildcard patterns ONCE here, not once
         // per candidate.
         let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
@@ -203,9 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
             if !is_documented_filter(name) {
-                return Err(crate::state::invalid_parameter_value(format!(
-                    "The filter '{name}' is invalid"
-                )));
+                return Err(crate::state::unsupported_filter(name));
             }
             let values = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {

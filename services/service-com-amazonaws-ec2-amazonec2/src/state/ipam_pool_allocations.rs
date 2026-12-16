@@ -32,11 +32,13 @@ pub const IPAM_POOL_ALLOCATION_ID_PREFIX: &str = "ipam-pool-alloc";
 /// How many lowercase hexadecimal digits an `IpamPoolAllocation$IpamPoolAllocationId` carries
 /// after [`IPAM_POOL_ALLOCATION_ID_PREFIX`].
 ///
-/// An allocation's id is not only an EC2 resource id: AWS mints it as the opaque identifier
-/// the wire corpus records for an allocation, which is wider than the 8- and 17-digit forms a
-/// resource a request names by id carries — so it takes the width of the crate's one opaque
-/// identifier ([`OPAQUE_HEX_ID_DIGITS`]) rather than a width of its own.
-pub const IPAM_POOL_ALLOCATION_ID_DIGITS: usize = OPAQUE_HEX_ID_DIGITS;
+/// An allocation's id is not only an EC2 resource id: AWS mints it as an opaque identifier,
+/// which is wider than the 8- and 17-digit forms a resource a request names by id carries, and
+/// one digit wider still than the crate's other opaque identifier ([`OPAQUE_HEX_ID_DIGITS`]) —
+/// an allocation id is its own width, taken from the form AWS hands out, and an ODD one, so it
+/// is not filled in two halves. The ONE width this kind of id takes, so the mint and the reading
+/// of its form cannot disagree.
+pub const IPAM_POOL_ALLOCATION_ID_DIGITS: usize = 33;
 
 /// `InvalidIpamPoolAllocationId.NotFound` (HTTP 400): the request named an allocation id the
 /// pool holds no allocation for.
@@ -56,7 +58,7 @@ pub const IPAM_POOL_ALLOCATION_ID_KIND: &str = "ipam-pool-allocation ID";
 ///
 /// An allocation's id is not only an EC2 resource id: beside the 8- and 17-digit resource-id
 /// forms every id a request names may take ([`prefixed_id_is_well_formed`]), AWS also mints
-/// this one as the WIDER opaque identifier the wire corpus records for an allocation
+/// this one as a WIDER opaque identifier, of the one width it mints
 /// ([`IPAM_POOL_ALLOCATION_ID_DIGITS`]). So a
 /// caller handing back an id of that form names an allocation rather than something that is
 /// not an allocation id at all, which is the one question
@@ -299,11 +301,20 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The ONE reader of that question, so the handler that allocates a range out of a pool
     /// and the one that provisions a range to a pool within it cannot disagree about which
     /// space is free: both kinds of assignment the module docs name are rows of this store.
+    ///
+    /// In ADDRESS order — the order the SPACE is in, rather than the order the store keys its
+    /// records by: the id an allocation is keyed under is an opaque identifier
+    /// ([`Self::mint_ipam_pool_allocation_id`]) and carries no order of its own, so a caller
+    /// told which assigned range its request meets is told about the LOWEST such range however
+    /// the records happen to be held.
     pub fn ipam_pool_allocated_cidrs(&self, pool_id: &str) -> Vec<String> {
-        self.ipam_pool_allocation_records(pool_id)
+        let mut assigned: Vec<String> = self
+            .ipam_pool_allocation_records(pool_id)
             .into_iter()
             .filter_map(|record| record.view.cidr.clone())
-            .collect()
+            .collect();
+        assigned.sort_by_key(|block| cidr_block_bounds(block).map(|(_, first, _)| first));
+        assigned
     }
 
     /// Hold the range `cidr` to the SPACE the pool `pool_id` has to hand out: it has to sit
@@ -401,8 +412,8 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The ONE mint of this id, so every allocation — one a caller asked a pool for, one a
     /// pool within it holds, one a resource was created with — is reported by an id of one
     /// form, under both the names a reported allocation carries it under. It goes through the
-    /// crate's one mint of that FORM ([`Self::mint_opaque_hex_id`]), which is where the two
-    /// ways it differs from a resource id are explained.
+    /// crate's one mint of that FORM ([`Self::mint_opaque_hex_id`]), which is where the way it
+    /// differs from a resource id is explained.
     fn mint_ipam_pool_allocation_id(&mut self) -> String {
         self.mint_opaque_hex_id(
             IPAM_POOL_ALLOCATION_ID_PREFIX,
@@ -930,29 +941,48 @@ pub fn first_free_cidr_block(
 /// request" is all of either
 /// (`smithy_query(query="doc",shape="DescribeIpamPoolAllocationsRequest",member="Filters")`) —
 /// so the names are the ones EC2's filtering convention gives: each member of the resource the
-/// operation reports, spelled in kebab-case. This list is therefore derived mechanically from
-/// the `IpamPoolAllocation` shape (`smithy_query(query="shape",shape="IpamPoolAllocation")`),
-/// one entry per SCALAR member; `Tags` is a LIST, whose entries carry no single value to
-/// compare a filter value against, so it is not one.
+/// operation reports, spelled in kebab-case, DERIVED from the `IpamPoolAllocation` shape
+/// (`smithy_query(query="shape",shape="IpamPoolAllocation")`), one entry per SCALAR member.
+/// Two members of that shape are not entries: `Tags` is a LIST, whose entries carry no single
+/// value to compare a filter value against, and the allocation's `ResourceType` is a name these
+/// reads' callers recorded EC2 REFUSING — what a read resolves is what AWS resolves for it, and
+/// the convention is only where the list starts.
+///
+/// WHEN that refusal is given is a property of these reads rather than of the request: EC2 reads
+/// the filters against the allocations held, so a name outside this list is reported only once
+/// there is an allocation to compare it against ([`unsupported_filter`]).
 ///
 /// Held here rather than in either handler because both reads of this store report the SAME
 /// shape, so neither can resolve a name the other refuses. Every entry must be answered by
 /// [`ipam_pool_allocation_filter_values`].
-pub const IPAM_POOL_ALLOCATION_FILTERS: [&str; 7] = [
+pub const IPAM_POOL_ALLOCATION_FILTERS: [&str; 6] = [
     "cidr",
     "description",
     "ipam-pool-allocation-id",
     "resource-id",
     "resource-owner",
     "resource-region",
-    "resource-type",
 ];
+
+/// The first name in `filters` that a read of this store does not resolve, or `None` when every
+/// one of them is a name it does resolve ([`IPAM_POOL_ALLOCATION_FILTERS`]).
+///
+/// The ONE such reading, so both reads of this store report an unresolvable name about the same
+/// entry: the FIRST the request named, EC2 reporting one parameter at a time.
+pub fn unresolved_ipam_pool_allocation_filter(
+    filters: &[crate::ops::types::Filter],
+) -> Option<&str> {
+    filters
+        .iter()
+        .map(|filter| filter.name.as_deref().unwrap_or_default())
+        .find(|name| !IPAM_POOL_ALLOCATION_FILTERS.contains(name))
+}
 
 /// The values the EC2 filter `name` compares against this allocation.
 ///
 /// A filter naming an attribute this record does not carry compares against NO values, so it
 /// selects nothing — the same answer AWS gives for, say, `resource-id` on an allocation held by
-/// no resource. The ONE such lookup in this crate, so the two reads of this store cannot select
+/// no resource. The ONE such lookup in this crate, so no two readers of this store can select
 /// one allocation differently.
 pub fn ipam_pool_allocation_filter_values<'a>(
     allocation: &'a IpamPoolAllocation,
@@ -970,7 +1000,6 @@ pub fn ipam_pool_allocation_filter_values<'a>(
         "resource-id" => text(allocation.resource_id.as_deref()),
         "resource-owner" => text(allocation.resource_owner.as_deref()),
         "resource-region" => text(allocation.resource_region.as_deref()),
-        "resource-type" => text(allocation.resource_type.as_deref()),
         _ => Vec::new(),
     }
 }

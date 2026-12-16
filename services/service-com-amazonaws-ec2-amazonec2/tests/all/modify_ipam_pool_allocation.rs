@@ -504,7 +504,7 @@ async fn a_refused_modification_changes_nothing() {
         },
         RefusalRow {
             case: "an id of the wider opaque form this account does not hold either",
-            allocation_id: Some("ipam-pool-alloc-0123456789abcdef0123456789abcdef"),
+            allocation_id: Some("ipam-pool-alloc-0123456789abcdef0123456789abcdef0"),
             dry_run: false,
             status: REFUSAL_STATUS,
             code: INVALID_IPAM_POOL_ALLOCATION_ID_NOT_FOUND,
@@ -552,7 +552,7 @@ async fn a_refused_modification_changes_nothing() {
     // sentence for that cause, built from the id the REQUEST named.
     for named in [
         "ipam-pool-alloc-0123456789abcdef0",
-        "ipam-pool-alloc-0123456789abcdef0123456789abcdef",
+        "ipam-pool-alloc-0123456789abcdef0123456789abcdef0",
     ] {
         let (_status, body) = call(&router, MODIFY, &modify_params(named, Some("x"))).await;
         let message = error_message(&body);

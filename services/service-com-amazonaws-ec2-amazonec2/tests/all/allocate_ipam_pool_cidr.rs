@@ -31,7 +31,7 @@
 use ec2::state::{
     ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, DEPENDENCY_VIOLATION, DRY_RUN_OPERATION,
     DRY_RUN_OPERATION_MESSAGE, DRY_RUN_OPERATION_STATUS, IDEMPOTENT_PARAMETER_MISMATCH,
-    IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE, INVALID_IPAM_POOL_ID_MALFORMED,
+    IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE, INVALID_FILTER, INVALID_IPAM_POOL_ID_MALFORMED,
     INVALID_IPAM_POOL_ID_NOT_FOUND, INVALID_PARAMETER_COMBINATION, INVALID_PARAMETER_VALUE,
     IPAM_POOL_ALLOCATION_ID_PREFIX, IPAM_POOL_ALLOCATION_RESOURCE_TYPE_CUSTOM,
     IPAM_POOL_ALLOCATION_RESOURCE_TYPE_IPAM_POOL, MISSING_PARAMETER,
@@ -1072,7 +1072,7 @@ async fn a_dry_run_allocates_nothing() {
 // ---------------------------------------------------------------------------
 
 /// `GetIpamPoolAllocations` selects by the allocation id and by its filters, pages in id order,
-/// and refuses an id nothing resolves.
+/// and refuses an id nothing resolves and a filter name it does not resolve.
 #[tokio::test]
 async fn a_read_of_the_pools_allocations_selects_and_pages() {
     let case = "three allocations of one pool";
@@ -1118,9 +1118,9 @@ async fn a_read_of_the_pools_allocations_selects_and_pages() {
         ("by range", "cidr", allocations[2].cidr.clone(), 1usize),
         ("by description", "description", "app".to_string(), 1),
         (
-            "by resource type, which every allocation of this pool shares",
-            "resource-type",
-            IPAM_POOL_ALLOCATION_RESOURCE_TYPE_CUSTOM.to_string(),
+            "by the Region the space is held in, which every allocation of this pool shares",
+            "resource-region",
+            REGION.to_string(),
             3,
         ),
         (
@@ -1150,7 +1150,9 @@ async fn a_read_of_the_pools_allocations_selects_and_pages() {
         );
     }
 
-    // An unknown filter is refused rather than ignored.
+    // A filter name this read does not resolve is refused rather than ignored, as the fault of
+    // the NAME it is. The table over which names that covers is
+    // [`super::get_ipam_pool_allocations`]'s.
     refused(
         "a filter this read does not resolve",
         &router,
@@ -1160,7 +1162,7 @@ async fn a_read_of_the_pools_allocations_selects_and_pages() {
             param("Filter.1.Name", "not-a-filter"),
             param("Filter.1.Value.1", "x"),
         ],
-        INVALID_PARAMETER_VALUE,
+        INVALID_FILTER,
         "The filter 'not-a-filter' is invalid",
     )
     .await;

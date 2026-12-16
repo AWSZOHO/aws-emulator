@@ -567,6 +567,16 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             published: IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE,
         },
     },
+    // The per-pool IPAM allocation read states that same rule of the COUNT of results, with
+    // the bounds its own `MaxResults` publishes.
+    RecordedPageSizeRefusal {
+        input_shape: "GetIpamPoolAllocationsRequest",
+        below_smallest_code: INVALID_MAX_RESULTS,
+        above_largest_code: INVALID_MAX_RESULTS,
+        wording: PageSizeWording::CountWithinRange {
+            published: IPAM_POOL_ALLOCATION_PAGE_SIZE_RANGE,
+        },
+    },
     // `GetVpnConnectionDeviceTypes` names the member and the one bound that was missed
     // (`GVCDMaxResults`, `@range` 200..1000).
     RecordedPageSizeRefusal {
@@ -608,6 +618,13 @@ pub const NETWORK_INSIGHTS_PAGE_SIZE_RANGE: (i32, i32) = (1, 100);
 /// this pair is only what the sentence says. Kept beside the wording it belongs to so the two
 /// cannot drift apart.
 pub const IPAM_DISCOVERY_STATED_PAGE_SIZE_RANGE: (i32, i32) = (100, 1000);
+
+/// The `(minimum, maximum)` page size the per-pool read of an IPAM pool's allocations
+/// publishes: the `@range` of `GetIpamPoolAllocationsMaxResults`, the shape its `MaxResults`
+/// targets (`smithy_query(query="operation",operation="GetIpamPoolAllocations")`), which is
+/// also the range AWS states in that read's own page-size sentence. Kept beside the wording it
+/// belongs to so the two cannot drift apart.
+pub const IPAM_POOL_ALLOCATION_PAGE_SIZE_RANGE: (i32, i32) = (1000, 100_000);
 
 /// The page-size FLOOR the service behind an operation enforces ABOVE the minimum its
 /// `MaxResults` member's own `@range` publishes, keyed to the INPUT SHAPE — the one key that
