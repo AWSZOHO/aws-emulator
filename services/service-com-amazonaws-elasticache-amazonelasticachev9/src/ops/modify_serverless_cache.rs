@@ -193,6 +193,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "is stored as a lowercase string", so the cache this request resolves
         // is the one stored under the lowercased name.
         let name = input.serverless_cache_name.to_ascii_lowercase();
+
+        // WHICH members the request carries is a fact about the request rather
+        // than about the values they hold, the groups another service holds or
+        // the configuration this cache is running, so the two combination rules
+        // below are decided FIRST — before any value is read, before another
+        // service is asked anything and before the store is touched at all.
+        //
+        // `RemoveUserGroup` takes the group away and `UserGroupId` attaches one:
+        // a request that names both asks for opposite ends of the same
+        // association. The sentence is the one ElastiCache words for this
+        // combination, naming the two members as the service spells them on the
+        // wire of its own CLI.
+        let removing_user_group = input.remove_user_group.unwrap_or(false);
+        if removing_user_group && input.user_group_id.is_some() {
+            return Err(invalid_combination(
+                "Can't specify user-group-id and remove-user-group at the same time.",
+            ));
+        }
+        // And a modify carries out ONE change: a request that asks to change two
+        // of the cache's attributes at once is refused for its field COUNT,
+        // whatever each of those attributes holds and whatever the cache's own
+        // configuration is — so this is answered before the user-group
+        // association, the cache's status and the named group's existence are
+        // read, each of which is a fault of a DIFFERENT request.
+        //
+        // Both rules live here rather than at the pre-dispatch combination gate
+        // (`crate::service::parameter_combination`): that gate states rules as
+        // pairs of members one operation does or does not serve together, which
+        // neither a count over nine members nor the sentence this one carries is.
+        if named_attributes(&input) > 1 {
+            return Err(invalid_combination(ONE_ATTRIBUTE_PER_REQUEST));
+        }
+
         // Every VPC security group the request names has to be one the account
         // HAS: the group is what guards network access to this cache's VPC
         // endpoint, so an identifier that names none could never guard it. Which
@@ -338,18 +371,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
-        // `RemoveUserGroup` takes the group away and `UserGroupId` attaches one:
-        // a request that names both asks for opposite ends of the same
-        // association. The sentence is the one ElastiCache words for this
-        // combination, naming the two members as the service spells them on the
-        // wire of its own CLI.
-        let removing_user_group = input.remove_user_group.unwrap_or(false);
-        if removing_user_group && input.user_group_id.is_some() {
-            return Err(invalid_combination(
-                "Can't specify user-group-id and remove-user-group at the same time.",
-            ));
-        }
-        // And a group can only be taken away from a cache that carries one:
+        // A group can only be taken away from a cache that carries one:
         // `RemoveUserGroup` is "if true, removes the user group associated with
         // the serverless cache", so a cache with no association has nothing for
         // it to remove and such a request names a combination the service cannot
@@ -566,6 +588,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             serverless_cache: Some(serverless_cache),
         })
     }
+}
+
+/// How ElastiCache words a request that asks to change more than one of the
+/// cache's attributes at once.
+///
+/// Wholly fixed text: the sentence carries no value from the request and none
+/// from the cache, so it is written out here rather than built.
+const ONE_ATTRIBUTE_PER_REQUEST: &str =
+    "Serverless Cache modifications only support modifying one field per request.";
+
+/// How many of the serverless cache's attributes `input` asks to change.
+///
+/// Each modifiable member of the request names an attribute of the cache
+/// (`smithy_query(query="operation", operation="ModifyServerlessCache")`:
+/// `Description`, `CacheUsageLimits`, `SecurityGroupIds`,
+/// `SnapshotRetentionLimit`, `DailySnapshotTime`, `Engine`,
+/// `MajorEngineVersion`, `UserGroupId` and `RemoveUserGroup`), except that two
+/// pairs of members name ONE attribute between them:
+///
+/// * `UserGroupId` and `RemoveUserGroup` are the two ends of the cache's single
+///   user-group association — which is why naming both is its own refusal above,
+///   rather than a request that asks for two changes. `RemoveUserGroup` is
+///   "Default is NULL", so only a removal that is actually ASKED for (the member
+///   sent `true`) names the association, exactly as the attach and the removal
+///   are read below.
+/// * `Engine` and `MajorEngineVersion` are the one engine line the cache runs: a
+///   major version is a version OF an engine, which is why neither is read on its
+///   own here (`crate::state::unsupported_major_engine_version` holds the pair
+///   against the published catalog) and why moving a cache onto another engine
+///   names the line it moves onto.
+///
+/// `ServerlessCacheName` identifies the cache this request addresses instead of
+/// naming a change, so it counts for nothing, and a member's VALUE is not read
+/// here: which attributes a request asks to change is a fact about the members
+/// it carries.
+fn named_attributes(input: &ModifyServerlessCacheInput) -> usize {
+    [
+        input.description.is_some(),
+        input.cache_usage_limits.is_some(),
+        input.security_group_ids.is_some(),
+        input.snapshot_retention_limit.is_some(),
+        input.daily_snapshot_time.is_some(),
+        input.engine.is_some() || input.major_engine_version.is_some(),
+        input.user_group_id.is_some() || input.remove_user_group == Some(true),
+    ]
+    .into_iter()
+    .filter(|named| *named)
+    .count()
 }
 
 /// The modelled refusal for a parameter value this operation cannot accept:

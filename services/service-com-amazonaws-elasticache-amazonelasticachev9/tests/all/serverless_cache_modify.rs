@@ -181,19 +181,32 @@ const CASES: &[ModifyCase] = &[
         transient: true,
     },
     ModifyCase {
-        // The published maximum retention (35 days) and the last minute of the
-        // day, both accepted.
-        case: "the snapshot members on their bound",
+        // The published maximum retention (35 days), accepted on its own: the
+        // snapshot members are two attributes of the cache, so one modify names
+        // one of them (`serverless_cache_modify_one_field_per_request`).
+        case: "the retention limit on its bound",
         name: "snapshot-cache",
         request_name: "snapshot-cache",
         create: &[],
-        modify: &[
-            ("SnapshotRetentionLimit", "35"),
-            ("DailySnapshotTime", "23:59"),
-        ],
+        modify: &[("SnapshotRetentionLimit", "35")],
         reported: &[
             ("SnapshotRetentionLimit", "35"),
+            ("DailySnapshotTime", "03:00"),
+            ("DataStorage/Maximum", "10"),
+        ],
+        reported_lists: &[],
+        transient: false,
+    },
+    ModifyCase {
+        // And the last minute of the day as a daily snapshot time, likewise.
+        case: "the daily snapshot time on its bound",
+        name: "snapshot-time-cache",
+        request_name: "snapshot-time-cache",
+        create: &[],
+        modify: &[("DailySnapshotTime", "23:59")],
+        reported: &[
             ("DailySnapshotTime", "23:59"),
+            ("SnapshotRetentionLimit", "7"),
             ("DataStorage/Maximum", "10"),
         ],
         reported_lists: &[],
