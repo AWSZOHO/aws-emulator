@@ -38,6 +38,12 @@
 //! same runbook accepted once it names a role and read back off
 //! `ListTargetsByRule`.
 //!
+//! The Amazon ECS CLUSTER class gets one too, crossing the rule with the form of
+//! the cluster ARN and with what the target carries beside it (no parameter block,
+//! the task definition it runs, a Fargate task on an `awsvpc` network), then the
+//! same targets accepted once they name a role and read back off
+//! `ListTargetsByRule`.
+//!
 //! A last table crosses the target's class with how the RULE it was submitted for is
 //! DEFINED — a `rate` schedule, a `cron` schedule, a disabled schedule and an event
 //! pattern — because the sentence belongs to the target's class alone: neither the
@@ -463,6 +469,148 @@ async fn a_runbook_target_naming_a_role_is_stored_as_the_request_gave_it() {
     }
 }
 
+/// The forms the ARN of an Amazon ECS target takes, as the caller addresses the
+/// CLUSTER the task runs in: the cluster name, and the Region, the account and the
+/// partition the cluster belongs to. None of them reaches the sentence — the
+/// refusal states the missing member and copies the ARN the request gave.
+fn ecs_clusters(account: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "a cluster of this account and Region",
+            format!("arn:aws:ecs:{REGION}:{account}:cluster/orders"),
+        ),
+        (
+            "a punctuated cluster name",
+            format!("arn:aws:ecs:{REGION}:{account}:cluster/orders-settle_v2"),
+        ),
+        (
+            // A cluster of another Region, which the role requirement is stated
+            // AHEAD of: `put_targets` judges the role a target names
+            // (`target_role_violation`) before the rest of what the target asks
+            // for (`target_violation`, which owns the Region-mismatch sentence of
+            // `tests/all/ecs_target_region_mismatch_sentence.rs`), so what this
+            // row reads is the missing member.
+            "a cluster in another Region",
+            format!("arn:aws:ecs:us-east-1:{account}:cluster/orders"),
+        ),
+        (
+            "a cluster of another account",
+            format!("arn:aws:ecs:{REGION}:{FOREIGN_ACCOUNT}:cluster/orders"),
+        ),
+        (
+            "a cluster in another partition",
+            format!("arn:aws-cn:ecs:cn-north-1:{account}:cluster/orders"),
+        ),
+    ]
+}
+
+/// The SHAPES an Amazon ECS target is submitted in beside its ARN: the members
+/// carried alongside `Arn`, from none at all through the task definition the
+/// delivery runs to a Fargate task on an `awsvpc` network (`Target$EcsParameters`,
+/// whose `TaskDefinitionArn` is `@required`, with `TaskCount`, `LaunchType` and the
+/// `NetworkConfiguration$awsvpcConfiguration` of
+/// `smithy_query(query="shape",shape="EcsParameters")`). What the target carries
+/// beside its role does not word the refusal.
+fn ecs_target_shapes(account: &str) -> Vec<(&'static str, Value)> {
+    let task_definition = format!("arn:aws:ecs:{REGION}:{account}:task-definition/settle:7");
+    vec![
+        ("carrying no parameter block", json!({})),
+        (
+            "carrying the task definition it runs",
+            json!({ "EcsParameters": { "TaskDefinitionArn": task_definition } }),
+        ),
+        (
+            "carrying a Fargate task on an awsvpc network",
+            json!({
+                "EcsParameters": {
+                    "TaskDefinitionArn": task_definition,
+                    "TaskCount": 2,
+                    "LaunchType": "FARGATE",
+                    "NetworkConfiguration": {
+                        "awsvpcConfiguration": {
+                            "Subnets": ["subnet-0123456789abcdef0"],
+                            "SecurityGroups": ["sg-0123456789abcdef0"],
+                            "AssignPublicIp": "ENABLED",
+                        },
+                    },
+                },
+            }),
+        ),
+    ]
+}
+
+/// One `Targets` entry: the ARN, the members of `shape` beside it, and the role
+/// where the request names one.
+fn ecs_target_entry(arn: &str, shape: &Value, role: Option<&str>) -> Value {
+    let mut target = json!({ "Id": "cluster", "Arn": arn });
+    if let Some(role) = role {
+        target["RoleArn"] = json!(role);
+    }
+    for (member, value) in shape.as_object().into_iter().flatten() {
+        target[member.as_str()] = value.clone();
+    }
+    target
+}
+
+/// A role-less Amazon ECS target is refused with the sentence the class owes —
+/// the MEMBER the request has to carry and the target it is missing on, with the
+/// rule named nowhere — whatever cluster it names, whatever it carries beside its
+/// ARN and whatever rule it was submitted for, and the refused target reaches the
+/// rule nowhere.
+///
+/// The rows cross the FORM of the cluster ARN ([`ecs_clusters`]) with the SHAPE of
+/// the target ([`ecs_target_shapes`]) and with the RULE it is submitted for
+/// (`RuleName`, `@length` 1..64, `@pattern` `^[\.\-_A-Za-z0-9]+$`, read off the
+/// `PutTargets` input: the shortest name it admits and the longest), so none of
+/// them changes the one string a client matches. The shape rows also pin the
+/// PRECEDENCE: a target carrying no `EcsParameters` either is refused for the role
+/// it left out, not for the parameter block.
+#[tokio::test]
+async fn a_role_less_ecs_target_is_refused_whatever_cluster_it_names() {
+    let router = emulator();
+    let account = engine::emulator_account_id();
+    let rules = [
+        ("the shortest rule name", "e".to_string()),
+        ("the longest rule name", "c".repeat(64)),
+    ];
+    for (rule_case, rule) in &rules {
+        given_rule(&router, rule, PATTERN).await;
+        for (cluster_case, arn) in &ecs_clusters(account) {
+            for (shape_case, shape) in &ecs_target_shapes(account) {
+                let (status, body) = call(
+                    &router,
+                    "PutTargets",
+                    &json!({ "Rule": rule, "Targets": [ecs_target_entry(arn, shape, None)] }),
+                )
+                .await;
+                let case = format!("{rule_case} with {cluster_case} {shape_case}");
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected the role-less ECS target to be refused, got \
+                     {status} {body}"
+                );
+                let code = error_code(&body);
+                assert_eq!(
+                    code, "ValidationException",
+                    "case {case:?}: expected ValidationException, got {code:?} in {body}"
+                );
+                let expected = member_refusal(arn).expect("the refusal this class owes");
+                let actual = message(&body);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected {expected:?}, got {actual:?}"
+                );
+                let stored = stored_target_arns(&router, rule).await;
+                assert!(
+                    stored.is_empty(),
+                    "case {case:?}: expected the refused target to reach the rule nowhere, got \
+                     {stored:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The accounts AWS writes its own documentation examples with, used here as
 /// accounts that are NOT the one these calls are signed for.
 const DOCUMENTATION_ACCOUNTS: [&str; 2] = ["111122223333", "444455556666"];
@@ -658,6 +806,90 @@ async fn the_cross_account_role_refusal_never_names_the_bus_it_was_submitted_for
                      {stored:?}"
                 );
             }
+        }
+    }
+}
+
+/// The same ECS targets, each accepted once it names a role and read back off
+/// `ListTargetsByRule` carrying the ARN, the role and the task definition the
+/// request gave: what the refusal above is about is the missing member and nothing
+/// else about the target.
+///
+/// The rows are the clusters of this account ([`ecs_clusters`]) crossed with the
+/// shapes that carry the `EcsParameters` such a target is invoked through; where a
+/// cluster lives is the refusal table's axis, not this one's.
+#[tokio::test]
+async fn an_ecs_target_naming_a_role_is_stored_as_the_request_gave_it() {
+    let router = emulator();
+    let account = engine::emulator_account_id();
+    let rule = "ecs-role-named";
+    given_rule(&router, rule, PATTERN).await;
+    let role = format!("arn:aws:iam::{account}:role/events-run-task");
+    let clusters: Vec<(&'static str, String)> = ecs_clusters(account)
+        .into_iter()
+        .filter(|(_, arn)| arn.contains(&format!(":ecs:{REGION}:{account}:")))
+        .collect();
+    assert!(
+        clusters.len() >= 2,
+        "expected the cluster table to hold the forms of this account and Region, got {}",
+        clusters.len()
+    );
+    let parameterised: Vec<(&'static str, Value)> = ecs_target_shapes(account)
+        .into_iter()
+        .filter(|(_, shape)| shape.get("EcsParameters").is_some())
+        .collect();
+    for (cluster_case, arn) in &clusters {
+        for (shape_case, shape) in &parameterised {
+            let case = format!("{cluster_case} {shape_case}");
+            let (status, body) = call(
+                &router,
+                "PutTargets",
+                &json!({
+                    "Rule": rule,
+                    "Targets": [ecs_target_entry(arn, shape, Some(&role))],
+                }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the ECS target naming a role to be accepted, got \
+                 {status} {body}"
+            );
+            let failed = body["FailedEntryCount"].as_i64().unwrap_or_default();
+            assert_eq!(
+                failed, 0,
+                "case {case:?}: expected no failed entry, got {failed} in {body}"
+            );
+            let stored = stored_target_arns(&router, rule).await;
+            assert_eq!(
+                stored,
+                vec![arn.clone()],
+                "case {case:?}: expected the rule to carry the cluster the request named, got \
+                 {stored:?}"
+            );
+            let (status, listed) =
+                call(&router, "ListTargetsByRule", &json!({ "Rule": rule })).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: ListTargetsByRule answered {status} {listed}"
+            );
+            let stored_role = listed["Targets"][0]["RoleArn"].as_str().unwrap_or_default();
+            assert_eq!(
+                stored_role, role,
+                "case {case:?}: expected the stored target to carry the role the request named, \
+                 got {stored_role:?} in {listed}"
+            );
+            let expected_definition = shape["EcsParameters"]["TaskDefinitionArn"]
+                .as_str()
+                .expect("the shape names the task definition it runs");
+            let stored_definition = listed["Targets"][0]["EcsParameters"]["TaskDefinitionArn"]
+                .as_str()
+                .unwrap_or_default();
+            assert_eq!(
+                stored_definition, expected_definition,
+                "case {case:?}: expected the stored target to carry the task definition the \
+                 request named, got {stored_definition:?} in {listed}"
+            );
         }
     }
 }
