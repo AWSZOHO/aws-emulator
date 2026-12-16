@@ -181,9 +181,7 @@ pub struct ContainerRun {
     task_arn: String,
     /// Whether a PROGRAM of the container's own is being performed, as against a run that
     /// only initialises the container's log driver ([`ContainerLaunch::program`]). What
-    /// [`ComAmazonawsEcsAmazonec2containerservicev20141113State::performing_containers`]
-    /// answers: a container that runs no program holds nothing open, so the end of a
-    /// standalone task's work never waits on one.
+    /// [`ContainerRun::is_performing_a_program`] answers.
     runs_a_program: bool,
     /// Whether the program has ENDED. An entry stays after it has, so the container's
     /// program is performed once and never restarted, and only the entries that have not
@@ -903,21 +901,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .values()
             .filter(|run| !run.ended)
             .count()
-    }
-
-    /// The containers whose PROGRAMS are still being performed — the set a task's own end
-    /// waits on ([`TaskRecord::essential_programs_running`]).
-    ///
-    /// A run that only initialises the container's log driver performs no program of the
-    /// container's ([`ContainerRun::runs_a_program`]), so it holds nothing open: a
-    /// standalone task whose containers run nothing ends when its work is due, exactly as it
-    /// did before such a container had a run at all.
-    pub(super) fn performing_containers(&self) -> HashSet<String> {
-        self.container_runs
-            .iter()
-            .filter(|(_, run)| !run.ended && run.runs_a_program)
-            .map(|(container_arn, _)| container_arn.clone())
-            .collect()
     }
 
     /// Keep the in-process task performing one container's run, so the run can be ABORTED

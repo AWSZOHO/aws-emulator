@@ -314,22 +314,6 @@ impl TaskRecord {
             .any(|container| container.essential && container.exit_code.is_some())
     }
 
-    /// Whether an ESSENTIAL container of this task is still performing its program, given
-    /// the container ARNs whose runs are still going (`running`).
-    ///
-    /// What the end of a standalone task's work waits on: the stop it earns is
-    /// [`STOP_CODE_ESSENTIAL_CONTAINER_EXITED`] — "The task stopped because an essential
-    /// container exited" — so a task whose essential container is STILL RUNNING its program
-    /// ([`container_runtime`]) has not earned it, however long ago the span that end was
-    /// scheduled at fell due. A container whose launch names no program at all runs nothing,
-    /// so it holds nothing open.
-    pub fn essential_programs_running(&self, running: &HashSet<String>) -> bool {
-        self.containers
-            .iter()
-            .filter(|container| container.essential)
-            .any(|container| running.contains(&container.container_arn))
-    }
-
     /// Stop this task because an ESSENTIAL container of it has exited, as of `at`, which is
     /// how the work a standalone task was placed to do ends.
     ///

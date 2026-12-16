@@ -15,10 +15,6 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// `now`. Safe to call from a reporting operation: it only applies changes that
     /// were owed at this instant whether or not anybody called.
     pub fn advance_clock(&mut self, now: SystemTime) {
-        // The containers whose programs are still being performed, read once before the task
-        // pass below: the end of a standalone task's work waits on its essential containers
-        // having exited ([`TaskRecord::essential_programs_running`]).
-        let performing = self.performing_containers();
         // The tasks whose placement binds an Elastic Load Balancing v2 target group, read once
         // before the task pass below for the same reason: such a task is `ACTIVATING` when it
         // starts, because registering it with that group is task-level work Amazon ECS
@@ -229,11 +225,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // produced an exit status has had no container exit, and goes on running until
             // something stops it.
             //
-            // Only a task whose work is still going takes that stop — one already on its way
+            // Only a task whose work is still going takes that stop: one already on its way
             // out is being stopped for the reason that put it there
-            // ([`TaskRecord::work_is_running`]) — and only one none of whose essential
-            // containers is still performing its program, because such a container has not
-            // exited however long ago the span fell due.
+            // ([`TaskRecord::work_is_running`]). What the task's OTHER containers are still
+            // doing decides nothing — "if the `essential` parameter of a container is marked as
+            // `true`, and that container fails or stops for any reason, all other containers
+            // that are part of the task are stopped" (`ContainerDefinition$essential`), so a
+            // sibling whose own program is still being performed is stopped WITH the task
+            // ([`super::container_runtime`] signals every container of a task that is no longer
+            // wanted running) rather than waited for, whether or not it is essential itself.
             //
             // The instant is CONSUMED either way: once it has passed, the exit of an
             // essential container stops the task at the instant it happens instead
@@ -242,10 +242,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // over and over.
             if let Some(due) = task.work_done_due_at {
                 if due <= now {
-                    if task.work_is_running()
-                        && task.essential_container_exited()
-                        && !task.essential_programs_running(&performing)
-                    {
+                    if task.work_is_running() && task.essential_container_exited() {
                         task.finish_work(due);
                     } else {
                         task.work_done_due_at = None;
