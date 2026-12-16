@@ -2947,6 +2947,12 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// is a resource the tagging operations resolve too, and `None` means the service
     /// reports no resource under that ARN at all.
     ///
+    /// The reading half: which resource the ARN names is asked of
+    /// [`Self::taggable_kind`], the one place that question is answered, so this half and
+    /// the writing half ([`Self::taggable_mut`]) resolve one and the same set of
+    /// resources; this one then renders that record's tags
+    /// ([`StoredGateway::tag_list`] and its siblings).
+    ///
     /// `now` is what decides a virtual machine, whose record is part of its hypervisor's
     /// inventory only from the instant the sync that discovered it fell due
     /// ([`StoredVirtualMachine::discovered_as_of`]) — the same lookup `GetVirtualMachine`
@@ -2954,14 +2960,20 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// disagree about which machines exist. A read of tags, like every other read, writes
     /// nothing.
     pub fn resource_tags(&self, arn: &str, now: SystemTime) -> Option<(String, Vec<Tag>)> {
-        if let Some(gateway) = self.gateways.get(arn) {
-            return Some((gateway.arn.clone(), gateway.tag_list()));
+        match self.taggable_kind(arn, now)? {
+            MintedResource::Gateway => self
+                .gateways
+                .get(arn)
+                .map(|gateway| (gateway.arn.clone(), gateway.tag_list())),
+            MintedResource::Hypervisor => self
+                .hypervisors
+                .get(arn)
+                .map(|hypervisor| (hypervisor.arn.clone(), hypervisor.tag_list())),
+            MintedResource::VirtualMachine => self
+                .virtual_machines
+                .get(arn)
+                .map(|machine| (machine.arn.clone(), machine.tag_list())),
         }
-        if let Some(hypervisor) = self.hypervisors.get(arn) {
-            return Some((hypervisor.arn.clone(), hypervisor.tag_list()));
-        }
-        let machine = self.virtual_machine_as_of(arn, now)?;
-        Some((machine.arn.clone(), machine.tag_list()))
     }
 
     /// Merge `requested` into the tags of the resource `arn` names, and hand back the ARN
@@ -3009,25 +3021,56 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
 
     /// The ARN `arn` is stored under and the tag map of the resource it names, to WRITE.
     ///
-    /// The writing half of [`Self::resource_tags`], resolved over the same three maps and
-    /// against the same clock, so a tag write reaches exactly the resources a tag read
-    /// reports and neither operation has to know which map holds which kind.
+    /// The writing half of [`Self::resource_tags`], resolved through the same
+    /// [`Self::taggable_kind`] — the one place the probe order and the clock gate are
+    /// stated — so a tag write reaches exactly the resources a tag read reports and
+    /// neither operation has to know which map holds which kind.
     fn taggable_mut(
         &mut self,
         arn: &str,
         now: SystemTime,
     ) -> Option<(String, &mut BTreeMap<String, String>)> {
-        if let Some(gateway) = self.gateways.get_mut(arn) {
-            return Some((gateway.arn.clone(), &mut gateway.tags));
+        match self.taggable_kind(arn, now)? {
+            MintedResource::Gateway => self
+                .gateways
+                .get_mut(arn)
+                .map(|gateway| (gateway.arn.clone(), &mut gateway.tags)),
+            MintedResource::Hypervisor => self
+                .hypervisors
+                .get_mut(arn)
+                .map(|hypervisor| (hypervisor.arn.clone(), &mut hypervisor.tags)),
+            MintedResource::VirtualMachine => self
+                .virtual_machines
+                .get_mut(arn)
+                .map(|machine| (machine.arn.clone(), &mut machine.tags)),
         }
-        if let Some(hypervisor) = self.hypervisors.get_mut(arn) {
-            return Some((hypervisor.arn.clone(), &mut hypervisor.tags));
+    }
+
+    /// The kind of resource this store holds under `arn` as a read AT `now` resolves it,
+    /// or `None` for an ARN it reports no resource under.
+    ///
+    /// The ONE place the tagging operations' single `ResourceARN` / `ResourceArn` member
+    /// is resolved to a resource, called by both the read half
+    /// ([`Self::resource_tags`]) and the write half ([`Self::taggable_mut`]) rather than
+    /// restated by each of them: the maps are probed in this order, and a virtual machine
+    /// is resolved only once the sync that discovered it has fallen due
+    /// ([`Self::virtual_machine_as_of`], which owns that clock gate). Stated once, so a
+    /// fourth taggable resource, another probe order or another clock gate changes what a
+    /// tag read reports and what a tag write reaches together, and the two cannot drift
+    /// apart.
+    ///
+    /// Which map answers is not observable: the resource-type segment is part of an ARN,
+    /// so no ARN can be a key of two of these maps.
+    fn taggable_kind(&self, arn: &str, now: SystemTime) -> Option<MintedResource> {
+        if self.gateways.contains_key(arn) {
+            return Some(MintedResource::Gateway);
         }
-        let machine = self
-            .virtual_machines
-            .get_mut(arn)
-            .filter(|machine| machine.discovered_as_of(now))?;
-        Some((machine.arn.clone(), &mut machine.tags))
+        if self.hypervisors.contains_key(arn) {
+            return Some(MintedResource::Hypervisor);
+        }
+        self.virtual_machine_as_of(arn, now)
+            .is_some()
+            .then_some(MintedResource::VirtualMachine)
     }
 
     /// The page boundary a client-supplied `NextToken` resumes after, for the listing of
