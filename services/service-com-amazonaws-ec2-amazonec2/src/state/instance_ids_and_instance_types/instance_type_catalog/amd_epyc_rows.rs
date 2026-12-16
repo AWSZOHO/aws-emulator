@@ -953,14 +953,19 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // The family is NOT offered on a Dedicated Host, its hardware generation carries no local PTP
     // hardware clock, and the data on those local devices cannot be carried over to another host,
     // so no size of it is migrated on a user-initiated reboot — which is what the plain family on
-    // the same hardware, carrying no such device, IS.
+    // the same hardware, carrying no such device, IS. Its sustained frequency is read PER SIZE
+    // from the recorded catalog of this family rather than per family, exactly as the memory
+    // optimized family with local devices on this host reports it: the processor's all-core turbo
+    // ([`FIRST_EPYC_SUSTAINED_GHZ`]) at the `8xlarge` and the `16xlarge`, and its base frequency
+    // ([`FIRST_EPYC_BASE_GHZ`]) at every other width — two published figures of the one
+    // processor, which of them a size carries being a fact of that size.
     PublishedInstanceTypeFacts::of("m5ad.large")
         .cores_in_steps_of(FIRST_EPYC_CORE_STEP)
         .ebs(650, 3_600, 2_880, 16_000)
         .instance_store(1, 75)
         .network_bandwidth(0.75, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5ad.xlarge")
@@ -969,7 +974,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .instance_store(1, 150)
         .network_bandwidth(1.25, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5ad.2xlarge")
@@ -978,7 +983,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .instance_store(1, 300)
         .network_bandwidth(2.5, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5ad.4xlarge")
@@ -987,7 +992,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .instance_store(2, 300)
         .network_bandwidth(5.0, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5ad.8xlarge")
@@ -1006,7 +1011,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .instance_store(2, 900)
         .network_bandwidth(10.0, 10.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("m5ad.16xlarge")
@@ -1025,7 +1030,7 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .instance_store(4, 900)
         .network_bandwidth(20.0, 20.0)
         .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
-        .processor("AMD", FIRST_EPYC_SUSTAINED_GHZ)
+        .processor("AMD", FIRST_EPYC_BASE_GHZ)
         .dedicated_hosts(false)
         .host_features(false, false),
     // M6a — general purpose on a 3rd generation AMD EPYC (7R13, Milan) at a sustained 3.6 GHz,

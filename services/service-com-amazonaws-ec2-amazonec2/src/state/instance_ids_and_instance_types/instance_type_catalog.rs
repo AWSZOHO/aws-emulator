@@ -24,8 +24,8 @@ use super::*;
 use crate::ops::types::{
     EbsCardInfo, FpgaDeviceInfo, FpgaDeviceMemoryInfo, FpgaInfo, GpuDeviceInfo,
     GpuDeviceMemoryInfo, GpuInfo, InferenceAcceleratorInfo, InferenceDeviceInfo,
-    InferenceDeviceMemoryInfo, NeuronDeviceCoreInfo, NeuronDeviceInfo, NeuronDeviceMemoryInfo,
-    NeuronInfo,
+    InferenceDeviceMemoryInfo, MediaAcceleratorInfo, MediaDeviceInfo, MediaDeviceMemoryInfo,
+    NeuronDeviceCoreInfo, NeuronDeviceInfo, NeuronDeviceMemoryInfo, NeuronInfo,
 };
 // The ENA queue ceiling of the 3rd generation Intel Xeon Scalable (Ice Lake) host's adapter,
 // read from the table of the compute optimized families on that host: the general purpose
@@ -62,6 +62,7 @@ mod intel_extended_storage_rows;
 mod intel_nvme_compute_rows;
 mod intel_storage_optimized_rows;
 mod mac_host_rows;
+mod media_accelerated_rows;
 mod memory_optimized_nvme_rows;
 mod network_optimized_rows;
 mod neuron_accelerated_rows;
@@ -416,6 +417,8 @@ pub struct PublishedInstanceTypeFacts {
     pub inference_devices: Option<PublishedInferenceDevices>,
     /// Its Neuron devices, where it carries any.
     pub neuron_devices: Option<PublishedNeuronDevices>,
+    /// Its media accelerators, where it carries any.
+    pub media_devices: Option<PublishedMediaDevices>,
 }
 
 impl PublishedInstanceTypeFacts {
@@ -477,6 +480,7 @@ impl PublishedInstanceTypeFacts {
             gpu_devices: None,
             inference_devices: None,
             neuron_devices: None,
+            media_devices: None,
         }
     }
 
@@ -973,6 +977,24 @@ impl PublishedInstanceTypeFacts {
             name,
             cores_each,
             core_version,
+            memory_mib_each,
+        });
+        self
+    }
+
+    /// The type's media accelerators: `count` devices named `name`, each with `memory_mib_each`
+    /// MiB of memory of its own.
+    const fn media(
+        mut self,
+        count: i32,
+        name: &'static str,
+        manufacturer: &'static str,
+        memory_mib_each: i32,
+    ) -> Self {
+        self.media_devices = Some(PublishedMediaDevices {
+            count,
+            name,
+            manufacturer,
             memory_mib_each,
         });
         self
@@ -4768,7 +4790,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// families that carry hardware of their own — the one with local NVMe devices and the network
 /// optimized one — and the eighth generation Intel memory optimized families with local NVMe
 /// devices, the block storage optimized one and the network optimized one, and the AWS Graviton
-/// storage optimized family whose local store is the EXTENDED one its `e` names.
+/// storage optimized family whose local store is the EXTENDED one its `e` names, and the
+/// media accelerated family whose accelerators transcode video.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4865,6 +4888,7 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
         .chain(
             sixth_generation_graviton_nvme_rows::SIXTH_GENERATION_GRAVITON_NVME_INSTANCE_TYPE_FACTS,
         )
+        .chain(media_accelerated_rows::MEDIA_ACCELERATED_INSTANCE_TYPE_FACTS)
 }
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

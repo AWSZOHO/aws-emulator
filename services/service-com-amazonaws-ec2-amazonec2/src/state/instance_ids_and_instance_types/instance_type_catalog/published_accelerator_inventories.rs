@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The accelerator inventories a published catalog row carries: the FPGA, Inference, Neuron and
-//! GPU devices of one instance type, each as the count, the device and the memory AWS publishes
-//! for it, and each able to report itself as the modelled shape `DescribeInstanceTypes` serves.
+//! The accelerator inventories a published catalog row carries: the FPGA, Inference, Neuron,
+//! media and GPU devices of one instance type, each as the count, the device and the memory AWS
+//! publishes for it, and each able to report itself as the modelled shape `DescribeInstanceTypes`
+//! serves.
 //!
 //! One concern, held apart from the rows that reference them and from the table that reads those
 //! rows: the devices of one instance are identical, so every inventory here is one device
@@ -123,6 +124,41 @@ impl PublishedNeuronDevices {
             total_neuron_device_memory_in_mi_b: Some(
                 self.memory_mib_each.saturating_mul(self.count),
             ),
+        }
+    }
+}
+
+/// The media accelerators of one instance type — "describes the media accelerators for the
+/// instance type" (`InstanceTypeInfo$MediaAcceleratorInfo`).
+///
+/// Like the inventories above, the accelerators of one instance are identical, so the whole
+/// inventory is one device description and a count, and the total media memory
+/// (`MediaAcceleratorInfo$TotalMediaMemoryInMiB`) is that device's memory times the count.
+#[derive(Clone, Copy)]
+pub struct PublishedMediaDevices {
+    /// How many accelerators the instance carries (`MediaDeviceInfo$Count`).
+    pub count: i32,
+    /// The accelerator's name, as `MediaDeviceInfo$Name` publishes it.
+    pub name: &'static str,
+    /// Who makes it (`MediaDeviceInfo$Manufacturer`).
+    pub manufacturer: &'static str,
+    /// The memory of ONE accelerator, in MiB (`MediaDeviceMemoryInfo$SizeInMiB`).
+    pub memory_mib_each: i32,
+}
+
+impl PublishedMediaDevices {
+    /// This inventory as the modelled `MediaAcceleratorInfo`.
+    pub fn to_media_accelerator_info(self) -> MediaAcceleratorInfo {
+        MediaAcceleratorInfo {
+            accelerators: Some(vec![MediaDeviceInfo {
+                count: Some(self.count),
+                name: Some(self.name.to_string()),
+                manufacturer: Some(self.manufacturer.to_string()),
+                memory_info: Some(MediaDeviceMemoryInfo {
+                    size_in_mi_b: Some(self.memory_mib_each),
+                }),
+            }]),
+            total_media_memory_in_mi_b: Some(self.memory_mib_each.saturating_mul(self.count)),
         }
     }
 }
