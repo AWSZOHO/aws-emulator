@@ -158,13 +158,12 @@ pub fn same_region_backup_replication_message(source_arn: &str) -> String {
 /// replicating its automated backups into THIS Region? — has one state it can refuse:
 /// "nothing is replicating here", which is the modelled `InvalidDBInstanceStateFault` ("the
 /// DB instance isn't in a valid state"). It is the answer whether the replication was never
-/// enabled, has already been stopped, runs into another Region, or is named by an ARN that
-/// resolves to no DB instance at all: none of them is a replication into this Region, and the
-/// replicated backups outlive the instance they are of, so whether that instance still exists
-/// is not what the stop asks. `DBInstanceNotFoundFault`
-/// ([`source_db_instance_not_found_message`]) is the START leg's reading of the same member,
-/// where the source's own properties are what a replication must be started from. The
-/// sentence's one variable part is the request's `SourceDBInstanceArn`, reproduced whole.
+/// enabled, has already been stopped, or runs into another Region: none of them is a
+/// replication into this Region. It is a refusal over the STATE of an instance that exists —
+/// an ARN naming no DB instance at all names a resource that does not exist, which both legs
+/// of the pair resolve before any state is asked and refuse with `DBInstanceNotFoundFault`
+/// ([`source_db_instance_not_found_message`]). The sentence's one variable part is the
+/// request's `SourceDBInstanceArn`, reproduced whole.
 pub fn backup_replication_not_to_this_region_message(source_arn: &str) -> String {
     format!("DB Instance {source_arn} is not replicating to the current region.")
 }
@@ -378,6 +377,19 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     ) -> Option<&ReplicatedInstanceBackupRecord> {
         self.db_instance_automated_backup_replications
             .get(&(region.to_string(), dbi_resource_id.to_string()))
+    }
+
+    /// The SOURCE DB instance a `SourceDBInstanceArn` names, looked up in the Region that ARN
+    /// carries ([`source_db_instance_of`]).
+    ///
+    /// The ONE reading both legs of the automated-backups-replication pair resolve that member
+    /// against stored state through, so one ARN cannot name a missing instance to one of them
+    /// and an existing one to the other: an ARN this returns `None` for is a resource that does
+    /// not exist, which each leg refuses `DBInstanceNotFoundFault`
+    /// ([`source_db_instance_not_found_message`]) before it asks anything about state.
+    pub fn source_db_instance(&self, source: &SourceDbInstance) -> Option<&DbInstanceRecord> {
+        self.db_instances
+            .get(&(source.region.clone(), source.identifier.clone()))
     }
 
     /// The automated backups replicated into `region` FROM the source DB instance a

@@ -251,15 +251,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The source instance is resolved before every gate over STORED state, in the Region
-        // its own ARN names: a resource that does not exist has no automated backups for the
-        // rest of the request to qualify, and the operation models `DBInstanceNotFoundFault`
-        // for exactly this. The gates over the request's own values ran above it, as they do
-        // in every handler of this service: a value a parameter does not accept is a bad
-        // request whether or not the resource it names exists.
-        let Some(instance) = store
-            .db_instances
-            .get(&(source.region.clone(), source.identifier.clone()))
-        else {
+        // its own ARN names, through the one reading of that member against stored state this
+        // service has ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::source_db_instance`]),
+        // which the STOP leg of the pair resolves it through too: a resource that does not
+        // exist has no automated backups for the rest of the request to qualify, and the
+        // operation models `DBInstanceNotFoundFault` for exactly this. The gates over the
+        // request's own values ran above it, as they do in every handler of this service: a
+        // value a parameter does not accept is a bad request whether or not the resource it
+        // names exists.
+        let Some(instance) = store.source_db_instance(&source) else {
             return Err(
                 StartDBInstanceAutomatedBackupsReplicationErrorModeled::DBInstanceNotFoundFault(
                     DBInstanceNotFoundFault {

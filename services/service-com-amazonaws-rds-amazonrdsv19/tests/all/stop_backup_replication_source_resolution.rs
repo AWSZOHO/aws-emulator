@@ -4,16 +4,16 @@
 //! source its `SourceDBInstanceArn` names: the replication of that source's automated backups
 //! into the Region the call was made to, read from the Region and identifier the ARN carries.
 //!
-//! The rule under test: a stop names the replication the Region of the call holds from the
-//! instance its ARN names, so a Region holding no such replication in force is refused the
-//! modelled `InvalidDBInstanceStateFault` (awsQuery code `InvalidDBInstanceState`, HTTP 400),
-//! worded `DB Instance <SourceDBInstanceArn> is not replicating to the current region.` over
-//! the ARN the request carried — whether the source instance exists and replicates nowhere, or
-//! no instance of that name exists at all, the replicated backups outliving the instance they
-//! are of. The modelled `DBInstanceNotFoundFault` (awsQuery code `DBInstanceNotFound`, HTTP
-//! 404) under the Region-qualified sentence `Requested DB Instance <identifier> not found in
-//! source region <region>` is the START leg's reading of the same member, which is asserted
-//! here beside the stop so the two legs' answers to one ARN are pinned together.
+//! The rule under test: the member names the resource the call is about, so the instance its
+//! ARN names is RESOLVED before any state is judged — an ARN naming no DB instance of the Region
+//! it points at earns the modelled `DBInstanceNotFoundFault` (awsQuery code
+//! `DBInstanceNotFound`, HTTP 404) under the Region-qualified sentence `Requested DB Instance
+//! <identifier> not found in source region <region>`, from BOTH legs of the pair, which read
+//! that one member one way. The modelled `InvalidDBInstanceStateFault` (awsQuery code
+//! `InvalidDBInstanceState`, HTTP 400), worded `DB Instance <SourceDBInstanceArn> is not
+//! replicating to the current region.` over the ARN the request carried, is what the stop
+//! answers for an instance that DOES exist and that the Region of the call holds no replication
+//! in force from.
 //!
 //! The rows span what the rule generalises over: the Region the ARN points at against the
 //! Region of the call, an identifier that exists in ANOTHER Region than the ARN names, an ARN
@@ -87,13 +87,12 @@ struct NoSuchSource {
     source_region: &'static str,
 }
 
-/// RULE: a stop whose `SourceDBInstanceArn` names an instance no Region holds is refused HTTP
-/// 400 `InvalidDBInstanceState` over the ARN the request carried — the Region of the call holds
-/// no replication from that instance, and the stop asks nothing else — while the START leg of
-/// the pair, which needs the source instance itself, answers the same ARN HTTP 404
-/// `DBInstanceNotFound` naming the identifier it carried and the Region it pointed at.
+/// RULE: a stop whose `SourceDBInstanceArn` names an instance the Region that ARN points at does
+/// not hold is refused HTTP 404 `DBInstanceNotFound`, naming the identifier the ARN carried and
+/// the Region it pointed at — the same refusal, worded the same way, that the START leg of the
+/// pair answers the same ARN with, the two legs reading one member one way.
 #[tokio::test]
-async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_the_state_fault() {
+async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
     let router = emulator();
 
     // An instance that DOES exist, addressed below by an ARN naming another Region: the source
@@ -177,12 +176,12 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_the_state_fau
     ];
 
     for row in table {
-        let expected = not_replicating(&row.source_arn);
+        let expected = source_not_found(row.identifier, row.source_region);
         let refused = expect_error(
             row.case,
             stop_replication(&router, row.request_region, &row.source_arn).await,
-            400,
-            INVALID_STATE,
+            404,
+            NOT_FOUND,
         );
         assert_eq!(
             text(&refused, "Message"),
@@ -191,9 +190,8 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_the_state_fau
             row.case
         );
 
-        // The START leg of the same pair, on the same ARN: it resolves the source instance, so
-        // it answers the Region-qualified not-found sentence instead — the two legs part here.
-        let expected = source_not_found(row.identifier, row.source_region);
+        // The START leg of the same pair, on the same ARN: it resolves the same member the same
+        // way, so it answers the same sentence — the two legs cannot part on a missing source.
         let refused = expect_error(
             row.case,
             start_replication(&router, row.request_region, &row.source_arn, &[]).await,
@@ -203,7 +201,7 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_the_state_fau
         assert_eq!(
             text(&refused, "Message"),
             expected,
-            "case {:?}: the start resolves the source instance, expected {expected:?}, got \
+            "case {:?}: the start resolves the same source, expected {expected:?}, got \
              {refused}",
             row.case
         );
@@ -211,9 +209,9 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_the_state_fau
 }
 
 /// RULE (the other side): a stop whose source instance EXISTS and that names no replication
-/// into the Region of the call is refused the same state fault — with the same sentence over the
-/// ARN the request carried — so what the two refusals turn on is this Region's replication
-/// record and never the source instance's existence.
+/// into the Region of the call is refused the STATE fault over the ARN the request carried — so
+/// the state fault answers an instance that is there and in no state to be stopped, while the
+/// not-found fault answers one that is not there at all.
 #[tokio::test]
 async fn a_stop_whose_source_exists_and_replicates_nothing_here_is_refused_the_state_fault() {
     let router = emulator();

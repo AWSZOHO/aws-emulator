@@ -900,8 +900,8 @@ async fn the_backups_a_stopped_replication_left_are_deletable() {
     }
 }
 
-/// How a start and a stop can be refused: a start's source must be an existing DB instance
-/// named by a DB instance ARN, in another Region than the call, up, and keeping automated
+/// How a start and a stop can be refused: both resolve the DB instance their source ARN names,
+/// a start's source must further be in another Region than the call, up, and keeping automated
 /// backups of its own, while a stop needs a replication in force into the Region of the call.
 #[tokio::test]
 async fn a_source_that_cannot_be_replicated_is_refused() {
@@ -926,20 +926,21 @@ async fn a_source_that_cannot_be_replicated_is_refused() {
         "case {case:?}: the refusal must name the instance the source ARN carries and the \
          Region that ARN points at, got {refused}"
     );
-    // The STOP reads only the Region of the call's own replication record, which holds nothing
-    // from that ARN, so the same ARN earns the state fault instead: there is no replication
-    // into this Region to stop, whether or not any instance of that name exists.
+    // The STOP of the same ARN resolves the same member the same way: an ARN naming no DB
+    // instance of the Region it points at is a resource that does not exist, so the stop
+    // answers the same Region-qualified sentence rather than a state.
     let case = "a stop on a source instance that does not exist";
     let refused = expect_error(
         case,
         stop_replication(&router, destination, &missing).await,
-        400,
-        INVALID_STATE,
+        404,
+        NOT_FOUND,
     );
     assert_eq!(
         text(&refused, "Message"),
-        format!("DB Instance {missing} is not replicating to the current region."),
-        "case {case:?}: the refusal must name the ARN the request carried, got {refused}"
+        format!("Requested DB Instance {missing_identifier} not found in source region {region}"),
+        "case {case:?}: the refusal must name the instance the source ARN carries and the \
+         Region that ARN points at, got {refused}"
     );
 
     // A value that is not the ARN of a DB instance at all: a bare identifier, an ARN of
