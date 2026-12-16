@@ -31,7 +31,8 @@
 //! documentation quoted under "Modeled contract" below:
 //!
 //! 1. `dedicatedHostId` and `placementGroupId` cannot be used together in one
-//!    `HostInfoForCreate`.
+//!    `HostInfoForCreate`. The same exclusion at the scope of the whole action, which
+//!    this operation's own doc states over and above the shape's, is rule 18.
 //! 2. A VLAN subnet CIDR block is between /24 and /28, and no two of an
 //!    environment's VLAN subnets may overlap. A VLAN subnet Amazon EVS provisions
 //!    PUBLIC is narrowed further, to exactly a /28: "If you plan to use a public HCX
@@ -148,6 +149,19 @@
 //!    adds no host builds none, so an inert entry's instance type names no hardware
 //!    anything runs on.
 //!
+//! 18. The whole request places its hosts through ONE placement mechanism: "You cannot
+//!    use the `dedicatedHostId` and `placementGroupId` parameters together in the same
+//!    `CreateEnvironment` action" (this operation's doc) states rule 1's exclusion at the
+//!    scope of the ACTION, so a request is refused for it even when every entry of
+//!    `hosts` names at most one mechanism but the entries between them name both. The
+//!    FIRST entry to name a mechanism establishes the one the action uses — as rule 12's
+//!    first member to carry a hostname keeps it — and every later entry naming the other
+//!    one is refused, naming the member the caller wrote; its reference is then left
+//!    unresolved, exactly as rule 9 leaves the references of an entry rule 1 refused.
+//!    Judged only where Amazon EVS INSTALLS VCF, exactly as rules 9, 10, 12, 14 and 17
+//!    over this same member are: a mode that adds no host places none, so an inert
+//!    entry's placement member names no mechanism the action uses.
+//!
 //! Supplying a parameter the chosen VCF mode does not support is NOT one of them.
 //! `SELF_DEPLOYED` "does not support" `licenseInfo`, `hosts`, `vcfHostnames`, `siteId`
 //! and `connectivityInfo` in the sense that it does nothing with them — no hosts are
@@ -164,7 +178,7 @@
 //! environment's health checks nor another environment's see anything the mode does
 //! nothing with. The preconditions above owe them the same: a check that derives a fact
 //! out of an unsupported member — a name it claims, a resource it references — is asked
-//! only in the mode that uses it (rules 9, 10, 12 and 14), so only the shape's own
+//! only in the mode that uses it (rules 9, 10, 12, 14, 17 and 18), so only the shape's own
 //! structural constraints (rule 1) still judge it.
 //!
 //! Every one of those checks runs before anything is minted, and they are all
@@ -492,16 +506,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.vpc_id,
             &input.service_access_subnet_id,
         ));
-        // The EC2 resources each requested host is PLACED on, from that same store: a
-        // `placementGroupId` or `dedicatedHostId` names a resource of the caller's own
-        // account, which Amazon EVS does not create. An entry that names BOTH is already
-        // refused for that by `host_failures`, so neither of its references is resolved.
-        // Asked only where the hosts ARE added, exactly as the hostname rule over this
-        // same member is: a mode that adds no host places none, so an id of an inert
-        // entry names nothing that has to resolve.
         let host_member_prefixes: Vec<String> = (0..input.hosts.as_deref().unwrap_or_default().len())
             .map(|index| format!("hosts[{index}]"))
             .collect();
+        // The one placement mechanism the ACTION uses: "You cannot use the
+        // `dedicatedHostId` and `placementGroupId` parameters together in the same
+        // `CreateEnvironment` action" (this operation's doc) scopes the exclusion
+        // `host_failures` applies to one entry to the whole request, so an entry naming
+        // the mechanism a previous entry did not is refused even though it names only
+        // one. Asked, like the references resolved below, only where the hosts ARE
+        // added: a mode that adds no host places none, so no placement mechanism is
+        // used at all.
+        let placement_conflicts = if installs_vcf {
+            placement_mechanism_conflicts(input.hosts.as_deref().unwrap_or_default())
+        } else {
+            Vec::new()
+        };
+        failures.extend(placement_conflicts.iter().map(|(index, mechanism)| {
+            crate::state::placement_conflict_failure(&format!(
+                "hosts[{index}].{}",
+                mechanism.member()
+            ))
+        }));
+        // The EC2 resources each requested host is PLACED on, from that same store: a
+        // `placementGroupId` or `dedicatedHostId` names a resource of the caller's own
+        // account, which Amazon EVS does not create. An entry that names BOTH is already
+        // refused for that by `host_failures`, and one naming the mechanism the action
+        // does not use is already refused just above, so neither kind has a reference
+        // resolved. Asked only where the hosts ARE added, exactly as the hostname rule
+        // over this same member is: a mode that adds no host places none, so an id of an
+        // inert entry names nothing that has to resolve.
         if installs_vcf {
             let references: Vec<crate::state::ec2_resources::HostPlacementReferences<'_>> = input
                 .hosts
@@ -509,16 +543,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default()
                 .iter()
                 .zip(host_member_prefixes.iter())
-                .filter(|(host, _)| {
+                .enumerate()
+                .filter(|(index, (host, _))| {
                     !(host.dedicated_host_id.is_some() && host.placement_group_id.is_some())
+                        && !placement_conflicts
+                            .iter()
+                            .any(|(conflicting, _)| conflicting == index)
                 })
-                .map(
-                    |(host, member_prefix)| crate::state::ec2_resources::HostPlacementReferences {
+                .map(|(_, (host, member_prefix))| {
+                    crate::state::ec2_resources::HostPlacementReferences {
                         member_prefix: member_prefix.as_str(),
                         placement_group_id: host.placement_group_id.as_deref(),
                         dedicated_host_id: host.dedicated_host_id.as_deref(),
-                    },
-                )
+                    }
+                })
                 .collect();
             failures.extend(crate::state::ec2_resources::host_placement_failures(
                 &*self.engine,
@@ -1226,6 +1264,74 @@ fn host_failures(hosts: &[HostInfoForCreate]) -> Vec<ValidationExceptionField> {
         .filter(|(_, host)| host.dedicated_host_id.is_some() && host.placement_group_id.is_some())
         .map(|(index, _)| crate::state::placement_conflict_failure(&format!("hosts[{index}]")))
         .collect()
+}
+
+/// One of the two mechanisms a host is PLACED on, each named by its own member of
+/// `HostInfoForCreate`: a placement group ("The unique ID of the placement group where
+/// the host is placed") or an Amazon EC2 Dedicated Host ("The unique ID of the Amazon
+/// EC2 Dedicated Host").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacementMechanism {
+    /// The one `placementGroupId` names.
+    PlacementGroup,
+    /// The one `dedicatedHostId` names.
+    DedicatedHost,
+}
+
+impl PlacementMechanism {
+    /// The `HostInfoForCreate` member that names this mechanism, as a refusal spells it.
+    fn member(self) -> &'static str {
+        match self {
+            Self::PlacementGroup => "placementGroupId",
+            Self::DedicatedHost => "dedicatedHostId",
+        }
+    }
+}
+
+/// The mechanism one `hosts` entry names, or `None` when it names none — or BOTH, which
+/// is the object-scoped failure [`host_failures`] already refuses the entry for, so such
+/// an entry neither establishes the action's mechanism nor is judged again against it.
+fn placement_mechanism(host: &HostInfoForCreate) -> Option<PlacementMechanism> {
+    match (
+        host.placement_group_id.is_some(),
+        host.dedicated_host_id.is_some(),
+    ) {
+        (true, false) => Some(PlacementMechanism::PlacementGroup),
+        (false, true) => Some(PlacementMechanism::DedicatedHost),
+        _ => None,
+    }
+}
+
+/// Every `hosts` entry that names the OTHER placement mechanism from the one this
+/// request already uses: the entry's index and the mechanism it names.
+///
+/// The exclusion at the scope this operation's own doc states it: "You cannot use the
+/// `dedicatedHostId` and `placementGroupId` parameters together in the same
+/// `CreateEnvironment` action. This results in a `ValidationException` response." A
+/// request whose entries each name at most one mechanism still uses both parameters
+/// together when the entries between them name both, which the per-entry check cannot
+/// see.
+///
+/// The FIRST entry to name a mechanism establishes the one the action uses — the same
+/// way the first `vcfHostnames` member to carry a hostname keeps it — and every later
+/// entry naming the other one is refused, so a caller is told which entry departed from
+/// the mechanism the request had already chosen.
+fn placement_mechanism_conflicts(
+    hosts: &[HostInfoForCreate],
+) -> Vec<(usize, PlacementMechanism)> {
+    let mut action_mechanism: Option<PlacementMechanism> = None;
+    let mut conflicts = Vec::new();
+    for (index, host) in hosts.iter().enumerate() {
+        let Some(mechanism) = placement_mechanism(host) else {
+            continue;
+        };
+        match action_mechanism {
+            Some(established) if established != mechanism => conflicts.push((index, mechanism)),
+            Some(_) => {}
+            None => action_mechanism = Some(mechanism),
+        }
+    }
+    conflicts
 }
 
 /// The nine `vcfHostnames` members, in the order `VcfHostnames` models them: the input

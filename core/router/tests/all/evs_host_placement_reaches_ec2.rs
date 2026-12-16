@@ -724,8 +724,11 @@ async fn a_created_hosts_placement_reaches_the_instance_and_its_dedicated_host()
 /// record their placement on their own instances in the same way.
 ///
 /// "The ESX hosts to add to the environment" (`CreateEnvironmentRequest$hosts`) takes
-/// exactly four entries, so the four span the placement forms: each mechanism, a second
-/// group strategy, and no placement at all.
+/// exactly four entries, and ONE create uses ONE placement mechanism: "You cannot use the
+/// `dedicatedHostId` and `placementGroupId` parameters together in the same
+/// `CreateEnvironment` action" (`CreateEnvironment` doc). So the forms are spanned over two
+/// environments — one placed in placement groups, of each strategy, beside an entry placed
+/// nowhere, and one placed on the account's Dedicated Host.
 #[tokio::test]
 async fn the_hosts_an_environment_is_created_with_record_their_own_placement() {
     let router = emulator();
@@ -737,8 +740,8 @@ async fn the_hosts_an_environment_is_created_with_record_their_own_placement() {
     let partition_group =
         create_placement_group(&router, setup, partition_name, "partition", None).await;
 
-    let case = "an environment's own hosts";
-    let hosts = json!([
+    let case = "an environment's own hosts, in placement groups";
+    let grouped = json!([
         {
             "hostName": "esx-env-0",
             "keyName": KEY_NAME,
@@ -749,13 +752,13 @@ async fn the_hosts_an_environment_is_created_with_record_their_own_placement() {
             "hostName": "esx-env-1",
             "keyName": KEY_NAME,
             "instanceType": INSTANCE_TYPE,
-            "dedicatedHostId": dedicated_host,
+            "placementGroupId": partition_group,
         },
         {
             "hostName": "esx-env-2",
             "keyName": KEY_NAME,
             "instanceType": INSTANCE_TYPE,
-            "placementGroupId": partition_group,
+            "placementGroupId": cluster_group,
         },
         {
             "hostName": "esx-env-3",
@@ -764,24 +767,50 @@ async fn the_hosts_an_environment_is_created_with_record_their_own_placement() {
         },
     ]);
     let environment =
-        deployed_environment(&router, case, "placement-at-create", "10.1", Some(hosts)).await;
+        deployed_environment(&router, case, "placement-at-create", "10.1", Some(grouped)).await;
 
-    let listed = evs(
+    // The other mechanism, on its own create, in its own network: every entry of ONE
+    // request places its host the same way.
+    let dedicated_case = "an environment's own hosts, on a Dedicated Host";
+    let on_dedicated_host = json!([
+        {
+            "hostName": "esx-ded-0",
+            "keyName": KEY_NAME,
+            "instanceType": INSTANCE_TYPE,
+            "dedicatedHostId": dedicated_host,
+        },
+        {
+            "hostName": "esx-ded-1",
+            "keyName": KEY_NAME,
+            "instanceType": INSTANCE_TYPE,
+        },
+        {
+            "hostName": "esx-ded-2",
+            "keyName": KEY_NAME,
+            "instanceType": INSTANCE_TYPE,
+        },
+        {
+            "hostName": "esx-ded-3",
+            "keyName": KEY_NAME,
+            "instanceType": INSTANCE_TYPE,
+        },
+    ]);
+    let dedicated_environment = deployed_environment(
         &router,
-        case,
-        "ListEnvironmentHosts",
-        &json!({ "environmentId": environment }),
+        dedicated_case,
+        "placement-at-create-dedicated",
+        "10.2",
+        Some(on_dedicated_host),
     )
     .await;
-    let listed = listed["environmentHosts"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: no environmentHosts in {listed}"))
-        .clone();
+
+    let mut listed = listed_hosts(&router, case, &environment).await;
+    listed.extend(listed_hosts(&router, dedicated_case, &dedicated_environment).await);
     assert_eq!(
         listed.len(),
-        4,
-        "case {case:?}: the environment must hold the four hosts it was created with, got \
-         {listed:?}"
+        8,
+        "case {case:?}: the two environments must hold the four hosts each was created \
+         with, got {listed:?}"
     );
 
     let expected: Vec<(&str, Placement)> = vec![
@@ -796,20 +825,29 @@ async fn the_hosts_an_environment_is_created_with_record_their_own_placement() {
         (
             "esx-env-1",
             Placement {
-                host_id: Some(dedicated_host.clone()),
-                group_name: String::new(),
-                group_id: None,
+                host_id: None,
+                group_name: partition_name.to_string(),
+                group_id: Some(partition_group.clone()),
             },
         ),
         (
             "esx-env-2",
             Placement {
                 host_id: None,
-                group_name: partition_name.to_string(),
-                group_id: Some(partition_group.clone()),
+                group_name: cluster_name.to_string(),
+                group_id: Some(cluster_group.clone()),
             },
         ),
         ("esx-env-3", Placement::default()),
+        (
+            "esx-ded-0",
+            Placement {
+                host_id: Some(dedicated_host.clone()),
+                group_name: String::new(),
+                group_id: None,
+            },
+        ),
+        ("esx-ded-1", Placement::default()),
     ];
     let mut on_the_dedicated_host: BTreeSet<(String, String)> = BTreeSet::new();
     for (host_name, want) in expected {
@@ -829,8 +867,23 @@ async fn the_hosts_an_environment_is_created_with_record_their_own_placement() {
         }
     }
     assert_eq!(
-        host_instances(&router, case, &dedicated_host).await,
+        host_instances(&router, dedicated_case, &dedicated_host).await,
         on_the_dedicated_host,
-        "case {case:?}: {dedicated_host} must report exactly the host placed on it"
+        "case {dedicated_case:?}: {dedicated_host} must report exactly the host placed on it"
     );
+}
+
+/// Every host of one environment, as `ListEnvironmentHosts` reports them.
+async fn listed_hosts(router: &MultiServiceRouter, case: &str, environment_id: &str) -> Vec<Value> {
+    let listed = evs(
+        router,
+        case,
+        "ListEnvironmentHosts",
+        &json!({ "environmentId": environment_id }),
+    )
+    .await;
+    listed["environmentHosts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no environmentHosts in {listed}"))
+        .clone()
 }

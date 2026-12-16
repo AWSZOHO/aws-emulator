@@ -487,21 +487,62 @@ async fn an_environment_request_resolves_the_placement_references_of_its_own_hos
     }
 
     // The same request with every reference resolvable is served, and the environment the
-    // hosts belong to is created.
-    let (vpc_id, subnet_id) = emulator.fresh_network();
-    let mut accepted = request.clone();
-    accepted["vpcId"] = json!(vpc_id);
-    accepted["serviceAccessSubnetId"] = json!(subnet_id);
-    accepted["environmentName"] = json!("host-placement-held");
-    accepted["hosts"][1]["placementGroupId"] = json!(held_group);
-    accepted["hosts"][2]["dedicatedHostId"] = json!(held_host);
-    let (status, body) = call(&emulator.router, "CreateEnvironment", &accepted).await;
-    assert_eq!(
-        status, 200,
-        "an environment whose hosts name held placement resources: expected HTTP 200, got \
-         {status} ({}) {body}",
-        error_type(&body)
-    );
+    // hosts belong to is created — one request per placement MECHANISM, because a single
+    // `CreateEnvironment` action uses only one of them
+    // (`tests/all/create_environment_placement_mechanism_scope.rs` owns that rule), so the
+    // held placement group and the held Dedicated Host are each proved on their own
+    // request.
+    for (case, placement) in [
+        (
+            "an environment whose hosts name the held placement group",
+            json!({ "placementGroupId": held_group.clone() }),
+        ),
+        (
+            "an environment whose hosts name the held Dedicated Host",
+            json!({ "dedicatedHostId": held_host.clone() }),
+        ),
+    ] {
+        let (vpc_id, subnet_id) = emulator.fresh_network();
+        let suffix = accepted_name_suffix(&placement);
+        let mut accepted = request.clone();
+        accepted["vpcId"] = json!(vpc_id);
+        accepted["serviceAccessSubnetId"] = json!(subnet_id);
+        accepted["environmentName"] = json!(format!("host-placement-held-{suffix}"));
+        for index in 0..4usize {
+            let entry = accepted["hosts"][index]
+                .as_object_mut()
+                .unwrap_or_else(|| panic!("case {case:?}: a hosts entry is an object"));
+            // A host DNS hostname is unique across environments, so each request's
+            // entries carry their own names.
+            entry.insert("hostName".to_string(), json!(format!("esx-{index}-{suffix}")));
+            // Entries 1 and 2 carried the references nothing holds: every entry now names
+            // the one resource this request places its hosts on.
+            entry.remove("placementGroupId");
+            entry.remove("dedicatedHostId");
+            for (member, value) in placement.as_object().expect("the placement is an object") {
+                entry.insert(member.clone(), value.clone());
+            }
+        }
+        let (status, body) = call(&emulator.router, "CreateEnvironment", &accepted).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} ({}) {body}",
+            error_type(&body)
+        );
+    }
+}
+
+/// The suffix the accepted requests above name their hosts and environments by: the
+/// placement member the request uses, which is one per request.
+fn accepted_name_suffix(placement: &Value) -> String {
+    placement
+        .as_object()
+        .expect("the placement is an object")
+        .keys()
+        .next()
+        .cloned()
+        .unwrap_or_else(|| "unplaced".to_string())
+        .to_lowercase()
 }
 
 /// RULE: an `esxVersion` the request names is one of the versions Amazon EVS offers for

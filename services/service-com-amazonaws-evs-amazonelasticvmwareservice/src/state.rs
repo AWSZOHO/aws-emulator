@@ -496,14 +496,18 @@ pub fn field_failure_stated(
     }
 }
 
-/// The failure of the precondition that a host object names at most one placement
-/// mechanism: "You cannot use the `dedicatedHostId` and `placementGroupId` parameters
-/// together in the same `HostInfoForCreate` object. This results in a
-/// `ValidationException` response." (`HostInfoForCreate` doc.)
+/// The failure of the precondition that at most one placement mechanism is used, which
+/// the model states at TWO scopes: "You cannot use `dedicatedHostId` and
+/// `placementGroupId` together in the same `HostInfoForCreate` object. This results in a
+/// `ValidationException` response." (`HostInfoForCreate` doc) per OBJECT, and "You cannot
+/// use the `dedicatedHostId` and `placementGroupId` parameters together in the same
+/// `CreateEnvironment` action." (`CreateEnvironment` doc) per ACTION.
 ///
-/// The rule is the SHAPE's, not one operation's, so every operation that accepts a
-/// `HostInfoForCreate` refuses the pair through this one helper: `CreateEnvironment`
-/// (per `hosts` entry) and `CreateEnvironmentHost` (for its single `host`).
+/// Every operation that accepts a `HostInfoForCreate` refuses the pair through this one
+/// helper, at both scopes: `CreateEnvironment` per `hosts` entry and again across its
+/// entries, and `CreateEnvironmentHost` for its single `host`, where the two scopes
+/// coincide. The sentence is request-scoped because the pair is never usable together,
+/// whichever scope caught it.
 pub fn placement_conflict_failure(member: &str) -> crate::ops::types::ValidationExceptionField {
     field_failure(
         member,
