@@ -349,10 +349,13 @@ async fn the_webhook_build_type_refusal_is_worded_as_codebuild_words_it() {
 }
 
 /// RULE: a sort order outside the modelled `SortOrderType` value set is refused with 400
-/// `InvalidInputException` worded `Invalid sort order specified` — wholly fixed text
-/// that quotes neither the rejected value, the member path nor the permitted set — on
-/// every operation whose input takes a sort order. Every OTHER constraint violation
-/// still states the member and the constraint it failed.
+/// `InvalidInputException`, worded by whichever layer judged it: an operation that LISTS
+/// resources is refused by CodeBuild's own validator with `Invalid sort order specified` —
+/// wholly fixed text that quotes neither the rejected value, the member path nor the
+/// permitted set — while the read that reports the code coverage of ONE report is judged at
+/// the front door and refused with the shared constraint envelope, which names the member,
+/// quotes the value exactly as the request wrote it and lists the directions the type admits.
+/// Every OTHER constraint violation still states the member and the constraint it failed.
 #[tokio::test]
 async fn an_unmodelled_sort_order_is_refused_in_codebuilds_own_words() {
     let router = emulator();
@@ -373,22 +376,32 @@ async fn an_unmodelled_sort_order_is_refused_in_codebuilds_own_words() {
     );
 
     // Operations whose input models a `sortOrder`, with the other members each one
-    // requires. The last one reads a report rather than listing a resource, which is the
-    // point: the refusal belongs to the sort order, not to what the operation goes on to do.
-    let operations: [(&str, Value); 6] = [
-        ("ListBuildsForProject", json!({"projectName": "sorted-proj"})),
-        ("ListBuilds", json!({})),
-        ("ListProjects", json!({})),
-        ("ListSandboxes", json!({})),
-        ("ListReportGroups", json!({})),
-        ("DescribeCodeCoverages", json!({"reportArn": report_arn})),
+    // requires, and whether the refusal is the front door's envelope rather than
+    // CodeBuild's own sentence. The last one reads a report rather than listing a
+    // resource, which is the point: it is the one request of this service whose direction
+    // the front door judges.
+    let operations: [(&str, Value, bool); 6] = [
+        (
+            "ListBuildsForProject",
+            json!({"projectName": "sorted-proj"}),
+            false,
+        ),
+        ("ListBuilds", json!({}), false),
+        ("ListProjects", json!({}), false),
+        ("ListSandboxes", json!({}), false),
+        ("ListReportGroups", json!({}), false),
+        (
+            "DescribeCodeCoverages",
+            json!({"reportArn": report_arn}),
+            true,
+        ),
     ];
 
     // Values outside the model's value set: a token of the right shape, the right value
     // in the wrong case, the empty string, and one with trailing space.
     let rejected = ["NOT_A_VALID_ORDER", "ascending", "", "ASCENDING "];
 
-    for (operation, base) in &operations {
+    for (operation, base, enveloped) in &operations {
         for value in rejected {
             let mut body = base.clone();
             if let Value::Object(members) = &mut body {
@@ -403,9 +416,20 @@ async fn an_unmodelled_sort_order_is_refused_in_codebuilds_own_words() {
                 "InvalidInputException",
             )
             .await;
+            // The bracketed set holds the two values `SORT_ORDER_TYPE_VALUES` declares, in
+            // the order this service states a value set in.
+            let expected = if *enveloped {
+                format!(
+                    "1 validation error detected: Value '{value}' at 'sortOrder' failed to \
+                     satisfy constraint: Member must satisfy enum value set: \
+                     [DESCENDING, ASCENDING]"
+                )
+            } else {
+                "Invalid sort order specified".to_string()
+            };
             assert_eq!(
-                stated, "Invalid sort order specified",
-                "case {case:?}: expected CodeBuild's sort-order sentence, got {stated:?}"
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
 

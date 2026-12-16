@@ -13,10 +13,13 @@
 //! One module so that the choice is made in one place for every operation of the
 //! service: each sentence below is keyed to the rule that was broken — the member path the
 //! model gives it and the constraint trait the model puts on it — never to one recorded
-//! request. One rule needs the OPERATION as well, because the member path alone does not
+//! request. A few rules need the OPERATION as well, because the member path alone does not
 //! identify the member: a list of identifiers left empty is refused with a sentence naming
 //! the kind of identifier the list holds, and two inputs carry a list of different kinds
-//! under one member name. The framework hands this seam no request, so which operation is
+//! under one member name — and because one member of one type is not always judged by the
+//! same layer, a sort criterion or a sort direction being refused by CodeBuild's own
+//! validator on one input and at the front door on another. The framework hands this seam no
+//! request, so which operation is
 //! being served is read from the scope the service opens around the walk
 //! ([`super::served_operation`]), and the sentence is keyed to the MEMBER of that
 //! operation's input — still the model, never one request.
@@ -114,9 +117,13 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         ViolationKind::MissingRequiredMember if path == PROJECT_IDENTIFIER_PATH => {
             Some(PROJECT_IDENTIFIER_REQUIRED_MESSAGE.to_string())
         }
-        // A sort order outside its enum: CodeBuild's own sentence, so no caller is told
-        // its list request failed generic request validation.
-        ViolationKind::EnumValue(_) if is_sort_order(violation) => {
+        // A sort order outside its enum, on a request CodeBuild's own validator judges:
+        // CodeBuild's own sentence, so no caller is told its list request failed generic
+        // request validation. The requests judged at the front door keep the shared envelope
+        // instead ([`ENVELOPED_SORT_ORDERS`]).
+        ViolationKind::EnumValue(_)
+            if is_sort_order(violation) && states_sort_order(&path, input) =>
+        {
             Some(INVALID_SORT_ORDER_MESSAGE.to_string())
         }
         // A sort KEY outside its enum: CodeBuild names the member and quotes the value
@@ -355,8 +362,10 @@ const PROJECT_IDENTIFIER_PATH: &str = "projectName";
 /// not define, carried by the modelled `InvalidInputException`.
 ///
 /// The sentence is FIXED: it quotes neither the rejected value, the member path nor the
-/// permitted set, so it is the same on every request and every operation that takes a
-/// sort order. Recorded behaviour — the model states no message for the error.
+/// permitted set, so it is the same on every request whose sort order CodeBuild's own
+/// validator judges. Recorded behaviour — the model states no message for the error. The
+/// requests refused at the front door instead, with the shared constraint envelope naming the
+/// member, quoting the value and listing the value set, are [`ENVELOPED_SORT_ORDERS`].
 const INVALID_SORT_ORDER_MESSAGE: &str = "Invalid sort order specified";
 
 /// What CodeBuild states as the reason a batch request names no build to act on,
@@ -621,9 +630,9 @@ const INVALID_ARTIFACT_NAMESPACE_MESSAGE: &str = "Invalid type provided: Artifac
 /// Every operation of this service that takes one names it `sortBy` — the project, fleet,
 /// report-group and shared-resource listings, and the code-coverage report read — each
 /// targeting an enumerated type of its own. The sentence above names the member rather than
-/// the type or the permitted set, so one rule covers all of them; the sibling `sortOrder`,
-/// which names the DIRECTION rather than the criterion, has a fixed sentence of its own
-/// ([`INVALID_SORT_ORDER_MESSAGE`]).
+/// the type or the permitted set, so one rule covers all of them; the sibling
+/// [`SORT_ORDER_PATH`], which names the DIRECTION rather than the criterion, has a fixed
+/// sentence of its own ([`INVALID_SORT_ORDER_MESSAGE`]).
 const SORT_KEY_PATH: &str = "sortBy";
 
 /// The validation paths of the input members that carry a list of RESOURCE IDENTIFIERS —
@@ -1056,6 +1065,38 @@ fn states_sort_key(input: Option<&'static Schema>) -> bool {
     !ENVELOPED_SORT_KEYS
         .iter()
         .any(|(input_shape, member)| Some(*input_shape) == shape && *member == SORT_KEY_PATH)
+}
+
+/// The validation path of the input member that names the DIRECTION a request is sorted in.
+///
+/// Every input of this service that models one names it `sortOrder` and targets the one
+/// enumerated type of directions ([`is_sort_order`] is what recognises that type), so the
+/// member name is the same wherever the refusals below are keyed to it.
+const SORT_ORDER_PATH: &str = "sortOrder";
+
+/// The requests whose refused sort DIRECTION is reported through the shared constraint
+/// envelope rather than with CodeBuild's own sentence, keyed as [`ENVELOPED_SORT_KEYS`] is:
+/// the input shape and the member that carries it.
+///
+/// One entry, and it is the one input of this service that models a sort order on something
+/// other than a LISTING: every other is a `List*` operation enumerating resources, whose own
+/// validator refuses an unmodelled direction with CodeBuild's fixed sentence
+/// ([`INVALID_SORT_ORDER_MESSAGE`], recorded for the per-project build listing), while the
+/// read that reports the code coverage of ONE report is judged at the front door, which
+/// refuses it with the envelope — naming the member, quoting the value as the request wrote it
+/// and listing the directions the type admits. Nothing of the model tells the two members
+/// apart, both being the same type under the same name, so this is keyed to the input.
+const ENVELOPED_SORT_ORDERS: [(&str, &str); 1] =
+    [("DescribeCodeCoveragesInput", SORT_ORDER_PATH)];
+
+/// Whether a refused sort direction at `path` of the input being served is one CodeBuild
+/// states its own sentence for, which is every request but the ones refused with the envelope
+/// instead ([`ENVELOPED_SORT_ORDERS`]).
+fn states_sort_order(path: &str, input: Option<&'static Schema>) -> bool {
+    let shape = input.map(|input| input.shape_id().shape_name());
+    !ENVELOPED_SORT_ORDERS
+        .iter()
+        .any(|(input_shape, member)| Some(*input_shape) == shape && *member == path)
 }
 
 /// `violation` with an enumerated type's value set stated in the order CodeBuild lists it:
@@ -1685,17 +1726,19 @@ mod tests {
 
     /// RULE: which sentence an enumerated member's refusal gets is decided by the enumerated
     /// TYPE the member carries — the states a build reaches, the namespace an artifact writes
-    /// under, the direction a listing is sorted in — and, for the criterion a listing is
-    /// sorted BY, by the input as well, since two listings carry the same three values under
-    /// the same member name and are refused differently.
+    /// under, the direction a request is sorted in — and, for the criterion a listing is
+    /// sorted BY and the direction a request is sorted IN, by the input as well, since two
+    /// inputs carry the same value set under the same member name and are refused differently.
     ///
     /// The rows span every enumerated type this service words a refusal of itself, the two
     /// report-side types it does not (a report run's state, carried under the same `filter`
-    /// member as a build's, and the kind of a report group), and both listings whose
-    /// criterion is the same value set.
+    /// member as a build's, and the kind of a report group), both listings whose criterion is
+    /// the same value set, and both sides of the sort DIRECTION — a listing, whose direction
+    /// CodeBuild's own validator refuses, and the code-coverage read, whose direction is
+    /// refused at the front door with the envelope.
     #[test]
     fn an_enumerated_refusal_is_keyed_to_the_type_and_to_the_input() {
-        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 8] = [
+        let rows: [(&str, Violation, Option<&str>, Option<&'static str>); 10] = [
             (
                 "a batch-build listing filtering on a state no build reaches",
                 enum_violation(
@@ -1772,6 +1815,26 @@ mod tests {
                 Some("CreateReportGroup"),
                 None,
             ),
+            (
+                "the direction a per-project build listing is sorted in",
+                enum_violation(
+                    SORT_ORDER_PATH,
+                    "UPWARD",
+                    crate::ops::types::SORT_ORDER_TYPE_VALUES,
+                ),
+                Some("ListBuildsForProject"),
+                Some(INVALID_SORT_ORDER_MESSAGE),
+            ),
+            (
+                "the direction a code-coverage read is sorted in, the same two values",
+                enum_violation(
+                    SORT_ORDER_PATH,
+                    "UPWARD",
+                    crate::ops::types::SORT_ORDER_TYPE_VALUES,
+                ),
+                Some("DescribeCodeCoverages"),
+                None,
+            ),
         ];
 
         for (case, violation, operation, expected) in rows {
@@ -1823,6 +1886,90 @@ mod tests {
                 !states_sort_key(Some(input)),
                 "case {shape}${member_name}: expected the shared envelope for this listing"
             );
+        }
+    }
+
+    /// The member of `input` that carries the direction a request is sorted in, when the model
+    /// gives that input one typed as the directions enum — the seam every input modelling a
+    /// sort direction is found through, so nothing below lists operations by hand.
+    fn sort_order_member(input: &'static Schema) -> Option<&'static Schema> {
+        let member = input
+            .members()
+            .iter()
+            .copied()
+            .find(|member| member.member_name() == Some(SORT_ORDER_PATH))?;
+        let declared = member
+            .traits()
+            .and_then(|traits| traits.get(&EnumTrait::TRAIT_ID))
+            .and_then(|carried| carried.as_any().downcast_ref::<EnumTrait>())?;
+        let values: Vec<&str> = declared.values.iter().map(|value| &**value).collect();
+        let modelled = crate::ops::types::SORT_ORDER_TYPE_VALUES;
+        (values.len() == modelled.len() && values.iter().all(|value| modelled.contains(value)))
+            .then_some(member)
+    }
+
+    /// RULE: a request whose refused sort direction keeps the shared envelope is one the MODEL
+    /// gives a `sortOrder` member targeting the directions enum — so an entry cannot silence
+    /// CodeBuild's own sentence for an input that carries no direction at all — and the
+    /// envelope is the whole sentence it is then refused with: the position the value arrived
+    /// at, the value exactly as the request wrote it, and the directions the type admits.
+    /// Every OTHER input of this service that models a direction keeps the fixed sentence.
+    ///
+    /// The carriers are read off the input schemas rather than listed here, so an operation the
+    /// model gains is covered; the rejected values span a token of the right shape, a modelled
+    /// value in the wrong case, the empty string and one carrying a trailing space.
+    #[test]
+    fn a_sort_direction_is_refused_either_in_codebuilds_words_or_in_the_envelope() {
+        let carriers: Vec<&'static Schema> = super::super::INPUT_SCHEMAS
+            .iter()
+            .copied()
+            .filter(|input| sort_order_member(input).is_some())
+            .collect();
+        assert!(
+            carriers.len() > 1,
+            "expected several inputs modelling a sort direction, got {}",
+            carriers.len()
+        );
+        // Each row of `ENVELOPED_SORT_ORDERS` is one of those carriers: an entry for an input
+        // that models no direction would silence nothing.
+        for (shape, member_name) in ENVELOPED_SORT_ORDERS {
+            assert!(
+                carriers
+                    .iter()
+                    .any(|input| input.shape_id().shape_name() == shape),
+                "case {shape}${member_name}: expected an input modelling a sort direction"
+            );
+        }
+
+        for input in carriers {
+            let shape = input.shape_id().shape_name();
+            let enveloped = !states_sort_order(SORT_ORDER_PATH, Some(input));
+            for submitted in ["UPWARD", "ascending", "", "ASCENDING "] {
+                let violation = enum_violation(
+                    SORT_ORDER_PATH,
+                    submitted,
+                    crate::ops::types::SORT_ORDER_TYPE_VALUES,
+                );
+                let stated = message_quoting(&[(violation, None)], Some(input));
+                // The bracketed set is the two directions the model declares, in the order
+                // this service states a value set in ([`stated_value_set`]): both hash to one
+                // bucket of the front door's table, which is read from the head each value was
+                // pushed onto, so the later-declared one is stated first.
+                let expected = if enveloped {
+                    format!(
+                        "1 validation error detected: Value '{submitted}' at 'sortOrder' failed \
+                         to satisfy constraint: Member must satisfy enum value set: \
+                         [DESCENDING, ASCENDING]"
+                    )
+                } else {
+                    INVALID_SORT_ORDER_MESSAGE.to_string()
+                };
+                assert_eq!(
+                    stated, expected,
+                    "case {shape} with sortOrder {submitted:?}: expected {expected:?}, got \
+                     {stated:?}"
+                );
+            }
         }
     }
 }
