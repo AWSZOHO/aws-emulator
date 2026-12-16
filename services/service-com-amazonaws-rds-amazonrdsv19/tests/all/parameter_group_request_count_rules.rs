@@ -173,25 +173,48 @@ async fn listed(
 }
 
 /// The parameters of the group a row may SET, each with a value inside its own published
-/// range: the modifiable, dynamic, integer rows whose `AllowedValues` is a numeric
-/// `<lo>-<hi>` range, set to that range's low end.
+/// domain: the modifiable rows whose `AllowedValues` publishes a value this suite can pick.
 ///
 /// Picked from the group's own listing so a row never names a parameter the family does not
 /// publish, and never a value the parameter does not admit.
 fn settable(rows: &[Reported]) -> Vec<(String, String)> {
     rows.iter()
-        .filter(|row| {
-            row.is_modifiable.as_deref() == Some("true")
-                && row.apply_type.as_deref() == Some(APPLY_TYPE_DYNAMIC)
-                && row.data_type.as_deref() == Some("integer")
-        })
-        .filter_map(|row| {
-            let allowed = row.allowed_values.as_deref()?;
-            let (low, high) = allowed.split_once('-')?;
-            let (low, high) = (low.parse::<u64>().ok()?, high.parse::<u64>().ok()?);
-            (high > low).then(|| (row.name.clone(), low.to_string()))
-        })
+        .filter(|row| row.is_modifiable.as_deref() == Some("true"))
+        .filter_map(|row| Some((row.name.clone(), value_from_published_domain(row)?)))
         .collect()
+}
+
+/// A value the parameter's own published domain admits: the FIRST value of a comma-separated
+/// enumeration, or the LOW end of a numeric `<lo>-<hi>` range — the two forms a published
+/// `AllowedValues` takes (`ClusterParameterSpec::admits` reads them the same way, so a value
+/// picked here is one the service accepts).
+///
+/// A parameter the published list bounds by nothing — an IAM role ARN, a free-form string —
+/// has no published value to pick, so no row of these tables names it.
+fn value_from_published_domain(row: &Reported) -> Option<String> {
+    let allowed = row.allowed_values.as_deref()?;
+    if allowed.contains(',') {
+        return allowed
+            .split(',')
+            .map(str::trim)
+            .find(|value| !value.is_empty())
+            .map(str::to_string);
+    }
+    let (low, high) = allowed.split_once('-')?;
+    let (low, high) = (low.parse::<u64>().ok()?, high.parse::<u64>().ok()?);
+    (high > low).then(|| low.to_string())
+}
+
+/// [`settable`] narrowed to the parameters a change to which takes effect AT ONCE (`ApplyType`
+/// `dynamic`), so a group filled from them is left with no change waiting on a reboot — which
+/// is what the reset rule below needs, since a reset is refused while a change is pending.
+fn settable_at_once(rows: &[Reported]) -> Vec<(String, String)> {
+    let at_once: Vec<Reported> = rows
+        .iter()
+        .filter(|row| row.apply_type.as_deref() == Some(APPLY_TYPE_DYNAMIC))
+        .cloned()
+        .collect();
+    settable(&at_once)
 }
 
 /// The request members a modify carries for `settings`.
@@ -300,17 +323,26 @@ async fn a_reset_is_not_bound_by_the_modify_maximum() {
         let group = create_group(&router, row).await;
         let fresh = listed(&router, row, &group, None).await;
         let before = projection(&fresh);
-        let settable = settable(&fresh);
+        // The parameters the group is filled with: the ones a change to which takes effect at
+        // once, so the reset below is not refused for a change waiting on a reboot.
+        let settings = settable_at_once(&fresh);
         assert!(
-            settable.len() > MAX_PARAMETERS_PER_MODIFY,
-            "case {case:?}: the row needs more settable parameters than one modify may \
-             carry, got {}",
-            settable.len()
+            !settings.is_empty(),
+            "case {case:?}: the row needs parameters it can set to have settings to put back"
+        );
+        // What the reset NAMES: every parameter the group reports, which is more of them than
+        // one modify may carry — the whole point of the rule under test.
+        let names: Vec<String> = fresh.iter().map(|entry| entry.name.clone()).collect();
+        assert!(
+            names.len() > MAX_PARAMETERS_PER_MODIFY,
+            "case {case:?}: the row needs more parameters than one modify may carry to show \
+             that a reset is not bound by that maximum, got {}",
+            names.len()
         );
 
         // Fill the group in batches the modify admits, so the reset below has settings of
         // its own to put back.
-        for batch in settable.chunks(MAX_PARAMETERS_PER_MODIFY) {
+        for batch in settings.chunks(MAX_PARAMETERS_PER_MODIFY) {
             let mut params: Vec<(String, String)> =
                 vec![(row.level.member().to_string(), group.clone())];
             params.extend(modify_members(batch));
@@ -318,7 +350,6 @@ async fn a_reset_is_not_bound_by_the_modify_maximum() {
         }
 
         // A reset naming MORE parameters than one modify may carry is served.
-        let names: Vec<String> = settable.iter().map(|(name, _)| name.clone()).collect();
         let mut params: Vec<(String, String)> =
             vec![(row.level.member().to_string(), group.clone())];
         params.extend(reset_members(&names));
@@ -368,14 +399,15 @@ async fn a_reset_is_not_bound_by_the_modify_maximum() {
         // reported again under the source its value comes from — the engine's own build, or
         // the managed service for a parameter whose value that service supplies — and under
         // the caller's source for none of them.
-        for (name, _) in &settable {
+        for name in &names {
             let source = after
                 .iter()
                 .find(|(reported, _, _)| reported == name)
                 .map(|(_, _, source)| source.clone())
                 .unwrap_or_else(|| {
-                    panic!("case {case:?}: expected {name} in the group's listing after the \
-                            reset")
+                    panic!(
+                        "case {case:?}: expected {name} in the group's listing after the reset"
+                    )
                 });
             assert!(
                 source

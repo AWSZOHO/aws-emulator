@@ -278,90 +278,39 @@ fn cluster_engine_default_parameters(
 /// The DB CLUSTER parameter vocabulary this front door publishes for `engine`: the one
 /// catalog every cluster family of that engine reads a parameter's published record from.
 ///
-/// For an engine whose parameters are the open-source server's own configuration settings
-/// that is the engine's WHOLE parameter set — its cluster-wide settings together with the
-/// per-instance settings a cluster supplies its DB instances
-/// ([`whole_engine_parameter_set`]) — because a DB cluster parameter group of such an engine
-/// carries both. For an engine whose list the SERVICE defines and publishes closed (Amazon
-/// DocumentDB, Amazon Neptune) the levels publish exactly what each level publishes, so the
-/// cluster vocabulary is that cluster list alone.
+/// It is the engine's CLUSTER-LEVEL list and only that list, whichever engine it is: a
+/// parameter is published at the level whose group carries it, so the cluster-level report of
+/// an engine publishes its cluster-level entries and the per-instance report of the same
+/// engine publishes the per-instance ones
+/// ([`super::describe_engine_default_parameters::engine_parameter_vocabulary`], the
+/// engine-level sibling of this). The two levels of one engine are not one list: merging the
+/// per-instance entries in here would report, as a family's CLUSTER defaults, parameters that
+/// belong to a DB parameter group — and would displace the cluster entries a page of the
+/// report resumes from.
 ///
-/// The engine-level sibling of
-/// [`super::describe_engine_default_parameters::engine_parameter_vocabulary`], read by
-/// [`cluster_engine_default_parameters`] for one family's report and by the resolution that
-/// answers which engine a parameter name belongs to at all
-/// (`crate::state::published_for_another_engine`). An engine with no cluster catalog — one
-/// that runs only as a single DB instance, or one added to the cluster list without a
-/// catalog — publishes an EMPTY vocabulary rather than invented entries.
+/// A name published at the OTHER level is still resolvable for a group of this family, which
+/// is a separate question and a separate resolution
+/// (`crate::state::published_cluster_parameter_at_any_level`, read by the write that sets a
+/// parameter on a group): what a group may carry is wider than what a level publishes.
+///
+/// Read by [`cluster_engine_default_parameters`] for one family's report and by the
+/// resolution that answers which engine a parameter name belongs to at all
+/// (`crate::state::published_for_another_engine`, which unions the two levels itself). An
+/// engine with no cluster catalog — one that runs only as a single DB instance, or one added
+/// to the cluster list without a catalog — publishes an EMPTY vocabulary rather than invented
+/// entries.
 pub(crate) fn engine_cluster_parameter_vocabulary(
     engine: &str,
 ) -> &'static [crate::state::ClusterParameterSpec] {
     match engine {
-        _ if engine.ends_with("mysql") => {
-            /// The merged MySQL-compatible list, built once on first read; see
-            /// [`whole_engine_parameter_set`].
-            static MYSQL_WHOLE_SET: ::std::sync::OnceLock<
-                Vec<crate::state::ClusterParameterSpec>,
-            > = ::std::sync::OnceLock::new();
-            whole_engine_parameter_set(
-                &MYSQL_WHOLE_SET,
-                MYSQL_CLUSTER_PARAMETERS,
-                super::describe_engine_default_parameters::MYSQL_PARAMETERS,
-            )
-        }
+        _ if engine.ends_with("mysql") => MYSQL_CLUSTER_PARAMETERS,
         _ if super::describe_engine_default_parameters::is_postgres_engine(engine) => {
-            /// The merged PostgreSQL-compatible list; see [`whole_engine_parameter_set`].
-            static POSTGRES_WHOLE_SET: ::std::sync::OnceLock<
-                Vec<crate::state::ClusterParameterSpec>,
-            > = ::std::sync::OnceLock::new();
-            whole_engine_parameter_set(
-                &POSTGRES_WHOLE_SET,
-                POSTGRES_CLUSTER_PARAMETERS,
-                super::describe_engine_default_parameters::POSTGRES_PARAMETERS,
-            )
+            POSTGRES_CLUSTER_PARAMETERS
         }
         "docdb" => crate::state::DOCDB_CLUSTER_PARAMETERS,
         "neptune" => NEPTUNE_CLUSTER_PARAMETERS,
         _ => &[],
     }
-}
-
-/// The WHOLE parameter set a DB cluster parameter group of an open-source engine carries:
-/// the engine's cluster-wide settings together with the per-instance settings the cluster
-/// supplies to the DB instances in it, in ascending parameter-name order.
-///
-/// A DB cluster parameter group of such an engine is "initially created with the default
-/// parameters for the database engine used by instances in the DB cluster", which is that
-/// engine's parameter list — not the cluster-wide half of it: the value the group carries for
-/// a per-instance setting is the default every instance of the cluster runs with unless its
-/// own DB parameter group overrides it. That is the membership this crate already holds a
-/// write to (`crate::state::validate_cluster_parameter_name`, which admits a parameter the
-/// family publishes at EITHER level and reports its record from either), so the listing is
-/// the same set: a parameter a caller may set on the group is a parameter the group reports.
-///
-/// A row published at both levels is ONE parameter with ONE published record, so the
-/// cluster-level entry — the one whose columns are published for the cluster — is the entry
-/// kept.
-///
-/// Merged once per engine vocabulary on first read and held for the process, because the two
-/// halves are constants: the result is reference data, not state.
-fn whole_engine_parameter_set(
-    merged: &'static ::std::sync::OnceLock<Vec<crate::state::ClusterParameterSpec>>,
-    cluster_wide: &'static [crate::state::ClusterParameterSpec],
-    per_instance: &'static [crate::state::ClusterParameterSpec],
-) -> &'static [crate::state::ClusterParameterSpec] {
-    merged
-        .get_or_init(|| {
-            let mut rows: Vec<crate::state::ClusterParameterSpec> = cluster_wide.to_vec();
-            for spec in per_instance {
-                if !rows.iter().any(|row| row.name == spec.name) {
-                    rows.push(*spec);
-                }
-            }
-            rows.sort_by(|left, right| left.name.cmp(right.name));
-            rows
-        })
-        .as_slice()
 }
 
 /// The cluster parameters the MySQL-compatible cluster engines publish — Aurora MySQL, and

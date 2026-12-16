@@ -176,12 +176,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`smithy_query(query="operation",operation="DescribeSourceRegions")`), so a value
         // outside the report is answered BY the report rather than refused.
         //
-        // Each source Region is named with the endpoint ITS OWN RDS API is reached at
-        // (`crate::state::source_region_endpoint`): the report's subject is which Region a
-        // cross-Region copy or replica can come from, so every record names its own Region
-        // rather than the one address this process answers on. The call itself stays where
-        // the caller already is — a cross-Region source is named to this service by its
-        // Region or its ARN, never by dialling another endpoint.
+        // Each source Region is named with the endpoint AWS PUBLISHES for that Region's own
+        // Amazon RDS API (`crate::state::source_region_endpoint_in`): the report's subject is
+        // which Region a copy or replica can come from, so every record names its own Region
+        // rather than the one address this process answers on, and the record of the Region
+        // the call was made IN carries this service's Region-less endpoint instead — the
+        // caller is already on that Region's own. The call itself stays where the caller
+        // already is: a cross-Region source is named to this service by its Region or its ARN,
+        // never by dialling another endpoint.
+        //
+        // Whether automated backups replicate FROM a Region INTO the Region of the call is
+        // that pair of Regions' own published fact
+        // (`crate::state::supports_automated_backups_replication`), looked up for each row:
+        // a client enumerating the report to find where it may call
+        // `StartDBInstanceAutomatedBackupsReplication` from reads which Regions really
+        // replicate into this one, rather than one flag repeated down the list.
         let requested = input.region_name.as_deref();
         let reported: Vec<(String, SourceRegion)> = crate::state::source_regions_of(&region)
             .into_iter()
@@ -191,10 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     source.to_string(),
                     SourceRegion {
                         region_name: Some(source.to_string()),
-                        endpoint: Some(crate::state::source_region_endpoint(source)),
+                        endpoint: Some(crate::state::source_region_endpoint_in(source, &region)),
                         status: Some(crate::state::SOURCE_REGION_AVAILABLE_STATUS.to_string()),
                         supports_db_instance_automated_backups_replication: Some(
-                            crate::state::SOURCE_REGION_SUPPORTS_BACKUP_REPLICATION,
+                            crate::state::supports_automated_backups_replication(source, &region),
                         ),
                     },
                 )

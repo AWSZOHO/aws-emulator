@@ -514,11 +514,12 @@ async fn a_cluster_family_reports_its_engines_published_cluster_parameters() {
 /// How a family's cluster-level list stands to its per-instance list.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Levels {
-    /// The engine's parameters are the open-source server's own configuration settings, so a
-    /// DB cluster parameter group of the family carries the engine's WHOLE set: the
-    /// per-instance list is part of the cluster list, which carries the cluster-wide settings
-    /// besides.
-    ClusterCarriesBoth,
+    /// Each LEVEL publishes the parameters settled at that level, so neither report is the
+    /// other: the per-instance list is not part of the cluster list, and a setting that
+    /// applies to the cluster as a whole is not part of the per-instance one. A parameter
+    /// published at both levels is one parameter reported by both, which is why the rule is
+    /// about what each level does NOT carry rather than about the lists being disjoint.
+    EachLevelPublishesItsOwn,
     /// The SERVICE defines the vocabulary and publishes it closed per level, so the two
     /// levels publish different parameters.
     Disjoint,
@@ -527,52 +528,79 @@ enum Levels {
     Same,
 }
 
-/// A DB cluster parameter group is "initially created with the default parameters for the
-/// database engine used by instances in the DB cluster": for an engine whose parameters are
-/// the server's own settings that is the engine's whole parameter set, so the cluster report
-/// carries the per-instance list and the cluster-wide settings besides; for an engine whose
-/// list the service defines the levels publish what each level publishes — disjoint for Amazon
-/// Neptune, and one list for Amazon DocumentDB, which keeps every parameter in a DB cluster
-/// parameter group.
+/// One row of the level table: the case, the family it is read for, how that family's two
+/// levels stand to each other, a CLUSTER-level parameter the per-instance list does not carry
+/// (where the family publishes one), and a PER-INSTANCE parameter the cluster list does not
+/// carry.
+type LevelsRow = (
+    &'static str,
+    &'static str,
+    Levels,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+/// `DescribeEngineDefaultClusterParameters` reports the CLUSTER-level defaults of a family and
+/// `DescribeEngineDefaultParameters` the per-instance ones: a parameter is published at the
+/// level whose group carries it, so the settings of ONE DB instance are not part of the
+/// cluster report and the settings of the cluster as a whole are not part of the per-instance
+/// one. For an engine whose list the service defines the levels publish what each level
+/// publishes — disjoint for Amazon Neptune, and one list for Amazon DocumentDB, which keeps
+/// every parameter in a DB cluster parameter group.
 #[tokio::test]
 async fn the_cluster_catalog_differs_from_the_per_instance_catalog() {
     let router = emulator();
 
     // (case, family, how the two levels stand to each other, a cluster-level parameter the
-    // per-instance list does not carry where the family publishes one)
-    let rows: [(&str, &str, Levels, Option<&str>); 5] = [
+    // per-instance list does not carry where the family publishes one, a per-instance
+    // parameter the cluster list does not carry)
+    let rows: [LevelsRow; 5] = [
         (
             "Aurora MySQL has both levels",
             "aurora-mysql8.0",
-            Levels::ClusterCarriesBoth,
+            Levels::EachLevelPublishesItsOwn,
             Some("aurora_enhanced_binlog"),
+            // A setting of one DB instance's own server: whether it loads a function whose
+            // only symbol is its main one is settled per instance, so a DB parameter group
+            // carries it and a DB CLUSTER parameter group does not.
+            Some("allow-suspicious-udfs"),
         ),
         (
             "RDS for MySQL has both levels",
             "mysql8.0",
-            Levels::ClusterCarriesBoth,
+            Levels::EachLevelPublishesItsOwn,
             Some("aurora_enhanced_binlog"),
+            Some("allow-suspicious-udfs"),
         ),
         (
             "Aurora PostgreSQL has both levels",
             "aurora-postgresql15",
-            Levels::ClusterCarriesBoth,
+            Levels::EachLevelPublishesItsOwn,
             // Every cluster-wide setting this front door samples for the engine — the TLS
             // switch and the logical-decoding switch — is published per instance as well, so
-            // the sampled lists coincide.
+            // the sampled lists coincide in that direction.
             None,
+            // What the engine logs of a session's statements is settled per instance.
+            Some("log_statement"),
         ),
         (
             "Amazon Neptune publishes each level's own parameters",
             "neptune1.2",
             Levels::Disjoint,
             None,
+            None,
         ),
         // DocumentDB publishes one catalog, and it is the cluster one.
-        ("Amazon DocumentDB has one level", "docdb5.0", Levels::Same, None),
+        (
+            "Amazon DocumentDB has one level",
+            "docdb5.0",
+            Levels::Same,
+            None,
+            None,
+        ),
     ];
 
-    for (case, family, levels, cluster_only) in rows {
+    for (case, family, levels, cluster_only, instance_only) in rows {
         let cluster = names(&whole_cluster_defaults_of(&router, case, family).await);
         let instance = names(&reported(&expect_ok(
             case,
@@ -589,15 +617,16 @@ async fn the_cluster_catalog_differs_from_the_per_instance_catalog() {
              {instance:?}"
         );
         match levels {
-            Levels::ClusterCarriesBoth => {
-                let missing: Vec<&String> = instance
+            Levels::EachLevelPublishesItsOwn => {
+                let below_the_cluster: Vec<&String> = instance
                     .iter()
                     .filter(|name| !cluster.contains(name))
                     .collect();
                 assert!(
-                    missing.is_empty(),
-                    "case {case:?}: a cluster group carries the engine's whole set, so the \
-                     per-instance list is part of the cluster list; {missing:?} are not"
+                    !below_the_cluster.is_empty(),
+                    "case {case:?}: the per-instance settings are settled below the cluster, \
+                     so the cluster report does not carry them; it carried every one of \
+                     {instance:?}"
                 );
             }
             Levels::Disjoint => {
@@ -626,6 +655,17 @@ async fn the_cluster_catalog_differs_from_the_per_instance_catalog() {
                 !instance.iter().any(|reported| reported == name),
                 "case {case:?}: {name} is settled for the cluster as a whole, so the \
                  per-instance list does not publish it"
+            );
+        }
+        if let Some(name) = instance_only {
+            assert!(
+                instance.iter().any(|reported| reported == name),
+                "case {case:?}: expected the per-instance setting {name} in {instance:?}"
+            );
+            assert!(
+                !cluster.iter().any(|reported| reported == name),
+                "case {case:?}: {name} is settled per DB instance, so the cluster list does \
+                 not publish it"
             );
         }
     }

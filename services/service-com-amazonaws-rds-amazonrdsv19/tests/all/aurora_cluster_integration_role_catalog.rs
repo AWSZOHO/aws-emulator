@@ -234,17 +234,21 @@ async fn a_published_cluster_row_carries_the_catalogs_own_text_and_columns() {
 }
 
 #[tokio::test]
-async fn the_cluster_list_carries_the_per_instance_defaults_under_one_published_record() {
+async fn each_level_publishes_its_own_rows_under_one_published_record() {
     let router = emulator();
 
     // A setting this front door publishes a record for at NEITHER level — whether the
     // instance running a query may run it in parallel — so neither list carries a row for it.
     const PUBLISHED_AT_NO_LEVEL: [&str; 1] = ["aurora_parallel_query"];
     // A setting the engine settles per INSTANCE or per SESSION: the transaction mode a
-    // connection opens in. A DB cluster parameter group carries it as the default the cluster
-    // supplies the DB instances in it, so the cluster list publishes it too — under the one
-    // published record the per-instance list carries for it.
+    // connection opens in. It is published at the DB-PARAMETER level, so the CLUSTER-level
+    // list does not carry a row for it — a parameter is published at the level whose group
+    // carries it.
     const PER_INSTANCE: [&str; 1] = ["autocommit"];
+    // A setting published at BOTH levels: it applies to every instance of the cluster at
+    // once, and it is one of the engine's own server variables, so each list carries it —
+    // under ONE published record, which is what the second half of this test reads.
+    const AT_BOTH_LEVELS: &str = "auto_increment_increment";
 
     for family in ["aurora-mysql5.7", "aurora-mysql8.0", "mysql8.0"] {
         let case = format!("the cluster defaults of {family}");
@@ -263,11 +267,16 @@ async fn the_cluster_list_carries_the_per_instance_defaults_under_one_published_
         }
         for name in PER_INSTANCE {
             assert!(
-                names.contains(&name.to_string()),
-                "case {case:?}: a cluster group supplies the per-instance default {name}, so \
-                 the cluster list carries it, got {names:?}"
+                !names.contains(&name.to_string()),
+                "case {case:?}: {name} is settled per DB instance, so the CLUSTER-level list \
+                 does not carry a row for it, got {names:?}"
             );
         }
+        assert!(
+            names.contains(&AT_BOTH_LEVELS.to_string()),
+            "case {case:?}: {AT_BOTH_LEVELS} applies to every instance of the cluster at \
+             once, so the cluster list carries it, got {names:?}"
+        );
 
         // ONE published record, whichever level reports it.
         let body = expect_ok(
@@ -279,24 +288,33 @@ async fn the_cluster_list_carries_the_per_instance_defaults_under_one_published_
                     ("DBParameterGroupFamily", family),
                     ("MaxRecords", "100"),
                     ("Filters.Filter.1.Name", "parameter-name"),
-                    ("Filters.Filter.1.Values.Value.1", "autocommit"),
+                    ("Filters.Filter.1.Values.Value.1", AT_BOTH_LEVELS),
                 ],
             )
             .await,
         );
         let instance = reported(&body);
-        let autocommit = row(&case, &instance, "autocommit");
+        let per_instance = row(&case, &instance, AT_BOTH_LEVELS);
         assert_eq!(
             (
-                autocommit.description.as_deref(),
-                autocommit.data_type.as_deref(),
-                autocommit.value.as_deref(),
+                per_instance.description.as_deref(),
+                per_instance.data_type.as_deref(),
+                per_instance.value.as_deref(),
             ),
-            (Some("Sets the autocommit mode"), Some("boolean"), Some("1")),
-            "case {case:?}: expected the per-instance published record of autocommit, got \
-             {autocommit:?}"
+            (
+                Some(
+                    "Intended for use with master-to-master replication, and can be used to \
+                     control the operation of AUTO_INCREMENT columns"
+                ),
+                Some("integer"),
+                // The published list states no value for the auto-increment pair, so no row
+                // of either level reports one.
+                None,
+            ),
+            "case {case:?}: expected the per-instance published record of {AT_BOTH_LEVELS}, \
+             got {per_instance:?}"
         );
-        let at_the_cluster = row(&case, &published, "autocommit");
+        let at_the_cluster = row(&case, &published, AT_BOTH_LEVELS);
         assert_eq!(
             (
                 at_the_cluster.description.as_deref(),
@@ -305,13 +323,13 @@ async fn the_cluster_list_carries_the_per_instance_defaults_under_one_published_
                 at_the_cluster.apply_type.as_deref(),
             ),
             (
-                autocommit.description.as_deref(),
-                autocommit.data_type.as_deref(),
-                autocommit.value.as_deref(),
-                autocommit.apply_type.as_deref(),
+                per_instance.description.as_deref(),
+                per_instance.data_type.as_deref(),
+                per_instance.value.as_deref(),
+                per_instance.apply_type.as_deref(),
             ),
-            "case {case:?}: the two levels report one published record for autocommit, got \
-             {at_the_cluster:?} against {autocommit:?}"
+            "case {case:?}: the two levels report one published record for \
+             {AT_BOTH_LEVELS}, got {at_the_cluster:?} against {per_instance:?}"
         );
     }
 }

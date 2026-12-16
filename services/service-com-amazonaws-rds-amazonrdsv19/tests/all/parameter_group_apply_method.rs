@@ -22,7 +22,7 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
     family_parameters, published_cluster_parameters, published_db_parameters,
     published_spec_for_family,
     ClusterParameterSpec,
-    APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC, APPLY_TYPE_STATIC,
+    APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC,
     PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM, PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
@@ -471,13 +471,13 @@ type FirstParameter = (
 
 /// The first cluster parameter each Aurora MySQL family publishes.
 ///
-/// A DB cluster parameter group of an open-source engine carries that engine's whole
-/// published parameter set — its cluster-wide settings together with the per-instance
-/// defaults the cluster supplies its instances — so the listing opens at the first of THAT
-/// set in name order. The two families differ because a family publishes the parameters ITS
-/// OWN engine release carries: `activate_all_roles_on_login` arrived in the engine's 8.0
-/// release line, so the 5.7-compatible family does not carry it and its listing begins at
-/// the entry that follows it in name order.
+/// A DB cluster parameter group reports its family's CLUSTER-level published list — the same
+/// list `DescribeEngineDefaultClusterParameters` reports for that family — so the listing
+/// opens at the first of THAT list in name order. The two families differ because a family
+/// publishes the parameters ITS OWN engine release carries: `activate_all_roles_on_login` is
+/// carried by the published list of the engine's 8.0 release line, so the 5.7-compatible
+/// family does not carry it and its listing begins at the entry that follows it in name
+/// order.
 ///
 /// Each record is written out as LITERALS so a drift in the catalog fails this test rather
 /// than moving with it.
@@ -493,14 +493,13 @@ const FIRST_CLUSTER_PARAMETERS: [FirstParameter; 2] = [
     ),
     (
         "aurora-mysql5.7",
-        "allow-suspicious-udfs",
-        APPLY_TYPE_STATIC,
-        "boolean",
-        "0,1",
-        "0",
-        // A managed engine loads no such function and does not let a caller ask for one, so
-        // this row sets nothing.
-        "",
+        "aurora_binlog_read_buffer_size",
+        APPLY_TYPE_DYNAMIC,
+        "integer",
+        "8192-536870912",
+        "5242880",
+        // A value inside the published range, so the modify below is one the engine admits.
+        "1048576",
     ),
 ];
 
