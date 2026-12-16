@@ -7,12 +7,16 @@
 //! private address behind an elastic network interface this service created for it
 //! ([`super::ec2_cache_node_interfaces`]) — and the name AWS gives such a node
 //! (`Endpoint$Address`, "the DNS hostname of the cache node") is a record of that VPC's own DNS.
-//! This module is that DNS: which names there are, and which address each stands for. What the
-//! control plane PUBLISHES for an endpoint this emulator serves a socket for is an address of
-//! this emulator's own instead ([`super::announced_addresses`]), because such a client dials
-//! exactly what it was handed; what it publishes for an endpoint this emulator serves NO socket
-//! for is the name below, which is the one thing about that endpoint a client inside the VPC can
-//! still resolve.
+//! This module is that DNS: which names there are, and which address each stands for. The control
+//! plane PUBLISHES exactly those names for an endpoint reachable from inside the VPC alone — every
+//! member and every role of a replication group, whose endpoints carry the port the group
+//! configured for its engine rather than a port of this process's own sockets, and every node of a
+//! cache this emulator serves no socket for at all — so the value a client is handed, the name it
+//! resolves there and the address this emulator answers it at are one. An endpoint a client of this
+//! MACHINE dials, a standalone cache cluster's, publishes the pair its own socket accepts
+//! connections at instead ([`super::announced_addresses`]), because such a client dials exactly
+//! what it was handed; its names below stand all the same, for the client inside the VPC that
+//! resolves one.
 //!
 //! * a NODE's own name answers exactly the address that node's interface holds, one `A` record,
 //!   so the members of one group resolve to as many addresses as the group has nodes and each one
@@ -225,15 +229,32 @@ pub fn role_host(group: &ReplicationGroupRecord, label: &str) -> String {
     role_host_in(&group_zone(group), label)
 }
 
+/// The AUTHORITIES the names `hosts` are answered at: each name beside `port`, for a port a
+/// socket can carry — and EMPTY for one that cannot, since no connection is accepted there.
+///
+/// The one tail both readings below share ([`member_authorities`], [`cluster_authorities`]), so
+/// the form a name is recorded under in the register of the planes this emulator serves
+/// ([`::service_common::dialable_data_planes`]) is written once.
+fn authorities_at<I: IntoIterator<Item = String>>(hosts: I, port: i32) -> Vec<String> {
+    let Ok(port) = u16::try_from(port) else {
+        return Vec::new();
+    };
+    hosts
+        .into_iter()
+        .map(|host| addressing::host_port_authority(&host, port))
+        .collect()
+}
+
 /// The addresses a node of a group placed in a VPC of the account ANSWERS at, beside the pair
 /// its own socket does: its own published name, at the port the group's endpoints carry.
 ///
-/// Every name this module publishes has to be an address a connection to that node is accepted
-/// at, which is what this records it as ([`::service_common::dialable_data_planes`], the register
-/// a client inside the VPC opens its connection through). The names of the group's two ROLES are
-/// recorded for the GROUP rather than here ([`super::cache_data_plane::role_routing`]): neither
-/// of them names a member, and which member answers there is whichever holds the role at the
-/// instant a connection is opened.
+/// That name is what the control plane PUBLISHES for the member
+/// ([`super::CacheClusterRecord::node_endpoint_address`]), so it has to be an address a connection
+/// to that node is accepted at, which is what this records it as
+/// ([`::service_common::dialable_data_planes`], the register a client inside the VPC opens its
+/// connection through). The names of the group's two ROLES are recorded for the GROUP rather than
+/// here ([`super::cache_data_plane::role_routing`]): neither of them names a member, and which
+/// member answers there is whichever holds the role at the instant a connection is opened.
 ///
 /// Empty for a group in no VPC of the account, for a member no group of this store holds, and
 /// for a port no socket could carry.
@@ -244,9 +265,6 @@ pub(super) fn member_authorities(
     cache_cluster_id: &str,
     port: i32,
 ) -> Vec<String> {
-    let Ok(port) = u16::try_from(port) else {
-        return Vec::new();
-    };
     let Some(group) = store.replication_groups.get(replication_group_id) else {
         return Vec::new();
     };
@@ -262,10 +280,48 @@ pub(super) fn member_authorities(
         return Vec::new();
     };
     let zone = group_zone(group);
-    [node_host_in(&zone, cache_cluster_id, &member.cache_node_id)]
-        .into_iter()
-        .map(|host| addressing::host_port_authority(&host, port))
-        .collect()
+    authorities_at(
+        [node_host_in(&zone, cache_cluster_id, &member.cache_node_id)],
+        port,
+    )
+}
+
+/// The addresses a STANDALONE cache cluster placed in a VPC of the account ANSWERS at, beside
+/// the pair its own socket does: the names its configuration endpoint and each of its nodes are
+/// published at, each at the port its endpoints carry.
+///
+/// The same reading as [`member_authorities`] over a cluster that is a member of no replication
+/// group: a client inside the VPC resolves the name the control plane handed it and opens its
+/// connection through the register those addresses are recorded in, so every name published for
+/// such a cluster leads to that cluster's own plane.
+///
+/// Empty for a cluster in no VPC of the account, for a cluster no record of this store holds,
+/// for a member of a replication group (named under its group's own zone) and for a port no
+/// socket could carry.
+#[must_use]
+pub(super) fn cluster_authorities(
+    store: &ComAmazonawsElasticacheAmazonelasticachev9State,
+    cache_cluster_id: &str,
+    port: i32,
+) -> Vec<String> {
+    let Some(cluster) = store.cache_clusters.get(cache_cluster_id) else {
+        return Vec::new();
+    };
+    if cluster.cache_subnet_group_name.is_none() || cluster.replication_group_id.is_some() {
+        return Vec::new();
+    }
+    let zone = cluster_zone(cluster);
+    authorities_at(
+        [configuration_host_in(&zone, cache_cluster_id)]
+            .into_iter()
+            .chain(
+                cluster
+                    .nodes
+                    .iter()
+                    .map(|node| node_host_in(&zone, cache_cluster_id, &node.cache_node_id)),
+            ),
+        port,
+    )
 }
 
 /// WHICH nodes of this service a name asked inside a VPC stands for.

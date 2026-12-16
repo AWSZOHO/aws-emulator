@@ -18,6 +18,10 @@ Issue-Commit: 7a22b5e4f7ed15881a9c14c4f6b81eed8c57401f
 
 > _Note: this issue was identified against the code base at commit `7a22b5e4f7ed15881a9c14c4f6b81eed8c57401f`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolved for cause 1 of 4 (the node and role endpoints a replication group placed in a VPC publishes, three checks) and cause 3 of 4 (StopMigration's refusal wording). Causes 2 and 4 are NOT fixed and are re-filed with their own replay keys and trace ids, so they are not recorded as working:_
+> * _`issues/things-that-do-not-work/20261212T191622Z-elasticache-a-revoked-ingress-rule-is-enforced-after-the-connection-is-established.md` (cause 2 of 4), blocked on the core: `vendor/server/src/listeners.rs` hands a handler an already-accepted connection and exposes no pre-establishment admission hook._
+> * _`issues/things-that-do-not-work/20261212T191622Z-elasticache-two-lifecycle-flows-reach-no-verdict-inside-the-per-check-ceiling.md` (cause 4 of 4), where the behaviour the cause asks for is implemented and pinned and what remains is the walk's four poll intervals against the 60 s per-check ceiling._
+
 ## Operation
 DescribeReplicationGroups
 

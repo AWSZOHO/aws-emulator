@@ -3,14 +3,14 @@
 //! WHICH HOST every endpoint a replication-group read publishes names.
 //!
 //! RULE: `Endpoint` "represents the information required for client programs to connect to a cache
-//! node", so its `Address` is dialled VERBATIM by whoever was handed it — which makes every
-//! address a read publishes (`NodeGroup$PrimaryEndpoint`, `NodeGroup$ReaderEndpoint`,
+//! node" and its `Address` is "the DNS hostname of the cache node", so every address a read
+//! publishes (`NodeGroup$PrimaryEndpoint`, `NodeGroup$ReaderEndpoint`,
 //! `NodeGroupMember$ReadEndpoint`, and the `ConfigurationEndpoint` of a group whose keyspace is
-//! partitioned) a host THIS EMULATOR itself accepts a connection to that endpoint at: an address
-//! on the interface the core binds its listeners on, at the port `Port` reports ("the port number
-//! that the cache engine is listening on"). It is never a hostname this service composed in a zone
-//! of its own, whatever the group's placement: nothing on the machine a client runs on resolves
-//! such a name, so an endpoint carrying one leads nowhere at all.
+//! partitioned) is the HOSTNAME the VPC the group was placed in resolves for that endpoint, at the
+//! port `Port` reports ("the port number that the cache engine is listening on") — and a group in
+//! no VPC of the account, which no resolver of this emulator names, publishes a host this emulator
+//! itself answers at instead. Either way the published pair is dialled VERBATIM by whoever was
+//! handed it and reaches that group's own engine.
 //!
 //! The rows span what the rule generalises over: whether the group was PLACED in a VPC of the
 //! account (the placement that decides whether its nodes are named in one at all), how many
@@ -24,14 +24,13 @@
 //! of a cache reaches one from. Nothing sleeps for a span: the group is waited for by LOOKING
 //! AGAIN at its status.
 
-use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_group_params};
 use crate::cache_data_plane::{command, open_in_vpc, Resp};
 use crate::harness::{
-    every_pending_change_due_in, params, poll_replication_group_available, Emulator, Reply,
-    TEST_NODE_TYPE,
+    assert_published_cache_host, cache_name_zone, every_pending_change_due_in, params,
+    poll_replication_group_available, Emulator, Reply, TEST_NODE_TYPE,
 };
 
 /// The cache subnet group the placed groups of this suite sit in.
@@ -211,21 +210,11 @@ fn published_endpoints(row: &Row, described: &Reply) -> Vec<(String, String, Str
     endpoints
 }
 
-/// Assert that `address` is a host this emulator answers at: an address on the interface the core
-/// bound its listeners on, and so neither a name this service composed nor one in a zone AWS
-/// serves.
-fn assert_addresses_this_emulator(case: &str, what: &str, address: &str) {
-    let parsed: IpAddr = address.parse().unwrap_or_else(|_| {
-        panic!(
-            "case {case:?}: {what} must be an address this emulator answers at, got the name \
-             {address:?}"
-        )
-    });
-    assert!(
-        parsed.is_loopback(),
-        "case {case:?}: {what} must be on the interface this emulator's listeners are bound on, \
-         got {address:?}"
-    );
+/// The zone the names of the group of `row` sit under inside the account's VPC, for a row that was
+/// placed in one — and `None` for a row in no VPC of the account, whose endpoints no resolver of
+/// this emulator answers for.
+fn in_vpc_zone(emulator: &Emulator, row: &Row) -> Option<String> {
+    row.placed.then(|| cache_name_zone(emulator, row.id))
 }
 
 #[tokio::test]
@@ -236,6 +225,7 @@ async fn every_published_group_endpoint_names_a_host_this_emulator_answers_at() 
     for row in ROWS {
         let described = available_group(&emulator, row).await;
         let endpoints = published_endpoints(row, &described);
+        let zone = in_vpc_zone(&emulator, row);
         assert!(
             !endpoints.is_empty(),
             "case {:?}: the group must publish an endpoint, got {}",
@@ -244,7 +234,7 @@ async fn every_published_group_endpoint_names_a_host_this_emulator_answers_at() 
         );
 
         for (what, address, port) in &endpoints {
-            assert_addresses_this_emulator(row.case, what, address);
+            assert_published_cache_host(row.case, what, address, zone.as_deref());
             let parsed: Option<u16> = port.parse().ok();
             assert!(
                 parsed.is_some_and(|port| port > 0),
@@ -313,6 +303,7 @@ async fn a_modify_read_back_publishes_the_same_hosts_as_the_read() {
     let row = &ROWS[0];
     let described = available_group(&emulator, row).await;
     let read = published_endpoints(row, &described);
+    let zone = in_vpc_zone(&emulator, row);
 
     let modified = emulator
         .call(
@@ -330,7 +321,7 @@ async fn a_modify_read_back_publishes_the_same_hosts_as_the_read() {
         row.case, modified.status, modified.body
     );
     for (what, address, port) in published_endpoints(row, &modified) {
-        assert_addresses_this_emulator(row.case, &what, &address);
+        assert_published_cache_host(row.case, &what, &address, zone.as_deref());
         assert!(
             read.iter()
                 .any(|(_, published, served)| *published == address && *served == port),

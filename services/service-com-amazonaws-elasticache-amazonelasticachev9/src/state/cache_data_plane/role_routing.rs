@@ -137,11 +137,11 @@ const ROLES: [(Role, &str); 2] = [
 /// Record the two role endpoints of the group `replication_group_id` as addresses this emulator
 /// answers at, each routed to the member holding that role ([`RoleRouted`]).
 ///
-/// TWO addresses per role: the one the control plane PUBLISHES for it
-/// (`ReplicationGroupRecord::role_endpoint_address_of`, which a client dials exactly as it was
-/// handed it) and the role's own name inside the VPC ([`vpc_cache_node_names::role_host_in`],
-/// which a client that resolved that name there dials). Both answer this one router, so
-/// whichever of them a client reaches this group by, it reaches the member holding the role now.
+/// ONE address per role: the name the control plane PUBLISHES for it, which is the name that
+/// role answers at inside the group's own VPC ([`vpc_cache_node_names::role_host_in`], what
+/// `ReplicationGroupRecord::role_endpoint_address_of` publishes for a placed group). A client
+/// resolves it there and dials it, and this one router answers — so whichever role a client
+/// reaches this group by, it reaches the member holding that role now.
 ///
 /// Called once the group's members are served ([`super::serve_replication_group_holding`]), and
 /// only for a group placed in a VPC of the account: a group in no VPC of it publishes no endpoint
@@ -173,12 +173,12 @@ pub(super) fn publish_role_planes<Eng: Send + Sync + 'static>(
             .filter(|group| group.cache_subnet_group_name.is_some())
             .and_then(|group| {
                 let port = u16::try_from(group.port).ok()?;
-                let zone = vpc_cache_node_names::group_zone(group);
                 let answered = ROLES.map(|(_, label)| {
-                    [
-                        group.role_endpoint_address_of(label),
-                        vpc_cache_node_names::role_host_in(&zone, label),
-                    ]
+                    // ONE name per role, read through the projection the control plane publishes
+                    // it by (`ReplicationGroupRecord::role_endpoint_address_of`), so the value a
+                    // client is handed, the name it resolves inside the VPC and the address
+                    // recorded here cannot drift apart.
+                    group.role_endpoint_address_of(label)
                 });
                 Some((answered, port))
             })
@@ -189,14 +189,14 @@ pub(super) fn publish_role_planes<Eng: Send + Sync + 'static>(
     let records: Vec<OpenedPlanes> = ROLES
         .into_iter()
         .zip(answered)
-        .map(|((role, _label), hosts)| {
+        .map(|((role, _label), host)| {
             let routed: Arc<dyn DialablePlane> = Arc::new(RoleRouted {
                 state: state.clone(),
                 planes: planes.clone(),
                 replication_group_id: replication_group_id.to_string(),
                 role,
             });
-            let authorities = hosts.map(|host| addressing::host_port_authority(&host, port));
+            let authorities = [addressing::host_port_authority(&host, port)];
             planes.opening(authorities, SIGNING_NAME, &routed)
         })
         .collect();

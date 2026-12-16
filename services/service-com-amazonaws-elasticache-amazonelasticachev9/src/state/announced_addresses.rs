@@ -5,12 +5,16 @@
 //! An endpoint a service publishes is an address a client DIALS, and a URL it hands back is
 //! one the client FETCHES, so both have to lead back to this emulator. A name under
 //! ElastiCache's own DNS zone resolves to nothing on the machine this emulator runs on — or,
-//! worse, to genuine AWS infrastructure. A name this emulator COMPOSES is no better: a label
-//! of its own on the loopback zone is a host no resolver on this machine answers, so a client
-//! dialling it reaches nothing either (the same reading the workspace's open issues against
-//! published `*.rds.localhost` and `*.vpce.localhost` names take).
+//! worse, to genuine AWS infrastructure. A name this emulator COMPOSES is only good where a
+//! resolver of this emulator answers it and this emulator serves the cache at it: that is the
+//! case for a cache placed in a VPC of the account whose endpoint is reachable from inside that
+//! VPC alone ([`super::vpc_cache_node_names`], the records its resolver answers and the addresses
+//! this emulator serves those names at), and it is NOT the case for a bare label of its own on
+//! the loopback zone, which is a host no resolver on this machine answers (the same reading the
+//! workspace's open issues against published `*.rds.localhost` and `*.vpce.localhost` names take).
 //!
-//! So what a cache publishes is an ADDRESS of the EMULATOR'S OWN:
+//! So what a cache publishes, where no resolver of this emulator answers a name for it, is an
+//! ADDRESS of the EMULATOR'S OWN:
 //!
 //! * the socket the core opened for the cache, where this emulator serves one
 //!   ([`CacheClusterRecord::served_endpoint`]);
@@ -19,7 +23,7 @@
 //!   so a cluster's `.cfg` configuration endpoint, each of its nodes, and a group's `master.`
 //!   / `replica.` / `clustercfg` endpoints each keep an identity of their own, distinct
 //!   between resources and stable across reads, the way each node of a cache placed in a VPC
-//!   is published at an address of its own
+//!   is served at an address of its own
 //!   (`cache_data_plane::own_node_address`);
 //! * and, where this emulator is reached at something other than a loopback address — a host
 //!   name an operator serves it under, a routable bind — the host it is reached at, which is

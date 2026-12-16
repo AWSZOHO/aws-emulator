@@ -3,16 +3,16 @@
 //! WHAT a cache placed in a VPC of the account publishes for each of its nodes, and what that
 //! VPC's resolver answers for the node's own NAME.
 //!
-//! RULE: `Endpoint` is "the information required for client programs to connect to a cache node",
-//! so what a node of a cache this emulator serves publishes is the ADDRESS that node's own plane
-//! answers at — a member of a replication group at its own address in the loopback block, a
-//! standalone cluster at the pair its socket answers at — and never a name of this service's own
-//! composing, which nothing on the machine a client runs on resolves. The node is NAMED in the
-//! account's VPC all the same: that name answers with exactly ONE `A` record, the address that
-//! node's own interface holds there, inside the CIDR of the subnet of the member's
-//! `PreferredAvailabilityZone` and distinct from every other node's — which is what a client
-//! INSIDE the VPC that resolved the name reaches. A cache in NO VPC of the account is named by no
-//! resolver of this emulator at all.
+//! RULE: `Endpoint$Address` is "the DNS hostname of the cache node", so what a MEMBER of a
+//! replication group placed in a VPC of the account publishes is the NAME that VPC's resolver
+//! answers for the node — every member carries the port its group configured for the cache engine,
+//! which no socket of this process answers, so such an endpoint is reachable from inside that VPC
+//! alone — and that name answers with exactly ONE `A` record, the address that node's own interface
+//! holds there, inside the CIDR of the subnet of the member's `PreferredAvailabilityZone` and
+//! distinct from every other node's. A client INSIDE the VPC resolves the published name and
+//! reaches that node's own engine at it. A standalone cluster this emulator serves is served at one
+//! socket whose pair every client of this machine dials, so it publishes that pair, and a cache in
+//! NO VPC of the account is named by no resolver of this emulator at all.
 //!
 //! And the endpoint is ONE endpoint per node, whichever operation reports it: the endpoint
 //! `DescribeCacheClusters` publishes for a member's node and the `ReadEndpoint`
@@ -368,21 +368,31 @@ async fn a_placed_members_node_is_published_at_an_own_address_and_named_by_its_v
                 row.case
             );
 
-            // What is PUBLISHED is always an address this emulator answers at, wherever the cache
-            // was placed: a client dials exactly what it was handed.
-            let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
-                panic!(
-                    "case {:?}: {what} must be an address this emulator answers at, got the name \
-                     {address:?}",
+            // What is PUBLISHED by a member of a group placed in the account's VPC is the NAME
+            // that VPC resolves for the node; a standalone cluster this emulator serves publishes
+            // the pair its own socket answers at, which every client of this machine dials.
+            if row.placed && row.group {
+                assert!(
+                    address.parse::<::std::net::IpAddr>().is_err(),
+                    "case {:?}: {what} must be the DNS hostname its VPC resolves, got the address \
+                     literal {address:?}",
                     row.case
-                )
-            });
-            assert!(
-                parsed.is_loopback(),
-                "case {:?}: {what} must be on the interface this emulator's listeners are bound \
-                 on, got {address:?}",
-                row.case
-            );
+                );
+            } else {
+                let parsed: ::std::net::IpAddr = address.parse().unwrap_or_else(|_| {
+                    panic!(
+                        "case {:?}: {what} is served at a socket of this machine, so it must be \
+                         the address that socket answers at, got the name {address:?}",
+                        row.case
+                    )
+                });
+                assert!(
+                    parsed.is_loopback(),
+                    "case {:?}: {what} must be on the interface this emulator's listeners are \
+                     bound on, got {address:?}",
+                    row.case
+                );
+            }
 
             // A member of a group placed in the account's VPC is NAMED there: the name that VPC's
             // resolver answers for the node, with exactly one address — the one this node's own
@@ -391,6 +401,12 @@ async fn a_placed_members_node_is_published_at_an_own_address_and_named_by_its_v
             if row.placed && row.group {
                 let zone = zone.as_deref().expect("a group row carries a zone");
                 let name = node_host_in(zone, &member.cache_cluster_id, &member.cache_node_id);
+                assert_eq!(
+                    address, name,
+                    "case {:?}: {what} must publish the name its VPC resolves for the node, got \
+                     {address:?}",
+                    row.case
+                );
                 let answers = resolved(&emulator, row.case, &vpc, &name);
                 assert_eq!(
                     answers.len(),

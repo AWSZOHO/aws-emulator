@@ -12,12 +12,11 @@
 //! cluster that has been deleted — does NOT exist there, which is what a client reads once the
 //! node it named is gone.
 //!
-//! WHICH of the two a cluster PUBLISHES follows from what a client can do with it: a cluster this
-//! emulator serves an engine socket for publishes the address that socket accepts connections at,
-//! because a client dials exactly what it was handed; a cluster it serves none for (Memcached,
-//! whose wire this emulator has nothing to answer with) publishes the NAME, which is the one thing
-//! about such an endpoint a client inside the VPC can still resolve. Either way the node is NAMED
-//! in the VPC, so this suite reads both kinds.
+//! A cluster this emulator serves NO engine socket for publishes that name: there is no pair at
+//! which a connection to such an endpoint would be accepted, so resolving the name is the one thing
+//! left of it. A cluster it DOES serve publishes the pair its own socket answers at, which every
+//! client of this machine dials — its nodes are NAMED in the VPC all the same, and those names
+//! answer the same plane, so this suite reads both kinds.
 //!
 //! The rows span what the rule generalises over: how many nodes a cluster holds, whether they sit
 //! in one Availability Zone or across two, whether this emulator serves the cluster's engine, and
@@ -59,7 +58,7 @@ struct Row {
     /// Whether the cluster is placed in [`SUBNET_GROUP`], which puts it in the account's VPC.
     placed: bool,
     /// Whether this emulator serves an engine socket for it, which is what decides whether the
-    /// published endpoint is an address or the node's name.
+    /// published endpoint is that socket's pair or the node's name.
     served: bool,
     /// How many nodes it must end up with.
     nodes: usize,
@@ -380,7 +379,7 @@ async fn a_clusters_node_endpoints_are_named_by_the_resolver_of_the_vpc_it_sits_
                     )
                 });
             // What the control plane PUBLISHED: the node's own name where this emulator serves
-            // no socket for the cluster, and the address its socket accepts connections at where
+            // no socket for the cluster, and the pair its socket accepts connections at where
             // it does.
             if row.served {
                 let parsed: Ipv4Addr = node.published.parse().unwrap_or_else(|_| {
