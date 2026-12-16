@@ -46,6 +46,7 @@ pub mod permissions_boundary;
 pub mod policy_arn_identity;
 pub mod policy_document_reports;
 pub mod policy_element_order;
+pub mod policy_grammar;
 pub mod policy_statement_grammar;
 pub mod principal_unique_ids;
 pub mod reported_entities;
@@ -111,6 +112,7 @@ pub use permissions_boundary::*;
 pub use policy_arn_identity::*;
 pub use policy_document_reports::*;
 pub use policy_element_order::*;
+pub use policy_grammar::*;
 pub use policy_language_version::*;
 pub use policy_statement_grammar::*;
 pub use reported_entities::*;
@@ -4346,6 +4348,21 @@ pub enum PolicyDocumentDefect {
     /// `NotPrincipal` — the element a RESOURCE-based policy, which a role's trust policy
     /// is, states the trusted party in.
     NoPrincipals,
+    /// The document breaks a clause of the IAM JSON policy GRAMMAR that holds whatever its
+    /// statements go on to say — an element under a name the language does not define, an
+    /// element carried beside its own complement, a `Sid` the language cannot read, or a
+    /// condition block that is no map of condition operators
+    /// ([`policy_grammar::policy_grammar_clause`]). The parser could not read the text as a
+    /// policy, so WHICH clause it broke is not in the refusal.
+    Grammar,
+    /// Two statements of the document carry the same `Sid`. Unlike [`Self::Grammar`] the
+    /// document IS readable as a policy, so the refusal states the clause: an identifier
+    /// "must be unique within a JSON policy".
+    RepeatedStatementId,
+    /// A statement's `Sid` is a string carrying characters the language does not permit in
+    /// one. The document is readable as a policy too, so the refusal states that clause and
+    /// quotes the expression the permitted characters are published as.
+    StatementIdCharacters,
 }
 
 /// The fixed sentence IAM refuses an IDENTITY policy document it cannot read as a policy
@@ -4360,6 +4377,22 @@ pub enum PolicyDocumentDefect {
 /// belongs is refused as that document class's own refusal states
 /// ([`INVALID_RESOURCE_POLICY`]).
 pub const SYNTAX_ERRORS_IN_POLICY: &str = "Syntax errors in policy.";
+
+/// The fixed sentence IAM refuses a policy document two of whose statements carry one `Sid`
+/// with: the document parses and every element of it is one the language defines, so the
+/// refusal states the clause the document broke — "in IAM, the `Sid` value must be unique
+/// within a JSON policy" ("IAM JSON policy elements: Sid", IAM User Guide) — rather than
+/// reporting the text as unreadable ([`SYNTAX_ERRORS_IN_POLICY`]). Fixed text throughout: it
+/// names neither the repeated identifier nor the statements that carry it.
+pub const REPEATED_STATEMENT_ID: &str = "Statement IDs (SID) in a single policy must be unique.";
+
+/// The fixed sentence IAM refuses a policy document whose statement identifier carries
+/// characters the policy language does not permit in one with: the document parses, so the
+/// refusal states the clause — the characters a `Sid` is written in — and quotes the
+/// expression those characters are published as ("IAM JSON policy elements: Sid", IAM User
+/// Guide). Fixed text throughout: it names neither the identifier nor the statement that
+/// carries it.
+pub const STATEMENT_ID_CHARACTERS: &str = "Statement IDs (SID) must be alpha-numeric. Check that your input satisfies the regular expression [0-9A-Za-z]*";
 
 /// The fixed sentence IAM refuses a document supplied where a RESOURCE-BASED policy is
 /// expected — the simulations' `ResourcePolicy` member — that it cannot use as one with.
@@ -4430,7 +4463,9 @@ impl PolicyDocumentDefect {
     /// way ([`Self::trust_policy_message`]).
     pub fn message(self) -> &'static str {
         match self {
-            Self::Syntax | Self::NoStatements => SYNTAX_ERRORS_IN_POLICY,
+            Self::Syntax | Self::NoStatements | Self::Grammar => SYNTAX_ERRORS_IN_POLICY,
+            Self::RepeatedStatementId => REPEATED_STATEMENT_ID,
+            Self::StatementIdCharacters => STATEMENT_ID_CHARACTERS,
             Self::NoActions => STATEMENT_WITHOUT_ACTIONS,
             Self::NoResources => STATEMENT_WITHOUT_RESOURCES,
             Self::StatesPrincipal => IDENTITY_POLICY_STATES_PRINCIPAL,

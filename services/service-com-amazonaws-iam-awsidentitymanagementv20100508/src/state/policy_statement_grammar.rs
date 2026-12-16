@@ -122,6 +122,12 @@ fn declared_statements(
 /// Why `document` is no IDENTITY-based policy document a MANAGED policy can hold, or
 /// `None` when it is one.
 ///
+/// A managed policy's document is the one this API holds to IAM's full policy parser, so
+/// beside the elements an identity statement must and must not carry it is held to the
+/// clauses the policy language fixes for any statement of any policy
+/// ([`super::policy_grammar::policy_grammar_clause`]), each of them reported as an error in
+/// the policy's syntax.
+///
 /// The ONE definition of the rule, applied by both operations of this service that store a
 /// managed policy's document — `CreatePolicy` and `CreatePolicyVersion` — so one document
 /// is judged one way whichever of them was handed it. An INLINE policy's document is held
@@ -153,6 +159,15 @@ pub fn identity_policy_document_defect(document: &str) -> Option<PolicyDocumentD
                 return Some(*defect);
             }
         }
+    }
+    // Beside the elements a statement of this document class must and must not carry, the
+    // document is held to the clauses the policy LANGUAGE fixes for any statement of any
+    // policy — the names its elements are carried under, an element beside its own
+    // complement, the `Sid` character set and its uniqueness, and the shape of a condition
+    // block ([`super::policy_grammar::policy_grammar_clause`]), each refused with the
+    // sentence that clause is worded by.
+    if let Some(clause) = super::policy_grammar::policy_grammar_clause(document) {
+        return Some(clause.defect());
     }
     None
 }

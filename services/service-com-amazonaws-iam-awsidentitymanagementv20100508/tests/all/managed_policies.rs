@@ -60,8 +60,12 @@ fn document_of_size(nonspace: usize, whitespace: usize) -> String {
         nonspace >= fixed,
         "a document cannot be shorter than its own envelope ({fixed} characters)"
     );
+    // The significant padding rides inside the statement's `Sid`, which the policy grammar
+    // writes in letters and digits, and the whitespace the quota ignores rides BETWEEN the
+    // document's tokens rather than inside that string, so the fixture stays a document the
+    // policy parser reads however much whitespace it carries.
     let document = format!(
-        "{prefix}{}{}{suffix}",
+        "{prefix}{}{suffix}{}",
         "a".repeat(nonspace - fixed),
         " ".repeat(whitespace)
     );
