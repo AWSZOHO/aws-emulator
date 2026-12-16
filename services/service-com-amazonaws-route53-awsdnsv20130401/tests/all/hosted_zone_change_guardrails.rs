@@ -188,7 +188,10 @@ pub(crate) fn reported_set(reply: &Reply) -> Vec<(&str, &str)> {
 /// Assert one reply reports exactly the set `on` leaves the zone in, over the guardrails
 /// that apply to a zone of its kind — the SAME expectation the sibling envelope suite holds
 /// a container to.
-fn assert_set(case: &str, reader: &str, reply: &Reply, private: bool, on: &[&str]) {
+///
+/// `pub(crate)` so the sibling suite over the posture a CREATE leaves holds its rows to the
+/// same expectation rather than growing a second copy of it.
+pub(crate) fn assert_set(case: &str, reader: &str, reply: &Reply, private: bool, on: &[&str]) {
     let reported: Vec<(String, String)> = reported_set(reply)
         .into_iter()
         .map(|(name, status)| (name.to_string(), status.to_string()))
@@ -212,13 +215,14 @@ struct SetRow {
     advanced: bool,
     /// The entries the request carries, in the order it carries them.
     requested: &'static [(&'static str, &'static str)],
-    /// The guardrails that must then be reported ON — the whole set, a new zone starting
-    /// with none of them.
+    /// The guardrails that must then be reported ON — the whole set, which is the set Route
+    /// 53 turns on for a new zone of that kind with the row's own entries applied over it.
     on: &'static [&'static str],
 }
 
 /// The requests a zone in the ENTRY tier can carry: one entry, two, a guardrail turned off,
-/// and entries in the published order and against it.
+/// and entries in the published order and against it. Each row's `on` is the set the request
+/// leaves over the set Route 53 turns on for a new zone of that kind.
 fn entry_tier_rows() -> [SetRow; 4] {
     [
         SetRow {
@@ -226,14 +230,18 @@ fn entry_tier_rows() -> [SetRow; 4] {
             name: "guardrail-one.example.com",
             advanced: false,
             requested: &[(ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
-            on: &["NS_OCCLUSION_CHECK"],
+            on: &[
+                "NS_OCCLUSION_CHECK",
+                "NS_DELEGATION_AUTHORITY_CHECK",
+                "NS_FORMAT_CHECK",
+            ],
         },
         SetRow {
-            case: "a guardrail that is already off turned off",
+            case: "a guardrail the new zone starts on turned off",
             name: "guardrail-off.example.net",
             advanced: false,
             requested: &[(PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED)],
-            on: &[],
+            on: &["NS_FORMAT_CHECK"],
         },
         SetRow {
             case: "one guardrail on and another off in the same request",
@@ -243,7 +251,7 @@ fn entry_tier_rows() -> [SetRow; 4] {
                 (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
                 (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
             ],
-            on: &["NS_OCCLUSION_CHECK"],
+            on: &["NS_OCCLUSION_CHECK", "NS_FORMAT_CHECK"],
         },
         SetRow {
             case: "two guardrails turned on, against the published order",
@@ -253,13 +261,23 @@ fn entry_tier_rows() -> [SetRow; 4] {
                 (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
                 (ENTRY_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED),
             ],
-            on: &["NS_DELEGATION_AUTHORITY_CHECK", "NS_OCCLUSION_CHECK"],
+            on: &[
+                "NS_DELEGATION_AUTHORITY_CHECK",
+                "NS_OCCLUSION_CHECK",
+                "NS_FORMAT_CHECK",
+            ],
         },
     ]
 }
 
 /// The requests a zone in the RICHER tier can carry, which the entry tier cannot: the
-/// guardrails only that tier carries, one at a time and all of them at once.
+/// guardrails only that tier carries, one at a time and all of them at once. A row's `on`
+/// carries the format check beside them, which Route 53 arms itself for every zone and no
+/// request turns off.
+///
+/// The "already-off" row of the entry-tier table names the delegation-authority check, which
+/// a new public zone starts ON, so the row asking it off is what pins that a request can take
+/// a guardrail Route 53 armed back off again.
 fn advanced_tier_rows() -> [SetRow; 3] {
     [
         SetRow {
@@ -267,7 +285,11 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             name: "guardrail-advanced-one.example.com",
             advanced: true,
             requested: &[(ADVANCED_TIER_GUARDRAIL, CHANGE_GUARDRAIL_ENABLED)],
-            on: &["ALIAS_TARGET_CHECK"],
+            on: &[
+                "ALIAS_TARGET_CHECK",
+                "NS_DELEGATION_AUTHORITY_CHECK",
+                "NS_FORMAT_CHECK",
+            ],
         },
         SetRow {
             case: "every guardrail a request may name, turned on at once",
@@ -283,6 +305,7 @@ fn advanced_tier_rows() -> [SetRow; 3] {
             on: &[
                 "NS_OCCLUSION_CHECK",
                 "NS_DELEGATION_AUTHORITY_CHECK",
+                "NS_FORMAT_CHECK",
                 "ALIAS_TARGET_CHECK",
                 "ACTIVE_RECORD_CHECK",
                 "ACTIVE_DELEGATION_CHECK",
@@ -296,21 +319,23 @@ fn advanced_tier_rows() -> [SetRow; 3] {
                 ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 (PUBLIC_ZONE_ONLY_GUARDRAIL, CHANGE_GUARDRAIL_DISABLED),
             ],
-            on: &["ACTIVE_RECORD_CHECK"],
+            on: &["ACTIVE_RECORD_CHECK", "NS_FORMAT_CHECK"],
         },
     ]
 }
 
 // ---------------------------------------------------------------------------
-// A new zone starts with every guardrail off
+// A new zone starts with the guardrails Route 53 arms for it
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_new_zone_reports_every_guardrail_off() {
-    // The rule's starting point: a guardrail is an opt-in check for a public zone, so a
-    // create that names no guardrail at all answers with every published guardrail off, and
-    // every later projection of the zone reports the same set — a client reads the posture it
-    // was created with rather than one the service turned on for it.
+async fn a_new_zone_reports_the_guardrails_route53_turned_on_for_it() {
+    // The rule's starting point: "Route 53 turns on the guardrails that the tier of the
+    // hosted zone includes, so you don't need to specify them", and every other published
+    // guardrail is an opt-in check, so a create that names no guardrail at all answers with
+    // exactly that set on and the rest off — and every later projection of the zone reports
+    // the same set, because the posture is the zone's own state rather than each reader's
+    // default.
     let router = router();
     let created = create_plain_zone(&router, "guardrail-new.example.com", "guardrail-new").await;
     assert_eq!(

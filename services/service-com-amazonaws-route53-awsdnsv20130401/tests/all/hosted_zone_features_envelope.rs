@@ -2177,23 +2177,26 @@ pub(crate) const PUBLISHED_GUARDRAILS: [&str; 6] = [
     "ACTIVE_DELEGATION_CHECK",
 ];
 
-/// The guardrails Route 53 has turned ON for a zone it has just created: NONE on a PUBLIC
-/// zone, and the FORMAT check on a private one.
+/// The guardrails Route 53 has turned ON for a zone it has just created: the two NS checks
+/// over the delegation data Route 53 is authoritative for on a PUBLIC zone, and the format
+/// check alone on a private one, the delegation-authority check applying only to public
+/// zones.
 ///
 /// Pinned here rather than taken from the service's own set, for the same reason
 /// [`PUBLISHED_GUARDRAILS`] is. Source: the `ChangeGuardrails` container Route 53 answers a
-/// newly created zone's projection with — a public zone created with no list of its own
-/// reports every published guardrail off, a guardrail being an opt-in check ("the optional
-/// Change Guardrails to turn on for the hosted zone",
-/// `CreateHostedZone$ChangeGuardrails`), while a private one reports the format check on,
-/// which is also the guardrail no request may turn on or off.
+/// newly created zone's projection with — "Route 53 turns on the guardrails that the tier of
+/// the hosted zone includes, so you don't need to specify them"
+/// (`CreateHostedZone$ChangeGuardrails`), and the ones it turns on are the checks over its
+/// own name-server namespace, the format check among them, which is also the guardrail no
+/// request may turn on or off. Every other published guardrail is the caller's to turn on
+/// ("the optional Change Guardrails to turn on for the hosted zone", same member).
 ///
 /// `pub(crate)` so the sibling guardrail suite expects the same starting set.
 pub(crate) fn guardrails_on_a_new_zone(private: bool) -> &'static [&'static str] {
     if private {
         &["NS_FORMAT_CHECK"]
     } else {
-        &[]
+        &["NS_DELEGATION_AUTHORITY_CHECK", "NS_FORMAT_CHECK"]
     }
 }
 

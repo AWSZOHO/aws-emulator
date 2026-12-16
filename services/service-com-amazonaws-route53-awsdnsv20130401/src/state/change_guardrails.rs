@@ -22,7 +22,8 @@
 //! projection and every write reads them from here:
 //!
 //! * which guardrails a NEW zone has on ([`on_a_new_zone`]) — the set Route 53 turns on
-//!   itself for a zone of that KIND, over which the create's own list is applied;
+//!   itself ([`ENABLED_ON_A_NEW_ZONE`]), restricted to the ones that apply to a zone of that
+//!   KIND, over which the create's own list is applied;
 //! * which guardrails apply to a zone of that kind at all ([`applies_to_zone`]) — a check
 //!   documented as applying only to public hosted zones is no guardrail of a private one;
 //! * which guardrails the SERVICE manages itself ([`MANAGED_BY_ROUTE53`]) — a check Route 53
@@ -102,44 +103,42 @@ pub fn public_zone_only_message(zone_id: &str, guardrail: &str) -> String {
 /// to configure, and is refused ([`managed_guardrail_message`]).
 pub const MANAGED_BY_ROUTE53: &[&str] = &[NS_FORMAT_CHECK];
 
-/// The guardrails a new PUBLIC hosted zone is created with turned on: NONE of them.
+/// The guardrails Route 53 turns on ITSELF for a hosted zone it creates, before the create's
+/// own list is applied over them: the two checks over the DELEGATION data Route 53 is
+/// authoritative for.
 ///
-/// A Change Guardrail is an OPT-IN check for the zones whose namespace the caller publishes
-/// into: `CreateHostedZone$ChangeGuardrails` is "the optional Change Guardrails to turn on
-/// for the hosted zone" and `UpdateHostedZoneFeatures$ChangeGuardrails` is what turns one on
-/// afterwards, so a public zone nothing has configured a guardrail for reports every one of
-/// the service's catalog DISABLED, and the create's own list is applied over that empty set.
-pub const ENABLED_BY_DEFAULT_PUBLIC: &[&str] = &[];
-
-/// The guardrails a new PRIVATE hosted zone is created with turned on: the one Route 53
-/// manages itself.
-///
-/// Which guardrails Route 53 turns on for a zone it creates is not in the model —
+/// Which guardrails a new zone starts with is not in the model —
 /// `CreateHostedZone$ChangeGuardrails` says only that "Route 53 turns on the guardrails that
-/// the tier of the hosted zone includes, so you don't need to specify them" — so the set is
-/// read off what Route 53 answers a newly created zone's projection with. A private zone
-/// created with no list of its own reports the FORMAT check on, which is also the one
-/// guardrail no request may turn on or off ([`MANAGED_BY_ROUTE53`]): inside a private
-/// namespace every name is answered by Route 53's own resolvers, so an NS value that merely
-/// looks like a Route 53 name server can delegate to nothing, and the service applies that
-/// check itself rather than leaving it to the caller.
-pub const ENABLED_BY_DEFAULT_PRIVATE: &[&str] = &[NS_FORMAT_CHECK];
+/// the tier of the hosted zone includes, so you don't need to specify them", leaving the set
+/// itself to be read off what Route 53 answers a newly created zone's projection with. The
+/// two it turns on are the ones whose subject is Route 53's OWN name-server namespace rather
+/// than how the zone's records are used: the format check "rejects an NS record whose value
+/// looks like a Route 53 name server but isn't one" and the delegation-authority check
+/// "rejects an NS record that delegates a subdomain to Route 53 name servers that don't host
+/// it" (`ChangeGuardrail$Name`) — so the service arms them for every zone it creates and the
+/// format check is the one no request may turn off again ([`MANAGED_BY_ROUTE53`]). Every
+/// other published guardrail judges what a change does to the zone's own records, and is the
+/// caller's to turn on ("the optional Change Guardrails to turn on for the hosted zone",
+/// `CreateHostedZone$ChangeGuardrails`).
+///
+/// A guardrail of this set that does not apply to a zone of the kind being created is not
+/// turned on for it ([`applies_to_zone`]): a private zone starts with the format check alone,
+/// because the delegation-authority check "applies only to public hosted zones" and no
+/// projection of a private zone reports an entry for it at all.
+pub const ENABLED_ON_A_NEW_ZONE: &[&str] = &[NS_DELEGATION_AUTHORITY_CHECK, NS_FORMAT_CHECK];
 
 /// Whether `guardrail` is one Route 53 manages itself ([`MANAGED_BY_ROUTE53`]).
 pub fn is_managed(guardrail: &str) -> bool {
     MANAGED_BY_ROUTE53.contains(&guardrail)
 }
 
-/// The set of guardrails a NEW hosted zone of this kind has turned on
-/// ([`ENABLED_BY_DEFAULT_PUBLIC`], [`ENABLED_BY_DEFAULT_PRIVATE`]).
+/// The set of guardrails a NEW hosted zone of this kind has turned on: the ones Route 53
+/// arms itself ([`ENABLED_ON_A_NEW_ZONE`]) that apply to a zone of that kind
+/// ([`applies_to_zone`]).
 pub fn on_a_new_zone(private_zone: bool) -> BTreeSet<String> {
-    let turned_on = if private_zone {
-        ENABLED_BY_DEFAULT_PRIVATE
-    } else {
-        ENABLED_BY_DEFAULT_PUBLIC
-    };
-    turned_on
+    ENABLED_ON_A_NEW_ZONE
         .iter()
+        .filter(|guardrail| applies_to_zone(guardrail, private_zone))
         .map(|guardrail| (*guardrail).to_string())
         .collect()
 }

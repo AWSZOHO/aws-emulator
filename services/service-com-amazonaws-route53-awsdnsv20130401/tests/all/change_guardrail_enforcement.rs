@@ -697,7 +697,8 @@ enum Gate {
 
 /// One row of the tier table: a guardrail, how a request naming it is answered on a zone in
 /// the entry tier, and the status such a zone reports for it once those requests are
-/// answered.
+/// answered — which for the guardrail Route 53 manages is the ON it armed the zone with,
+/// because no request may move it.
 ///
 /// Written out here rather than taken from the service's own split
 /// (`…state::change_guardrails::ADVANCED_TIER_GUARDRAILS`), so this suite pins which
@@ -716,7 +717,7 @@ const GUARDRAIL_GATES: [(&str, Gate, &str); 6] = [
         Gate::Configurable,
         CHANGE_GUARDRAIL_DISABLED,
     ),
-    ("NS_FORMAT_CHECK", Gate::Managed, CHANGE_GUARDRAIL_DISABLED),
+    ("NS_FORMAT_CHECK", Gate::Managed, CHANGE_GUARDRAIL_ENABLED),
     ("ALIAS_TARGET_CHECK", Gate::AdvancedOnly, CHANGE_GUARDRAIL_DISABLED),
     ("ACTIVE_RECORD_CHECK", Gate::AdvancedOnly, CHANGE_GUARDRAIL_DISABLED),
     (
@@ -818,8 +819,9 @@ async fn a_guardrail_outside_the_zones_tier_or_managed_by_route53_is_refused_eit
         }
 
         // What the zone reports afterwards: a guardrail outside the tier, or one the service
-        // manages, was left exactly as it was by the refusals above, and a configurable one
-        // is off because the last request that named it asked for OFF.
+        // manages, was left exactly as it was by the refusals above — which for the managed
+        // one is the ON Route 53 armed the new zone with — and a configurable one is off
+        // because the last request that named it asked for OFF.
         let held = reported_status(&router, &zone_id, guardrail).await;
         assert_eq!(
             held, held_after,
@@ -867,7 +869,8 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_loses
     // the tier offering a guardrail may turn it on — and "Route 53 also disables any enabled
     // features that the new tier doesn't include" (`UpdateHostedZoneTier`), so moving back
     // leaves the guardrails that tier does not offer off. The guardrail the SERVICE manages
-    // is outside the rule in either tier: no request turns it on or off.
+    // is outside the rule in either tier: no request turns it on or off, and the zone keeps
+    // the ON Route 53 armed it with.
     let router = router();
     let zone_id = create_zone_ok(&router, "tier-move.example.com", "tier-move").await;
     let moved = update_tier(&router, &zone_id, HOSTED_ZONE_TIER_ADVANCED, false).await;
@@ -906,13 +909,13 @@ async fn a_zone_moved_to_the_advanced_tier_may_turn_on_every_guardrail_and_loses
     );
     for (guardrail, gate, _) in GUARDRAIL_GATES {
         let held = reported_status(&router, &zone_id, guardrail).await;
-        // A guardrail the new tier does not offer is turned off by the move, and the one the
-        // SERVICE manages was never turned on at all; every other one stays as the update
-        // above left it.
-        let expected = if gate == Gate::Configurable {
-            CHANGE_GUARDRAIL_ENABLED
-        } else {
+        // A guardrail the new tier does not offer is turned off by the move; the one the
+        // SERVICE manages keeps the ON it armed the zone with, no request having moved it;
+        // every other one stays as the update above left it.
+        let expected = if gate == Gate::AdvancedOnly {
             CHANGE_GUARDRAIL_DISABLED
+        } else {
+            CHANGE_GUARDRAIL_ENABLED
         };
         assert_eq!(
             held, expected,

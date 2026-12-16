@@ -19,6 +19,8 @@ Issue-Commit: ddf3aaee113e8494e3bc7d27480bdf88a2396a11
 
 > _Note: this issue was identified against the code base at commit `ddf3aaee113e8494e3bc7d27480bdf88a2396a11`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution: causes 1 and 3 were already served by the time this was picked up (the managed-guardrail refusal and the always-reported tier and Features container), and cause 4 was fixed by arming the guardrails Route 53 turns on for a new zone of each kind (`state::change_guardrails::ENABLED_ON_A_NEW_ZONE`). Cause 2 is DECLINED and still replays as a divergence: it asks a private hosted zone to report an EMPTY `Features` element, while cause 3 of this same issue quotes the recorded body of another private zone carrying the full subtree, and nothing in the two requests distinguishes them — so the two cannot both be served, and the populated subtree is what the emulator serves. The further divergence those fixtures now show on `Features.AcceleratedRecoveryStatus` belongs to 20261215T022652Z-route53-hostedzone-features-is-rendered-from-a-fixed.md._
+
 ## Operation
 GetHostedZone
 
