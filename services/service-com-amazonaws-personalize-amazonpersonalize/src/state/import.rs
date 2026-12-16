@@ -101,29 +101,18 @@ pub fn present_data_location(source: &crate::ops::types::DataSource) -> Option<S
 /// service: it routes in process, so no network client is configured here. `region` is
 /// the request's own signing region, so an import reads where the caller's own S3
 /// requests go.
+///
+/// It is the workspace's ONE construction of that hop
+/// ([`::service_common::s3_client::s3_client`]), so an object this service writes carries
+/// the properties the SERVICE set and no others: left to configure the hop itself, the SDK
+/// computes a checksum of its own choosing for every upload and declares it, and the object
+/// store records THAT algorithm as the one the object was stored under — a transport
+/// decision a later read of the object would report as the object's own.
 pub fn s3_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_s3::Client {
-    let config = ::aws_sdk_s3::Config::builder()
-        .behavior_version(::aws_sdk_s3::config::BehaviorVersion::latest())
-        .region(::aws_sdk_s3::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://s3.{region}.amazonaws.com"))
-        // The in-process transport routes on the request's own path, and a
-        // virtual-host bucket name is not a host this emulator resolves, so every
-        // request addresses its bucket in the path.
-        .force_path_style(true)
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        // The transport is in-process: there is nothing to retry, time out or watch for
-        // a stalled stream, and each of those would need a sleep implementation this
-        // client is not given.
-        .retry_config(::aws_sdk_s3::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_s3::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_s3::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_s3::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    ::aws_sdk_s3::Client::from_conf(config)
+    ::service_common::s3_client::s3_client(ctx.callback(), region)
 }
 
 /// Read every object under `location` as UTF-8 text, paired with the path it was read

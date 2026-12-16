@@ -45,6 +45,10 @@ aws-sdk-s3 = { version = "1", default-features = false, features = [
 # CSV reader for the import files `CreateDatasetImportJob`'s `dataSource` names, with
 # the RFC 4180 quoting a Personalize import file may use.
 csv = "1.3"
+# The calendar date the layout a dataset export job writes its output under carries, in UTC
+# (`state::export::export_output_folder`) — rendered by the maintained date library, not laid
+# out by hand.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # The workspace's one WRITE into an Amazon S3 destination a service has been pointed at —
 # the zero-byte check object a dataset export job stores under its output path
 # (`service_common::s3_access_check`).

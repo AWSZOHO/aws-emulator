@@ -105,9 +105,9 @@ use super::types::*;
 use std::time::SystemTime;
 
 use crate::state::export::{
-    dataset_export_job_arn, export_rows, invalid_destination_message, no_data_found_message,
-    render_csv, DatasetExportJobRecord, DEFAULT_INGESTION_MODE, INGESTION_MODES,
-    MAX_DATASET_EXPORT_JOBS,
+    dataset_export_job_arn, export_file_unique, export_object_key, export_rows,
+    invalid_destination_message, no_data_found_message, render_csv, DatasetExportJobRecord,
+    DEFAULT_INGESTION_MODE, INGESTION_MODES, MAX_DATASET_EXPORT_JOBS,
 };
 use crate::state::pipeline::{already_exists_message, due_after, limit_reached_message};
 use crate::state::{resource_not_found_message, MissingResource};
@@ -212,7 +212,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(location) = crate::state::import::parse_data_location(&destination_path) else {
             return Err(invalid_input(invalid_destination_message(&destination_path)));
         };
-        let key = crate::state::export::export_object_key(&location, &input.job_name);
 
         // 2. Everything the submission is judged against, and the file to write, read
         //    under ONE pair of locks — this service's store first and the ingestion
@@ -220,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    the rows under the same lock that read them, so what is written is one
         //    consistent view of the dataset, each half's columns named as that half names
         //    them.
-        let (arn, dataset_active_at, prepared) = {
+        let (arn, dataset_active_at, prepared, key) = {
             let store = state.lock();
             let Some(dataset) = store.datasets.get(&input.dataset_arn) else {
                 return Err(not_found(&input.dataset_arn));
@@ -229,6 +228,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(taken) = taken(&store, &arn, &input.job_name) {
                 return Err(taken);
             }
+            // Where the output stands: the service-defined layout under the path the
+            // request named — the dataset group and the dataset the records come from, the
+            // job, and the day it ran ([`crate::state::export::export_output_folder`]) — so
+            // a client listing a shared destination can attribute the file it finds to the
+            // run that produced it. The dataset group is read off the dataset here, under
+            // the same lock the records are read under.
+            let key = export_object_key(
+                &location,
+                &dataset.dataset_group_arn,
+                &dataset.dataset_arn,
+                &input.job_name,
+                now,
+                &export_file_unique(),
+            );
             let registry = crate::state::ingestion_registry(&*self.engine);
             let ingested = registry.as_ref().map(|registry| registry.lock());
             let prepared = match export_rows(&store, ingested.as_deref(), dataset, &ingestion_mode)
@@ -243,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 Err(reason) => Prepared::Failed(reason),
             };
-            (arn, dataset.active_at, prepared)
+            (arn, dataset.active_at, prepared, key)
         };
 
         // 3. The write that establishes the destination can be stored into, awaited with NO

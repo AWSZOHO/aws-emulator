@@ -158,10 +158,14 @@ pub fn dataset_export_job_of(record: &DatasetExportJobRecord) -> DatasetExportJo
 // ---------------------------------------------------------------------------
 
 /// What a create answers when the dataset holds none of the data the requested
-/// `ingestionMode` names: the fixed sentence Amazon Personalize words it with, whose one
-/// variable part is the mode the request asked for.
+/// `ingestionMode` names: the fixed text Amazon Personalize words it with — which names
+/// the mode and then tells the caller what an import that has not landed yet looks like —
+/// whose one variable part is the mode the request asked for.
 pub fn no_data_found_message(ingestion_mode: &str) -> String {
-    format!("No data found in datasets for ingestionMode: {ingestion_mode}")
+    format!(
+        "No data found in datasets for ingestionMode: {ingestion_mode}. If you have recently \
+         imported the data, please wait up to 15 minutes before trying to Export"
+    )
 }
 
 /// What a create answers for a `jobOutput` path naming no storage this emulator writes
@@ -345,21 +349,95 @@ pub fn render_csv(schema_fields: &[String], rows: &[Row]) -> Result<String, Stri
         .map_err(|_| "The records being exported are not UTF-8 text.".to_string())
 }
 
-/// The key the export object is written under, below the `path` the request named.
+/// The destination's path with exactly one trailing delimiter, which is what every key an
+/// export writes stands below.
 ///
 /// The path is a FOLDER — "The path to the Amazon S3 bucket where the job's output is
 /// stored. For example: `s3://bucket-name/folder-name/`"
-/// (`DatasetExportJob$jobOutput` doc) — so the job's own name is what names the file
-/// inside it, and two jobs writing to one folder do not overwrite each other.
-pub fn export_object_key(location: &S3Location, job_name: &str) -> String {
+/// (`DatasetExportJob$jobOutput` doc) — and the same folder is written with or without that
+/// delimiter, so the delimiter is supplied where the value left it out. A path naming the
+/// bucket alone is the bucket root, below which a key stands with no prefix at all.
+fn destination_prefix(location: &S3Location) -> String {
     let prefix = location.key.trim_start_matches('/');
-    if prefix.is_empty() {
-        format!("{job_name}.csv")
-    } else if prefix.ends_with('/') {
-        format!("{prefix}{job_name}.csv")
-    } else {
-        format!("{prefix}/{job_name}.csv")
+    if prefix.is_empty() || prefix.ends_with(KEY_DELIMITER) {
+        return prefix.to_string();
     }
+    format!("{prefix}{KEY_DELIMITER}")
+}
+
+/// What separates one Amazon S3 key component from the next.
+const KEY_DELIMITER: &str = "/";
+
+/// The segment Amazon Personalize puts its own output under, below the path a dataset
+/// export job's destination names.
+///
+/// RECORDED behaviour: the model states only that an output destination exists
+/// (`CreateDatasetExportJob$jobOutput` -> `DatasetExportJobOutput$s3DataDestination`,
+/// required), while what a job actually leaves in that destination stands under this
+/// segment, then the dataset group and the dataset the records came from, then the job, then
+/// the day it ran ([`export_output_folder`]).
+pub const EXPORT_PATH_SEGMENT: &str = "AMZN_Personalize";
+
+/// How the day a job ran is written in that layout: the calendar date in UTC.
+const EXPORT_DAY_FORMAT: &str = "%Y-%m-%d";
+
+/// The folder one dataset export job's output files stand in, below the `path` the request
+/// named: [`EXPORT_PATH_SEGMENT`], the ARN of the dataset group and of the dataset the
+/// records came from, the job's own name, and the day the job ran — carrying the trailing
+/// delimiter, so the files themselves are named directly under it.
+///
+/// Every part of it identifies the RUN that produced what stands there, which is what lets a
+/// client listing a shared destination attribute an object to the dataset, the dataset group
+/// and the date it came out of; two jobs writing to one destination therefore never write
+/// into one folder.
+pub fn export_output_folder(
+    location: &S3Location,
+    dataset_group_arn: &str,
+    dataset_arn: &str,
+    job_name: &str,
+    at: SystemTime,
+) -> String {
+    let day = ::chrono::DateTime::<::chrono::Utc>::from(at).format(EXPORT_DAY_FORMAT);
+    format!(
+        "{}{EXPORT_PATH_SEGMENT}/{dataset_group_arn}/{dataset_arn}/{job_name}/{day}/",
+        destination_prefix(location)
+    )
+}
+
+/// The name one output file of an export carries inside that folder: the part it is,
+/// a field unique to the run, and the column-set marker, all before the `.csv` suffix.
+///
+/// RECORDED behaviour, as for the folder: a job's output is written as the parts of one
+/// distributed write, numbered from zero, so a client reading the folder reassembles them in
+/// name order.
+pub fn export_part_file_name(part: usize, unique: &str) -> String {
+    format!("part-{part:05}-{unique}-c000.csv")
+}
+
+/// The field that tells one run's output file from another's.
+///
+/// Drawn fresh from the maintained `uuid` crate, exactly as this service's other
+/// service-minted identifiers are ([`crate::state::mint_tracking_id`]): it identifies the RUN
+/// and is never derived from the request or from the records.
+pub fn export_file_unique() -> String {
+    ::uuid::Uuid::new_v4().hyphenated().to_string()
+}
+
+/// The key the one file this export writes is stored under: [`export_part_file_name`] for
+/// the first (and here only) part, inside [`export_output_folder`].
+pub fn export_object_key(
+    location: &S3Location,
+    dataset_group_arn: &str,
+    dataset_arn: &str,
+    job_name: &str,
+    at: SystemTime,
+    unique: &str,
+) -> String {
+    format!(
+        "{}{}",
+        export_output_folder(location, dataset_group_arn, dataset_arn, job_name, at),
+        export_part_file_name(0, unique)
+    )
 }
 
 /// The name of the object a dataset export job stores directly under the destination path
@@ -375,15 +453,6 @@ pub fn export_object_key(location: &S3Location, job_name: &str) -> String {
 /// that empties the destination by listing it remove this object with the export's own file.
 pub const OUTPUT_WRITE_CHECK_OBJECT: &str = "_CHECK";
 
-/// The checksum algorithm the check write ASKS for, and so the one every later read of the
-/// check object reports for it: the full-object CRC32 of the (empty) bytes the write
-/// carries, which the client this service writes through computes and declares. A write
-/// that declared no algorithm at all would leave the object store to apply its own default
-/// and report THAT as the object's algorithm, which is not the one this service's write
-/// asked for.
-const CHECK_WRITE_CHECKSUM: ::aws_sdk_s3::types::ChecksumAlgorithm =
-    ::aws_sdk_s3::types::ChecksumAlgorithm::Crc32;
-
 /// Perform the write that establishes `location` can be stored into: one zero-byte check
 /// object ([`OUTPUT_WRITE_CHECK_OBJECT`]) directly under the path the destination names.
 ///
@@ -391,8 +460,14 @@ const CHECK_WRITE_CHECKSUM: ::aws_sdk_s3::types::ChecksumAlgorithm =
 /// path, and the write itself with what a store that would not take it answers
 /// ([`::service_common::s3_access_check`]) — made over the same in-process hop this service
 /// reads its import data through ([`import::s3_client`]), so nothing here opens a socket or
-/// resolves a name. What this service states is the object's NAME and the checksum its write
-/// asks for.
+/// resolves a name. What this service states is the object's NAME.
+///
+/// The write names NO checksum algorithm: Amazon Personalize stores an ordinary object here
+/// and asks for no integrity scheme of its own, so the object store applies its own default
+/// to a write that named none — "if it was uploaded without a checksum … Amazon S3 added the
+/// default checksum, `CRC64NVME`, to the uploaded object"
+/// (`PutObjectOutput$ChecksumCRC64NVME` on the Amazon S3 model) — and that is the algorithm
+/// every later read of the check object reports for it.
 ///
 /// What the write established is REPORTED, never acted on here: whether a destination this
 /// emulator's object store would not take refuses the submission is the caller's question,
@@ -409,7 +484,7 @@ pub async fn write_output_access_check(
         &client,
         &location.bucket,
         &check_object_key(location),
-        Some(CHECK_WRITE_CHECKSUM),
+        None,
     )
     .await
 }
@@ -465,11 +540,23 @@ pub async fn write_export(
 mod tests {
     use super::*;
 
+    /// A dataset group and a dataset ARN of this service's own form, which the layout
+    /// carries verbatim as two of its components.
+    const GROUP_ARN: &str = "arn:aws:personalize:us-west-2:000000000000:dataset-group/group";
+    const DATASET_ARN: &str = "arn:aws:personalize:us-west-2:000000000000:dataset/group/USERS";
+
+    /// A fixed stand-in for the field one run's output file is told apart by: that field is
+    /// per-run ([`export_file_unique`]), so what a layout assertion is about is where it
+    /// stands, never its value.
+    const UNIQUE: &str = "11111111-2222-4333-8444-555555555555";
+
     /// RULE: every object one dataset export job leaves in its destination — the check
     /// object that establishes the destination can be written, and the file the export
     /// writes — stands under the PATH the request named, so a client that lists that path
     /// enumerates all of them and a client that deletes what it listed leaves nothing
-    /// behind.
+    /// behind; and the file itself stands in the service-defined layout
+    /// `AMZN_Personalize/<datasetGroupArn>/<datasetArn>/<jobName>/<yyyy-MM-dd>/` below that
+    /// path, named for the part it is.
     ///
     /// The rows span the forms `DatasetExportJobOutput$s3DataDestination` admits for a
     /// place ("The path to the Amazon S3 bucket where the job's output is stored. For
@@ -480,45 +567,47 @@ mod tests {
     /// join is the workspace's.
     #[test]
     fn every_object_an_export_leaves_stands_under_the_path_the_request_named() {
-        for (path, job_name, expected_check, expected_file) in [
+        // The instant each case's job ran, which the layout carries the UTC date of.
+        let at = SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1_700_000_000);
+        for (path, job_name, expected_check, expected_folder) in [
             (
                 "s3://exports/folder-name/",
                 "nightly",
                 "folder-name/_CHECK",
-                "folder-name/nightly.csv",
+                "folder-name/AMZN_Personalize",
             ),
             (
                 "s3://exports/folder-name",
                 "nightly",
                 "folder-name/_CHECK",
-                "folder-name/nightly.csv",
+                "folder-name/AMZN_Personalize",
             ),
             (
                 "s3://exports/deep/path/under/it/",
                 "nightly",
                 "deep/path/under/it/_CHECK",
-                "deep/path/under/it/nightly.csv",
+                "deep/path/under/it/AMZN_Personalize",
             ),
             (
                 "s3://exports/deep/path/under/it",
                 "nightly",
                 "deep/path/under/it/_CHECK",
-                "deep/path/under/it/nightly.csv",
+                "deep/path/under/it/AMZN_Personalize",
             ),
             (
                 "s3://exports/out.d",
                 "weekly-run",
                 "out.d/_CHECK",
-                "out.d/weekly-run.csv",
+                "out.d/AMZN_Personalize",
             ),
             (
                 "s3://exports//leading/",
                 "weekly-run",
                 "leading/_CHECK",
-                "leading/weekly-run.csv",
+                "leading/AMZN_Personalize",
             ),
-            ("s3://exports/", "weekly-run", "_CHECK", "weekly-run.csv"),
-            ("s3://exports", "weekly-run", "_CHECK", "weekly-run.csv"),
+            ("s3://exports/", "weekly-run", "_CHECK", "AMZN_Personalize"),
+            ("s3://exports", "weekly-run", "_CHECK", "AMZN_Personalize"),
         ] {
             let location = import::parse_data_location(path)
                 .unwrap_or_else(|| panic!("case {path:?}: the path names an Amazon S3 bucket"));
@@ -527,7 +616,13 @@ mod tests {
                 check, expected_check,
                 "case {path:?}: expected the check object at {expected_check:?}, got {check:?}"
             );
-            let file = export_object_key(&location, job_name);
+            let file = export_object_key(&location, GROUP_ARN, DATASET_ARN, job_name, at, UNIQUE);
+            // 1_700_000_000 seconds after the epoch is 2023-11-14T22:13:20Z, so the day the
+            // run began is 2023-11-14.
+            let expected_file = format!(
+                "{expected_folder}/{GROUP_ARN}/{DATASET_ARN}/{job_name}/2023-11-14/\
+                 part-00000-{UNIQUE}-c000.csv"
+            );
             assert_eq!(
                 file, expected_file,
                 "case {path:?}: expected the exported file at {expected_file:?}, got {file:?}"
@@ -546,6 +641,89 @@ mod tests {
             assert_ne!(
                 check, file,
                 "case {path:?}: the check object and the exported file are two objects"
+            );
+            // The layout places the export's own file BEFORE the check object in the
+            // ascending binary key order a listing reports, because `A` precedes `_`.
+            assert!(
+                file < check,
+                "case {path:?}: expected {file:?} to sort before {check:?}"
+            );
+        }
+    }
+
+    /// RULE: the day component of the layout is the calendar date, in UTC, of the instant
+    /// the job ran — so a run either side of midnight UTC writes into two folders.
+    ///
+    /// The rows are instants whose UTC date is published: the epoch itself, the last second
+    /// of that first day and the first of the next (the boundary the rule turns on), and two
+    /// later instants.
+    #[test]
+    fn the_layout_carries_the_utc_date_of_the_run() {
+        let location = import::parse_data_location("s3://exports/export/")
+            .expect("the path names an Amazon S3 bucket");
+        for (seconds, expected) in [
+            (0_u64, "1970-01-01"),
+            (86_399, "1970-01-01"),
+            (86_400, "1970-01-02"),
+            (1_000_000_000, "2001-09-09"),
+            (1_700_000_000, "2023-11-14"),
+        ] {
+            let at = SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(seconds);
+            let folder = export_output_folder(&location, GROUP_ARN, DATASET_ARN, "nightly", at);
+            let expected_folder = format!(
+                "export/AMZN_Personalize/{GROUP_ARN}/{DATASET_ARN}/nightly/{expected}/"
+            );
+            assert_eq!(
+                folder, expected_folder,
+                "case {seconds}: expected the output folder {expected_folder:?}, got {folder:?}"
+            );
+        }
+    }
+
+    /// RULE: an output file is named for the PART it is, numbered from zero and zero-padded
+    /// to five digits, with the field that tells one run from another between that number
+    /// and the column-set marker.
+    ///
+    /// The rows span the first part, a part past the first, and one past the width the
+    /// padding reserves, so the number is padded rather than truncated.
+    #[test]
+    fn an_output_file_is_named_for_the_part_it_is() {
+        for (part, expected) in [
+            (0_usize, format!("part-00000-{UNIQUE}-c000.csv")),
+            (1, format!("part-00001-{UNIQUE}-c000.csv")),
+            (42, format!("part-00042-{UNIQUE}-c000.csv")),
+            (100_000, format!("part-100000-{UNIQUE}-c000.csv")),
+        ] {
+            let name = export_part_file_name(part, UNIQUE);
+            assert_eq!(
+                name, expected,
+                "case {part}: expected the part file {expected:?}, got {name:?}"
+            );
+        }
+    }
+
+    /// RULE: the field one run's output file is told apart by is drawn fresh per run and is
+    /// never derived from anything the request carries, so two runs never collide on it.
+    #[test]
+    fn the_field_that_tells_two_runs_apart_is_drawn_fresh() {
+        let first = export_file_unique();
+        let second = export_file_unique();
+        assert_ne!(
+            first, second,
+            "expected two runs to draw different fields, got {first:?} twice"
+        );
+        for drawn in [&first, &second] {
+            assert_eq!(
+                drawn.len(),
+                36,
+                "expected a hyphenated UUID, got {drawn:?} ({} characters)",
+                drawn.len()
+            );
+            assert!(
+                drawn
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit() || character == '-'),
+                "expected a hyphenated UUID, got {drawn:?}"
             );
         }
     }

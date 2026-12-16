@@ -940,12 +940,10 @@ async fn an_export_job_writes_the_records_the_ingestion_mode_names() {
             case.case
         );
 
-        // The job's output is an object under the folder the request named, named for
-        // the job, so two jobs writing to one folder do not overwrite each other.
-        let folder = case.folder.trim_end_matches('/');
-        let body = emulator
-            .object(&format!("{folder}/{job_name}.csv"), case.case)
-            .await;
+        // The job's output stands in the service-defined layout under the folder the
+        // request named, found the way a client finds it: by listing that folder.
+        let key = exported_file_key(&emulator, case.folder, case.case).await;
+        let body = emulator.object(&key, case.case).await;
         let (header, rows) = exported_rows(&body);
         let ids: Vec<String> = rows
             .iter()
@@ -1103,7 +1101,8 @@ async fn an_export_of_data_a_dataset_does_not_hold_is_refused_as_an_input_fault(
         assert_eq!(
             error_message(&body),
             format!(
-                "No data found in datasets for ingestionMode: {}",
+                "No data found in datasets for ingestionMode: {}. If you have recently \
+                 imported the data, please wait up to 15 minutes before trying to Export",
                 case.reported_mode
             ),
             "case {:?}: unexpected refusal wording",
@@ -1593,10 +1592,8 @@ async fn an_export_names_each_column_by_where_its_row_came_from() {
             case.case
         );
 
-        let folder = case.folder.trim_end_matches('/');
-        let body = emulator
-            .object(&format!("{folder}/{job_name}.csv"), case.case)
-            .await;
+        let key = exported_file_key(&emulator, case.folder, case.case).await;
+        let body = emulator.object(&key, case.case).await;
         let (header, rows) = exported_rows(&body);
         assert_eq!(
             rows.len(),
@@ -1771,9 +1768,8 @@ async fn put_metadata_is_exported_under_the_schemas_field_names_and_replaced_in_
                 case.case
             );
 
-            let body = emulator
-                .object(&format!("{folder}/{job_name}.csv"), case.case)
-                .await;
+            let key = exported_file_key(&emulator, &folder, case.case).await;
+            let body = emulator.object(&key, case.case).await;
             let (header, rows) = exported_rows(&body);
             for column in [id_column, property_column] {
                 assert!(
@@ -1971,9 +1967,8 @@ async fn a_put_property_is_exported_under_the_schema_field_its_key_names() {
             case.case
         );
 
-        let body = emulator
-            .object(&format!("{folder}/{job_name}.csv"), case.case)
-            .await;
+        let key = exported_file_key(&emulator, &folder, case.case).await;
+        let body = emulator.object(&key, case.case).await;
         let (header, rows) = exported_rows(&body);
         assert_eq!(
             rows.len(),
@@ -2023,14 +2018,63 @@ struct DestinationCase {
     bulk: Option<&'static str>,
 }
 
-/// Every `(key, size)` a prefix-less `ListObjectsV2` of the suite's bucket reports, in the
-/// order the listing reports them.
+/// The segment the service-defined output layout stands under, below the destination's
+/// path, read off the crate rather than spelled again here.
+const EXPORT_PATH_SEGMENT: &str =
+    service_com_amazonaws_personalize_amazonpersonalize::state::export::EXPORT_PATH_SEGMENT;
+
+/// The key the file an export wrote stands at under `folder`, found the way a client finds
+/// it: list the destination and take the one object standing in the output layout.
+async fn exported_file_key(emulator: &Exporter, folder: &str, case: &str) -> String {
+    let prefix = match folder.trim_end_matches('/') {
+        "" => String::new(),
+        trimmed => format!("{trimmed}/"),
+    };
+    let layout = format!("{prefix}{EXPORT_PATH_SEGMENT}/");
+    let listed = listed_entries(emulator, &prefix, case).await;
+    let under: Vec<&String> = listed
+        .iter()
+        .map(|entry| &entry.key)
+        .filter(|key| key.starts_with(&layout))
+        .collect();
+    assert_eq!(
+        under.len(),
+        1,
+        "case {case:?}: expected exactly one object under {layout:?}, got {listed:?}"
+    );
+    under[0].clone()
+}
+
+/// One `Contents` entry of a listing, as the wire carries it.
+#[derive(Debug, Clone)]
+struct ListedEntry {
+    key: String,
+    size: usize,
+    /// `Object$ETag`, quotes included, exactly as the element carries it.
+    etag: String,
+    /// `Object$ChecksumAlgorithm` — "the algorithm that was used to create a checksum of the
+    /// object" — absent for an entry carrying none.
+    checksum_algorithm: Option<String>,
+}
+
+/// The text of the `<name>` element of one `Contents` entry, or `None` where the entry
+/// carries none.
+fn element(entry: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let from = entry.find(&open)? + open.len();
+    let to = entry[from..].find(&close)? + from;
+    Some(entry[from..to].to_string())
+}
+
+/// Every `Contents` entry a `ListObjectsV2` of the suite's bucket reports under `prefix`, in
+/// the order the listing reports them.
 ///
 /// Parsed off the XML the wire carries rather than through an SDK, so what is asserted is
-/// what a client reads: one `(Key, Size)` pair per `Contents` element.
-async fn listed_objects(emulator: &Exporter, case: &str) -> Vec<(String, usize)> {
+/// what a client reads.
+async fn listed_entries(emulator: &Exporter, prefix: &str, case: &str) -> Vec<ListedEntry> {
     let (status, body) = emulator
-        .s3("GET", &format!("/{BUCKET}?list-type=2"), &[])
+        .s3("GET", &format!("/{BUCKET}?list-type=2&prefix={prefix}"), &[])
         .await;
     let body = String::from_utf8_lossy(&body).to_string();
     assert_eq!(
@@ -2040,27 +2084,31 @@ async fn listed_objects(emulator: &Exporter, case: &str) -> Vec<(String, usize)>
     body.split("<Contents>")
         .skip(1)
         .map(|entry| {
-            let element = |name: &str| {
-                let open = format!("<{name}>");
-                let close = format!("</{name}>");
-                let from = entry
-                    .find(&open)
-                    .unwrap_or_else(|| panic!("case {case:?}: a listed object carries {open}"))
-                    + open.len();
-                let to = entry[from..]
-                    .find(&close)
-                    .unwrap_or_else(|| panic!("case {case:?}: {open} is closed"))
-                    + from;
-                entry[from..to].to_string()
+            let required = |name: &str| {
+                element(entry, name).unwrap_or_else(|| {
+                    panic!("case {case:?}: a listed object carries <{name}>: {entry}")
+                })
             };
-            let size = element("Size");
-            (
-                element("Key"),
-                size.parse().unwrap_or_else(|_| {
+            let size = required("Size");
+            ListedEntry {
+                key: required("Key"),
+                size: size.parse().unwrap_or_else(|_| {
                     panic!("case {case:?}: the listed size {size:?} is a number")
                 }),
-            )
+                etag: required("ETag"),
+                checksum_algorithm: element(entry, "ChecksumAlgorithm"),
+            }
         })
+        .collect()
+}
+
+/// Every `(key, size)` a prefix-less `ListObjectsV2` of the suite's bucket reports, in the
+/// order the listing reports them.
+async fn listed_objects(emulator: &Exporter, case: &str) -> Vec<(String, usize)> {
+    listed_entries(emulator, "", case)
+        .await
+        .into_iter()
+        .map(|entry| (entry.key, entry.size))
         .collect()
 }
 
@@ -2168,7 +2216,7 @@ async fn an_export_destination_is_emptied_by_deleting_every_key_its_listing_repo
             case.case
         );
         if case.bulk.is_some() {
-            let exported = under(&format!("{job_name}.csv"));
+            let exported = exported_file_key(&emulator, case.folder, case.case).await;
             assert!(
                 listed
                     .iter()
@@ -2221,6 +2269,243 @@ async fn an_export_destination_is_emptied_by_deleting_every_key_its_listing_repo
             deleted, 204,
             "case {:?}: expected the emptied bucket to be deleted with 204, got {deleted} \
              {body}",
+            case.case
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Where the output stands, and what a listing of the destination reports of it
+// ---------------------------------------------------------------------------
+
+/// The `ChecksumAlgorithm` Amazon S3 itself records for an object written without an
+/// explicit algorithm choice, which is what a listing then reports for it: a checksum member
+/// of a write's answer "is present if the object was uploaded with the `CRC64NVME` checksum
+/// algorithm, or if it was uploaded without a checksum (and Amazon S3 added the default
+/// checksum, `CRC64NVME`, to the uploaded object)" (`PutObjectOutput$ChecksumCRC64NVME` on
+/// the Amazon S3 model).
+const DEFAULT_CHECKSUM_ALGORITHM: &str = "CRC64NVME";
+
+/// The entity tag of a zero-byte object: an unencrypted one-part write's tag "is the MD5
+/// digest of the object" (`PutObjectOutput$ETag`), and the MD5 of no bytes at all is this
+/// published constant.
+const EMPTY_OBJECT_ETAG: &str = "d41d8cd98f00b204e9800998ecf8427e";
+
+/// An entity tag without the quotes it is carried in, however the XML spells them, so a tag
+/// is compared by the digest it states.
+fn unquoted(etag: &str) -> String {
+    etag.replace("&quot;", "").replace('"', "")
+}
+
+/// Whether `written` is a calendar date in the `yyyy-MM-dd` form the output layout's day
+/// component carries.
+fn is_calendar_date(written: &str) -> bool {
+    let bytes = written.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && written
+            .split('-')
+            .zip([4_usize, 2, 2])
+            .all(|(part, digits)| {
+                part.len() == digits && part.bytes().all(|byte| byte.is_ascii_digit())
+            })
+}
+
+/// Whether `written` has the form of the field that tells one run's output file from
+/// another's: the hyphenated UUID [`export_file_unique`] draws.
+fn is_unique_field(written: &str) -> bool {
+    written.len() == 36
+        && written
+            .chars()
+            .all(|character| character.is_ascii_hexdigit() || character == '-')
+}
+
+/// One row of the output-layout table: the destination the request names and the dataset
+/// whose records are exported into it.
+struct LayoutCase {
+    case: &'static str,
+    /// The folder below `s3://<bucket>/`, exactly as the request spells it.
+    folder: &'static str,
+    dataset_type: &'static str,
+    /// The fields the dataset's schema declares, the keyed field first.
+    columns: &'static [&'static str],
+    /// The bulk CSV imported before the export, so the exported file carries bytes.
+    bulk: &'static str,
+}
+
+/// RULE: a dataset export job writes its output file into a service-defined layout below the
+/// path its `jobOutput` names — `AMZN_Personalize/<datasetGroupArn>/<datasetArn>/<jobName>/`
+/// then the UTC date of the run, then one part file — and every object it leaves there is an
+/// ordinary object of the bucket written under no checksum algorithm of the service's own,
+/// so `ListObjectsV2` reports those keys in ascending binary order, each entry carrying the
+/// size, the entity tag and the default checksum algorithm of the object at ITS own key.
+///
+/// The rows differ along what the rule generalises over: the destination's form (a folder
+/// written with the delimiter and without it, a deep folder, the bucket root), the dataset
+/// type exported, and the number of records the file carries — because what the layout is
+/// made of is the run, never the shape of any one request.
+#[tokio::test]
+async fn an_export_writes_its_file_into_the_service_defined_output_layout() {
+    let rows: &[LayoutCase] = &[
+        LayoutCase {
+            case: "a folder written with the delimiter",
+            folder: "export/",
+            dataset_type: "Users",
+            columns: &["USER_ID", "AGE"],
+            bulk: BULK_USERS_UPPER,
+        },
+        LayoutCase {
+            case: "a folder written without the delimiter",
+            folder: "export",
+            dataset_type: "Users",
+            columns: &["USER_ID", "AGE"],
+            bulk: BULK_USERS_UPPER,
+        },
+        LayoutCase {
+            case: "a deep folder, an Items dataset",
+            folder: "runs/2026/export/",
+            dataset_type: "Items",
+            columns: &["ITEM_ID", "GENRE"],
+            bulk: "ITEM_ID,GENRE\nitem-1,drama\nitem-2,comedy\nitem-3,horror\n",
+        },
+        LayoutCase {
+            case: "the bucket root, an Items dataset of one record",
+            folder: "",
+            dataset_type: "Items",
+            columns: &["ITEM_ID", "GENRE"],
+            bulk: "ITEM_ID,GENRE\nitem-1,drama\n",
+        },
+    ];
+
+    for case in rows {
+        let emulator = Exporter::new();
+        emulator.create_bucket().await;
+        let suffix = short(case.case);
+        let group = emulator.active_group(case.case, &suffix).await;
+        let dataset = emulator
+            .dataset(case.case, &suffix, &group, case.dataset_type, case.columns)
+            .await;
+        emulator.import(case.case, &suffix, &dataset, case.bulk).await;
+
+        let job_name = format!("export-{suffix}");
+        let path = format!("s3://{BUCKET}/{}", case.folder);
+        let arn = emulator
+            .export_ok(case.case, &job_name, &dataset, &path, Some("BULK"))
+            .await;
+        let job = emulator.await_terminal(case.case, &arn).await;
+        assert_eq!(
+            job["status"].as_str().unwrap_or(""),
+            "ACTIVE",
+            "case {:?}: expected the export job to reach ACTIVE, got {job}",
+            case.case
+        );
+
+        // 1. The key the output stands at: the layout's segment, the dataset group and the
+        //    dataset the records came from, the job, the day it ran, and the part file.
+        let prefix = match case.folder.trim_end_matches('/') {
+            "" => String::new(),
+            trimmed => format!("{trimmed}/"),
+        };
+        let key = exported_file_key(&emulator, case.folder, case.case).await;
+        let head = format!("{prefix}{EXPORT_PATH_SEGMENT}/{group}/{dataset}/{job_name}/");
+        assert!(
+            key.starts_with(&head),
+            "case {:?}: expected the exported file under {head:?}, got {key:?}",
+            case.case
+        );
+        let (day, file) = key[head.len()..]
+            .split_once('/')
+            .unwrap_or_else(|| panic!("case {:?}: {key:?} names a day folder", case.case));
+        assert!(
+            is_calendar_date(day),
+            "case {:?}: expected the day folder of {key:?} to be a yyyy-MM-dd date, got {day:?}",
+            case.case
+        );
+        let unique = file
+            .strip_prefix("part-00000-")
+            .and_then(|rest| rest.strip_suffix("-c000.csv"))
+            .unwrap_or_else(|| {
+                panic!("case {:?}: expected a part file, got {file:?}", case.case)
+            });
+        assert!(
+            is_unique_field(unique),
+            "case {:?}: expected {file:?} to carry a per-run field, got {unique:?}",
+            case.case
+        );
+        // Nothing stands at the flat key named after the job: that is not where the output
+        // is, so a client parsing the layout finds the one file there is.
+        let flat = format!("{prefix}{job_name}.csv");
+        let (missing, _) = emulator.s3("GET", &format!("/{BUCKET}/{flat}"), &[]).await;
+        assert_eq!(
+            missing, 404,
+            "case {:?}: expected no object at the flat key {flat:?}, got {missing}",
+            case.case
+        );
+
+        // 2. What a listing of the destination reports: ascending binary key order, with
+        //    the layout's own folder before the check object ('A' precedes '_'), and each
+        //    entry describing the object at ITS key.
+        let listed = listed_entries(&emulator, &prefix, case.case).await;
+        let keys: Vec<String> = listed.iter().map(|entry| entry.key.clone()).collect();
+        let mut ascending = keys.clone();
+        ascending.sort();
+        assert_eq!(
+            keys, ascending,
+            "case {:?}: expected the listing in ascending binary key order",
+            case.case
+        );
+        let check_key = format!("{prefix}{CHECK_OBJECT}");
+        let position = |wanted: &str| {
+            keys.iter()
+                .position(|key| key == wanted)
+                .unwrap_or_else(|| panic!("case {:?}: {wanted:?} is listed, got {keys:?}", case.case))
+        };
+        assert!(
+            position(&key) < position(&check_key),
+            "case {:?}: expected {key:?} before {check_key:?}, got {keys:?}",
+            case.case
+        );
+        for entry in &listed {
+            let body = emulator.object(&entry.key, case.case).await;
+            assert_eq!(
+                entry.size,
+                body.len(),
+                "case {:?}: expected the listed size of {:?} to be the object's own {} bytes, \
+                 got {}",
+                case.case,
+                entry.key,
+                body.len(),
+                entry.size
+            );
+            assert_eq!(
+                entry.checksum_algorithm.as_deref(),
+                Some(DEFAULT_CHECKSUM_ALGORITHM),
+                "case {:?}: expected {:?} to report {DEFAULT_CHECKSUM_ALGORITHM}, got {:?}",
+                case.case,
+                entry.key,
+                entry.checksum_algorithm
+            );
+        }
+        // The check object is the zero-byte object it was written as, and the exported file
+        // carries the records — so the two entries' tags are the two objects' own.
+        let entry = |wanted: &str| {
+            listed
+                .iter()
+                .find(|entry| entry.key == wanted)
+                .unwrap_or_else(|| panic!("case {:?}: {wanted:?} is listed", case.case))
+        };
+        let check = entry(&check_key);
+        assert_eq!(
+            (check.size, unquoted(&check.etag)),
+            (0, EMPTY_OBJECT_ETAG.to_string()),
+            "case {:?}: expected the check object to be the empty object, got {check:?}",
+            case.case
+        );
+        let exported = entry(&key);
+        assert!(
+            exported.size > 0 && unquoted(&exported.etag) != EMPTY_OBJECT_ETAG,
+            "case {:?}: expected the exported file to carry bytes of its own, got {exported:?}",
             case.case
         );
     }
