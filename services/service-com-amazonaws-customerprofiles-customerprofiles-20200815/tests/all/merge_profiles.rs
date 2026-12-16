@@ -12,6 +12,11 @@
 //! is then taken even when that profile carries no value for it — each merged profile is
 //! deleted, and what the merge wrote is an ordinary profile a later call acts on.
 //!
+//! A profile id the named domain holds no profile for is likewise a fault of the REQUEST
+//! rather than a resource the call addressed: the merge is refused with
+//! `BadRequestException` (400) naming every unresolved id of the request at once, while the
+//! absence of the DOMAIN itself stays `ResourceNotFoundException` (404).
+//!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees. The HTTP plumbing and the create helpers are this crate's one test
 //! harness, in `tests/all/domain_profile_lifecycle.rs`.
@@ -19,6 +24,13 @@
 use serde_json::{json, Value};
 
 use crate::domain_profile_lifecycle::{error_code, item_ids, Emulator};
+
+/// The sentence a merge naming profiles the domain does not hold is refused with: the
+/// service's fixed text `Unknown profile IDs: ` and the unresolved ids themselves,
+/// comma-separated in the order the request named them.
+fn unknown_profile_ids(profile_ids: &[String]) -> String {
+    format!("Unknown profile IDs: {}", profile_ids.join(", "))
+}
 
 /// The fixed text AWS answers a merge that names one profile twice with.
 const DUPLICATE_MESSAGE: &str = "Request contains duplicated profile ID";
@@ -606,23 +618,33 @@ async fn the_merged_profile_is_ordinary_state_that_later_calls_act_on() {
         );
     }
 
-    // Every id the merges consumed is simply not a profile any more, so the operations
-    // that take a profile id answer 404 for it.
-    for (case, body) in [
+    // Every id the merges consumed is simply not a profile any more: a merge naming one is
+    // refused for the id the request could not resolve, and the per-profile delete reports
+    // the absent resource it addressed.
+    for (case, body, expected_ids) in [
         (
             "a merge naming an already-merged profile",
             json!({ "MainProfileId": main, "ProfileIdsToBeMerged": [second.clone()] }),
+            vec![second.clone()],
         ),
         (
             "a merge whose main profile was already merged away",
-            json!({ "MainProfileId": third, "ProfileIdsToBeMerged": [main.clone()] }),
+            json!({ "MainProfileId": third.clone(), "ProfileIdsToBeMerged": [main.clone()] }),
+            vec![third.clone()],
         ),
     ] {
         let (status, response) = merge(&emulator, "chaindom", body).await;
         assert_eq!(
             (status, error_code(&response)),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: expected 404 ResourceNotFoundException, got {status} {response:?}"
+            (400, "BadRequestException"),
+            "case {case:?}: expected 400 BadRequestException, got {status} {response:?}"
+        );
+        let expected = unknown_profile_ids(&expected_ids);
+        assert_eq!(
+            error_message(&response),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&response)
         );
     }
 
@@ -663,14 +685,17 @@ async fn the_merged_profile_is_ordinary_state_that_later_calls_act_on() {
     );
 }
 
-/// The refusals that are not the duplicate: a domain or profile the merge names that is
-/// not stored is 404, a `FieldSourceProfileIds` entry naming a profile outside the merge
-/// is 400, and an input outside a modelled constraint is 400 — the id list on both
-/// published bounds and one past each.
+/// The refusals that are not the duplicate: a DOMAIN the merge names that is not stored is
+/// 404; a profile id the named domain holds no profile for is a fault of the REQUEST, so it
+/// is 400 `BadRequestException` naming every unresolved id of the request at once; a
+/// `FieldSourceProfileIds` entry naming a profile outside the merge is 400, and an input
+/// outside a modelled constraint is 400 — the id list on both published bounds and one past
+/// each.
 #[tokio::test]
 async fn a_merge_refuses_an_absent_participant_and_input_outside_a_modelled_constraint() {
     let emulator = Emulator::new();
     emulator.create_domain("refusedom", 30).await;
+    emulator.create_domain("elsewheredom", 30).await;
     let stored = seed(
         &emulator,
         "refusedom",
@@ -683,42 +708,96 @@ async fn a_merge_refuses_an_absent_participant_and_input_outside_a_modelled_cons
     .await;
     let (main, other, bystander) = (stored[0].clone(), stored[1].clone(), stored[2].clone());
 
-    let not_found: Vec<(&str, &str, Value)> = vec![
-        (
-            "a domain that is not stored",
-            "nosuchdomain",
-            json!({ "MainProfileId": main, "ProfileIdsToBeMerged": [other.clone()] }),
-        ),
+    // A real profile id that this domain does not hold, and one this domain minted and then
+    // deleted: both are the same absence as a made-up id.
+    let foreign = emulator
+        .create_profile("elsewheredom", json!({ "FirstName": "Elsewhere" }))
+        .await;
+    let deleted = emulator
+        .create_profile("refusedom", json!({ "FirstName": "Deleted" }))
+        .await;
+    let (status, body) = emulator.delete_profile("refusedom", &deleted).await;
+    assert_eq!(
+        status, 200,
+        "setup: expected DeleteProfile 200 for {deleted}, got {status} {body:?}"
+    );
+
+    // The domain's own absence is reported for the DOMAIN, so the profile ids are never
+    // looked up at all.
+    let (status, response) = merge(
+        &emulator,
+        "nosuchdomain",
+        json!({ "MainProfileId": main, "ProfileIdsToBeMerged": [other.clone()] }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&response)),
+        (404, "ResourceNotFoundException"),
+        "case \"a domain that is not stored\": expected 404 ResourceNotFoundException, \
+         got {status} {response:?}"
+    );
+
+    // (case, the request, the unresolved ids the refusal must name, in request order)
+    let unresolved: Vec<(&str, Value, Vec<String>)> = vec![
         (
             "a main profile that is not stored",
-            "refusedom",
             json!({ "MainProfileId": unknown_id(1), "ProfileIdsToBeMerged": [other.clone()] }),
+            vec![unknown_id(1)],
         ),
         (
             "a profile to be merged that is not stored",
-            "refusedom",
             json!({ "MainProfileId": main, "ProfileIdsToBeMerged": [unknown_id(2)] }),
+            vec![unknown_id(2)],
         ),
         (
             "one stored and one absent profile to be merged",
-            "refusedom",
             json!({
                 "MainProfileId": main,
                 "ProfileIdsToBeMerged": [other.clone(), unknown_id(3)],
             }),
+            vec![unknown_id(3)],
+        ),
+        (
+            "several absent profiles, reported in the order the request named them",
+            json!({
+                "MainProfileId": main,
+                "ProfileIdsToBeMerged": [unknown_id(5), other.clone(), unknown_id(4)],
+            }),
+            vec![unknown_id(5), unknown_id(4)],
+        ),
+        (
+            "both sides of the merge absent",
+            json!({
+                "MainProfileId": unknown_id(6),
+                "ProfileIdsToBeMerged": [unknown_id(7)],
+            }),
+            vec![unknown_id(6), unknown_id(7)],
+        ),
+        (
+            "an id minted in another domain",
+            json!({ "MainProfileId": main, "ProfileIdsToBeMerged": [foreign.clone()] }),
+            vec![foreign.clone()],
+        ),
+        (
+            "an id this domain minted and then deleted",
+            json!({ "MainProfileId": main, "ProfileIdsToBeMerged": [deleted.clone()] }),
+            vec![deleted.clone()],
         ),
     ];
 
-    for (case, domain, body) in not_found {
-        let (status, response) = merge(&emulator, domain, body).await;
+    for (case, body, expected_ids) in unresolved {
+        let (status, response) = merge(&emulator, "refusedom", body).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected HTTP 404, got {status} {response:?}"
+            (status, error_code(&response)),
+            (400, "BadRequestException"),
+            "case {case:?}: expected 400 BadRequestException, got {status} {response:?}"
         );
+        let expected = unknown_profile_ids(&expected_ids);
         assert_eq!(
-            error_code(&response),
-            "ResourceNotFoundException",
-            "case {case:?}: expected ResourceNotFoundException, got {response:?}"
+            error_message(&response),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&response)
         );
     }
 
@@ -751,13 +830,15 @@ async fn a_merge_refuses_an_absent_participant_and_input_outside_a_modelled_cons
     let at_maximum: Vec<String> = (0..MAX_IDS_TO_BE_MERGED as u64).map(unknown_id).collect();
     let past_maximum: Vec<String> = (0..MAX_IDS_TO_BE_MERGED as u64 + 1).map(unknown_id).collect();
 
-    // Each row is refused at the boundary, before the handler runs: the ids need not be
-    // stored for the modelled constraint to decide.
+    // The published bounds of the id list, and the modelled shape of an id. A row whose
+    // list satisfies every modelled constraint reaches the handler, which refuses it for
+    // the ids it could not resolve; every other row is refused at the boundary, before the
+    // handler runs, so those ids need not be stored for the refusal to be decided.
     let constraints: Vec<(&str, Value, u16)> = vec![
         (
             "one id at the minimum list length",
             json!({ "MainProfileId": main, "ProfileIdsToBeMerged": [unknown_id(9)] }),
-            404,
+            400,
         ),
         (
             "no id below the minimum list length",
@@ -767,7 +848,7 @@ async fn a_merge_refuses_an_absent_participant_and_input_outside_a_modelled_cons
         (
             "twenty ids at the maximum list length",
             json!({ "MainProfileId": main, "ProfileIdsToBeMerged": at_maximum }),
-            404,
+            400,
         ),
         (
             "twenty-one ids above the maximum list length",

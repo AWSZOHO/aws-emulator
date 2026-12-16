@@ -7,10 +7,13 @@
 //! does not hold with `ResourceNotFoundException` (404) whose `Message` names BOTH
 //! identifiers the request carried — the profile asked for and the domain it was looked for
 //! in — in its own fixed sentence, "Profile <ProfileId> not found in domain <DomainName>".
-//! That sentence belongs to this listing alone: the operations that WRITE one profile
-//! (`UpdateProfile`, `DeleteProfile`, `MergeProfiles`) word the same absence with the
-//! service's generic by-id sentence, which interpolates no domain
-//! (`tests/all/profile_not_found_message.rs` pins that one).
+//! That sentence belongs to this listing alone: the operations that WRITE one profile by
+//! id (`UpdateProfile`, `DeleteProfile`) word the same absence with the service's generic
+//! by-id sentence, which interpolates no domain
+//! (`tests/all/profile_not_found_message.rs` pins that one), and `MergeProfiles`, which
+//! names a SET of profiles, reads an unresolved id as a fault of the request and refuses it
+//! with `BadRequestException` (400) listing the ids (`tests/all/merge_profiles.rs` pins
+//! that one).
 //!
 //! The table's rows differ in both variable parts: the domain name spans the modelled
 //! `name` shape (len 1..64, pattern `^[a-zA-Z0-9_-]+$`, per
@@ -136,8 +139,9 @@ async fn an_unheld_profile_is_refused_with_the_domain_qualified_sentence() {
 }
 
 /// The listing's sentence is its own: the operations that address a profile by id to WRITE
-/// it keep the generic sentence for the very same unheld id in the very same domain, so the
-/// two wordings do not collapse into one.
+/// it keep the generic sentence for the very same unheld id in the very same domain, and the
+/// merge, which names a set of them, refuses the request itself — so the three wordings do
+/// not collapse into one.
 #[tokio::test]
 async fn the_writing_operations_keep_the_generic_sentence_for_the_same_id() {
     let emulator = Emulator::new();
@@ -168,16 +172,9 @@ async fn the_writing_operations_keep_the_generic_sentence_for_the_same_id() {
             )
             .await;
         let (delete_status, delete_body) = emulator.delete_profile(domain, &profile_id).await;
-        let (merge_status, merge_body) = emulator
-            .post(
-                &format!("/domains/{domain}/profiles/objects/merge"),
-                json!({ "MainProfileId": anchor, "ProfileIdsToBeMerged": [profile_id.clone()] }),
-            )
-            .await;
         let written = [
             ("UpdateProfile", update_status, update_body),
             ("DeleteProfile", delete_status, delete_body),
-            ("MergeProfiles", merge_status, merge_body),
         ];
         for (operation, status, body) in written {
             assert_eq!(
@@ -197,5 +194,30 @@ async fn the_writing_operations_keep_the_generic_sentence_for_the_same_id() {
                 error_message(&body)
             );
         }
+
+        // The merge names a SET of ids, so the same absence is a fault of the request: its
+        // own refusal lists the ids it could not resolve and names the domain nowhere.
+        let (status, body) = emulator
+            .post(
+                &format!("/domains/{domain}/profiles/objects/merge"),
+                json!({ "MainProfileId": anchor, "ProfileIdsToBeMerged": [profile_id.clone()] }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&body), error_message(&body).to_string()),
+            (
+                400,
+                "BadRequestException",
+                format!("Unknown profile IDs: {profile_id}")
+            ),
+            "case {profile_id:?} on MergeProfiles: expected the unresolved-ids refusal, \
+             got {status} {body:?}"
+        );
+        assert!(
+            !error_message(&body).contains(domain),
+            "case {profile_id:?} on MergeProfiles: expected its refusal not to name the \
+             domain {domain:?}, got {:?}",
+            error_message(&body)
+        );
     }
 }

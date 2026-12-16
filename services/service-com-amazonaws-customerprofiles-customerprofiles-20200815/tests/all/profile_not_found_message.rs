@@ -8,14 +8,16 @@
 //! is the `ProfileId` the request carried — the domain the id was looked for in is not
 //! interpolated, even though every one of these operations carries it in its path.
 //!
-//! The operations covered are the ones whose input takes a `ProfileId`/`MainProfileId`
-//! and looks it up in one domain: `UpdateProfile` (PUT /domains/{DomainName}/profiles),
-//! `DeleteProfile` (POST /domains/{DomainName}/profiles/delete) and `MergeProfiles`
-//! (POST /domains/{DomainName}/profiles/objects/merge), per
-//! `smithy_query(query="operation", operation="UpdateProfile,DeleteProfile,MergeProfiles")`.
-//! `BatchGetProfile` is not among them: it reports a missing id as a per-item
-//! `BatchGetProfileError`, with its own fixed sentence, and is covered by
-//! `tests/all/batch_get_profile.rs`.
+//! The operations covered are the ones whose input takes a `ProfileId` and looks that ONE
+//! profile up in one domain: `UpdateProfile` (PUT /domains/{DomainName}/profiles) and
+//! `DeleteProfile` (POST /domains/{DomainName}/profiles/delete), per
+//! `smithy_query(query="operation", operation="UpdateProfile,DeleteProfile")`.
+//! `MergeProfiles` is not among them: it names a SET of profiles, and reads an id it cannot
+//! resolve as a fault of the request rather than as the resource it addressed — one 400
+//! `BadRequestException` listing every unresolved id, covered by
+//! `tests/all/merge_profiles.rs`. `BatchGetProfile` is not among them either: it reports a
+//! missing id as a per-item `BatchGetProfileError`, with its own fixed sentence, and is
+//! covered by `tests/all/batch_get_profile.rs`.
 //!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees. The HTTP plumbing and the create helpers are this crate's one test
@@ -40,13 +42,11 @@ pub(crate) fn expected_message(profile_id: &str) -> String {
 }
 
 /// Every per-id profile lookup, for one id in one domain: the operation's name and the
-/// `(status, body)` it answered. `anchor` is a profile the domain really holds, so a
-/// `MergeProfiles` row can put the unknown id on either side of the merge.
+/// `(status, body)` it answered.
 async fn lookups(
     emulator: &Emulator,
     domain: &str,
     profile_id: &str,
-    anchor: &str,
 ) -> Vec<(&'static str, u16, Value)> {
     let (update_status, update_body) = emulator
         .send(
@@ -56,27 +56,9 @@ async fn lookups(
         )
         .await;
     let (delete_status, delete_body) = emulator.delete_profile(domain, profile_id).await;
-    let (main_status, main_body) = emulator
-        .post(
-            &format!("/domains/{domain}/profiles/objects/merge"),
-            json!({ "MainProfileId": profile_id, "ProfileIdsToBeMerged": [anchor] }),
-        )
-        .await;
-    let (merged_status, merged_body) = emulator
-        .post(
-            &format!("/domains/{domain}/profiles/objects/merge"),
-            json!({ "MainProfileId": anchor, "ProfileIdsToBeMerged": [profile_id] }),
-        )
-        .await;
     vec![
         ("UpdateProfile", update_status, update_body),
         ("DeleteProfile", delete_status, delete_body),
-        ("MergeProfiles/MainProfileId", main_status, main_body),
-        (
-            "MergeProfiles/ProfileIdsToBeMerged",
-            merged_status,
-            merged_body,
-        ),
     ]
 }
 
@@ -91,8 +73,8 @@ async fn a_profile_the_domain_does_not_hold_is_refused_with_the_fixed_sentence()
     emulator.create_domain(DOMAIN, 90).await;
     emulator.create_domain(OTHER_DOMAIN, 90).await;
 
-    // A profile the domain really holds, so the merge rows refuse for the unknown id and
-    // not for the other side of the merge.
+    // A profile the domain really holds, so the refusals below can be shown to leave it
+    // alone.
     let anchor = emulator
         .create_profile(DOMAIN, json!({ "FirstName": "Ada" }))
         .await;
@@ -127,7 +109,7 @@ async fn a_profile_the_domain_does_not_hold_is_refused_with_the_fixed_sentence()
     ];
 
     for (case, profile_id) in rows {
-        for (operation, status, body) in lookups(&emulator, DOMAIN, &profile_id, &anchor).await {
+        for (operation, status, body) in lookups(&emulator, DOMAIN, &profile_id).await {
             assert_eq!(
                 (status, error_code(&body)),
                 (404, "ResourceNotFoundException"),
@@ -176,13 +158,9 @@ async fn a_profile_the_domain_does_not_hold_is_refused_with_the_fixed_sentence()
 async fn an_absent_domain_is_refused_for_the_domain_not_for_the_profile() {
     let emulator = Emulator::new();
     emulator.create_domain(DOMAIN, 90).await;
-    let anchor = emulator
-        .create_profile(DOMAIN, json!({ "FirstName": "Ada" }))
-        .await;
 
     let profile_id = "b".repeat(32);
-    for (operation, status, body) in lookups(&emulator, "nosuchdomain", &profile_id, &anchor).await
-    {
+    for (operation, status, body) in lookups(&emulator, "nosuchdomain", &profile_id).await {
         assert_eq!(
             (status, error_code(&body)),
             (404, "ResourceNotFoundException"),

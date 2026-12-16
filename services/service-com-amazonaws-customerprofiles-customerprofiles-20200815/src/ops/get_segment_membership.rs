@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .get(&input.segment_definition_name)
                 .cloned()
                 .ok_or_else(|| {
-                    not_found(crate::state::segment_definition_not_found(
+                    not_found(crate::state::membership_segment_definition_not_found(
                         &input.segment_definition_name,
                     ))
                 })?;

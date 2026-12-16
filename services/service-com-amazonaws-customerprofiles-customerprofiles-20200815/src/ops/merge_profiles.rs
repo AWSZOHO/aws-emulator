@@ -7,7 +7,9 @@
 //!
 //! A merge that names the same profile twice — the main profile inside the list, or the
 //! list repeating an entry — is refused before anything is written, because one profile
-//! cannot be both a side of the merge and the other side of it.
+//! cannot be both a side of the merge and the other side of it. An id that resolves to no
+//! profile of the domain is likewise a fault of the request rather than a resource the
+//! call addressed, so every unresolved id is reported together in ONE refusal.
 //!
 //! ## Shape of an operation
 //!
@@ -184,15 +186,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             merge_order.push(id.as_str());
         }
 
-        // The profiles themselves, in that order. Every one of them must be stored in
-        // this domain before any of them is written.
+        // The profiles themselves, in that order. Every id the merge names must be a
+        // profile of this domain before any of them is written, and an id that resolves to
+        // no profile is a fault of the REQUEST rather than a resource the call addressed:
+        // the whole set is resolved first and every unresolved id is reported together, in
+        // the order the request named them.
         let mut participants: Vec<(String, Profile)> = Vec::with_capacity(merge_order.len());
+        let mut unknown: Vec<&str> = Vec::new();
         for id in &merge_order {
-            let stored = domain
-                .profiles
-                .get(*id)
-                .ok_or_else(|| not_found(crate::state::profile_not_found(id)))?;
-            participants.push(((*id).to_string(), stored.profile.clone()));
+            match domain.profiles.get(*id) {
+                Some(stored) => participants.push(((*id).to_string(), stored.profile.clone())),
+                None => unknown.push(id),
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(bad_request(crate::state::unknown_profile_ids(&unknown)));
         }
         // The merged profile IS the main profile, so it keeps the instant that one was
         // created at.

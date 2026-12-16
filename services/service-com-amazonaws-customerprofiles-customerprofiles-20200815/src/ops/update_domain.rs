@@ -215,6 +215,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(domain_not_found());
         }
 
+        // A matching rule is a list of the profile attributes that must agree, and the
+        // attributes one can be built from are a published set ("You can choose from the
+        // following attributes to build the matching Rule", `MatchingRule`): an attribute
+        // outside it names nothing the matching could ever compare, so the configuration
+        // states an invalid rule. Refused before the store is written, so the domain keeps
+        // the configuration it already had.
+        if let Some(rule_based) = input.rule_based_matching.as_ref() {
+            if let Some(attribute) = crate::state::unsupported_matching_rule_attribute(rule_based) {
+                return Err(bad_request(crate::state::invalid_matching_rule_attribute(
+                    attribute,
+                )));
+            }
+        }
+
         // Moving a domain onto a dead-letter queue is the same wiring `CreateDomain` does,
         // so it is proved the same way: the service publishes to the queue as part of the
         // call, and a queue the publish does not reach is refused — before the store is

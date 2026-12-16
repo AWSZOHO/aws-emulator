@@ -637,7 +637,7 @@ async fn an_absent_domain_or_definition_is_not_found() {
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {refused:?}"
         );
-        let expected = format!("SegmentDefinition {name} is not found");
+        let expected = format!("Segment definition {name} is not found");
         assert_eq!(
             error_message(&refused),
             expected,

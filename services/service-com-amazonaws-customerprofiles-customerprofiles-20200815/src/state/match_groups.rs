@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
-use crate::ops::types::{AttributeTypesSelector, Profile};
+use crate::ops::types::{AttributeTypesSelector, Profile, RuleBasedMatchingRequest};
 
 use super::{indexed_key_value, profile_attribute_value, Domain, KEY_PHONE};
 
@@ -229,7 +229,7 @@ fn confidence_score(domain: &Domain, profile_ids: &[String]) -> f64 {
 /// build the matching Rule" (`smithy_query(query="doc", shape="MatchingRule")`). A
 /// profile's own custom attributes are the one part of that list no catalogue can name, so
 /// they are not weighed here.
-const MATCHING_ATTRIBUTES: [&str; 16] = [
+pub const MATCHING_ATTRIBUTES: [&str; 16] = [
     "AccountNumber",
     "Address.Address",
     "Address.City",
@@ -247,6 +247,50 @@ const MATCHING_ATTRIBUTES: [&str; 16] = [
     "MiddleName",
     "PhoneNumber",
 ];
+
+/// How a rule attribute names one of the profile's OWN attributes: the last entry of the
+/// catalogue above is "Any customized profile attributes that start with the `Attributes`"
+/// (`smithy_query(query="doc", shape="MatchingRule")`), and a custom attribute is addressed
+/// as a member of that map everywhere else in this service
+/// ([`super::profile_attribute_value`]), so this is the prefix such a name carries.
+const CUSTOM_ATTRIBUTE_PREFIX: &str = "Attributes.";
+
+/// Whether a rule-based matching rule may be built from this attribute: one of the
+/// attributes the catalogue above names, or one of the profile's own custom attributes.
+///
+/// The catalogue is what the matching reads a rule by ([`MATCHING_ATTRIBUTES`]), so an
+/// attribute outside it names nothing a rule could ever compare.
+pub fn is_matching_rule_attribute(attribute: &str) -> bool {
+    MATCHING_ATTRIBUTES.contains(&attribute)
+        || attribute
+            .strip_prefix(CUSTOM_ATTRIBUTE_PREFIX)
+            .is_some_and(|name| !name.is_empty())
+}
+
+/// The FIRST attribute of a rule-based matching configuration that names nothing the
+/// matching can compare, in the order the request states its rules and the attributes
+/// within them — or `None` when every attribute of every rule is one a rule may be built
+/// from ([`is_matching_rule_attribute`]).
+///
+/// Shared by the operations that take a `RuleBasedMatchingRequest`, so a configuration is
+/// read the same way whichever of them submitted it.
+pub fn unsupported_matching_rule_attribute(request: &RuleBasedMatchingRequest) -> Option<&str> {
+    request
+        .matching_rules
+        .as_ref()?
+        .iter()
+        .flat_map(|rule| rule.rule.iter())
+        .map(String::as_str)
+        .find(|attribute| !is_matching_rule_attribute(attribute))
+}
+
+/// The `BadRequestException` message for a matching rule naming an attribute rule-based
+/// matching cannot be built from, as the service words that refusal: the fixed text
+/// `Invalid Rule: (` / `) is not a valid rule based matching attribute`, whose one variable
+/// part is the offending attribute, taken from the request as it was written there.
+pub fn invalid_matching_rule_attribute(attribute: &str) -> String {
+    format!("Invalid Rule: ({attribute}) is not a valid rule based matching attribute")
+}
 
 /// The profiles of one domain, and which of them one comparison after another has put
 /// together: a disjoint-set over the domain's profile ids, so profiles linked by different

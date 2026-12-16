@@ -90,6 +90,19 @@ pub const MAX_MEMBERSHIP_CRITERIA: u32 = 4_096;
 /// The handlebar prefix a `Values` entry references one of the PROFILE's own members by.
 const PROFILE_REFERENCE_PREFIX: &str = "_profile.";
 
+/// The `ResourceNotFoundException` message a MEMBERSHIP read words a segment definition the
+/// domain does not hold with.
+///
+/// The membership read states its own requirement of the name it is addressed by — "[n]eeds
+/// to be a valid, and existing segment Id"
+/// (`GetSegmentMembershipRequest$SegmentDefinitionName`) — and words that absence its own
+/// way, so it is not the sentence the definition surface itself answers with
+/// ([`super::segment_definition_not_found`]), exactly as the snapshot surface has its own
+/// ([`super::snapshot_segment_definition_not_found`]).
+pub fn membership_segment_definition_not_found(segment_definition_name: &str) -> String {
+    format!("SegmentDefinition {segment_definition_name} is not found")
+}
+
 /// The handlebar prefix a `Values` entry references a CALCULATED attribute by.
 const CALCULATED_ATTRIBUTE_REFERENCE_PREFIX: &str = "_calculated_attribute.";
 

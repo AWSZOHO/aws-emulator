@@ -1036,7 +1036,7 @@ async fn an_absent_domain_or_definition_is_not_found() {
             "a definition the domain does not hold",
             domain,
             "no-such-segment",
-            service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::segment_definition_not_found("no-such-segment"),
+            service_com_amazonaws_customerprofiles_customerprofiles_20200815::state::membership_segment_definition_not_found("no-such-segment"),
         ),
     ];
 

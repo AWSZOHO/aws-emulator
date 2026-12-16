@@ -235,6 +235,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A matching rule is a list of the profile attributes that must agree, and the
+        // attributes one can be built from are a published set ("You can choose from the
+        // following attributes to build the matching Rule", `MatchingRule`): an attribute
+        // outside it names nothing the matching could ever compare, so the configuration
+        // states an invalid rule. Refused before anything is written, so no domain is left
+        // behind carrying a rule that cannot be read.
+        if let Some(rule_based) = input.rule_based_matching.as_ref() {
+            if let Some(attribute) = crate::state::unsupported_matching_rule_attribute(rule_based) {
+                return Err(bad_request(crate::state::invalid_matching_rule_attribute(
+                    attribute,
+                )));
+            }
+        }
+
         // `DeadLetterQueueUrl` names the queue this service reports ingestion errors to,
         // and "you must set up a policy on the DeadLetterQueue for the SendMessage
         // operation to enable Amazon Connect Customer Profiles to send messages to" it: the

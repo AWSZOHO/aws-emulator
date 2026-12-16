@@ -189,7 +189,8 @@ pub use segment_definitions::{
 pub mod segment_membership;
 
 pub use segment_membership::{
-    profile_member_value, profile_membership, QUERY_RESULT_ABSENT, QUERY_RESULT_PRESENT,
+    membership_segment_definition_not_found, profile_member_value, profile_membership,
+    QUERY_RESULT_ABSENT, QUERY_RESULT_PRESENT,
 };
 
 /// The value one customer profile has for one calculated attribute: the aggregate its
@@ -213,8 +214,10 @@ pub use profile_attribute_values::{
 pub mod match_groups;
 
 pub use match_groups::{
-    match_groups, rule_based_matching_not_enabled, similar_profiles_search_key, MatchGroup,
-    SimilarProfilesSearchKey, ATTRIBUTE_MATCHING_MANY_TO_MANY, MATCH_TYPE_ML_BASED,
+    invalid_matching_rule_attribute, is_matching_rule_attribute, match_groups,
+    rule_based_matching_not_enabled, similar_profiles_search_key,
+    unsupported_matching_rule_attribute, MatchGroup, SimilarProfilesSearchKey,
+    ATTRIBUTE_MATCHING_MANY_TO_MANY, MATCHING_ATTRIBUTES, MATCH_TYPE_ML_BASED,
     MATCH_TYPE_RULE_BASED, SEARCH_KEY_MATCH_ID, SEARCH_KEY_PROFILE_ID,
 };
 
@@ -3404,6 +3407,18 @@ pub const UPLOAD_JOB_NOT_STOPPABLE: &str = "Job is not in progress and cannot be
 /// whichever of them was called.
 pub fn profile_not_found(profile_id: &str) -> String {
     format!("Profile with profileId {profile_id} is not found in the domain")
+}
+
+/// The `BadRequestException` message for profile ids a call names that resolve to no
+/// profile of the domain, as the service words that refusal: the fixed text
+/// `Unknown profile IDs: ` followed by the unresolved ids themselves, comma-separated in
+/// the order the request named them.
+///
+/// Distinct from [`profile_not_found`], the 404 an operation addressing ONE profile is
+/// refused with: an operation that names a SET of profiles reads an id it cannot resolve as
+/// a fault of the request, and reports every such id at once rather than one per call.
+pub fn unknown_profile_ids(profile_ids: &[&str]) -> String {
+    format!("Unknown profile IDs: {}", profile_ids.join(", "))
 }
 
 /// The PER-ITEM message an answer that reports one requested profile at a time words a
