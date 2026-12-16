@@ -1298,16 +1298,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// What `NotificationConfig$NotificationArn` has to name: a topic of Amazon Simple
-/// Notification Service. Only the vendor is fixed — an SNS topic ARN's resource field is
-/// the topic name itself (`arn:aws:sns:<region>:<account>:<topic>`), so there is no fixed
-/// resource type to require.
-const SNS_TOPIC: ::service_common::arn::Requirement = ::service_common::arn::Requirement {
-    vendor: "sns",
-    resource_type: None,
-    label: "an Amazon Simple Notification Service topic",
-};
-
 /// How Run Command words a notification configuration whose `NotificationArn` names something
 /// other than a topic of Amazon Simple Notification Service: it states the ARN SHAPE the member
 /// requires — the Amazon SNS vendor, the Region the call reached, and then the account and topic
@@ -1329,3 +1319,8 @@ const DOCUMENT_HASH_DOES_NOT_MATCH: &str = "Document hash does not match";
 // omitted: an EMPTY `ServiceRoleArn`, `NotificationArn` or `DocumentVersion` names no role,
 // no topic and no document version. The one reading of that lives in `crate::state`.
 use crate::state::non_empty;
+
+// What a member documented as the ARN of an Amazon SNS topic has to name, stated once for
+// this whole crate beside the store (`crate::state::SNS_TOPIC`), so a notification
+// configuration's topic and the topics an OpsItem names are read the same way.
+use crate::state::SNS_TOPIC;

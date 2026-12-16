@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::ops_items;
+        use crate::state::{ops_item_notifications, ops_items};
 
         // `Title`, `Description` and `Source`'s lengths and patterns, `Priority`'s 1..5
         // range, the operational-data key's 1..128 length and `AccountId`'s 12-digit
@@ -229,6 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default()
             .into_iter()
             .collect();
+        let notifications = input.notifications.clone().unwrap_or_default();
         let rejection = ops_items::ops_item_type_rejection(&ops_item_type)
             .or_else(|| ops_items::source_rejection(&input.source))
             .or_else(|| {
@@ -260,7 +261,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ],
                 )
             })
-            .or_else(|| ops_items::operational_data_rejection(&operational_data));
+            .or_else(|| ops_items::operational_data_rejection(&operational_data))
+            // "The Amazon Resource Name (ARN) of an SNS topic where notifications are sent
+            // when this OpsItem is edited or changed" (`Notifications`): the member names the
+            // topics the OpsItem is notified through, so an entry that is not written as the
+            // ARN of one names nothing a notification could reach
+            // (`crate::state::ops_item_notifications`).
+            .or_else(|| ops_item_notifications::notifications_rejection(&notifications));
         if let Some(rejection) = rejection {
             return Err(CreateOpsItemErrorModeled::OpsItemInvalidParameterException(
                 OpsItemInvalidParameterException {
@@ -285,7 +292,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let created_by = crate::state::identity_authorization::caller_arn(&*self.engine, ctx);
         // The store is read and written under its lock, which this block holds for its own
         // body alone: the guard is not `Send`, and the publication that follows is awaited.
-        let (ops_item_id, ops_item_arn, announced) = {
+        let (ops_item_id, ops_item_arn, announced, notified) = {
         let mut store = state.lock();
         // A delete that had settled by now was owed whether or not anybody called, so an
         // OpsItem it removed does not collide with this create's dedup string.
@@ -341,7 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             priority: input.priority,
             category: input.category.clone(),
             severity: input.severity.clone(),
-            notifications: input.notifications.clone().unwrap_or_default(),
+            notifications: notifications.clone(),
             related_ops_items: input.related_ops_items.clone().unwrap_or_default(),
             operational_data,
             dedup,
@@ -369,13 +376,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &record,
             now,
         );
+        // And what that same create owes the topics the OpsItem names, if it names any: the
+        // notification states the change and the OpsItem this record IS, read off the same
+        // record rather than off the request.
+        let notified = ops_item_notifications::OpsItemNotice::of(
+            ops_item_notifications::CREATE_OPS_ITEM_NOTIFICATION,
+            &record,
+        );
         store.insert_ops_item(record).map_err(limit_exceeded)?;
 
         // Opening an OpsItem records no entry in its event trail: what
         // `ListOpsItemEvents` reports is the events OpsCenter itself recorded about an
         // OpsItem, and the trail of one just created holds none — so nothing is appended
         // here, and that listing reports an empty page until an event is recorded.
-        (ops_item_id, ops_item_arn, announced)
+        (ops_item_id, ops_item_arn, announced, notified)
         };
 
         // The create OPENED an OpsItem, so OpsCenter publishes that onto the account's
@@ -383,6 +397,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to every rule that matches it, and a target of one may call back into this service.
         // A create this operation refused opened nothing and publishes nothing.
         crate::state::ops_item_bus_events::publish(ctx.callback(), &region, &announced).await;
+
+        // And OpsCenter notifies the topics the OpsItem itself names, which is how an on-call
+        // path hears that the work item was opened. A create that opened none notifies
+        // nothing, and so does an OpsItem that names no topic.
+        if let Some(notified) = &notified {
+            ops_item_notifications::publish(ctx.callback(), &region, notified).await;
+        }
 
         Ok(CreateOpsItemOutput {
             ops_item_id: Some(ops_item_id),

@@ -169,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::{ops_item_events, ops_items};
+        use crate::state::{ops_item_events, ops_item_notifications, ops_items};
 
         // `OpsItemId`'s `^(oi)-[0-9a-f]{12}$` pattern, `Title`'s, `Description`'s,
         // `Category`'s and `Severity`'s lengths and patterns, `Priority`'s 1..5 range,
@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         // The store is read and written under its lock, which this block holds for its own
         // body alone: the guard is not `Send`, and the publication that follows is awaited.
-        let announced = {
+        let (announced, notified) = {
         let mut store = state.lock();
         // A delete that had settled by now was owed whether or not anybody called, so an
         // OpsItem it removed is gone before this edit resolves the id.
@@ -293,7 +293,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ],
                 )
             })
-            .or_else(|| ops_items::operational_data_rejection(&operational_data));
+            .or_else(|| ops_items::operational_data_rejection(&operational_data))
+            // "The Amazon Resource Name (ARN) of an SNS topic where notifications are sent
+            // when this OpsItem is edited or changed" (`Notifications`): an edit that points
+            // the OpsItem at a value that is not written as the ARN of a topic points it at
+            // nothing a notification could reach, so it is refused for that member rather
+            // than silently stopping the notifications the OpsItem already had
+            // (`crate::state::ops_item_notifications`).
+            .or_else(|| {
+                input
+                    .notifications
+                    .as_deref()
+                    .and_then(ops_item_notifications::notifications_rejection)
+            });
         if let Some(rejection) = rejection {
             return Err(UpdateOpsItemErrorModeled::OpsItemInvalidParameterException(
                 OpsItemInvalidParameterException {
@@ -384,6 +396,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &record,
             now,
         );
+        // And what that same edit owes the topics the OpsItem names AS THIS EDIT LEFT IT: an
+        // edit that moved the OpsItem to another topic notifies that one, and the topic it
+        // named before this edit is no longer a topic this OpsItem is notified through.
+        let notified = ops_item_notifications::OpsItemNotice::of(
+            ops_item_notifications::UPDATE_OPS_ITEM_NOTIFICATION,
+            &record,
+        );
 
         // Through the store's ONE write path, so an edit is held to the same bound a create
         // is; replacing a record the store already holds is not growth, so an edit is
@@ -411,7 +430,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &edited_by,
             now,
         );
-        announced
+        (announced, notified)
         };
 
         // The edit CHANGED an OpsItem, so OpsCenter publishes that onto the account's default
@@ -419,6 +438,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rule that matches it, and a target of one may call back into this service. An edit
         // this operation refused changed nothing and publishes nothing.
         crate::state::ops_item_bus_events::publish(ctx.callback(), &region, &announced).await;
+
+        // And OpsCenter notifies the topics the OpsItem names, which is how an on-call path
+        // hears that the work item changed. An edit this operation refused changed nothing and
+        // notifies nothing, and so does an OpsItem that names no topic.
+        if let Some(notified) = &notified {
+            ops_item_notifications::publish(ctx.callback(), &region, notified).await;
+        }
 
         Ok(UpdateOpsItemOutput {})
     }

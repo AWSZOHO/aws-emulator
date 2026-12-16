@@ -219,6 +219,10 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # reads them off an Amazon SQS queue that a rule of the account's default event bus delivers
 # to, so EventBridge is mounted on the same engine the way the assembled router mounts it.
 service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+# The suite about the NOTIFICATIONS OpsCenter publishes to the topics an OpsItem names
+# (`state::ops_item_notifications`) reads them off an Amazon SQS queue subscribed to those
+# topics, so Amazon SNS is mounted on the same engine the way the assembled router mounts it.
+service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 
 [lints]
 workspace = true

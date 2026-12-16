@@ -572,6 +572,10 @@ pub mod parameter_policies;
 /// The EventBridge events OpsCenter publishes when an OpsItem is created or updated.
 pub mod ops_item_bus_events;
 
+/// The Amazon SNS notifications OpsCenter publishes to the topics an OpsItem names, and the
+/// rule a write that names one is held to.
+pub mod ops_item_notifications;
+
 /// The EventBridge events Automation publishes when an execution, or one step of it, reaches
 /// a new status.
 pub mod automation_bus_events;
@@ -687,6 +691,23 @@ pub const ARN_RESOURCE_PREFIX: &str = "parameter/";
 /// What every ARN starts with, and therefore how `GetParameter` tells a full ARN from
 /// a bare parameter name.
 pub const ARN_PREFIX: &str = "arn:";
+
+/// What a member this service documents as the ARN of an Amazon Simple Notification Service
+/// topic has to name. Only the VENDOR is fixed: an SNS topic ARN's resource field is the
+/// topic name itself (`arn:aws:sns:<region>:<account>:<topic>`), so there is no fixed
+/// resource type to require.
+///
+/// The ONE statement of that form in this crate — the topic a Run Command notification
+/// configuration publishes command status changes to
+/// (`NotificationConfig$NotificationArn`, read by `crate::ops::send_command`) and the topics
+/// an OpsItem is notified through (`OpsItemNotification$Arn`, read by
+/// [`ops_item_notifications`]) are held to the same requirement, so no two writes of this
+/// service disagree about what a topic ARN is.
+pub const SNS_TOPIC: ::service_common::arn::Requirement = ::service_common::arn::Requirement {
+    vendor: "sns",
+    resource_type: None,
+    label: "an Amazon Simple Notification Service topic",
+};
 
 /// `ParameterType` values, from the modelled enum
 /// (`crate::ops::types::PARAMETER_TYPE_VALUES`).
