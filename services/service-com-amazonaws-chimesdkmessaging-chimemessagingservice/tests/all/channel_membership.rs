@@ -273,7 +273,14 @@ impl Emulator {
         .await
     }
 
-    async fn describe_membership(&self, bearer: &str, channel: &str, member: &str) -> Reply {
+    /// `pub(crate)` for the reason the harness itself is: the sibling suites in this ONE
+    /// test binary drive the membership readers through it rather than copying the URI.
+    pub(crate) async fn describe_membership(
+        &self,
+        bearer: &str,
+        channel: &str,
+        member: &str,
+    ) -> Reply {
         self.call(
             bearer,
             "GET",
@@ -287,7 +294,12 @@ impl Emulator {
         .await
     }
 
-    async fn list_memberships(&self, bearer: &str, channel: &str, kind: Option<&str>) -> Reply {
+    pub(crate) async fn list_memberships(
+        &self,
+        bearer: &str,
+        channel: &str,
+        kind: Option<&str>,
+    ) -> Reply {
         let query = kind.map(|kind| format!("?type={kind}")).unwrap_or_default();
         self.call(
             bearer,
@@ -529,7 +541,7 @@ pub(crate) const INSUFFICIENT_ACCESS: &str =
 pub(crate) const BANNED: &str = "App instance user is banned from Channel.";
 
 /// The member ARNs a membership listing reports, sorted.
-fn listed_members(reply: &Reply) -> Vec<String> {
+pub(crate) fn listed_members(reply: &Reply) -> Vec<String> {
     let mut members: Vec<String> = reply.body["ChannelMemberships"]
         .as_array()
         .map(|list| {
