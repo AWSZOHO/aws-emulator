@@ -704,6 +704,33 @@ const CHOICE_CONDITION_MEMBER: &str = "Condition";
 /// state the machine declares.
 pub const MISSING_TRANSITION_POINTER_MESSAGE: &str = "Missing transition pointer";
 
+/// The comparators of a `Choice` rule whose operand the Amazon States Language declares
+/// as a LITERAL instant: the five comparisons of the timestamp family written WITHOUT
+/// the `Path` suffix.
+///
+/// "TimestampEquals […] the value MUST be a Timestamp", and a timestamp of this language
+/// "MUST conform to the RFC3339 profile of ISO 8601" — so the operand of one of these is
+/// the instant itself, written out. A rule that takes its operand from the state's data
+/// instead writes the `*Path` form of the same comparator, which is why that form is not
+/// in this set: there the value is the PATH the operand is read at, judged by the one
+/// checker every path a definition writes is judged by ([`diagnose_reference_paths`]).
+const LITERAL_TIMESTAMP_COMPARATORS: &[&str] = &[
+    "TimestampEquals",
+    "TimestampGreaterThan",
+    "TimestampGreaterThanEquals",
+    "TimestampLessThan",
+    "TimestampLessThanEquals",
+];
+
+/// What a schema diagnostic says about such an operand whose text denotes no instant.
+///
+/// RECORDED text, and the WHOLE of it: the sentence states what the field must carry
+/// rather than diagnosing the value it was handed, so none of the submitted document
+/// reaches a caller through it — exactly as the sentence a member taking a path earns
+/// does not ([`NOT_A_JSONPATH_MESSAGE`]) — and WHICH field carried it is what the
+/// diagnostic's own location names.
+pub const NOT_AN_RFC3339_TIMESTAMP_MESSAGE: &str = "String does not match RFC3339 timestamp";
+
 /// The fields the Amazon States Language declares on a state of each type, in the
 /// order its schema states them.
 ///
@@ -3267,6 +3294,46 @@ fn diagnose_choice_rules(
         // of each comparator, which READS its operand from the state's input — judged by
         // the one checker every path a definition writes is read by.
         diagnose_reference_paths(entry, CHOICE_RULE_FIELDS, &at_entry, into);
+        // And the operands the language declares as LITERAL instants, which is the other
+        // half of the same reading: a comparator naming no path writes the instant out.
+        diagnose_literal_timestamps(entry, &at_entry, into);
+    }
+}
+
+/// The LITERAL-TIMESTAMP rules of ONE `Choice` rule: each comparator it writes whose
+/// operand the language declares as an instant written out
+/// ([`LITERAL_TIMESTAMP_COMPARATORS`]) and that carries text denoting no instant,
+/// reported at the comparator itself.
+///
+/// A timestamp of the Amazon States Language "MUST conform to the RFC3339 profile of ISO
+/// 8601", so text outside that profile — the shorthand a variable is read by, a path, a
+/// date with no time, a word — names no instant for ANY execution's data, whatever that
+/// data turns out to be: the rule could never hold and the definition is refused where it
+/// is submitted rather than silently matching nothing once per execution. A rule that
+/// means to take its operand FROM the data writes the `*Path` form of the comparator,
+/// which is where a path, and the variable shorthand with it, is served.
+///
+/// The ONE reading of such text this service has is the one a timestamp comparator
+/// compares instants by ([`super::iso_millis`]), so what a create accepts and what an
+/// execution can compare cannot disagree. A value of another JSON type carries no text to
+/// read as an instant at all: what is wrong with such a value is its TYPE, which is the
+/// schema's own reading of the member rather than this rule, so it is not reported here.
+fn diagnose_literal_timestamps(rule: &Map<String, Value>, here: &str, into: &mut Diagnosis) {
+    for (field, value) in into.order().members(here, rule) {
+        if !LITERAL_TIMESTAMP_COMPARATORS.contains(&field.as_str()) {
+            continue;
+        }
+        let Some(written) = value.as_str() else {
+            continue;
+        };
+        if iso_millis(written).is_ok() {
+            continue;
+        }
+        into.push(error(
+            SCHEMA_VALIDATION_FAILED,
+            at(&nested_at(here, format_args!("/{}", echoed(field))), ""),
+            NOT_AN_RFC3339_TIMESTAMP_MESSAGE,
+        ));
     }
 }
 
