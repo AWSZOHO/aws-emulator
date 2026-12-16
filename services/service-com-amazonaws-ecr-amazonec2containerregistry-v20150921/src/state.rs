@@ -3177,7 +3177,10 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
         let addressed = authority.trim();
         self.registry_sockets
             .iter()
-            .find(|(_region, socket)| socket.address().eq_ignore_ascii_case(addressed))
+            .find(|(_region, socket)| {
+                socket.address().eq_ignore_ascii_case(addressed)
+                    || socket.name().eq_ignore_ascii_case(addressed)
+            })
             .map(|(region, _socket)| region.clone())
             .or_else(|| {
                 let mut serving = self

@@ -151,22 +151,23 @@ pub fn registry_socket_address(engine: &Arc<engine::InMemoryEngine>, region: &st
         .unwrap_or_else(|| panic!("the registry of {region} must be served on a socket"))
 }
 
-/// RULE: the authority a repository is published at is an ADDRESS this emulator answers that
-/// registry's registry API at — a `host:port` of the interface the core binds its listeners on
-/// (`service_common::data_plane_addressing::authority_names_a_bound_socket`, the tree's one
-/// reading of that question) — with no scheme and no path, and never a host in a zone AWS serves
-/// its own endpoints in, since a name there resolves at genuine Amazon ECR rather than anywhere
-/// near this process. `Repository$repositoryUri` is read by splitting it on the first `/` and
-/// OPENING A CONNECTION to what is ahead of that `/`, so the value a client is handed has to be
-/// an address it can reach; this registry's own documented NAME is served beside that address
-/// ([`registry_host_in`] over the loopback zone) for an in-process client that resolves it, and
-/// is never handed out, because no resolver outside this process answers it.
+/// RULE: the authority a repository is published at is an ADDRESS a client outside this process
+/// dials — the `host:port` of the socket this emulator serves that registry on, with no scheme
+/// and no path. A published value is dialled as it stands, and the only hosts a client on the
+/// machine this emulator runs on reaches are the addresses of the interface the core bound: a
+/// name AWS serves resolves at genuine Amazon ECR, and a name MINTED under the loopback zone
+/// resolves nowhere at all, because a resolver answers the single label that zone reserves and
+/// not labels prepended to it
+/// (`service_common::data_plane_addressing::announced_dns_host`). The registry's own documented
+/// NAME (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
+/// `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is SERVED beside that address, for a
+/// client of this process that resolves it, and never published.
 ///
 /// Asserted here, once, because every suite that reads a published repository URI reads the
 /// same authority out of it. WHICH registry holds the repository is said by the registry that
-/// address SERVES ([`registry_region_served_at`]), and is reported beside the value by the
-/// members modelled for that identity as well — `Repository$registryId` and
-/// `Repository$repositoryArn` — which is what the suites reading those assert.
+/// address SERVES ([`registry_region_served_at`]) — one socket per registry — and is reported
+/// beside the value by the members modelled for that identity, `Repository$registryId` and
+/// `Repository$repositoryArn`, which is what the suites reading those assert.
 pub fn assert_published_registry_authority(case: &str, authority: &str) {
     assert!(
         !authority.contains("://") && !authority.contains('/'),
@@ -179,10 +180,17 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
              {authority:?}"
         );
     }
+    let port = service_common::data_plane_addressing::addressed_port(Some(authority));
+    assert!(
+        port.is_some_and(|port| (1..=i32::from(u16::MAX)).contains(&port)),
+        "case {case:?}: a published authority carries the port the socket serving that registry \
+         answers on, got {authority:?}"
+    );
     assert!(
         service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
-        "case {case:?}: a published authority is a host:port of the interface this emulator \
-         binds its listeners on, got {authority:?}"
+        "case {case:?}: a published authority is a `host:port` of the interface this emulator \
+         binds its listeners on, which is the only address a client of this machine reaches, got \
+         {authority:?}"
     );
 }
 
