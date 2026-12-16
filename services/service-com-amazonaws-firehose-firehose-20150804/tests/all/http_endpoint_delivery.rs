@@ -993,8 +993,9 @@ async fn only_an_answer_that_acknowledges_this_request_hands_a_buffer_over() {
 #[tokio::test]
 async fn records_an_http_endpoint_never_took_are_parked_in_the_destination_backup() {
     // Each row: the `ErrorOutputPrefix` the backup configures, and the prefix the parked
-    // object is then written under — the configured one, or the error output type itself
-    // when none is configured. The endpoint of each row is a URL nothing in this emulator
+    // object is then written under — the configured one with the error output type as a
+    // segment of it, which for a backup configuring none is the output type itself. The
+    // endpoint of each row is a URL nothing in this emulator
     // serves and the retry window is zero (`DurationInSeconds`'s own minimum), so the
     // delivery is attempted once, fails, and the records are parked by the emulator's own
     // delivery clock without any further call.
@@ -1003,12 +1004,12 @@ async fn records_an_http_endpoint_never_took_are_parked_in_the_destination_backu
         (
             "configured-error-prefix",
             Some("failed/"),
-            "failed/".to_string(),
+            format!("failed/{FAILED_OUTPUT_TYPE}/"),
         ),
         (
             "error-prefix-with-output-type",
-            Some("failed/!{firehose:error-output-type}/"),
-            format!("failed/{FAILED_OUTPUT_TYPE}/"),
+            Some("refused/!{firehose:error-output-type}/"),
+            format!("refused/{FAILED_OUTPUT_TYPE}/"),
         ),
     ];
 

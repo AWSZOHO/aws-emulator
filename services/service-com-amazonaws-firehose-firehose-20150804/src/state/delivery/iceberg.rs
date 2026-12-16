@@ -547,10 +547,8 @@ fn catalog_table<Eng: Send + Sync + 'static>(
 /// "A prefix that Firehose evaluates and adds to failed records before writing them to S3"
 /// (`ErrorOutputPrefix`): the Iceberg failures of a destination live under their OWN segment of
 /// it, so a consumer reading that segment reads the records the table refused and nothing else.
-/// A prefix that already names the type through the `firehose:error-output-type` namespace
-/// carries it exactly where the prefix puts it; one that does not gets the segment appended,
-/// which for a destination configuring no prefix at all is the whole prefix — the same form
-/// every other destination's error output takes.
+/// Which segment, and where in the prefix it falls, is the rule every error output of this
+/// crate is written under ([`super::error_output_template`]).
 fn error_prefix(
     target: &IcebergTarget,
     binding: &DestinationTable,
@@ -560,13 +558,8 @@ fn error_prefix(
         .error_output_prefix
         .clone()
         .unwrap_or_else(|| target.error_output_prefix.clone());
-    let configured = if configured.contains(ERROR_OUTPUT_TYPE_NAMESPACE) {
-        configured
-    } else {
-        format!("{configured}{ERROR_OUTPUT_TYPE_NAMESPACE}/")
-    };
     expand_prefix(
-        &configured,
+        &super::error_output_template(&configured),
         &BTreeMap::new(),
         Some(ICEBERG_MALFORMED_FIELD.output_type),
         now,
@@ -574,10 +567,6 @@ fn error_prefix(
     )
     .ok()
 }
-
-/// The `ErrorOutputPrefix` namespace that expands to WHY a record is in the error output:
-/// "You can use `!{firehose:error-output-type}` only in `ErrorOutputPrefix`."
-const ERROR_OUTPUT_TYPE_NAMESPACE: &str = "!{firehose:error-output-type}";
 
 /// What one commit writes beside the data object, and the pointer it advances.
 struct Snapshot {

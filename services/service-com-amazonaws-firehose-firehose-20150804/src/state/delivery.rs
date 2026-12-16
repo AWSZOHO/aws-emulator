@@ -2659,16 +2659,17 @@ fn search_backup_object(
 ///
 /// `ErrorOutputPrefix` where the backup configures one — "a prefix that Firehose evaluates
 /// and adds to failed records before writing them to S3" — and otherwise the backup's own
-/// `Prefix` with [`SEARCH_FAILED_OUTPUT_TYPE`] appended, which is what the mode documents:
-/// "with `AmazonOpenSearchService-failed/` appended to the key prefix" (`S3BackupMode`).
+/// `Prefix`, each with [`SEARCH_FAILED_OUTPUT_TYPE`] as a segment of it
+/// ([`error_output_template`]), which is what the mode documents: "with
+/// `AmazonOpenSearchService-failed/` appended to the key prefix" (`S3BackupMode`).
 fn search_error_prefix(target: &S3Target, now: SystemTime) -> Result<String, DeliveryFailure> {
     let configured = if target.error_output_prefix.is_empty() {
-        format!("{}{SEARCH_FAILED_OUTPUT_TYPE}/", target.prefix)
+        target.prefix.clone()
     } else {
         target.error_output_prefix.clone()
     };
     expand_prefix(
-        &configured,
+        &error_output_template(&configured),
         &BTreeMap::new(),
         Some(SEARCH_FAILED_OUTPUT_TYPE),
         now,
@@ -3090,25 +3091,47 @@ enum ObjectBody {
 /// The expanded `ErrorOutputPrefix` a record whose delivery failed is written under.
 ///
 /// "A prefix that Firehose evaluates and adds to failed records before writing them to S3"
-/// (`ErrorOutputPrefix`) — with none configured, the error output type is itself that
-/// prefix, so a failed record is never written where a delivered one goes.
+/// (`ErrorOutputPrefix`), with the error output type as a segment of it
+/// ([`error_output_template`]) — so a failed record is never written where a delivered one
+/// goes, and the records of one failure class are never mixed with another's.
 fn error_output_prefix(
     target: &S3Target,
     failure: DeliveryFailure,
     now: SystemTime,
 ) -> Result<String, DeliveryFailure> {
-    let configured = if target.error_output_prefix.is_empty() {
-        format!("{}/", failure.output_type)
-    } else {
-        target.error_output_prefix.clone()
-    };
     expand_prefix(
-        &configured,
+        &error_output_template(&target.error_output_prefix),
         &BTreeMap::new(),
         Some(failure.output_type),
         now,
         target.time_zone,
     )
+}
+
+/// The `ErrorOutputPrefix` namespace that expands to WHY a record is in the error output:
+/// "You can use `!{firehose:error-output-type}` only in `ErrorOutputPrefix`."
+const ERROR_OUTPUT_TYPE_NAMESPACE: &str = "!{firehose:error-output-type}";
+
+/// The `ErrorOutputPrefix` template a record this destination could not place is written
+/// under: the configured prefix with the error output type as a SEGMENT of it.
+///
+/// "A prefix that Firehose evaluates and adds to failed records before writing them to S3"
+/// (`ErrorOutputPrefix`), and what that evaluation adds is the output type: the records of each
+/// failure class live under their own segment of the prefix, so a consumer reading one segment
+/// reads the records that failed that way and nothing else. A prefix that already names the
+/// type through the `firehose:error-output-type` namespace carries it exactly where the prefix
+/// puts it; one that does not gets the segment appended, which for a destination configuring no
+/// prefix at all is the whole prefix.
+///
+/// `pub(crate)` because every error output of this crate is written under the SAME rule — the
+/// Amazon S3 locations here, the search backups ([`search_error_prefix`]) and an Iceberg table's
+/// own error prefix ([`iceberg`]) — so the three cannot drift apart.
+pub(crate) fn error_output_template(configured: &str) -> String {
+    if configured.contains(ERROR_OUTPUT_TYPE_NAMESPACE) {
+        configured.to_string()
+    } else {
+        format!("{configured}{ERROR_OUTPUT_TYPE_NAMESPACE}/")
+    }
 }
 
 /// What an object's records have in common: the partition keys they share, or how their
