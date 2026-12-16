@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPoolOriginationIdentities
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPoolOriginationIdentities`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPoolOriginationIdentities::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the origination identities the pool the request names holds — the
+//! phone numbers whose [`crate::state::PhoneNumberRecord::pool_id`] points at it — narrowed by
+//! `Filters` and paged over the store's stable key order. A pure read: nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -91,6 +86,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The prefix every `NextToken` this operation issues carries, and the one it requires a
+/// cursor to carry, so a cursor another paginated read issued is not one of this one's.
+const NEXT_TOKEN_PREFIX: &str = "poolidentitylist-";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -163,18 +162,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPoolOriginationIdentities` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPoolOriginationIdentitiesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPoolOriginationIdentities"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListPoolOriginationIdentitiesErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the origination-identity store is unavailable".to_string(),
+                        ),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let state = store.lock();
+
+        // "Lists all associated origination identities in your pool": the pool is what the
+        // read is scoped to, so `PoolId` — a `PoolIdOrArn` — must name a pool this account
+        // holds.
+        let Some(pool) = state.find_pool(&input.pool_id) else {
+            let addressed = crate::state::origination_identity_resource(&input.pool_id);
+            return Err(
+                ListPoolOriginationIdentitiesErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            &addressed.resource_type,
+                            &addressed.resource_id,
+                        )),
+                        resource_type: Some(addressed.resource_type),
+                        resource_id: Some(addressed.resource_id),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // What the pool holds is read off the identities that point at it, never off a
+        // second copy kept on the pool.
+        let held = state.pooled_phone_numbers(&pool.id);
+
+        // "If you specify filters, the output includes information for only those
+        // origination identities that meet the filter criteria": every filter must match
+        // (AND); within one filter any value matches (OR). The attribute each
+        // `PoolOriginationIdentitiesFilterName` names is read off the record by the one
+        // accessor every filtered read of this service uses, so the two filter names this
+        // operation declares mean the same here as on `DescribePhoneNumbers`.
+        let filters = input.filters.unwrap_or_default();
+        let matching: Vec<&crate::state::PhoneNumberRecord> = held
+            .into_iter()
+            .filter(|record| {
+                filters.iter().all(|filter| {
+                    record.filterable(&filter.name).is_some_and(|actual| {
+                        actual.iter().any(|value| filter.values.contains(value))
+                    })
+                })
+            })
+            .collect();
+
+        // `NextToken` is this emulator's own cursor, minted and parsed by the one shared
+        // helper every paginated read of this service uses.
+        let start = match crate::state::page_start(
+            NEXT_TOKEN_PREFIX,
+            input.next_token.as_deref(),
+            matching.len(),
+        ) {
+            Ok(start) => start,
+            Err(rejection) => {
+                return Err(
+                    ListPoolOriginationIdentitiesErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(rejection.message.to_string()),
+                            reason: Some(
+                                crate::state::INVALID_NEXT_TOKEN_REASON.to_string(),
+                            ),
+                            fields: Some(vec![ValidationExceptionField {
+                                name: crate::state::NEXT_TOKEN_FIELD.to_string(),
+                                message: crate::state::MEMBER_IS_INVALID.to_string(),
+                            }]),
+                        },
+                    )
+                    .into(),
+                )
+            }
+        };
+
+        // `MaxResults` caps one page; absent, the whole remainder is returned.
+        let end = crate::state::page_end(start, input.max_results, matching.len());
+        let page: Vec<OriginationIdentityMetadata> = matching
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .map(origination_identity_metadata)
+            .collect();
+        let next_token =
+            (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
+
+        Ok(ListPoolOriginationIdentitiesOutput {
+            pool_arn: Some(pool.arn.clone()),
+            pool_id: Some(pool.id.clone()),
+            // `OriginationIdentityMetadataList` carries no minimum, so a pool holding no
+            // identity at all is reported as an empty list rather than an absent one.
+            origination_identities: Some(page),
+            next_token,
+        })
+    }
+}
+
+/// One origination identity the pool holds, as the modelled `OriginationIdentityMetadata`:
+/// every member is read from the stored phone-number record the pool points at.
+fn origination_identity_metadata(
+    record: &crate::state::PhoneNumberRecord,
+) -> OriginationIdentityMetadata {
+    OriginationIdentityMetadata {
+        origination_identity_arn: record.arn.clone(),
+        // "The unique identifier of the origination identity": for a phone number that is
+        // its `PhoneNumberId`, the form every other call addresses it by, while the E.164
+        // number itself is the sibling `PhoneNumber` member.
+        origination_identity: record.id.clone(),
+        iso_country_code: record.iso_country_code.clone(),
+        number_capabilities: record.number_capabilities.clone(),
+        phone_number: Some(record.phone_number.clone()),
     }
 }

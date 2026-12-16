@@ -352,15 +352,21 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
         Some(number.clone())
     }
 
-    /// How many phone numbers the pool `pool_id` holds as origination identities.
+    /// The phone numbers the pool `pool_id` holds as origination identities, in the store's
+    /// stable key order so a page boundary can be taken in it.
     ///
     /// A pool is a container of origination identities, so what it holds is read off the
     /// numbers that point at it rather than kept a second time on the pool.
-    pub fn pooled_phone_number_count(&self, pool_id: &str) -> usize {
+    pub fn pooled_phone_numbers(&self, pool_id: &str) -> Vec<&PhoneNumberRecord> {
         self.phone_numbers
             .values()
             .filter(|number| number.pool_id.as_deref() == Some(pool_id))
-            .count()
+            .collect()
+    }
+
+    /// How many phone numbers the pool `pool_id` holds as origination identities.
+    pub fn pooled_phone_number_count(&self, pool_id: &str) -> usize {
+        self.pooled_phone_numbers(pool_id).len()
     }
 
     /// Take the number `id` names back out of the pool it belongs to, answering the record
