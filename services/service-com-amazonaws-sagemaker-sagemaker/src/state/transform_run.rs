@@ -48,6 +48,14 @@
 //! the grant in force on the role itself, which is the ONE reading this service takes of an
 //! Amazon S3 location ([`super::s3_access`]). A job whose model assumes no role has none to
 //! read as, so nothing is withheld from it.
+//!
+//! # The container's output is published where CloudWatch Logs holds it
+//!
+//! The model container this run stands up is one SageMaker runs on the account's behalf, so its
+//! output goes to CloudWatch Logs like any other job container's: the group that service
+//! publishes transform-job logs in and the stream this job's container writes to are CloudWatch
+//! Logs' own resources from the moment the container starts, and what the stream holds is
+//! whatever that container printed and nothing else ([`super::job_logs`]).
 
 use super::*;
 
@@ -133,6 +141,9 @@ pub fn transform_inference_failed(detail: &str) -> String {
 /// holds no guard while it calls into Amazon S3.
 #[derive(Debug, Clone)]
 pub struct TransformTarget {
+    /// `CreateTransformJobInput$TransformJobName`: the job whose container serves the dataset,
+    /// which names the log stream that container writes to ([`super::job_logs`]).
+    pub job_name: String,
     /// `CreateTransformJobInput$ModelName`: the model whose artifact is applied.
     pub model_name: String,
     /// The model's `ExecutionRoleArn`, when it names one.
@@ -173,11 +184,66 @@ pub struct TransformTarget {
 /// status rather than a refusal of the call that submitted it.
 /// `engine` is the shared store every service of this emulator keeps its own records in, which
 /// the KMS half of each read's authorization is decided over ([`super::object_key_access`]).
+///
+/// The model CONTAINER this run stands up publishes its own log stream, in the group SageMaker
+/// publishes transform-job logs in, holding whatever that container printed
+/// ([`super::job_logs`]).
 pub async fn run_transform_job<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     target: &TransformTarget,
+) -> TransformRunOutcome {
+    // The model's CONTAINER starts here: a batch transform job's container is standing before
+    // any record is handed to it, and SageMaker publishes that container's output to CloudWatch
+    // Logs — so the group it publishes transform-job logs in and the stream this job's container
+    // writes to are CloudWatch Logs' own resources from this instant on, and a client that lists
+    // or reads the streams of a job that has run finds them (see [`super::job_logs`]).
+    //
+    // The stream is opened with no event in it: what the container printed is known only once it
+    // has answered, and is delivered into this same stream below.
+    let container_started_at = SystemTime::now();
+    crate::state::publish_job_container_start(
+        ctx,
+        region,
+        crate::state::TRANSFORM_JOB_LOG_GROUP,
+        &target.job_name,
+        container_started_at,
+    )
+    .await;
+
+    // What the container PRINTED while it served the job, collected as it answered.
+    let mut printed: Vec<String> = Vec::new();
+    let outcome = transformed_dataset(engine, ctx, region, target, &mut printed).await;
+    // Whatever that container wrote goes into the stream it has been writing to, whatever the
+    // run came to: a job's logs are what its container printed, and they are what a client
+    // reads them for when the job failed. A container that printed nothing leaves the stream
+    // open and empty rather than carrying a line nothing wrote.
+    if !printed.is_empty() {
+        crate::state::publish_job_container_records(
+            ctx,
+            region,
+            crate::state::TRANSFORM_JOB_LOG_GROUP,
+            &target.job_name,
+            container_started_at,
+            &printed,
+        )
+        .await;
+    }
+    outcome
+}
+
+/// The job's own work: read its input objects, score every record each holds with the job's
+/// model, and write one output object per input object.
+///
+/// `printed` collects what the model's container wrote on its standard streams while it
+/// answered, which [`run_transform_job`] publishes into that container's log stream.
+async fn transformed_dataset<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    target: &TransformTarget,
+    printed: &mut Vec<String>,
 ) -> TransformRunOutcome {
     let Some(input) = S3Location::parse(&target.input_uri) else {
         return TransformRunOutcome::failed(transform_download_failed(
@@ -248,13 +314,19 @@ pub async fn run_transform_job<Eng: ::std::marker::Send + ::std::marker::Sync + 
             target.accept.as_deref(),
         )
         .await;
-        let body = match scored {
-            Some(Ok(body)) => body,
+        let served = match scored {
+            Some(Ok(served)) => served,
             Some(Err(refusal)) => {
                 return TransformRunOutcome::failed(transform_inference_failed(&refusal.message()))
             }
             None => return TransformRunOutcome::failed(crate::state::INTERNAL_FAILURE_REASON),
         };
+        // What the model's container PRINTED while it answered for this object, in the order it
+        // wrote it: the records of that container's own log stream, bounded by the log budget
+        // one run of the model's own code is given and by how many objects one job reads
+        // ([`MAX_TRANSFORM_OBJECTS`]).
+        printed.extend(served.logs.iter().cloned());
+        let body = served.body;
         let written = output_location(&output, &input, &object);
         if ::service_common::iam_role::role_withholds_action(
             ctx,
@@ -372,7 +444,7 @@ async fn transform_objects<Eng: ::std::marker::Send + ::std::marker::Sync + 'sta
 }
 
 /// The predictions one input object's records are scored to, rendered as the body of the
-/// object's `.out`.
+/// object's `.out`, beside whatever the model's container printed while it answered.
 ///
 /// A model whose artifact carries its own inference CODE answers the whole object itself — the
 /// container is handed the records and answers the response body for them — so what that code
@@ -387,7 +459,7 @@ async fn serve_transform_records(
     bytes: &[u8],
     content_type: Option<&str>,
     accept: Option<&str>,
-) -> Option<Result<Vec<u8>, ServingRefusal>> {
+) -> Option<Result<ServedInference, ServingRefusal>> {
     let scripted = matches!(artifact, ServedArtifact::Script(_));
     let artifact = artifact.clone();
     let bytes = bytes.to_vec();
@@ -409,9 +481,12 @@ async fn serve_transform_records(
                     .split(CSV_FIELD_SEPARATOR)
                     .collect::<Vec<_>>()
                     .join(TRANSFORM_OUTPUT_SEPARATOR);
-                return format!("{rendered}{TRANSFORM_OUTPUT_SEPARATOR}").into_bytes();
+                return ServedInference {
+                    body: format!("{rendered}{TRANSFORM_OUTPUT_SEPARATOR}").into_bytes(),
+                    ..served
+                };
             }
-            served.body
+            served
         })
     })
     .await
@@ -541,7 +616,7 @@ mod tests {
                 .await
                 .expect("the work was performed")
                 .expect("the records were scored");
-            let text = String::from_utf8(written).expect("the body is text");
+            let text = String::from_utf8(written.body).expect("the body is text");
             let read: Vec<f64> = text
                 .lines()
                 .filter(|line| !line.is_empty())

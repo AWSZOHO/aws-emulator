@@ -756,7 +756,14 @@ pub async fn run_training_job<Eng: ::std::marker::Send + ::std::marker::Sync + '
     // The stream is opened with no event in it: what the container printed is known only once
     // its program has exited, and is delivered into this same stream below.
     let container_started_at = SystemTime::now();
-    crate::state::publish_training_job_logs(ctx, region, job_name, container_started_at).await;
+    crate::state::publish_job_container_start(
+        ctx,
+        region,
+        crate::state::TRAINING_JOB_LOG_GROUP,
+        job_name,
+        container_started_at,
+    )
+    .await;
 
     // The ALGORITHM the job names, which decides the file its container writes the model into
     // and the metric it emits per channel (see [`super::training_algorithm`]).

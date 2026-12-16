@@ -26,6 +26,12 @@
 //! `Failed` status with the reason naming that condition — never a `Completed` status for a job
 //! that transformed nothing.
 //!
+//! The job's LOGS are SageMaker's own work too: the model container it stands up on the
+//! account's behalf writes to CloudWatch Logs, in the group that service publishes
+//! transform-job logs in, as the stream this job's container wrote to
+//! ([`crate::state::job_logs`]) — so a client enumerates the streams of a job that has run,
+//! reads whatever that container printed and reclaims them through CloudWatch Logs itself.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -339,6 +345,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             &region,
             &crate::state::TransformTarget {
+                job_name: input.transform_job_name.clone(),
                 model_name: input.model_name.clone(),
                 role_arn: execution_role_arn.clone(),
                 model_data,

@@ -430,7 +430,7 @@ pub fn run_inference_script(
             })
         }
     };
-    read_answer(&finished.completion)
+    read_answer(&finished.completion, &finished.log_records)
 }
 
 /// What the request reports for a run the interpreter answered for.
@@ -439,9 +439,12 @@ pub fn run_inference_script(
 /// each is clamped before it leaves this boundary ([`MAX_SCRIPT_DETAIL_BYTES`],
 /// [`MAX_SCRIPT_ERROR_CLASS_BYTES`]): the condition is reported in an answer and stored on the job
 /// that asked for it, and neither may carry a string whose length the script chose.
-fn read_answer(completion: &python::Completion) -> Result<ServedInference, ServingRefusal> {
+fn read_answer(
+    completion: &python::Completion,
+    printed: &[String],
+) -> Result<ServedInference, ServingRefusal> {
     match completion {
-        python::Completion::Returned(answer) => rendered_answer(answer),
+        python::Completion::Returned(answer) => rendered_answer(answer, printed),
         // A run bounded by this emulator answers ONE value, so nothing of an inference streams.
         python::Completion::Streamed { .. } => Err(ServingRefusal::ScriptNotRun {
             detail: "the model's inference script answered no single value".to_string(),
@@ -486,7 +489,10 @@ fn clamped(text: &str, bound: usize) -> String {
 }
 
 /// The inference the kernel ANSWERED, read out of the document it answered with.
-fn rendered_answer(answer: &str) -> Result<ServedInference, ServingRefusal> {
+///
+/// `printed` are the lines the run wrote on its standard streams, which the answer carries as
+/// the container's own output ([`ServedInference::logs`]).
+fn rendered_answer(answer: &str, printed: &[String]) -> Result<ServedInference, ServingRefusal> {
     let unreadable = || ServingRefusal::ScriptNotRun {
         detail: "the answer of the model's inference script could not be read".to_string(),
     };
@@ -504,6 +510,15 @@ fn rendered_answer(answer: &str) -> Result<ServedInference, ServingRefusal> {
     Ok(ServedInference {
         body,
         content_type: answered_media_type(named),
+        // What the model's own inference code PRINTED while it answered: the container's own
+        // output, one record per thing the run reported, bounded by the log budget that run
+        // was given ([`MAX_SCRIPT_LOG_BYTES`]). The break that closed a record is dropped,
+        // because what a log event carries is the record's own text — the one framing this
+        // crate's container output takes ([`super::ContainerOutcome::output`]).
+        logs: printed
+            .iter()
+            .map(|record| record.trim_end_matches(['\n', '\r']).to_string())
+            .collect(),
     })
 }
 

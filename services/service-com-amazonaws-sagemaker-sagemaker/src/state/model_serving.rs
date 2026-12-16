@@ -1429,12 +1429,19 @@ pub fn archive_entries_named(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
     read
 }
 
-/// What an endpoint answers one invocation with: the rendered body and the content type it is
-/// served under.
+/// What an endpoint answers one invocation with: the rendered body, the content type it is
+/// served under, and whatever the model's container PRINTED while it served it.
 #[derive(Debug, Clone)]
 pub struct ServedInference {
     pub body: Vec<u8>,
     pub content_type: String,
+    /// The lines the model's container wrote on its standard streams while it answered, in the
+    /// order it wrote them — the records of that container's own log stream, where a caller of
+    /// this service publishes one ([`super::job_logs`]).
+    ///
+    /// Empty where no container program ran at all: an answer this service computed from the
+    /// model's own PARAMETERS printed nothing, and nothing is invented for it.
+    pub logs: Vec<String>,
 }
 
 impl ServedInference {
@@ -1525,6 +1532,9 @@ pub fn serve_inference(
         return Ok(ServedInference {
             body: ::serde_json::to_vec(&document).unwrap_or_default(),
             content_type: JSON_MEDIA_TYPE.to_string(),
+            // Computed from the model's parameters by this service: no container program ran,
+            // so nothing printed.
+            logs: Vec::new(),
         });
     }
     // One record in, one prediction out, in the order the payload carried them, rendered as
@@ -1540,6 +1550,9 @@ pub fn serve_inference(
     Ok(ServedInference {
         body: rendered.into_bytes(),
         content_type: CSV_ANSWER_CONTENT_TYPE.to_string(),
+        // See the JSON answer above: this service computed the prediction, so no container
+        // program printed a line for it.
+        logs: Vec::new(),
     })
 }
 

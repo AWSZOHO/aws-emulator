@@ -8,9 +8,10 @@
 //! SageMaker runs a job's container on the account's behalf and publishes that container's
 //! output to CloudWatch Logs: the containers of each KIND of job write to the group SageMaker
 //! publishes that kind's logs in — [`TRAINING_JOB_LOG_GROUP`] for a training job,
-//! [`PROCESSING_JOB_LOG_GROUP`] for a processing job — one stream per container that ran,
+//! [`PROCESSING_JOB_LOG_GROUP`] for a processing job, [`TRANSFORM_JOB_LOG_GROUP`] for a batch
+//! transform job — one stream per container that ran,
 //! named for the job and that container ([`job_container_log_stream_name`]), which is the
-//! layout AWS documents for monitoring either kind of job's logs. So the group and the stream
+//! layout AWS documents for monitoring any kind of job's logs. So the group and the stream
 //! are CloudWatch Logs' OWN resources from the moment the container starts: a client that
 //! lists the streams of a job that has run finds them, reads them, attaches a retention policy
 //! to the group or deletes it, and gets `ResourceNotFoundException` only for a group nobody
@@ -61,6 +62,14 @@ pub const TRAINING_JOB_LOG_GROUP: &str = "/aws/sagemaker/TrainingJobs";
 /// that ran.
 pub const PROCESSING_JOB_LOG_GROUP: &str = "/aws/sagemaker/ProcessingJobs";
 
+/// The log group SageMaker publishes every batch transform job's container logs in, as AWS
+/// documents for monitoring transform jobs with CloudWatch Logs.
+///
+/// The same shape as [`TRAINING_JOB_LOG_GROUP`], for the kind of job whose model container this
+/// service runs over a dataset: one group for the account's transform jobs, with a stream per
+/// container that served the job.
+pub const TRANSFORM_JOB_LOG_GROUP: &str = "/aws/sagemaker/TransformJobs";
+
 /// The container of a job's cluster that RAN: the job's first container, which is the one
 /// whose work this emulator performs (one fit for a training job, one program for a processing
 /// job, each once and in process).
@@ -82,28 +91,49 @@ pub fn job_container_log_stream_name(job_name: &str, started_at: SystemTime) -> 
     )
 }
 
-/// Open the log stream a training job's algorithm container writes to, in the group
-/// SageMaker publishes training-job logs in.
+/// Open the log stream the container of the job `job_name` writes to, in `log_group` — the
+/// group SageMaker publishes that kind of job's logs in.
 ///
-/// Called where the job's algorithm container STARTS, so a run that never got that far — one
-/// whose input data could not be downloaded — publishes no stream for a container that never
-/// ran.
+/// Called where that container STARTS, so a run that never got that far — a training job whose
+/// input data could not be downloaded — publishes no stream for a container that never ran.
 ///
 /// The stream is opened with NO event in it, and this publication delivers none: what the
-/// container printed is known only once its program has exited, which is what
+/// container printed is known only once its work has finished, which is what
 /// [`publish_job_container_output`] then delivers into this same stream. A container that
 /// printed nothing leaves it open and empty, which is what a client reads for it.
 ///
 /// `true` once CloudWatch Logs holds the group and the stream. Best effort — see this
 /// module's header. Call it with NO store guard held: it awaits.
-pub async fn publish_training_job_logs(
+pub async fn publish_job_container_start(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    log_group: &str,
     job_name: &str,
     started_at: SystemTime,
 ) -> bool {
     let log_stream = job_container_log_stream_name(job_name, started_at);
-    published_container_logs(ctx, region, TRAINING_JOB_LOG_GROUP, &log_stream, &[]).await
+    published_container_logs(ctx, region, log_group, &log_stream, &[]).await
+}
+
+/// Publish `records` — the lines the container of the job `job_name` printed — into the stream
+/// that container writes to, in `log_group`.
+///
+/// The same stream [`publish_job_container_start`] opened, so what a container wrote while it
+/// served the job is appended to the stream it has been writing to rather than opening a second
+/// one, and a container that printed nothing leaves that stream open and empty.
+///
+/// `true` once CloudWatch Logs holds the group, the stream and whatever was written. Best
+/// effort — see this module's header. Call it with NO store guard held: it awaits.
+pub async fn publish_job_container_records(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    log_group: &str,
+    job_name: &str,
+    started_at: SystemTime,
+    records: &[String],
+) -> bool {
+    let log_stream = job_container_log_stream_name(job_name, started_at);
+    published_container_logs(ctx, region, log_group, &log_stream, records).await
 }
 
 /// Publish the stream the container of the job `job_name` wrote to, in `log_group`, carrying
@@ -134,8 +164,15 @@ pub async fn publish_job_container_output(
     if !outcome.performed() {
         return false;
     }
-    let log_stream = job_container_log_stream_name(job_name, started_at);
-    published_container_logs(ctx, region, log_group, &log_stream, outcome.output()).await
+    publish_job_container_records(
+        ctx,
+        region,
+        log_group,
+        job_name,
+        started_at,
+        outcome.output(),
+    )
+    .await
 }
 
 /// Materialise `log_group` and `log_stream` where CloudWatch Logs does not hold them yet, and
@@ -284,7 +321,7 @@ mod tests {
         }
     }
 
-    /// The two groups this service publishes a job container's logs in are the ones AWS
+    /// The groups this service publishes a job container's logs in are the ones AWS
     /// documents for monitoring each kind of job, both under the `/aws/` prefix CloudWatch
     /// Logs reserves for a group an AWS service publishes on an account's behalf.
     #[test]
@@ -292,6 +329,7 @@ mod tests {
         for (kind, group) in [
             ("a training job", TRAINING_JOB_LOG_GROUP),
             ("a processing job", PROCESSING_JOB_LOG_GROUP),
+            ("a batch transform job", TRANSFORM_JOB_LOG_GROUP),
         ] {
             assert!(
                 group.starts_with("/aws/sagemaker/")
