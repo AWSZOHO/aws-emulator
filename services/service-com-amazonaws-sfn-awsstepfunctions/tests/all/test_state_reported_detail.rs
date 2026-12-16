@@ -27,15 +27,17 @@
 //! 5. the state types this operation does not test are refused in the operation's own
 //!    recorded sentences: a `mock` for a type that takes none, and a `Map` or
 //!    `Parallel` with no mock standing in for its own work;
-//! 6. the enum value set a validation refusal ADVERTISES is listed in the order this
-//!    service states that enum's values in, which is not the order the model declares
-//!    its members in.
+//! 6. the enum value set a validation refusal ADVERTISES is listed in the order the
+//!    front door's own table of the admissible values is walked — ascending bucket of
+//!    each value's string hash — which is not the order the model declares its members
+//!    in.
 //!
 //! The harness (`Emulator`, `error_code`) is the one `state_machine_lifecycle`
 //! builds; `tests/all.rs` is this binary's crate root, so it is reached through
 //! `crate::<suite>`.
 
 use serde_json::{json, Value};
+use service_common::validation_message::{enum_value_bucket, hashed_enum_order};
 
 use crate::state_machine_lifecycle::{error_code, Emulator, ACCOUNT, REGION, ROLE_ARN};
 
@@ -684,43 +686,146 @@ async fn the_state_types_test_state_does_not_test_are_refused_in_its_own_words()
 // Rule 6: the order an advertised enum value set is listed in
 // ---------------------------------------------------------------------------
 
+/// The value set a refusal advertises for the enumerated type whose values are
+/// `declared`, bracketed as the clause carries it.
+///
+/// The order is the one this service's front door walks its table of the admissible
+/// values in — ascending bucket of each value's own string hash, a bucket's chain read
+/// from the head each value was pushed onto
+/// (`service_common::validation_message::hashed_enum_order`, the tree's one home for
+/// that derivation) — so it is a property of the TYPE and holds for every member
+/// targeting it, in any operation and at any depth.
+fn listed(declared: &[&str]) -> String {
+    format!("[{}]", hashed_enum_order(declared).join(", "))
+}
+
+/// Every enumerated type of this model a refusal is RECORDED advertising: the values as
+/// the model declares them, and the set as AWS lists it.
+///
+/// The declared halves are `smithy_query(query="shape",shape="<the type>")`; the listed
+/// halves are the recorded refusal text. Four of the six are listed in an order the
+/// declaration does not give, and none of them is listed sorted, so the table is what
+/// says the derivation under test is AWS's order rather than one the code happens to
+/// produce.
+const RECORDED_VALUE_SETS: [(&str, &[&str], &str); 6] = [
+    (
+        "InspectionLevel",
+        &["INFO", "DEBUG", "TRACE"],
+        "[TRACE, INFO, DEBUG]",
+    ),
+    (
+        "ExecutionStatus",
+        &[
+            "RUNNING",
+            "SUCCEEDED",
+            "FAILED",
+            "TIMED_OUT",
+            "ABORTED",
+            "PENDING_REDRIVE",
+        ],
+        "[SUCCEEDED, TIMED_OUT, PENDING_REDRIVE, ABORTED, FAILED, RUNNING]",
+    ),
+    (
+        "StateMachineType",
+        &["STANDARD", "EXPRESS"],
+        "[EXPRESS, STANDARD]",
+    ),
+    (
+        "LogLevel",
+        &["ALL", "ERROR", "FATAL", "OFF"],
+        "[ALL, FATAL, ERROR, OFF]",
+    ),
+    (
+        "MockResponseValidationMode",
+        &["STRICT", "PRESENT", "NONE"],
+        "[STRICT, NONE, PRESENT]",
+    ),
+    (
+        "ExecutionRedriveFilter",
+        &["REDRIVEN", "NOT_REDRIVEN"],
+        "[NOT_REDRIVEN, REDRIVEN]",
+    ),
+];
+
+/// The listing is the table walk for EVERY enumerated type: it reproduces each recorded
+/// set, and the values of any set — recorded or not — come out in ascending bucket.
+///
+/// The second half is the rule itself, so a type this service has no recording of is
+/// covered too: the model's `IncludedData` and `EncryptionType` are listed by the same
+/// walk as the six above.
+#[test]
+fn an_advertised_value_set_is_the_order_the_table_of_admissible_values_is_walked() {
+    for (enumerated, declared, recorded) in RECORDED_VALUE_SETS {
+        let actual = listed(declared);
+        assert_eq!(
+            actual, recorded,
+            "case {enumerated:?}: expected the recorded set {recorded}, got {actual} (the \
+             model declares {declared:?})"
+        );
+    }
+
+    // Declared as `smithy_query(query="shape",shape="IncludedData")` -> `ALL_DATA |
+    // METADATA_ONLY` and `shape="EncryptionType"` -> `AWS_OWNED_KEY |
+    // CUSTOMER_MANAGED_KMS_KEY`: types this service has no recorded refusal of.
+    let unrecorded: [(&str, &[&str]); 2] = [
+        ("IncludedData", &["ALL_DATA", "METADATA_ONLY"]),
+        (
+            "EncryptionType",
+            &["AWS_OWNED_KEY", "CUSTOMER_MANAGED_KMS_KEY"],
+        ),
+    ];
+    for (enumerated, declared) in RECORDED_VALUE_SETS
+        .iter()
+        .map(|(name, declared, _)| (*name, *declared))
+        .chain(unrecorded)
+    {
+        let stated = hashed_enum_order(declared);
+        let buckets: Vec<u32> = stated.iter().map(|value| enum_value_bucket(value)).collect();
+        assert!(
+            buckets.windows(2).all(|pair| pair[0] <= pair[1]),
+            "case {enumerated:?}: expected the values listed in ascending bucket, got \
+             {stated:?} at buckets {buckets:?}"
+        );
+    }
+}
+
 /// A value outside a modelled enum is refused with the validation envelope, whose
-/// value set is listed in the order THIS SERVICE states that enum's values in — not
+/// value set is listed in the order the table of the admissible values is walked — not
 /// the order the model declares its members in.
 ///
 /// Rows vary along the rejected value (a name of its own, one differing from a
-/// permitted value only in case, and the empty string) and along the ENUM:
-/// `InspectionLevel`, `ExecutionStatus` and `StateMachineType`, whose stated orders this
-/// service's refusals fix, and `ExecutionRedriveFilter`, which it states no order for
-/// and which is therefore listed as the model declares it.
+/// permitted value only in case, and the empty string), along the ENUM
+/// (`InspectionLevel`, `ExecutionStatus`, `ExecutionRedriveFilter`, `StateMachineType`,
+/// `LogLevel` and `IncludedData`), along the operation that carries it, and along the
+/// DEPTH the member sits at — a top-level member and one inside a submitted structure.
 #[tokio::test]
 async fn an_advertised_enum_value_set_is_listed_in_the_order_the_service_states_it() {
-    // RECORDED for `InspectionLevel`; the model declares it `INFO | DEBUG | TRACE`
-    // (`smithy_query(query="shape",shape="InspectionLevel")`).
-    const INSPECTION_LEVELS: &str = "[TRACE, INFO, DEBUG]";
-    // RECORDED for `ExecutionStatus`; the model declares it `RUNNING | SUCCEEDED |
-    // FAILED | TIMED_OUT | ABORTED | PENDING_REDRIVE`
-    // (`smithy_query(query="shape",shape="ExecutionStatus")`).
-    const EXECUTION_STATUSES: &str = "[SUCCEEDED, TIMED_OUT, PENDING_REDRIVE, ABORTED, FAILED, RUNNING]";
-    // RECORDED for `StateMachineType`; the model declares it the other way round
-    // (`smithy_query(query="shape",shape="StateMachineType")` -> `STANDARD | EXPRESS`).
-    const MACHINE_TYPES: &str = "[EXPRESS, STANDARD]";
-    // `ExecutionRedriveFilter`, likewise as the model declares it
-    // (`smithy_query(query="shape",shape="ExecutionRedriveFilter")` -> `REDRIVEN |
-    // NOT_REDRIVEN`).
-    const REDRIVE_FILTERS: &str = "[REDRIVEN, NOT_REDRIVEN]";
     const DEFINITION: &str = r#"{"Type":"Pass","End":true}"#;
+    const MACHINE_DEFINITION: &str = r#"{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}"#;
     let machine = format!("arn:aws:states:{REGION}:{ACCOUNT}:stateMachine:listed-enum-order");
+    let inspection_levels = listed(&["INFO", "DEBUG", "TRACE"]);
+    let execution_statuses = listed(&[
+        "RUNNING",
+        "SUCCEEDED",
+        "FAILED",
+        "TIMED_OUT",
+        "ABORTED",
+        "PENDING_REDRIVE",
+    ]);
+    let machine_types = listed(&["STANDARD", "EXPRESS"]);
+    let redrive_filters = listed(&["REDRIVEN", "NOT_REDRIVEN"]);
+    let log_levels = listed(&["ALL", "ERROR", "FATAL", "OFF"]);
+    let included_data = listed(&["ALL_DATA", "METADATA_ONLY"]);
 
     // (case, the operation, the request, the member, the value, the set it lists)
-    let cases: [(&str, &str, Value, &str, &str, &str); 7] = [
+    let cases: [(&str, &str, Value, &str, &str, &str); 11] = [
         (
             "an inspectionLevel of its own naming",
             "TestState",
             json!({ "definition": DEFINITION, "inspectionLevel": "NOT_A_REAL_LEVEL" }),
             "inspectionLevel",
             "NOT_A_REAL_LEVEL",
-            INSPECTION_LEVELS,
+            &inspection_levels,
         ),
         (
             "an inspectionLevel differing from a permitted value only in case",
@@ -728,7 +833,7 @@ async fn an_advertised_enum_value_set_is_listed_in_the_order_the_service_states_
             json!({ "definition": DEFINITION, "inspectionLevel": "trace" }),
             "inspectionLevel",
             "trace",
-            INSPECTION_LEVELS,
+            &inspection_levels,
         ),
         (
             "an inspectionLevel that is the empty string",
@@ -736,7 +841,7 @@ async fn an_advertised_enum_value_set_is_listed_in_the_order_the_service_states_
             json!({ "definition": DEFINITION, "inspectionLevel": "" }),
             "inspectionLevel",
             "",
-            INSPECTION_LEVELS,
+            &inspection_levels,
         ),
         (
             "a statusFilter of its own naming",
@@ -744,7 +849,7 @@ async fn an_advertised_enum_value_set_is_listed_in_the_order_the_service_states_
             json!({ "stateMachineArn": machine.clone(), "statusFilter": "NOT_A_STATUS" }),
             "statusFilter",
             "NOT_A_STATUS",
-            EXECUTION_STATUSES,
+            &execution_statuses,
         ),
         (
             "a statusFilter differing from a permitted value only in case",
@@ -752,33 +857,70 @@ async fn an_advertised_enum_value_set_is_listed_in_the_order_the_service_states_
             json!({ "stateMachineArn": machine.clone(), "statusFilter": "succeeded" }),
             "statusFilter",
             "succeeded",
-            EXECUTION_STATUSES,
+            &execution_statuses,
         ),
         (
-            "another enum of the same operation, which this service states no order for",
+            "another enum of the same operation, listed by the same walk",
             "ListExecutions",
             json!({ "stateMachineArn": machine.clone(), "redriveFilter": "NOT_A_FILTER" }),
             "redriveFilter",
             "NOT_A_FILTER",
-            REDRIVE_FILTERS,
+            &redrive_filters,
         ),
         (
-            "an enum this service states its own order for, on another operation",
+            "that same enum, differing from a permitted value only in case",
+            "ListExecutions",
+            json!({ "stateMachineArn": machine.clone(), "redriveFilter": "not_redriven" }),
+            "redriveFilter",
+            "not_redriven",
+            &redrive_filters,
+        ),
+        (
+            "that same enum, carried beside the other selector a listing takes",
+            "ListExecutions",
+            json!({ "mapRunArn": format!("{machine}/0:abcdef"), "redriveFilter": "" }),
+            "redriveFilter",
+            "",
+            &redrive_filters,
+        ),
+        (
+            "an enum of another operation, which the model declares the other way round",
             "CreateStateMachine",
             json!({
                 "name": "listed-enum-order",
-                "definition": r#"{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}"#,
+                "definition": MACHINE_DEFINITION,
                 "roleArn": ROLE_ARN,
                 "type": "SUPER_EXPRESS",
             }),
             "type",
             "SUPER_EXPRESS",
-            MACHINE_TYPES,
+            &machine_types,
+        ),
+        (
+            "an enum member inside a structure the request submits",
+            "CreateStateMachine",
+            json!({
+                "name": "listed-enum-order",
+                "definition": MACHINE_DEFINITION,
+                "roleArn": ROLE_ARN,
+                "loggingConfiguration": { "level": "VERBOSE" },
+            }),
+            "loggingConfiguration.level",
+            "VERBOSE",
+            &log_levels,
+        ),
+        (
+            "an enum this service has no recorded refusal of",
+            "DescribeStateMachine",
+            json!({ "stateMachineArn": machine.clone(), "includedData": "EVERYTHING" }),
+            "includedData",
+            "EVERYTHING",
+            &included_data,
         ),
     ];
 
     let emulator = Emulator::new();
-    for (case, operation, request, member, value, listed) in cases {
+    for (case, operation, request, member, value, value_set) in cases {
         let (status, body) = emulator.call(operation, &request).await;
         assert_eq!(
             (status, error_code(&body).as_str()),
@@ -787,7 +929,7 @@ async fn an_advertised_enum_value_set_is_listed_in_the_order_the_service_states_
         );
         let expected = format!(
             "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
-             constraint: Member must satisfy enum value set: {listed}"
+             constraint: Member must satisfy enum value set: {value_set}"
         );
         assert_eq!(
             body.get("message").and_then(Value::as_str),

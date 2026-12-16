@@ -31,10 +31,15 @@
 //! `Display` for a float drops a zero fraction (`150f32.to_string() == "150"`),
 //! so the framework's default clause reports a float member's value in an
 //! integer's spelling. Second, the ENUM VALUE SET a clause advertises is listed
-//! in the order this service states that enum's values in, which is not the
-//! order the model declares its members in ([`STATED_ENUM_VALUE_SETS`], applied
-//! through the shared wording's own seam for such a table). Third, a clause about
-//! a LIST member quotes the list the request submitted, which the framework's walk
+//! in the order the front door's own table of the admissible values is walked —
+//! ascending bucket of each value's string hash, a bucket's chain read from the
+//! head each value was pushed onto
+//! ([`::service_common::validation_message::in_hashed_enum_order`]) — and not in
+//! the order the model declares its members in. That order is derived from the
+//! declared values alone, so it belongs to the enumerated TYPE rather than to a
+//! member, an operation or a depth, and a type the model gains is listed by the
+//! same derivation without a row anywhere. Third, a clause about a LIST member
+//! quotes the list the request submitted, which the framework's walk
 //! replaced with a summary of its size (the shared restoring rule states the one
 //! such list the summary determines, the EMPTY one). Fourth, the clauses of ONE
 //! member are stated with its `@pattern` requirement FIRST, which is the order
@@ -152,96 +157,6 @@ fn in_modelled_type(violation: &Violation) -> Violation {
     rendered
 }
 
-/// The order this service states the `InspectionLevel` value set in, paired with the
-/// values the model declares.
-///
-/// RECORDED text: the model declares the enum's members in another order
-/// (`smithy_query(query="shape",shape="InspectionLevel")` -> `INFO | DEBUG | TRACE`),
-/// and the order a refusal ADVERTISES is the service's own rather than the model's
-/// declaration order — which is the order the value set reaches this seam in.
-const INSPECTION_LEVELS: (&[&str], &[&str]) =
-    (&["INFO", "DEBUG", "TRACE"], &["TRACE", "INFO", "DEBUG"]);
-
-/// The order this service states the `ExecutionStatus` value set in, paired with the
-/// values the model declares.
-///
-/// RECORDED text: the model declares the enum's members in another order
-/// (`smithy_query(query="shape",shape="ExecutionStatus")` -> `RUNNING | SUCCEEDED |
-/// FAILED | TIMED_OUT | ABORTED | PENDING_REDRIVE`), and the order a refusal
-/// ADVERTISES is the service's own rather than the model's declaration order — which
-/// is the order the value set reaches this seam in.
-const EXECUTION_STATUSES: (&[&str], &[&str]) = (
-    &[
-        "RUNNING",
-        "SUCCEEDED",
-        "FAILED",
-        "TIMED_OUT",
-        "ABORTED",
-        "PENDING_REDRIVE",
-    ],
-    &[
-        "SUCCEEDED",
-        "TIMED_OUT",
-        "PENDING_REDRIVE",
-        "ABORTED",
-        "FAILED",
-        "RUNNING",
-    ],
-);
-
-/// The order this service states the `MockResponseValidationMode` value set in,
-/// paired with the values the model declares.
-///
-/// RECORDED text: the model declares the enum's members in another order
-/// (`smithy_query(query="shape",shape="MockResponseValidationMode")` -> `STRICT |
-/// PRESENT | NONE`), and the order a refusal ADVERTISES is the service's own rather
-/// than the model's declaration order — which is the order the value set reaches this
-/// seam in.
-const MOCK_RESPONSE_VALIDATION_MODES: (&[&str], &[&str]) = (
-    &["STRICT", "PRESENT", "NONE"],
-    &["STRICT", "NONE", "PRESENT"],
-);
-
-/// The order this service states the `StateMachineType` value set in, paired with the
-/// values the model declares.
-///
-/// RECORDED text: the model declares the enum's members in another order
-/// (`smithy_query(query="shape",shape="StateMachineType")` -> `STANDARD | EXPRESS`),
-/// and the order a refusal ADVERTISES is the service's own rather than the model's
-/// declaration order — which is the order the value set reaches this seam in.
-const STATE_MACHINE_TYPES: (&[&str], &[&str]) =
-    (&["STANDARD", "EXPRESS"], &["EXPRESS", "STANDARD"]);
-
-/// The order this service states the `LogLevel` value set in, paired with the values the
-/// model declares.
-///
-/// RECORDED text: the model declares the enum's members in another order
-/// (`smithy_query(query="shape",shape="LogLevel")` -> `ALL | ERROR | FATAL | OFF`), and
-/// the order a refusal ADVERTISES is the service's own rather than the model's declaration
-/// order — which is the order the value set reaches this seam in.
-const LOG_LEVELS: (&[&str], &[&str]) = (
-    &["ALL", "ERROR", "FATAL", "OFF"],
-    &["ALL", "FATAL", "ERROR", "OFF"],
-);
-
-/// Every enum value set this service states in an order of its own, as the shared
-/// wording reads such a table
-/// ([`::service_common::validation_message::StatedEnumValueSets`]).
-///
-/// One row per enumerated type whose stated order is known to differ from its
-/// declaration order; a value set absent from this table is stated as the model
-/// declares it, because this service has shown no other order for it. A row is matched
-/// by its declared value SET, so every member targeting one enum — of any operation, at
-/// any depth — advertises that enum's set in the one order.
-const STATED_ENUM_VALUE_SETS: &::service_common::validation_message::StatedEnumValueSets<'_> =
-    &[
-        INSPECTION_LEVELS,
-        EXECUTION_STATUSES,
-        MOCK_RESPONSE_VALIDATION_MODES,
-        STATE_MACHINE_TYPES,
-        LOG_LEVELS,
-    ];
-
 /// The `@pattern` expressions this service PUBLISHES exactly as its model declares
 /// them, anchors included.
 ///
@@ -311,9 +226,15 @@ const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = {
 
 /// `violation` as THIS SERVICE states it: its value in the member's modelled type
 /// ([`in_modelled_type`]), the COLLECTION it submitted quoted where that collection is
-/// determined by the walk's own summary of it, and its enum value set in the order the
-/// service advertises that enum's values in ([`STATED_ENUM_VALUE_SETS`], through the
-/// shared seam).
+/// determined by the walk's own summary of it, and its enum value set in the order this
+/// service's front door walks its table of the admissible values
+/// ([`::service_common::validation_message::in_hashed_enum_order`], the tree's one home
+/// for that derivation).
+///
+/// The enum half is a DERIVATION over the declared values, not a table of recorded
+/// orders: every enumerated type of this model — in any operation, in whatever binding
+/// carried the value, at any depth — is advertised by the one rule, so a type nothing
+/// has recorded a refusal of is listed the same way as one that has.
 ///
 /// The collection half is the shared restoring rule
 /// ([`::service_common::validation_message::quoting_an_empty_submitted_collection`]):
@@ -321,11 +242,10 @@ const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = {
 /// list is the one a layer holding the violations alone can state, since the walk's
 /// `0 items` summary determines it completely.
 fn as_this_service_states_it(violation: &Violation) -> Violation {
-    ::service_common::validation_message::in_stated_enum_order(
+    ::service_common::validation_message::in_hashed_enum_order(
         &::service_common::validation_message::quoting_an_empty_submitted_collection(
             in_modelled_type(violation),
         ),
-        STATED_ENUM_VALUE_SETS,
     )
 }
 
