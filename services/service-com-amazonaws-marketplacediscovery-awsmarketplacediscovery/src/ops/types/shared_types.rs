@@ -11,6 +11,20 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-marketplacediscovery-awsmarketplacediscovery.json");
 
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#SellerInformation")]
+#[derive(Debug, Clone, Default)]
+pub struct SellerInformation {
+    pub seller_profile_id: String,
+    pub display_name: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#OfferAssociatedEntity")]
+#[derive(Debug, Clone, Default)]
+pub struct OfferAssociatedEntity {
+    pub product: ProductInformation,
+    pub offer_set: Option<OfferSetInformation>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ProductInformation")]
 #[derive(Debug, Clone, Default)]
 pub struct ProductInformation {
@@ -19,40 +33,11 @@ pub struct ProductInformation {
     pub manufacturer: SellerInformation,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#SellerInformation")]
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#OfferSetInformation")]
 #[derive(Debug, Clone, Default)]
-pub struct SellerInformation {
-    pub seller_profile_id: String,
-    pub display_name: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#OfferInformation")]
-#[derive(Debug, Clone, Default)]
-pub struct OfferInformation {
-    pub offer_id: String,
-    pub offer_name: Option<String>,
+pub struct OfferSetInformation {
+    pub offer_set_id: String,
     pub seller_of_record: SellerInformation,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ListingBadge")]
-#[derive(Debug, Clone, Default)]
-pub struct ListingBadge {
-    pub display_name: String,
-    pub badge_type: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#Category")]
-#[derive(Debug, Clone, Default)]
-pub struct Category {
-    pub category_id: String,
-    pub display_name: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#FulfillmentOptionSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct FulfillmentOptionSummary {
-    pub fulfillment_option_type: String,
-    pub display_name: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PricingModel")]
@@ -62,10 +47,41 @@ pub struct PricingModel {
     pub display_name: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PricingUnit")]
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PurchaseOptionBadge")]
 #[derive(Debug, Clone, Default)]
-pub struct PricingUnit {
-    pub pricing_unit_type: String,
+pub struct PurchaseOptionBadge {
+    pub display_name: String,
+    pub badge_type: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#SellerComplianceDocument")]
+#[derive(Debug, Clone, Default)]
+pub struct SellerComplianceDocument {
+    pub content_type: String,
+    pub value: String,
+    pub display_name: Option<String>,
+    pub document_type: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#BatchGetError")]
+#[derive(Debug, Clone, Default)]
+pub struct BatchGetError {
+    pub identifier: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#FulfillmentOptionSummary")]
+#[derive(Debug, Clone, Default)]
+pub struct FulfillmentOptionSummary {
+    pub fulfillment_option_type: String,
+    pub display_name: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#Category")]
+#[derive(Debug, Clone, Default)]
+pub struct Category {
+    pub category_id: String,
     pub display_name: String,
 }
 
@@ -104,6 +120,42 @@ pub struct Resource {
     pub display_name: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#SellerEngagement")]
+#[derive(Debug, Clone, Default)]
+pub struct SellerEngagement {
+    pub engagement_type: String,
+    pub content_type: String,
+    pub value: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PurchaseIndicator")]
+#[derive(Debug, Clone, Default)]
+pub struct PurchaseIndicator {
+    pub indicator_type: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#OfferInformation")]
+#[derive(Debug, Clone, Default)]
+pub struct OfferInformation {
+    pub offer_id: String,
+    pub offer_name: Option<String>,
+    pub seller_of_record: SellerInformation,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ListingBadge")]
+#[derive(Debug, Clone, Default)]
+pub struct ListingBadge {
+    pub display_name: String,
+    pub badge_type: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PricingUnit")]
+#[derive(Debug, Clone, Default)]
+pub struct PricingUnit {
+    pub pricing_unit_type: String,
+    pub display_name: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ReviewSummary")]
 #[derive(Debug, Clone, Default)]
 pub struct ReviewSummary {
@@ -120,38 +172,36 @@ pub struct ReviewSourceSummary {
     pub total_reviews: i64,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#SellerEngagement")]
-#[derive(Debug, Clone, Default)]
-pub struct SellerEngagement {
-    pub engagement_type: String,
-    pub content_type: String,
-    pub value: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PurchaseIndicator")]
-#[derive(Debug, Clone, Default)]
-pub struct PurchaseIndicator {
-    pub indicator_type: String,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ResourceNotFoundException")]
 #[derive(Debug, Clone, Default)]
 pub struct ResourceNotFoundException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#OfferSetInformation")]
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#LegalTerm")]
 #[derive(Debug, Clone, Default)]
-pub struct OfferSetInformation {
-    pub offer_set_id: String,
-    pub seller_of_record: SellerInformation,
+pub struct LegalTerm {
+    pub id: String,
+    pub r#type: String,
+    pub documents: Vec<DocumentItem>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PurchaseOptionBadge")]
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#DocumentItem")]
 #[derive(Debug, Clone, Default)]
-pub struct PurchaseOptionBadge {
-    pub display_name: String,
-    pub badge_type: String,
+pub struct DocumentItem {
+    pub r#type: String,
+    pub url: String,
+    pub version: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ValidityTerm")]
+#[derive(Debug, Clone, Default)]
+pub struct ValidityTerm {
+    pub id: String,
+    pub r#type: String,
+    pub agreement_duration: Option<String>,
+    pub agreement_end_date: Option<::aws_smithy_types::DateTime>,
+    pub agreement_start_date: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#SearchFilter")]
@@ -160,6 +210,38 @@ pub struct SearchFilter {
     pub filter_type: String,
     pub filter_values: Vec<String>,
 }
+
+/// The values `ApiAuthorizationType` accepts on the wire.
+pub const API_AUTHORIZATION_TYPE_VALUES: &[&str] = &["API_KEY", "OAUTH2", "PAYMENT_TOKEN"];
+
+
+/// The values `ApiEndpointSchemaType` accepts on the wire.
+pub const API_ENDPOINT_SCHEMA_TYPE_VALUES: &[&str] = &["OPEN_API", "SMITHY_AST"];
+
+
+/// The values `ApiEndpointType` accepts on the wire.
+pub const API_ENDPOINT_TYPE_VALUES: &[&str] = &["DYNAMIC", "STATIC"];
+
+
+/// The values `ApiIntegrationProtocolType` accepts on the wire.
+pub const API_INTEGRATION_PROTOCOL_TYPE_VALUES: &[&str] = &["A2A", "MCP"];
+
+
+/// The values `ApiPaymentProtocol` accepts on the wire.
+pub const API_PAYMENT_PROTOCOL_VALUES: &[&str] = &["X402"];
+
+
+/// The values `ApiQuickLaunchStatus` accepts on the wire.
+pub const API_QUICK_LAUNCH_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `ApiType` accepts on the wire.
+pub const API_TYPE_VALUES: &[&str] = &["AGENT", "GUARDRAIL", "KNOWLEDGE_BASE", "MCP_SERVER", "OTHER"];
+
+
+/// The values `BatchGetErrorCode` accepts on the wire.
+pub const BATCH_GET_ERROR_CODE_VALUES: &[&str] = &["INTERNAL_SERVICE_ERROR", "RESOURCE_NOT_FOUND"];
+
 
 /// The values `BillingPeriodType` accepts on the wire.
 pub const BILLING_PERIOD_TYPE_VALUES: &[&str] = &["Monthly"];
@@ -193,6 +275,14 @@ pub const LISTING_ATTRIBUTE_TYPE_VALUES: &[&str] = &["CASE_STUDY", "SPECIALIZATI
 pub const LISTING_BADGE_TYPE_VALUES: &[&str] = &["AWS_FREE_TIER", "DEPLOYED_ON_AWS", "FREE_TRIAL", "MULTI_PRODUCT", "QUICK_LAUNCH"];
 
 
+/// The values `PaymentProtocolType` accepts on the wire.
+pub const PAYMENT_PROTOCOL_TYPE_VALUES: &[&str] = &["X402"];
+
+
+/// The values `PriceProtection` accepts on the wire.
+pub const PRICE_PROTECTION_VALUES: &[&str] = &["Disabled", "Enabled"];
+
+
 /// The values `PricingModelType` accepts on the wire.
 pub const PRICING_MODEL_TYPE_VALUES: &[&str] = &["BYOL", "CONTRACT", "FREE", "USAGE"];
 
@@ -214,7 +304,7 @@ pub const PURCHASE_OPTION_FILTER_TYPE_VALUES: &[&str] = &["AVAILABILITY_STATUS",
 
 
 /// The values `PurchaseOptionType` accepts on the wire.
-pub const PURCHASE_OPTION_TYPE_VALUES: &[&str] = &["OFFER", "OFFERSET"];
+pub const PURCHASE_OPTION_TYPE_VALUES: &[&str] = &["OFFER", "OFFERSET", "PRINCIPAL_OFFER"];
 
 
 /// The values `RateCardConstraintType` accepts on the wire.
@@ -238,11 +328,11 @@ pub const SAAS_QUICK_LAUNCH_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `SearchFacetType` accepts on the wire.
-pub const SEARCH_FACET_TYPE_VALUES: &[&str] = &["AVERAGE_CUSTOMER_RATING", "CATEGORY", "CERTIFICATES", "DEPLOYED_ON_AWS", "FULFILLMENT_OPTION_TYPE", "NUMBER_OF_PRODUCTS", "PRICING_MODEL", "PRICING_UNIT", "PUBLISHER", "SELLER_ENGAGEMENT", "SPECIALIZATION", "SPECIALIZATION_CATEGORY", "TRUST_CENTER"];
+pub const SEARCH_FACET_TYPE_VALUES: &[&str] = &["AVERAGE_CUSTOMER_RATING", "CATEGORY", "CERTIFICATES", "DEPLOYED_ON_AWS", "FULFILLMENT_OPTION_TYPE", "NUMBER_OF_PRODUCTS", "PAYMENT_PROTOCOL", "PRICING_MODEL", "PRICING_UNIT", "PUBLISHER", "SELLER_ENGAGEMENT", "SPECIALIZATION", "SPECIALIZATION_CATEGORY", "TRUST_CENTER"];
 
 
 /// The values `SearchFilterType` accepts on the wire.
-pub const SEARCH_FILTER_TYPE_VALUES: &[&str] = &["CATEGORY", "CERTIFICATES", "DEPLOYED_ON_AWS", "FULFILLMENT_OPTION_TYPE", "MAX_AVERAGE_CUSTOMER_RATING", "MIN_AVERAGE_CUSTOMER_RATING", "NUMBER_OF_PRODUCTS", "PRICING_MODEL", "PRICING_UNIT", "PRODUCT_ID", "PUBLISHER", "SELLER_ENGAGEMENT", "SPECIALIZATION", "SPECIALIZATION_CATEGORY", "TRUST_CENTER"];
+pub const SEARCH_FILTER_TYPE_VALUES: &[&str] = &["CATEGORY", "CERTIFICATES", "DEPLOYED_ON_AWS", "FULFILLMENT_OPTION_TYPE", "MAX_AVERAGE_CUSTOMER_RATING", "MIN_AVERAGE_CUSTOMER_RATING", "NUMBER_OF_PRODUCTS", "PAYMENT_PROTOCOL", "PRICING_MODEL", "PRICING_UNIT", "PRODUCT_ID", "PUBLISHER", "SELLER_ENGAGEMENT", "SPECIALIZATION", "SPECIALIZATION_CATEGORY", "TRUST_CENTER"];
 
 
 /// The values `SearchListingsSortBy` accepts on the wire.
@@ -274,7 +364,7 @@ pub const SPECIALIZATION_TYPE_VALUES: &[&str] = &["INDUSTRY", "SERVICES", "USE_C
 
 
 /// The values `TermType` accepts on the wire.
-pub const TERM_TYPE_VALUES: &[&str] = &["ByolPricingTerm", "ConfigurableUpfrontPricingTerm", "FixedUpfrontPricingTerm", "FreeTrialPricingTerm", "LegalTerm", "NetPaymentTerm", "PaymentScheduleTerm", "RecurringPaymentTerm", "RenewalTerm", "SupportTerm", "UsageBasedPricingTerm", "ValidityTerm", "VariablePaymentTerm"];
+pub const TERM_TYPE_VALUES: &[&str] = &["ByolPricingTerm", "CommitmentTerm", "ConfigurableUpfrontPricingTerm", "DiscountPricingTerm", "FixedUpfrontPricingTerm", "FreeTrialPricingTerm", "LegalTerm", "NetPaymentTerm", "PaymentScheduleTerm", "RecurringPaymentTerm", "RenewalTerm", "SupportTerm", "UsageBasedPricingTerm", "ValidityTerm", "VariablePaymentTerm"];
 
 
 /// The values `TrustCenterControlDomain` accepts on the wire.

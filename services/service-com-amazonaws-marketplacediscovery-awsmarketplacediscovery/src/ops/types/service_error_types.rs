@@ -17,12 +17,20 @@
 //! This module is NOT rendered by the scaffold — it carries no `@generated` marker — which
 //! is what keeps the declaration from being lost the next time the model is refreshed.
 //!
+//! WHERE THE `mod` LINE LIVES. Not in `types/mod.rs`: that file carries `@generated`, so a
+//! model update rewrites it listing exactly the modules the generator rendered and drops a
+//! hand-written module's `mod` line from it (which is how this declaration was lost once
+//! already). The declaration is [`crate::service::types_local`] instead — `src/service.rs`
+//! is emitted once and never regenerated — so a handler picks these names up with
+//! `use crate::service::types_local::*;` beside its `use super::types::*;`, and the parent
+//! of this module is no longer `types`.
+//!
 //! The other three are not declared: nothing in this crate constructs them. A constraint
 //! refusal is worded by `crate::service::validation` over the framework's own 400 channel
 //! (`crate::scaffolded`), and this emulator neither throttles nor faults.
 #![allow(unused_imports)]
 
-use super::*;
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-marketplacediscovery-awsmarketplacediscovery.json");
 

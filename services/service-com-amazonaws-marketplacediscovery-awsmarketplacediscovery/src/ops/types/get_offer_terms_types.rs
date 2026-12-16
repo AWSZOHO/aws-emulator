@@ -45,6 +45,7 @@ pub enum OfferTerm {
     validityTerm(ValidityTerm),
     variablePaymentTerm(VariablePaymentTerm),
     netPaymentTerm(NetPaymentTerm),
+    commitmentTerm(CommitmentTerm),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ByolPricingTerm")]
@@ -142,22 +143,6 @@ pub struct FreeTrialPricingTerm {
     pub r#type: String,
     pub duration: Option<String>,
     pub grants: Vec<GrantItem>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#LegalTerm")]
-#[derive(Debug, Clone, Default)]
-pub struct LegalTerm {
-    pub id: String,
-    pub r#type: String,
-    pub documents: Vec<DocumentItem>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#DocumentItem")]
-#[derive(Debug, Clone, Default)]
-pub struct DocumentItem {
-    pub r#type: String,
-    pub url: String,
-    pub version: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PaymentScheduleTerm")]
@@ -264,16 +249,6 @@ pub struct UsageBasedRateCardItem {
     pub rate_card: Vec<RateCardItem>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ValidityTerm")]
-#[derive(Debug, Clone, Default)]
-pub struct ValidityTerm {
-    pub id: String,
-    pub r#type: String,
-    pub agreement_duration: Option<String>,
-    pub agreement_end_date: Option<::aws_smithy_types::DateTime>,
-    pub agreement_start_date: Option<::aws_smithy_types::DateTime>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#VariablePaymentTerm")]
 #[derive(Debug, Clone, Default)]
 pub struct VariablePaymentTerm {
@@ -290,5 +265,14 @@ pub struct NetPaymentTerm {
     pub id: String,
     pub r#type: String,
     pub payment_due_period: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#CommitmentTerm")]
+#[derive(Debug, Clone, Default)]
+pub struct CommitmentTerm {
+    pub id: String,
+    pub r#type: String,
+    pub currency_code: String,
+    pub total_amount: String,
 }
 

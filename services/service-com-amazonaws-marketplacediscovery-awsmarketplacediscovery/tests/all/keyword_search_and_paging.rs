@@ -312,7 +312,7 @@ async fn every_purchase_option_page_is_continuable_while_rows_remain() {
 
     // Rows: no filter at all, each purchase option TYPE the model declares, and a product
     // filter no record carries (nothing to page).
-    let cases: [(&str, Value); 4] = [
+    let cases: [(&str, Value); 5] = [
         ("no filter", Value::Null),
         (
             "PURCHASE_OPTION_TYPE=OFFER",
@@ -321,6 +321,10 @@ async fn every_purchase_option_page_is_continuable_while_rows_remain() {
         (
             "PURCHASE_OPTION_TYPE=OFFERSET",
             json!([{ "filterType": "PURCHASE_OPTION_TYPE", "filterValues": ["OFFERSET"] }]),
+        ),
+        (
+            "PURCHASE_OPTION_TYPE=PRINCIPAL_OFFER",
+            json!([{ "filterType": "PURCHASE_OPTION_TYPE", "filterValues": ["PRINCIPAL_OFFER"] }]),
         ),
         (
             "PRODUCT_ID=p-no-such-product",
@@ -340,13 +344,32 @@ async fn every_purchase_option_page_is_continuable_while_rows_remain() {
             input
         };
 
-        let whole = ok(
-            &router,
-            "listPurchaseOptions",
-            &page_input(MAX_PAGE, None),
-        )
-        .await;
-        let expected = ids(&array(&whole, "purchaseOptions"), "purchaseOptionId");
+        // Every row the query selects, paged to exhaustion: `maxResults` is bounded at 100
+        // and the catalog holds more purchase options than one page carries, so one page is
+        // not the whole result set.
+        let mut expected: Vec<String> = Vec::new();
+        let mut whole_token: Option<String> = None;
+        loop {
+            let body = ok(
+                &router,
+                "listPurchaseOptions",
+                &page_input(MAX_PAGE, whole_token.clone()),
+            )
+            .await;
+            expected.extend(ids(&array(&body, "purchaseOptions"), "purchaseOptionId"));
+            whole_token = body
+                .get("nextToken")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            if whole_token.is_none() {
+                break;
+            }
+            assert!(
+                expected.len() < 10_000,
+                "case {case}: paging must terminate, collected {}",
+                expected.len()
+            );
+        }
 
         for max_results in PAGE_SIZES {
             let case = format!("{case} maxResults={max_results}");

@@ -101,6 +101,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The service-level error shapes no `types/` module carries, `AccessDeniedException` among
+// them: see `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -214,43 +218,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let locale = product.text.content_locale(preferred);
-        let text = product.text.text(locale);
+        // The ONE projection of a product record, shared with `BatchGetProduct`
+        // (`crate::state::batch_results`): `GetProductResult` has the same members as this
+        // output, so the two reads of one product cannot report it differently.
+        let result =
+            state.product_result(product, preferred, &announced, crate::state::now_secs());
 
         Ok(GetProductOutput {
-            locale: Some(locale.to_string()),
-            product_id: product.product_id.clone(),
-            catalog: state.catalog.clone(),
-            product_name: text.name.clone(),
-            manufacturer: product.manufacturer.clone(),
-            // Derived from the product's fulfillment options, the single record of how it
-            // is delivered, so the deployment it reports cannot contradict them.
-            deployed_on_aws: product.deployed_on_aws().to_string(),
-            short_description: text.short_description.clone(),
-            long_description: text.long_description.clone(),
-            logo_thumbnail_url: product.logo.announced(&announced),
-            // Derived from the product's fulfillment options, the single record of how
-            // it is fulfilled, so this list and `ListFulfillmentOptions` cannot disagree.
-            fulfillment_option_summaries: product.fulfillment_option_summaries(),
-            categories: product.categories.clone(),
-            highlights: product.highlights.clone(),
-            promotional_media: crate::state::announced_promotional_media(
-                &product.promotional_media,
-                &announced,
-            ),
-            resources: crate::state::announced_resources(&product.resources, &announced),
-            seller_engagements: crate::state::announced_engagements(
-                &product.seller_engagements,
-                &announced,
-            ),
-            // The listing whose `associatedEntities` name this product: stored on the
-            // product as the back-pointer to it, so the two directions cannot disagree.
-            listing_id: product.listing_id.clone(),
-            // Derived from the offers that cover this product, the single record of how it
-            // is bought, so a purchase condition it reports cannot contradict the purchase
-            // options `ListPurchaseOptions` reports for the same offers.
-            purchase_indicators: state
-                .product_purchase_indicators(&product.product_id, crate::state::now_secs()),
+            locale: result.locale,
+            product_id: result.product_id,
+            catalog: result.catalog,
+            product_name: result.product_name,
+            manufacturer: result.manufacturer,
+            deployed_on_aws: result.deployed_on_aws,
+            short_description: result.short_description,
+            long_description: result.long_description,
+            logo_thumbnail_url: result.logo_thumbnail_url,
+            fulfillment_option_summaries: result.fulfillment_option_summaries,
+            categories: result.categories,
+            highlights: result.highlights,
+            promotional_media: result.promotional_media,
+            resources: result.resources,
+            seller_engagements: result.seller_engagements,
+            listing_id: result.listing_id,
+            purchase_indicators: result.purchase_indicators,
         })
     }
 }

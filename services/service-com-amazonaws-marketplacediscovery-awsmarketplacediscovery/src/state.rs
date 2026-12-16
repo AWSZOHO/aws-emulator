@@ -95,6 +95,19 @@ mod fulfillment_option_identity;
 mod breadth_rows;
 pub(crate) use breadth_rows::*;
 
+/// What an API fulfillment option publishes beyond its type, and the payment protocols a
+/// listing supports because of it.
+mod api_fulfillment;
+pub use api_fulfillment::{api_option, payment_protocol, ApiAccess};
+
+/// The principal offers this catalog holds, the third kind of purchase option.
+mod principal_offers;
+pub use principal_offers::{announced_principal_offer_terms, PrincipalOffer};
+
+/// The one projection of an offer and of a product, shared by the single and batch reads.
+mod batch_results;
+pub use batch_results::{batch_get_not_found, reject_repeated_batch_identifiers};
+
 pub(crate) use fulfillment_option_identity::issued_fulfillment_option_id;
 
 pub(crate) use seller_publishing::{
@@ -134,17 +147,22 @@ pub use listing_reviews::{
 use crate::ops::types::{
     AmazonMachineImageEbsVolume, AmazonMachineImageFulfillmentOption,
     AmazonMachineImageOperatingSystem, AmazonMachineImageRecommendation,
-    AmazonMachineImageSecurityGroup, ApiFulfillmentOption, AwsSupportedService,
-    AwsVpcSseConnectFulfillmentOption, Category, CloudFormationFulfillmentOption,
+    AmazonMachineImageSecurityGroup, ApiAccessConfiguration, ApiAgenticCommerceConfiguration,
+    ApiEndpoint, ApiFulfillmentOption, ApiIntegrationProtocol, ApiKmsKeySource,
+    ApiPublicKeySource, ApiRegistrationWithSellerConfiguration, AwsSupportedService,
+    AwsVpcSseConnectFulfillmentOption, BatchGetError, Category, CloudFormationFulfillmentOption,
     ContainerFulfillmentOption, ContainerOperatingSystem, DataArtifact,
-    DataAsAServiceFulfillmentOption, DataExchangeFulfillmentOption, DocumentItem,
+    DataAsAServiceFulfillmentOption, DataExchangeFulfillmentOption, DimensionDiscount,
+    DiscountAppliesTo, DiscountPricingTerm, DiscountProduct, DiscountRule, DocumentItem,
     Ec2ImageBuilderComponentFulfillmentOption, EcrPublicFulfillmentOption,
     EksAddOnFulfillmentOption,
     EksAddOnOperatingSystem, FreeTrialPricingTerm, FulfillmentOption, FulfillmentOptionSummary,
+    GetOfferResult, GetProductResult,
     GrantItem, HelmFulfillmentOption, RenewalTerm,
     HelmOperatingSystem, LegalTerm, ListingBadge, ListingSummary,
-    ListingSummaryAssociatedEntity, OfferInformation, OfferSetInformation, OfferTerm, PricingModel,
-    PricingUnit, ProductInformation, ProfessionalServicesFulfillmentOption,
+    ListingSummaryAssociatedEntity, OfferAssociatedEntity, OfferInformation, OfferSetInformation,
+    OfferTerm, PaymentProtocol, PricingModel,
+    PricingUnit, PrincipalOfferTerm, ProductInformation, ProfessionalServicesFulfillmentOption,
     PurchaseOptionAssociatedEntity, PurchaseOptionBadge,
     PromotionalEmbeddedImage, PromotionalEmbeddedVideo, PromotionalMedia, PurchaseOptionSummary,
     RateCardItem, RecurringPaymentTerm, Resource, ReviewSourceSummary,
@@ -486,19 +504,32 @@ impl FulfillmentOptionRecord {
     ///
     /// `fulfillmentUrl` and `launchUrl` are the two addresses a BUYER follows rather than
     /// calls, so they have to lead back to this emulator; every other member is the stored
-    /// record's, unchanged.
+    /// record's, unchanged. An API option names the same registration landing page through
+    /// its `registrationWithSeller` access model, stored as that page's path, so it is
+    /// announced on the same address the SaaS members are.
     pub fn announced(&self, locale: &str, endpoint_base: &str) -> FulfillmentOption {
         let mut option = self.option(locale);
-        if let FulfillmentOption::saasFulfillmentOption(saas) = &mut option {
-            let id = saas.fulfillment_option_id.clone();
-            saas.fulfillment_url = self
-                .served_pages
-                .names(SaasPage::Registration)
-                .then(|| saas_page_url(endpoint_base, &id, SaasPage::Registration));
-            saas.launch_url = self
-                .served_pages
-                .names(SaasPage::Launch)
-                .then(|| saas_page_url(endpoint_base, &id, SaasPage::Launch));
+        match &mut option {
+            FulfillmentOption::saasFulfillmentOption(saas) => {
+                let id = saas.fulfillment_option_id.clone();
+                saas.fulfillment_url = self
+                    .served_pages
+                    .names(SaasPage::Registration)
+                    .then(|| saas_page_url(endpoint_base, &id, SaasPage::Registration));
+                saas.launch_url = self
+                    .served_pages
+                    .names(SaasPage::Launch)
+                    .then(|| saas_page_url(endpoint_base, &id, SaasPage::Launch));
+            }
+            FulfillmentOption::apiFulfillmentOption(api) => {
+                for model in &mut api.access_models {
+                    if let ApiAccessConfiguration::registrationWithSeller(registration) = model {
+                        registration.fulfillment_url =
+                            announced_page(&registration.fulfillment_url, endpoint_base);
+                    }
+                }
+            }
+            _ => {}
         }
         option
     }
@@ -515,14 +546,18 @@ impl FulfillmentOptionRecord {
 
     /// Whether this option supports Quick Launch.
     ///
-    /// Only a SaaS option can: `quickLaunch` ("Specifies whether the SaaS product supports
-    /// quick-launch deployment") is a member of `SaasFulfillmentOption` alone, and no other
-    /// member of the `FulfillmentOption` union models quick launch at all.
+    /// Two arms of the `FulfillmentOption` union model it: `SaasFulfillmentOption$quickLaunch`
+    /// ("Specifies whether the SaaS product supports quick-launch deployment") and
+    /// `ApiFulfillmentOption$quickLaunch` ("Specifies whether the fulfillment option supports
+    /// Quick Launch"). No other arm models quick launch at all, so no other arm claims it.
     pub fn supports_quick_launch(&self) -> bool {
-        matches!(
-            &self.default,
-            FulfillmentOption::saasFulfillmentOption(option) if option.quick_launch == "ENABLED"
-        )
+        match &self.default {
+            FulfillmentOption::saasFulfillmentOption(option) => option.quick_launch == "ENABLED",
+            FulfillmentOption::apiFulfillmentOption(option) => {
+                option.quick_launch.as_deref() == Some("ENABLED")
+            }
+            _ => false,
+        }
     }
 
     /// The summary of this option's type, as `FulfillmentOptionSummary`.
@@ -831,6 +866,12 @@ pub struct ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
     pub products: BTreeMap<String, Product>,
     pub offers: BTreeMap<String, Offer>,
     pub offer_sets: BTreeMap<String, OfferSet>,
+    /// The principal offers this catalog holds, the third kind of purchase option
+    /// ([`principal_offers`]).
+    pub principal_offers: BTreeMap<String, PrincipalOffer>,
+    /// The terms attached to each principal offer, in the order `GetPrincipalOfferTerms`
+    /// pages over them.
+    pub principal_offer_terms: BTreeMap<String, Vec<PrincipalOfferTerm>>,
     /// The terms attached to each offer, in the order `GetOfferTerms` pages over them.
     pub offer_terms: BTreeMap<String, Vec<OfferTerm>>,
     /// The instant this catalog was seeded at, in seconds since the Unix epoch.
@@ -1044,6 +1085,14 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
             // "The seller engagement options available for this listing": the listing's
             // own stored engagements, the same list `GetListing` reports.
             seller_engagements: Some(listing.seller_engagements.clone()),
+            // "The payment protocols that the listing supports": those its products'
+            // fulfillment options accept ([`api_fulfillment`]). An optional member is
+            // emitted only where the record holds a value for it, so a listing no option of
+            // which accepts one carries no member at all rather than an empty list.
+            payment_protocols: {
+                let protocols = self.listing_payment_protocols(listing);
+                (!protocols.is_empty()).then_some(protocols)
+            },
         }
     }
 
@@ -1335,10 +1384,10 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
 
     /// Every purchase option in the catalog, ordered by `purchaseOptionId`.
     ///
-    /// A purchase option is not a record of its own: the model defines exactly two kinds —
-    /// `OFFER` and `OFFERSET` (`PurchaseOptionType`) — so each row is projected from the
-    /// stored offer or offer set it names, and `availabilityStatus` is derived from
-    /// `expirationTime` against `now_secs`.
+    /// A purchase option is not a record of its own: the model defines exactly three kinds —
+    /// `OFFER`, `OFFERSET` and `PRINCIPAL_OFFER` (`PurchaseOptionType`) — so each row is
+    /// projected from the stored offer, offer set or principal offer it names, and
+    /// `availabilityStatus` is derived from `expirationTime` against `now_secs`.
     pub fn purchase_options(
         &self,
         now_secs: i64,
@@ -1401,6 +1450,8 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
                     .to_string(),
             });
         }
+
+        entries.extend(self.principal_offer_entries(now_secs, preferred));
 
         entries.sort_by(|a, b| {
             a.summary
@@ -2155,24 +2206,6 @@ fn saas_option(
     .serving(pages)
 }
 
-/// An API fulfillment option: the buyer calls the seller's API, so the option names the
-/// AWS services the integration is supported on.
-fn api_option(
-    id: &str,
-    usage_instructions: &str,
-    services: Vec<AwsSupportedService>,
-) -> FulfillmentOptionRecord {
-    FulfillmentOptionRecord::new(FulfillmentOption::apiFulfillmentOption(
-        ApiFulfillmentOption {
-            fulfillment_option_id: id.to_string(),
-            fulfillment_option_type: "API".to_string(),
-            fulfillment_option_display_name: fulfillment_option_display_name("API"),
-            usage_instructions: Some(usage_instructions.to_string()),
-            aws_supported_services: services,
-        },
-    ))
-}
-
 /// An Amazon Machine Image fulfillment option, with the operating systems it ships and
 /// the instance type and EBS volumes recommended for running it.
 fn ami_option(
@@ -2808,6 +2841,8 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
         products: BTreeMap::new(),
         offers: BTreeMap::new(),
         offer_sets: BTreeMap::new(),
+        principal_offers: BTreeMap::new(),
+        principal_offer_terms: BTreeMap::new(),
         offer_terms: BTreeMap::new(),
         seeded_at: now,
         // One key per store, from the system's randomness: see `PageCursorKey`.
@@ -2956,6 +2991,15 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                         "Amazon API Gateway",
                         "Fronts the Acme Analytics REST API.",
                     )],
+                    available_for_fulfillment_since(1),
+                    // The one option of this catalog an agent can transact with: it accepts
+                    // the x402 payment protocol, which is what its listing reports as a
+                    // payment protocol it supports.
+                    ApiAccess {
+                        api_type: "MCP_SERVER",
+                        quick_launch: "ENABLED",
+                        payment_protocols: &["X402"],
+                    },
                 ),
             ],
         },
@@ -3692,6 +3736,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
 
     seed_breadth(&mut state, now);
     taxonomy_rows::seed_taxonomy_rows(&mut state, now);
+    // Last, because a principal offer's discount term names the products it applies to and
+    // reads them off the records seeded above.
+    principal_offers::seed_principal_offers(&mut state, now);
 
     state
 }
@@ -3897,6 +3944,15 @@ fn fulfillment_option_for_type(
                 "Amazon API Gateway",
                 &format!("Fronts the {name} API."),
             )],
+            available_from,
+            // A generated row's API option is registered for and called with the key that
+            // registration issues; it transacts under no payment protocol and supports no
+            // quick launch, so it claims neither.
+            ApiAccess {
+                api_type: "OTHER",
+                quick_launch: "DISABLED",
+                payment_protocols: &[],
+            },
         ),
         "AMAZON_MACHINE_IMAGE" => ami_option(
             id,

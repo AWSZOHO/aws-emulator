@@ -61,10 +61,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// through. Each session's position in the rollout is independent of every other's, so the
 /// sample must be large enough that a reading at the SMALLEST share a schedule here grows
 /// through (a quarter of the fleet) cannot serve the previous version to every session of it:
-/// at a quarter, sixteen independent sessions all miss the new version about once in a
-/// hundred samples, and a schedule is read part-way through more than once, so the split is
-/// observed whatever the draw.
-const SAMPLE_PER_READING: usize = 16;
+/// at a quarter, sixty-four independent sessions all missing the new version is a draw of
+/// about one in ten thousand million, so the split is observed whatever the draw and whatever
+/// the host's timing — including a schedule that is read part-way through only ONCE, which is
+/// what a grid of few steps gives. The sampling stops as soon as both versions have been
+/// served at one reading, so the larger bound costs nothing on the ordinary draw.
+const SAMPLE_PER_READING: usize = 64;
 
 /// How many fresh sessions are sampled once the rollout has reached every target, where
 /// every one of them must be served the new version.
@@ -223,6 +225,11 @@ async fn watch_a_rollout(row: &Row) {
                          {index} was served {:?}",
                         String::from_utf8_lossy(other)
                     ),
+                }
+                // Both versions served at one reading is the whole observation, so the rest
+                // of the sample is not drawn.
+                if on_new > 0 && on_previous > 0 {
+                    break;
                 }
             }
         }

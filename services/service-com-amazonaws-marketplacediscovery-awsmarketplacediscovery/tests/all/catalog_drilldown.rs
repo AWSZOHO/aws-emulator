@@ -669,11 +669,32 @@ async fn a_next_token_that_was_not_issued_for_this_query_is_refused() {
 #[tokio::test]
 async fn purchase_option_filters_select_rows_from_state() {
     let router = router();
-    let all = ok(&router, "listPurchaseOptions", &json!({ "maxResults": 100 })).await;
-    let all_rows = array(&all, "purchaseOptions");
+    // Paged to exhaustion rather than read as one page: `maxResults` is bounded at 100
+    // (`ListPurchaseOptionsInput$maxResults`), and the catalog holds more purchase options
+    // than one page carries, so a single page is not "every row".
+    let mut all_rows: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut input = json!({ "maxResults": 100 });
+        if let Some(token) = &token {
+            input["nextToken"] = json!(token);
+        }
+        let body = ok(&router, "listPurchaseOptions", &input).await;
+        all_rows.extend(array(&body, "purchaseOptions"));
+        match body.get("nextToken").and_then(Value::as_str) {
+            Some(next) => token = Some(next.to_string()),
+            None => break,
+        }
+        assert!(
+            all_rows.len() < 10_000,
+            "case listPurchaseOptions: paging must terminate, collected {}",
+            all_rows.len()
+        );
+    }
     assert!(
         all_rows.len() > 2,
-        "case setup: the seeded catalog must hold several purchase options, got {all}"
+        "case setup: the seeded catalog must hold several purchase options, got {}",
+        all_rows.len()
     );
     let all_ids = ids(&all_rows, "purchaseOptionId");
 
@@ -681,19 +702,20 @@ async fn purchase_option_filters_select_rows_from_state() {
         .first()
         .and_then(|entity| entity.get("product").cloned())
         .map(|product| text(&product, "productId"))
-        .unwrap_or_else(|| panic!("case setup: expected an associated product in {all}"));
+        .unwrap_or_else(|| panic!("case setup: expected an associated product in {}", all_rows[0]));
     let a_seller = all_rows[0]
         .get("sellerOfRecord")
         .map(|seller| text(seller, "sellerProfileId"))
         .unwrap_or_default();
 
-    // One row per documented filter type (PurchaseOptionFilterType), including both
-    // values of the two-valued ones.
-    let cases: [(&str, Vec<String>); 7] = [
+    // One row per documented filter type (PurchaseOptionFilterType), including every value
+    // of the multi-valued ones.
+    let cases: [(&str, Vec<String>); 8] = [
         ("PRODUCT_ID", vec![a_product.clone()]),
         ("SELLER_OF_RECORD_PROFILE_ID", vec![a_seller.clone()]),
         ("PURCHASE_OPTION_TYPE", vec!["OFFER".to_string()]),
         ("PURCHASE_OPTION_TYPE", vec!["OFFERSET".to_string()]),
+        ("PURCHASE_OPTION_TYPE", vec!["PRINCIPAL_OFFER".to_string()]),
         ("VISIBILITY_SCOPE", vec!["PRIVATE".to_string()]),
         ("AVAILABILITY_STATUS", vec!["AVAILABLE".to_string()]),
         ("AVAILABILITY_STATUS", vec!["EXPIRED".to_string()]),

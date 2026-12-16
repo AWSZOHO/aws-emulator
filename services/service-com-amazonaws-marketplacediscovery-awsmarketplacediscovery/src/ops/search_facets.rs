@@ -83,6 +83,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The service-level error shapes no `types/` module carries, `AccessDeniedException` among
+// them: see `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -475,6 +479,19 @@ fn listing_facet_values(
                 (
                     engagement.engagement_type.clone(),
                     seller_engagement_display_name(&engagement.engagement_type).to_string(),
+                )
+            })
+            .collect(),
+        // "The payment protocols that the listing supports": those its products' fulfillment
+        // options accept, which is what the `PAYMENT_PROTOCOL` filter selects on — one
+        // projection for both (`crate::state::api_fulfillment`).
+        "PAYMENT_PROTOCOL" => state
+            .listing_payment_protocols(listing)
+            .iter()
+            .map(|protocol| {
+                (
+                    protocol.payment_protocol_type.clone(),
+                    protocol.display_name.clone(),
                 )
             })
             .collect(),

@@ -47,17 +47,17 @@ pub fn validate_search_filters(filters: &[SearchFilter]) -> Result<(), String> {
             // Term filters take identifiers and enum values; the values themselves name
             // catalog records, and one no record carries simply matches nothing.
             //
-            // `PRODUCT_ID` ("One or more product identifiers"), `SELLER_ENGAGEMENT`
+            // `SELLER_ENGAGEMENT`
             // ("One or more `SellerEngagementType` values"), `CERTIFICATES` ("One or more
             // certification identifiers"), `SPECIALIZATION` and
             // `SPECIALIZATION_CATEGORY` ("One or more specialization [category]
-            // identifiers") and `TRUST_CENTER` ("The single value `HAS_TRUST_CENTER`") are
-            // term filters too, so they are taken the same way
-            // (`SearchFilter$filterValues`).
+            // identifiers"), `PAYMENT_PROTOCOL` (one or more `PaymentProtocolType` values)
+            // and `TRUST_CENTER` ("The single value `HAS_TRUST_CENTER`") are term filters
+            // too, so they are taken the same way (`SearchFilter$filterValues`).
             "CATEGORY" | "PUBLISHER" | "FULFILLMENT_OPTION_TYPE" | "PRICING_MODEL"
             | "PRICING_UNIT" | "DEPLOYED_ON_AWS" | "PRODUCT_ID" | "SELLER_ENGAGEMENT"
             | "CERTIFICATES" | "SPECIALIZATION" | "SPECIALIZATION_CATEGORY"
-            | "TRUST_CENTER" => {}
+            | "PAYMENT_PROTOCOL" | "TRUST_CENTER" => {}
             "NUMBER_OF_PRODUCTS" => {
                 for value in values {
                     product_count(value)?;
@@ -174,6 +174,13 @@ pub fn matches_every_search_filter(
                 .seller_engagements
                 .iter()
                 .any(|engagement| values.contains(&engagement.engagement_type)),
+            // "The payment protocols that the listing supports" — those its products'
+            // fulfillment options accept, which is the one projection the facet of the same
+            // name counts over (`crate::state::api_fulfillment`).
+            "PAYMENT_PROTOCOL" => state
+                .listing_payment_protocols(listing)
+                .iter()
+                .any(|protocol| values.contains(&protocol.payment_protocol_type)),
             // The three term filters over a listing's ATTRIBUTES, each matched on exactly
             // the values the attribute read reports and the facet counts
             // (`crate::state::listing_attributes`), so a value taken from a facet selects

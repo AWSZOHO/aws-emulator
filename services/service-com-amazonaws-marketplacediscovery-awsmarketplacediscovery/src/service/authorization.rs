@@ -80,7 +80,7 @@ use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_sto
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 use ::service_common::iam_authorization::{self as iam, Decision};
 
-use crate::ops::types::AccessDeniedException;
+use crate::service::types_local::AccessDeniedException;
 
 /// What a refusal names as the principal of a request whose session credential has already
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.

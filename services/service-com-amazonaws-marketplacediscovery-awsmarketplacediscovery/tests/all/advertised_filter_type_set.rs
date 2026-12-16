@@ -8,7 +8,7 @@
 //! set is a proper SUBSET of the enum shape's membership wherever the shape declares values
 //! the surface does not advertise. For the search surface's `filters[].filterType`
 //! (`SearchFilterList` of `SearchFilter`, which both `SearchListings` and `SearchFacets`
-//! carry) that set is nine of the fifteen `SearchFilterType` values the model declares.
+//! carry) that set is nine of the sixteen `SearchFilterType` values the model declares.
 //!
 //! Two halves, because a clause that lists fewer values than the model declares must not be
 //! read as a narrower service:
@@ -16,7 +16,7 @@
 //! 1. every refusal of an unmodelled `filterType` lists exactly those nine, in one order,
 //!    whatever the operation, the position of the offending entry, the length of the list or
 //!    the value that was rejected;
-//! 2. every filter type the model declares — the six the clause omits included — is still
+//! 2. every filter type the model declares — the seven the clause omits included — is still
 //!    accepted and still filters, so the advertised list is the refusal's words and not an
 //!    acceptance list.
 //!
@@ -38,7 +38,7 @@ use crate::validation_message_rules::refused;
 /// Source: the recorded `SearchListings` refusal of an unmodelled `filterType`, whose
 /// accepted-value list is these nine; the model's own `SearchFilterType`
 /// (`smithy_query(query="shape",shape="SearchFilterType")`, mirrored by
-/// `ops::types::SEARCH_FILTER_TYPE_VALUES`) declares fifteen values and in another order.
+/// `ops::types::SEARCH_FILTER_TYPE_VALUES`) declares sixteen values and in another order.
 const ADVERTISED: &[&str] = &[
     "MAX_AVERAGE_CUSTOMER_RATING",
     "FULFILLMENT_OPTION_TYPE",
@@ -189,7 +189,7 @@ async fn a_refusal_advertises_none_of_the_values_the_surface_does_not_take() {
 }
 
 /// Rule 2: every filter type the model declares is accepted by both search operations,
-/// including each of the six the clause does not advertise — the advertised list is the
+/// including each of the seven the clause does not advertise — the advertised list is the
 /// refusal's fixed text, not a narrowing of what the service takes.
 #[tokio::test]
 async fn every_modelled_filter_type_is_accepted_whether_or_not_it_is_advertised() {

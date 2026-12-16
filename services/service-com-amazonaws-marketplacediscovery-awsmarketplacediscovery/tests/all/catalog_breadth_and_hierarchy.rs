@@ -152,10 +152,19 @@ async fn listings_in_category(router: &MultiServiceRouter, category_id: &str) ->
 
 /// Every purchase option the catalog holds, paged to exhaustion.
 async fn every_purchase_option(router: &MultiServiceRouter) -> Vec<Value> {
+    purchase_options_where(router, Value::Null).await
+}
+
+/// Every purchase option `filters` selects, paged to exhaustion — one page is not the whole
+/// result set, because the catalog holds more rows than `maxResults` is bounded at.
+async fn purchase_options_where(router: &MultiServiceRouter, filters: Value) -> Vec<Value> {
     let mut rows: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
     loop {
         let mut input = json!({ "maxResults": 100 });
+        if !filters.is_null() {
+            input["filters"] = filters.clone();
+        }
         if let Some(token) = &token {
             input["nextToken"] = json!(token);
         }
@@ -695,7 +704,10 @@ async fn a_listings_badges_are_the_attributes_its_own_records_have() {
 }
 
 /// A purchase option is returned by a filter naming its own product and its own seller of
-/// record — for every purchase option the catalog holds, of either purchase option type.
+/// record — for every purchase option the catalog holds that names a product. A
+/// `PRINCIPAL_OFFER` names none (`PurchaseOptionSummary$associatedEntities`: "[f]or
+/// `PRINCIPAL_OFFER` purchase options, this list is empty"), so it is found by its seller
+/// alone.
 #[tokio::test]
 async fn a_purchase_option_is_found_by_a_filter_on_its_product_and_seller_of_record() {
     let router = router();
@@ -705,12 +717,13 @@ async fn a_purchase_option_is_found_by_a_filter_on_its_product_and_seller_of_rec
         "case setup: the catalog must hold several purchase options, got {rows:?}"
     );
 
-    // Rows: every purchase option in the catalog, which differ in type (OFFER and
-    // OFFERSET), in seller of record, and in how many products they cover.
+    // Rows: every purchase option in the catalog, which differ in type (OFFER, OFFERSET and
+    // PRINCIPAL_OFFER), in seller of record, and in how many products they cover.
     let mut types: BTreeSet<String> = BTreeSet::new();
     for row in &rows {
         let purchase_option_id = text(row, "purchaseOptionId");
-        types.insert(text(row, "purchaseOptionType"));
+        let purchase_option_type = text(row, "purchaseOptionType");
+        types.insert(purchase_option_type.clone());
         let seller = row
             .get("sellerOfRecord")
             .map(|seller| text(seller, "sellerProfileId"))
@@ -721,9 +734,30 @@ async fn a_purchase_option_is_found_by_a_filter_on_its_product_and_seller_of_rec
             .map(|product| text(&product, "productId"))
             .collect();
         assert!(
-            !seller.is_empty() && !products.is_empty(),
-            "case {purchase_option_id}: a purchase option names its seller of record and its \
-             products, got {row}"
+            !seller.is_empty(),
+            "case {purchase_option_id}: a purchase option names its seller of record, got {row}"
+        );
+        assert_eq!(
+            products.is_empty(),
+            purchase_option_type == "PRINCIPAL_OFFER",
+            "case {purchase_option_id}: only a PRINCIPAL_OFFER names no product, got {row}"
+        );
+
+        // Whatever its type, the option is among the rows its own seller selects.
+        let by_seller = purchase_options_where(
+            &router,
+            json!([
+                { "filterType": "SELLER_OF_RECORD_PROFILE_ID", "filterValues": [seller] },
+            ]),
+        )
+        .await;
+        assert!(
+            by_seller
+                .iter()
+                .any(|found| text(found, "purchaseOptionId") == purchase_option_id),
+            "case SELLER_OF_RECORD_PROFILE_ID={seller}: expected {purchase_option_id} among \
+             the results, got {} rows",
+            by_seller.len()
         );
 
         for product_id in &products {
@@ -777,11 +811,11 @@ async fn a_purchase_option_is_found_by_a_filter_on_its_product_and_seller_of_rec
     }
     assert_eq!(
         types,
-        ["OFFER", "OFFERSET"]
+        ["OFFER", "OFFERSET", "PRINCIPAL_OFFER"]
             .iter()
             .map(|kind| (*kind).to_string())
             .collect::<BTreeSet<String>>(),
-        "case setup: the catalog must hold both purchase option types, got {types:?}"
+        "case setup: the catalog must hold every purchase option type, got {types:?}"
     );
 
     // A product the catalog does not hold matches nothing, and is an empty list rather than

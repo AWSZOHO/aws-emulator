@@ -86,6 +86,16 @@ pub mod saas_fulfillment_page;
 /// The one way this service answers a fetch of an address it published itself, shared by
 /// every plane that publishes one.
 mod served_document;
+/// The modelled error shapes the generated `types/` modules carry none of, because the
+/// model binds them to the SERVICE shape rather than to any one operation.
+///
+/// The `mod` line lives here rather than in `src/ops/types/mod.rs` because that file
+/// carries `@generated`: a model update rewrites it listing exactly the modules the
+/// generator rendered, dropping any hand-written module's declaration from it. This file
+/// is emitted once and never regenerated, so the declaration survives an update. A handler
+/// reaches the shapes with `use crate::service::types_local::*;`.
+#[path = "ops/types/service_error_types.rs"]
+pub mod types_local;
 /// How a request the framework's walk refused is WORDED.
 pub(crate) mod validation;
 
@@ -138,19 +148,23 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         let mut stated = OperationRoutingTable::new();
-        // EVERY modelled operation (ten of them, one per file in `src/ops/`), because the
-        // rule is the SERVICE's and not one operation's: an operation whose input declares
-        // no constrained collection simply never has such a violation to state, which the
-        // wrapper reads off that operation's own input schema. An operation added later is
-        // added here as well, or it answers a refusal without the request's own values in
-        // hand; the test below fails when one is missing.
+        // EVERY modelled operation (fourteen of them, one per file in `src/ops/`), because
+        // the rule is the SERVICE's and not one operation's: an operation whose input
+        // declares no constrained collection simply never has such a violation to state,
+        // which the wrapper reads off that operation's own input schema. An operation added
+        // later is added here as well, or it answers a refusal without the request's own
+        // values in hand; the test below fails when one is missing.
         stated_operations!(
             stated,
             engine,
+            batch_get_offer::BatchGetOffer,
+            batch_get_product::BatchGetProduct,
             get_listing::GetListing,
             get_offer::GetOffer,
             get_offer_set::GetOfferSet,
             get_offer_terms::GetOfferTerms,
+            get_principal_offer::GetPrincipalOffer,
+            get_principal_offer_terms::GetPrincipalOfferTerms,
             get_product::GetProduct,
             list_fulfillment_options::ListFulfillmentOptions,
             list_listing_attributes::ListListingAttributes,

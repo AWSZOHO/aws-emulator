@@ -37,19 +37,3 @@ pub struct GetOfferOutput {
     pub seller_compliance_documents: Option<std::collections::HashMap<String, Vec<SellerComplianceDocument>>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#OfferAssociatedEntity")]
-#[derive(Debug, Clone, Default)]
-pub struct OfferAssociatedEntity {
-    pub product: ProductInformation,
-    pub offer_set: Option<OfferSetInformation>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#SellerComplianceDocument")]
-#[derive(Debug, Clone, Default)]
-pub struct SellerComplianceDocument {
-    pub content_type: String,
-    pub value: String,
-    pub display_name: Option<String>,
-    pub document_type: String,
-}
-

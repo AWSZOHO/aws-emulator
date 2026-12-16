@@ -51,6 +51,7 @@ pub struct ListingSummary {
     pub case_studies_summary: Option<CaseStudiesSummary>,
     pub use_case_summary: Option<UseCaseSummary>,
     pub seller_engagements: Option<Vec<SellerEngagement>>,
+    pub payment_protocols: Option<Vec<PaymentProtocol>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ListingSummaryAssociatedEntity")]
@@ -107,5 +108,12 @@ pub struct UseCaseSummaryEntry {
 pub struct UseCaseInformation {
     pub display_name: String,
     pub value: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#PaymentProtocol")]
+#[derive(Debug, Clone, Default)]
+pub struct PaymentProtocol {
+    pub payment_protocol_type: String,
+    pub display_name: String,
 }
 

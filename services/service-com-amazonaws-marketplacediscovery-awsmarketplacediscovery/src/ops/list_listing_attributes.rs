@@ -97,6 +97,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The service-level error shapes no `types/` module carries, `AccessDeniedException` among
+// them: see `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the

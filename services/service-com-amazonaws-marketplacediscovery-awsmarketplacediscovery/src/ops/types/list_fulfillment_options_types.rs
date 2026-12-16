@@ -109,6 +109,11 @@ pub struct ApiFulfillmentOption {
     pub fulfillment_option_display_name: String,
     pub usage_instructions: Option<String>,
     pub aws_supported_services: Vec<AwsSupportedService>,
+    pub available_from_time: Option<::aws_smithy_types::DateTime>,
+    pub api_type: Option<String>,
+    pub quick_launch: Option<String>,
+    pub endpoints: Vec<ApiEndpoint>,
+    pub access_models: Vec<ApiAccessConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#AwsSupportedService")]
@@ -117,6 +122,84 @@ pub struct AwsSupportedService {
     pub supported_service_type: String,
     pub display_name: String,
     pub description: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ApiEndpoint")]
+#[derive(Debug, Clone, Default)]
+pub struct ApiEndpoint {
+    pub name: Option<String>,
+    pub endpoint_type: Option<String>,
+    pub endpoint_url: Option<String>,
+    pub description: Option<String>,
+    pub authorization_types: Option<Vec<String>>,
+    pub integration_protocols: Option<Vec<ApiIntegrationProtocol>>,
+    pub schemas: Option<Vec<ApiEndpointSchema>>,
+    pub endpoint_url_parameters: Option<Vec<ApiEndpointUrlParameter>>,
+    pub estimated_cost_description: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ApiIntegrationProtocol")]
+#[derive(Debug, Clone, Default)]
+pub struct ApiIntegrationProtocol {
+    pub integration_protocol_type: String,
+    pub usage_instructions: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ApiEndpointSchema")]
+#[derive(Debug, Clone, Default)]
+pub struct ApiEndpointSchema {
+    pub endpoint_schema_type: String,
+    pub schema_url: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ApiEndpointUrlParameter")]
+#[derive(Debug, Clone, Default)]
+pub struct ApiEndpointUrlParameter {
+    pub name: String,
+    pub description: Option<String>,
+    pub default_value: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.marketplacediscovery#ApiAccessConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ApiAccessConfiguration {
+    registrationWithSeller(ApiRegistrationWithSellerConfiguration),
+    agenticCommerce(ApiAgenticCommerceConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ApiRegistrationWithSellerConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ApiRegistrationWithSellerConfiguration {
+    pub fulfillment_url: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ApiAgenticCommerceConfiguration")]
+#[derive(Debug, Clone)]
+pub struct ApiAgenticCommerceConfiguration {
+    pub payment_protocols: Vec<String>,
+    pub public_key_source: ApiPublicKeySource,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.marketplacediscovery#ApiPublicKeySource")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ApiPublicKeySource {
+    jwksKeySource(ApiJwksKeySource),
+    kmsKeySource(ApiKmsKeySource),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ApiJwksKeySource")]
+#[derive(Debug, Clone, Default)]
+pub struct ApiJwksKeySource {
+    pub jwks_uri: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#ApiKmsKeySource")]
+#[derive(Debug, Clone, Default)]
+pub struct ApiKmsKeySource {
+    pub alias_arn: String,
+    pub role_arn: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.marketplacediscovery#CloudFormationFulfillmentOption")]

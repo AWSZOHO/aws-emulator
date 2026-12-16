@@ -97,6 +97,10 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+// The service-level error shapes no `types/` module carries, `AccessDeniedException` among
+// them: see `crate::service::types_local`.
+#[allow(unused_imports)]
+use crate::service::types_local::*;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -204,48 +208,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let locale = offer.content_locale(preferred);
-
-        // One entity per product the offer covers, each carrying the offer set the offer
-        // belongs to when it belongs to one.
-        let offer_set = offer
-            .offer_set_id
-            .as_deref()
-            .and_then(|id| state.offer_set_information(id));
-        let associated_entities: Vec<OfferAssociatedEntity> = offer
-            .product_ids
-            .iter()
-            .filter_map(|id| state.product_information(id, preferred))
-            .map(|product| OfferAssociatedEntity {
-                product,
-                offer_set: offer_set.clone(),
-            })
-            .collect();
+        // The ONE projection of an offer record, shared with `BatchGetOffer`
+        // (`crate::state::batch_results`): `GetOfferResult` has the same members as this
+        // output, so the two reads of one offer cannot report it differently. The addresses
+        // it announces — the compliance documents this offer's seller publishes — are served
+        // by this emulator, so they are announced on the address this request arrived on.
+        let result = state.offer_result(
+            offer,
+            preferred,
+            &crate::state::announced_page_base(ctx),
+            crate::state::now_secs(),
+        );
 
         Ok(GetOfferOutput {
-            locale: Some(locale.to_string()),
-            offer_id: offer.offer_id.clone(),
-            catalog: state.catalog.clone(),
-            offer_name: offer.name(locale),
-            expiration_time: offer.expiration_time.map(crate::state::datetime),
-            available_from_time: offer.available_from_time.map(crate::state::datetime),
-            seller_of_record: offer.seller_of_record.clone(),
-            associated_entities,
-            agreement_proposal_id: offer.agreement_proposal_id.clone(),
-            replacement_agreement_id: offer.replacement_agreement_id.clone(),
-            amendment_agreement_id: offer.amendment_agreement_id.clone(),
-            pricing_model: offer.pricing_model.clone(),
-            // Each badge restates an attribute the stored offer already has, so the detail
-            // read and `ListPurchaseOptions` report the same badges for the same offer.
-            badges: state.offer_badges(offer, crate::state::now_secs()),
-            // The compliance documents this offer's SELLER OF RECORD publishes, each at the
-            // address this emulator serves that document at, announced on the address this
-            // request arrived on (`crate::state::catalog_pages`). An offer whose seller
-            // publishes none carries no map at all.
-            seller_compliance_documents: crate::state::announced_compliance_documents(
-                &offer.seller_compliance_documents,
-                &crate::state::announced_page_base(ctx),
-            ),
+            locale: result.locale,
+            offer_id: result.offer_id,
+            catalog: result.catalog,
+            offer_name: result.offer_name,
+            expiration_time: result.expiration_time,
+            available_from_time: result.available_from_time,
+            seller_of_record: result.seller_of_record,
+            associated_entities: result.associated_entities,
+            agreement_proposal_id: result.agreement_proposal_id,
+            replacement_agreement_id: result.replacement_agreement_id,
+            amendment_agreement_id: result.amendment_agreement_id,
+            pricing_model: result.pricing_model,
+            badges: result.badges,
+            seller_compliance_documents: result.seller_compliance_documents,
         })
     }
 }
