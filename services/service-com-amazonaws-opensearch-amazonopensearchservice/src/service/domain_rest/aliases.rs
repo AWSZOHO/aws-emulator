@@ -10,7 +10,7 @@
 //! ([`Domain::resolved_indexes`], [`Domain::write_index`]) is what makes an alias behave
 //! as the index name it stands for.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 use serde_json::{json, Map, Value};
@@ -30,12 +30,6 @@ const INVALID_ALIAS_NAME_EXCEPTION: &str = "invalid_alias_name_exception";
 
 /// The engine's error type for an alias an index does not carry.
 const ALIASES_NOT_FOUND_EXCEPTION: &str = "aliases_not_found_exception";
-
-/// How many aliases ONE index may carry before an action is refused.
-///
-/// The emulator's OWN bound on the store, like [`state::INDEX_QUOTA`]: a caller looping
-/// with fresh alias names must not grow this process's state without end.
-pub(super) const ALIAS_QUOTA: usize = 100;
 
 /// How many actions ONE `_aliases` request may carry.
 ///
@@ -253,13 +247,14 @@ fn add(
     let Some(index) = domain.indexes.get_mut(index_name) else {
         return Err(Box::new(index_not_found(index_name)));
     };
-    if !index.aliases.contains_key(alias) && index.aliases.len() >= ALIAS_QUOTA {
+    if !index.aliases.contains_key(alias) && index.aliases.len() >= state::ALIAS_QUOTA {
         return Err(Box::new(error(
             400,
             ingest::ILLEGAL_ARGUMENT_EXCEPTION,
             &format!(
-                "index [{index_name}] already carries the maximum of {ALIAS_QUOTA} aliases, so \
-                 alias [{alias}] was not added"
+                "index [{index_name}] already carries the maximum of {} aliases, so alias \
+                 [{alias}] was not added",
+                state::ALIAS_QUOTA
             ),
         )));
     }
@@ -335,31 +330,6 @@ fn listing(domain: &Domain, resolved: Option<&BTreeSet<String>>, alias: Option<&
 /// projection every read of an index's aliases carries ([`state::Index::reported_aliases`]).
 pub(super) fn reported(index: &state::Index) -> Value {
     index.reported_aliases()
-}
-
-/// The aliases an index CREATE declares, from its `aliases` section — the same records an
-/// alias action would have written.
-pub(super) fn declared(section: Option<&Value>) -> BTreeMap<String, IndexAlias> {
-    let mut declared = BTreeMap::new();
-    let Some(Value::Object(members)) = section else {
-        return declared;
-    };
-    for (alias, body) in members.iter().take(ALIAS_QUOTA) {
-        if alias.is_empty() {
-            continue;
-        }
-        let mut definition = body.as_object().cloned().unwrap_or_else(Map::new);
-        let is_write_index = definition.remove(IS_WRITE_INDEX).and_then(|v| v.as_bool());
-        declared.insert(
-            alias.clone(),
-            IndexAlias {
-                alias: alias.clone(),
-                is_write_index,
-                definition: Value::Object(definition),
-            },
-        );
-    }
-    declared
 }
 
 /// The names an action gives under either spelling of a member — one name or a list of

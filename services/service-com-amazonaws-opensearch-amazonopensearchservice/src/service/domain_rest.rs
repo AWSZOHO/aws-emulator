@@ -3703,7 +3703,7 @@ fn create_index(domain: &mut Domain, request: &Request<'_>, index_name: &str) ->
             // "aliases: the aliases the index is created with": an alias the create
             // declares points at the index from the moment it exists, exactly as one the
             // alias-actions API adds later does.
-            aliases: aliases::declared(requested.get("aliases")),
+            aliases: state::declared_aliases(requested.get("aliases")),
             next_seq_no: 0,
             // A created index holds no unpublished write, so the clock owes it no refresh
             // ([`state::index_refresh`]).

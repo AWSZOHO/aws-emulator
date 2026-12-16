@@ -380,8 +380,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // A fresh index holds no document: the data-plane write into it is what
                 // puts one there (`crate::state::ingest`).
                 documents: ::std::collections::BTreeMap::new(),
-                // And no alias points at it until an alias action makes one.
-                aliases: ::std::collections::BTreeMap::new(),
+                // And the names that point at it: an alias the schema DECLARES points at the
+                // index from the moment it exists, exactly as one an alias action adds later
+                // does, read out of the document by the one projection every create of an
+                // index uses ([`crate::state::declared_aliases`]).
+                aliases: crate::state::declared_aliases(
+                    crate::state::json_from_document(&input.index_schema)
+                        .get(crate::state::SCHEMA_ALIASES),
+                ),
                 next_seq_no: 0,
                 // A fresh index holds no unpublished write, so the clock owes it no
                 // refresh (`crate::state::index_refresh`).

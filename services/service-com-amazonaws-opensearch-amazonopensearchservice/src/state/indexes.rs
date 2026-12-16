@@ -217,6 +217,53 @@ impl IndexAlias {
     }
 }
 
+/// How many aliases ONE index may carry before an alias write is refused.
+///
+/// The emulator's OWN bound on the store, like [`INDEX_QUOTA`]: a caller looping with fresh
+/// alias names must not grow this process's state without end.
+pub const ALIAS_QUOTA: usize = 100;
+
+/// The aliases an index's SCHEMA declares, from its `aliases` section — the same records an
+/// alias action would have written, so an index created with an alias is pointed at by that
+/// name from the moment it exists.
+///
+/// The ONE reading of that section, for every path that creates an index: the data plane's
+/// own create and the modelled `CreateIndex` take the same `aliases`/`mappings`/`settings`
+/// document, so neither can establish a different set of names for one index. Each member's
+/// name is the alias, its `is_write_index` the flag a write addressed to the alias is routed
+/// by, and everything else it carries the definition a read reports back
+/// ([`IndexAlias::reported`]).
+///
+/// Bounded by [`ALIAS_QUOTA`], the bound an alias action is held to, and an empty name — one
+/// no request could address — declares no alias.
+#[must_use]
+pub fn declared_aliases(section: Option<&::serde_json::Value>) -> BTreeMap<String, IndexAlias> {
+    use ::serde_json::{Map, Value};
+
+    let mut declared = BTreeMap::new();
+    let Some(Value::Object(members)) = section else {
+        return declared;
+    };
+    for (alias, body) in members.iter().take(ALIAS_QUOTA) {
+        if alias.is_empty() {
+            continue;
+        }
+        let mut definition = body.as_object().cloned().unwrap_or_else(Map::new);
+        let is_write_index = definition
+            .remove(IS_WRITE_INDEX)
+            .and_then(|flag| flag.as_bool());
+        declared.insert(
+            alias.clone(),
+            IndexAlias {
+                alias: alias.clone(),
+                is_write_index,
+                definition: Value::Object(definition),
+            },
+        );
+    }
+    declared
+}
+
 /// One ALIAS of an index: "a virtual index name that can point to one or more indexes".
 ///
 /// Held on the index the alias points AT, because that is what the alias is a name for:
