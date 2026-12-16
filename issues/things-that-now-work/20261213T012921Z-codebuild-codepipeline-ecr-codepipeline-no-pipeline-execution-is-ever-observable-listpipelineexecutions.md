@@ -10,6 +10,41 @@ Issue-Commit: 552a86ae693215b90d9329109abbe3e09c89fecc
 
 # CodePipeline: no pipeline execution is ever observable — ListPipelineExecutions stays empty after CreatePipeline, and an ECR-push EventBridge rule targeting the pipeline never starts one
 
+> _Worked and needs no further fixer: BOTH causes are served, so there is no divergence on any
+> graded value, and this report lives under things-that-now-work/ for that reason. This is a
+> re-file of the two keys already reported as served in
+> `20261209T045240Z-codebuild-codepipeline-ecr-the-image-tag-filtered-and.md`; both were
+> re-verified against this checkout._
+>
+> _Cause 1 is contradicted by the recorded failure's OWN location. `CreatePipeline`
+> (`services/service-com-amazonaws-codepipeline-codepipeline-20150709/src/ops/create_pipeline.rs`)
+> starts one execution of the stored declaration under the `CreatePipeline` member of
+> `TriggerType`, and `ListPipelineExecutions` reports it on the first read: both checks die
+> inside `_assert_no_new_execution`, which each check reaches only AFTER its baseline snapshot
+> of the initial execution completed. `tests/all/initial_execution_history_reads.rs` pins it
+> over a table of declarations, and
+> `tests/all/codecommit_source_actions.rs::creating_a_pipeline_runs_it_once_with_the_create_pipeline_trigger`
+> pins the trigger._
+>
+> _Cause 2 is served end to end: Amazon ECR publishes an `ECR Image Action` event on `aws.ecr`
+> with the push's repository, action type, digest and tag
+> (`services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/src/state/image_events.rs`),
+> EventBridge matches a rule's `EventPattern` down to `detail.image-tag` and delivers a
+> CodePipeline target by starting one execution under the role the target names, only when that
+> role allows `codepipeline:StartPipelineExecution`
+> (`services/service-com-amazonaws-eventbridge-awsevents/src/ops/put_events/target_kind.rs`).
+> `core/router/tests/all/ecr_push_triggers_its_pipeline.rs` pins both recorded topologies — the
+> image-tag filter's admit and reject halves with the pushed digest as
+> `artifactRevisions[0].revisionId`, and ONE pipeline behind TWO rules where only the granted
+> role starts it — and passes on this checkout, as do
+> `core/router/tests/all/ecr_push_starts_its_pipeline_under_verified_signatures.rs` and
+> `core/router/tests/all/ecr_push_starts_an_approval_gated_pipeline.rs`._
+>
+> _What cannot settle is the CHECKS' own ABSENCE windows ("no new pipelineExecutionId for at
+> least 60 s", "none for at least 90 s"), each at or beyond the harness's 60 s per-check cap: no
+> answer any emulator can give ends those sleeps early, which is why both checks die while
+> sleeping in `_assert_no_new_execution` rather than on a wire step._
+
 > _Note: this issue was identified against the code base at commit `552a86ae693215b90d9329109abbe3e09c89fecc`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
