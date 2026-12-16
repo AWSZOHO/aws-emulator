@@ -73,6 +73,40 @@ pub const OBSERVABLE_RESOURCE_TYPES: [&str; 9] = [
     super::observed_lightsail::LIGHTSAIL_CERTIFICATE_RESOURCE_TYPE,
 ];
 
+/// What ONE observation of a resource type FOUND: the resources it read, and the resources
+/// it spoke about and could not read.
+///
+/// A recorder observes a type by listing it and then reading each resource of it, and the two
+/// failures that can follow are not the same thing. A LISTING that could not be read to its
+/// end says nothing about what the account holds — every resource past it would look gone —
+/// so it is no observation at all, which is the `None` each observer answers for it. One
+/// resource the listing reported and a read could not answer for is different: it says
+/// nothing about THAT resource, and nothing whatever about the others, which were read. Such
+/// a resource is named here instead, so the write it feeds records no item for it and does
+/// not report it gone either — while every resource the observation DID read is recorded.
+/// One resource nothing can be read about is then one resource's worth of recording lost,
+/// rather than the account's: a recorder that stopped recording every resource of a type
+/// because one of them was unreadable would leave an account that is recording with nothing
+/// recorded at all, and report nothing about why.
+#[derive(Debug, Default)]
+pub struct ObservedResources {
+    /// The resources the observation READ, as the configuration item each one owes.
+    pub read: Vec<DiscoveredResourceEntry>,
+    /// The ids of the resources the observation SPOKE ABOUT and could not read.
+    pub unread: BTreeSet<String>,
+}
+
+impl ObservedResources {
+    /// An observation that read every resource it spoke about.
+    #[must_use]
+    pub fn read_in_full(read: Vec<DiscoveredResourceEntry>) -> Self {
+        Self {
+            read,
+            unread: BTreeSet::new(),
+        }
+    }
+}
+
 /// The queue attributes a configuration item records as an Amazon SQS queue's
 /// CONFIGURATION, in the spelling Amazon SQS names them by.
 ///
@@ -758,6 +792,11 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// resource the owning service reported, and the DELETION of a resource of that
     /// type the inventory holds and the pass did not see.
     ///
+    /// A resource the pass SPOKE ABOUT and could not read is neither
+    /// ([`ObservedResources::unread`]): nothing the pass read says what state that resource
+    /// is in, or whether it is still there, so no item is recorded for it and no deletion
+    /// either — while every resource the pass DID read is recorded.
+    ///
     /// Every item goes in through [`Self::record_discovered_resource`], so a resource
     /// keeps the instant Config FIRST recorded it and the states it has already left,
     /// and a deleted resource keeps its entry carrying the instant it went away — a
@@ -777,7 +816,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     pub fn record_observed(
         &mut self,
         resource_type: &str,
-        observed: Vec<DiscoveredResourceEntry>,
+        observed: ObservedResources,
         now: SystemTime,
     ) -> Vec<RecordedItemChange> {
         self.record_observed_within(resource_type, None, observed, now)
@@ -794,7 +833,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         &mut self,
         resource_type: &str,
         resource_ids: &BTreeSet<String>,
-        observed: Vec<DiscoveredResourceEntry>,
+        observed: ObservedResources,
         now: SystemTime,
     ) -> Vec<RecordedItemChange> {
         self.record_observed_within(resource_type, Some(resource_ids), observed, now)
@@ -811,15 +850,16 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         &mut self,
         resource_type: &str,
         only: Option<&BTreeSet<String>>,
-        observed: Vec<DiscoveredResourceEntry>,
+        observed: ObservedResources,
         now: SystemTime,
     ) -> Vec<RecordedItemChange> {
         if !self.records_resource_type(resource_type) {
             return Vec::new();
         }
+        let ObservedResources { read, unread } = observed;
         let mut recorded = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        for entry in observed {
+        for entry in read {
             if entry.resource_type != resource_type
                 || only.is_some_and(|wanted| !wanted.contains(&entry.resource_id))
             {
@@ -841,7 +881,10 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         };
         let gone: Vec<DiscoveredResourceEntry> = spoken_for
             .into_iter()
-            .filter(|resource_id| !seen.contains(resource_id))
+            // A resource the observation could not READ is not one it saw gone: nothing it
+            // read says anything about that resource, so its held item stands
+            // ([`ObservedResources::unread`]).
+            .filter(|resource_id| !seen.contains(resource_id) && !unread.contains(resource_id))
             .filter_map(|resource_id| {
                 let held = self
                     .discovered_resources
@@ -1035,8 +1078,8 @@ async fn run_recording_pass<Eng: Send + Sync + 'static>(
     for resource_type in resource_types {
         let observed = observed_resources(callback, region, now, vec![resource_type], None).await;
         let mut store = state.lock();
-        for (observed_type, entries) in observed {
-            recorded.extend(store.record_observed(observed_type, entries, now));
+        for (observed_type, found) in observed {
+            recorded.extend(store.record_observed(observed_type, found, now));
             // The recorders that are recording have now PROCESSED a recording event, which
             // is what their reported status is about: this pass observed the resources of a
             // type they record and recorded what it found. Noted per type, under the guard
@@ -1112,10 +1155,13 @@ async fn run_recording_pass<Eng: Send + Sync + 'static>(
 /// What the resources of `resource_types` LOOK LIKE now, read through the service that
 /// owns each type.
 ///
-/// Only a type whose resources were actually READ is answered for: a read that failed
-/// says nothing about what the account holds, and recording it as empty would record every
+/// Only a type whose LISTING was actually read is answered for: a listing that failed says
+/// nothing about what the account holds, and recording it as empty would record every
 /// resource of that type as deleted. A type this emulator cannot observe is answered for
-/// by nobody and so is not recorded at all.
+/// by nobody and so is not recorded at all. A type whose listing WAS read answers for every
+/// resource of it that was read, and names the ones that were not
+/// ([`ObservedResources`]), so one unreadable resource costs that resource's recording and
+/// no other's.
 /// `only` NARROWS the observation to the resources whose ids it carries: the listing of
 /// each type is read as it always is — a listing read short says nothing about what the
 /// account holds — and the per-resource reads behind it are made for the named resources
@@ -1128,8 +1174,8 @@ async fn observed_resources(
     now: SystemTime,
     resource_types: Vec<&'static str>,
     only: Option<&BTreeSet<String>>,
-) -> Vec<(&'static str, Vec<DiscoveredResourceEntry>)> {
-    let mut observed: Vec<(&'static str, Vec<DiscoveredResourceEntry>)> = Vec::new();
+) -> Vec<(&'static str, ObservedResources)> {
+    let mut observed: Vec<(&'static str, ObservedResources)> = Vec::new();
     for resource_type in resource_types {
         if resource_type == S3_BUCKET_RESOURCE_TYPE {
             if let Some(buckets) = observed_s3_buckets(callback, region, now, only).await {
@@ -1145,7 +1191,7 @@ async fn observed_resources(
             if let Some(instances) =
                 super::observed_ec2::observed_ec2_instances(callback, region, now, only).await
             {
-                observed.push((resource_type, instances));
+                observed.push((resource_type, ObservedResources::read_in_full(instances)));
             }
         }
         if resource_type == super::observed_iam::IAM_ROLE_RESOURCE_TYPE {
@@ -1169,7 +1215,7 @@ async fn observed_resources(
                 )
                 .await
             {
-                observed.push((resource_type, static_ips));
+                observed.push((resource_type, ObservedResources::read_in_full(static_ips)));
             }
         }
         if resource_type == super::observed_lightsail::LIGHTSAIL_BUCKET_RESOURCE_TYPE {
@@ -1177,7 +1223,7 @@ async fn observed_resources(
                 super::observed_lightsail::observed_lightsail_buckets(callback, region, now, only)
                     .await
             {
-                observed.push((resource_type, buckets));
+                observed.push((resource_type, ObservedResources::read_in_full(buckets)));
             }
         }
         if resource_type == super::observed_lightsail::LIGHTSAIL_DISK_RESOURCE_TYPE {
@@ -1185,7 +1231,7 @@ async fn observed_resources(
                 super::observed_lightsail::observed_lightsail_disks(callback, region, now, only)
                     .await
             {
-                observed.push((resource_type, disks));
+                observed.push((resource_type, ObservedResources::read_in_full(disks)));
             }
         }
         if resource_type == super::observed_lightsail::LIGHTSAIL_CERTIFICATE_RESOURCE_TYPE {
@@ -1195,7 +1241,7 @@ async fn observed_resources(
                 )
                 .await
             {
-                observed.push((resource_type, certificates));
+                observed.push((resource_type, ObservedResources::read_in_full(certificates)));
             }
         }
     }
@@ -1297,8 +1343,8 @@ pub async fn materialise_recorded_resources<Eng: Send + Sync + 'static>(
             // The guard is taken to WRITE what this type's observation found and released
             // before the next type is read, so no lock is held across an await.
             let mut store = state.lock();
-            for (observed_type, entries) in observed {
-                recorded.extend(store.record_observed_keys(observed_type, ids, entries, now));
+            for (observed_type, found) in observed {
+                recorded.extend(store.record_observed_keys(observed_type, ids, found, now));
             }
         }
         {
@@ -1400,13 +1446,13 @@ async fn observe_inline<Eng: Send + Sync + 'static>(
             let observed =
                 observed_resources(callback, region, now, vec![resource_type], None).await;
             let mut store = state.lock();
-            for (observed_type, entries) in observed {
+            for (observed_type, found) in observed {
                 match what_was_observed {
                     WhatWasObserved::NotRecorded => {
-                        store.note_state_at_resumption(observed_type, entries);
+                        store.note_state_at_resumption(observed_type, found);
                     }
                     WhatWasObserved::Recorded => {
-                        recorded.extend(store.record_observed(observed_type, entries, now));
+                        recorded.extend(store.record_observed(observed_type, found, now));
                     }
                 }
             }
@@ -1533,15 +1579,16 @@ pub fn drive_recorder_clock<Eng: Send + Sync + 'static>(
 }
 
 /// The configuration items the recorder observes for this Region's Amazon S3 buckets,
-/// or `None` when S3 could not be read in full — which is not the same as an account
-/// with no buckets.
+/// or `None` when the bucket LISTING could not be read in full — which is not the same as
+/// an account with no buckets.
 ///
 /// Every member of the recorded configuration document comes from an S3 read named on
 /// it; nothing else is recorded, because nothing else is observed. A read of ONE bucket's
-/// feature that Amazon S3 could not answer is treated the same way as a listing that could
-/// not be read to its end: it says nothing about that bucket — the feature is neither as it
-/// was nor unset — so the whole observation is an unread one rather than one recording the
-/// unread feature as absent, which would record a state the bucket was never in. The ONE
+/// feature that Amazon S3 could not answer says nothing about that bucket — the feature is
+/// neither as it was nor unset — so that bucket goes unread ([`ObservedResources::unread`])
+/// rather than being recorded with the unread feature absent, which would record a state the
+/// bucket was never in; the buckets that WERE read are recorded, and the unread one is
+/// reported neither as recorded nor as gone. The ONE
 /// failure that is an ANSWER about the bucket is the documented refusal that says the
 /// feature is not configured ([`names_no_tag_set`]).
 async fn observed_s3_buckets(
@@ -1549,7 +1596,7 @@ async fn observed_s3_buckets(
     region: &str,
     now: SystemTime,
     only: Option<&BTreeSet<String>>,
-) -> Option<Vec<DiscoveredResourceEntry>> {
+) -> Option<ObservedResources> {
     let client = s3_client(callback, region);
     let listing_client = s3_client(callback, BUCKET_CREATION_DATE_ENDPOINT_REGION);
     // "Limits the response to buckets that are located in the specified Amazon Web
@@ -1606,6 +1653,7 @@ async fn observed_s3_buckets(
     }
 
     let mut observed = Vec::new();
+    let mut unread: BTreeSet<String> = BTreeSet::new();
     for bucket in &buckets {
         let Some(name) = bucket.name() else {
             continue;
@@ -1624,7 +1672,8 @@ async fn observed_s3_buckets(
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     "the configuration recorder could not read an S3 bucket's versioning"
                 );
-                return None;
+                unread.insert(name.to_string());
+                continue;
             }
         };
         // `GetBucketEncryption`'s `ServerSideEncryptionConfiguration`, as the default
@@ -1655,7 +1704,8 @@ async fn observed_s3_buckets(
                     "the configuration recorder could not read an S3 bucket's default \
                      encryption"
                 );
-                return None;
+                unread.insert(name.to_string());
+                continue;
             }
         };
         // `GetBucketTagging`'s `TagSet`: the tags a rule's scope can narrow by. A bucket
@@ -1678,7 +1728,8 @@ async fn observed_s3_buckets(
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     "the configuration recorder could not read an S3 bucket's tags"
                 );
-                return None;
+                unread.insert(name.to_string());
+                continue;
             }
         };
 
@@ -1739,25 +1790,28 @@ async fn observed_s3_buckets(
             history: Vec::new(),
         });
     }
-    Some(observed)
+    Some(ObservedResources {
+        read: observed,
+        unread,
+    })
 }
 
 /// The configuration items the recorder observes for this Region's Amazon SQS queues, or
-/// `None` when Amazon SQS could not be read in full — which is not the same as an account
-/// with no queues.
+/// `None` when the queue LISTING could not be read in full — which is not the same as an
+/// account with no queues.
 ///
 /// Every member of the recorded configuration document comes from an Amazon SQS read named
 /// on it; nothing else is recorded, because nothing else is observed. A queue one of those
-/// reads could not answer for goes unread, and an observation that did not read a queue it
-/// spoke about makes the whole observation an unread one (`None`): the write it feeds
-/// records a queue it did not see as GONE, and an item assembled from an unread read would
-/// record a state the queue was never in.
+/// reads could not answer for goes unread, and is named as such
+/// ([`ObservedResources::unread`]): no item is assembled from a read that failed, because it
+/// would record a state the queue was never in, and the write this feeds reports that queue
+/// neither as recorded nor as gone — while the queues that WERE read are recorded.
 async fn observed_sqs_queues(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     now: SystemTime,
     only: Option<&BTreeSet<String>>,
-) -> Option<Vec<DiscoveredResourceEntry>> {
+) -> Option<ObservedResources> {
     let client = sqs_client(callback, region);
     // "Returns a list of your queues in the current region" (`ListQueues`): a
     // configuration recorder records the resources of ONE Region, the one its own account
@@ -1805,6 +1859,7 @@ async fn observed_sqs_queues(
     }
 
     let mut observed = Vec::new();
+    let mut unread: BTreeSet<String> = BTreeSet::new();
     for queue_url in &queue_urls {
         let queue_url = queue_url.as_str();
         // An observation NARROWED to named resources reads THOSE resources and no others:
@@ -1849,12 +1904,11 @@ async fn observed_sqs_queues(
                 );
                 // A queue the LISTING reported and this read could not answer for says
                 // nothing about that queue: it is neither in the state an item would record
-                // nor gone. Every observation this feeds reports the queues it did not see
-                // as GONE — a whole-type one over every queue the inventory holds, a
-                // narrowed one over the queues it was about — so leaving this queue out
-                // would record a deletion nothing observed. The observation is therefore an
-                // unread one, exactly as a listing that could not be read to its end is.
-                return None;
+                // nor gone. It is named as unread, so the write this feeds records no item
+                // for it and does not report it gone either — while the queues this
+                // observation DID read are recorded.
+                unread.insert(queue_url.to_string());
+                continue;
             }
         };
         // The document's members are written in the catalogue's own order, so observing
@@ -1888,7 +1942,8 @@ async fn observed_sqs_queues(
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     "the configuration recorder could not read an Amazon SQS queue's tags"
                 );
-                return None;
+                unread.insert(queue_url.to_string());
+                continue;
             }
         };
 
@@ -1918,7 +1973,10 @@ async fn observed_sqs_queues(
             history: Vec::new(),
         });
     }
-    Some(observed)
+    Some(ObservedResources {
+        read: observed,
+        unread,
+    })
 }
 
 /// An Amazon SQS client over the in-process callback, built the way [`s3_client`] is: the

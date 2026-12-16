@@ -103,7 +103,7 @@ pub async fn observed_iam_roles(
     region: &str,
     now: SystemTime,
     only: Option<&::std::collections::BTreeSet<String>>,
-) -> Option<Vec<DiscoveredResourceEntry>> {
+) -> Option<super::ObservedResources> {
     let client = ::service_common::iam_client::iam_client_through(callback, region);
 
     // "IAM resource-listing operations return a subset of the available attributes"
@@ -135,6 +135,7 @@ pub async fn observed_iam_roles(
     }
 
     let mut observed = Vec::new();
+    let mut unread: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
     for role in listed {
         // An observation narrowed to named resources speaks about those alone.
         if only.is_some_and(|wanted| !wanted.contains(&role.role_id)) {
@@ -161,7 +162,8 @@ pub async fn observed_iam_roles(
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     "the configuration recorder could not read an IAM role's tags"
                 );
-                return None;
+                unread.insert(role.role_id.clone());
+                continue;
             }
         };
 
@@ -220,7 +222,10 @@ pub async fn observed_iam_roles(
             history: Vec::new(),
         });
     }
-    Some(observed)
+    Some(super::ObservedResources {
+        read: observed,
+        unread,
+    })
 }
 
 /// The `Scope` that lists the account's OWN managed policies and nothing else: "to list
@@ -280,7 +285,7 @@ pub async fn observed_iam_policies(
     region: &str,
     now: SystemTime,
     only: Option<&::std::collections::BTreeSet<String>>,
-) -> Option<Vec<DiscoveredResourceEntry>> {
+) -> Option<super::ObservedResources> {
     let client = ::service_common::iam_client::iam_client_through(callback, region);
 
     // The listing is paged, so a pass follows the marker and an account holding more
@@ -312,6 +317,7 @@ pub async fn observed_iam_policies(
     }
 
     let mut observed = Vec::new();
+    let mut unread: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
     for policy in listed {
         // A policy is recorded under the id IAM minted for it, and the ARN IAM minted is
         // the one its configuration item carries; neither is derived here.
@@ -333,7 +339,8 @@ pub async fn observed_iam_policies(
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     "the configuration recorder could not read a managed policy"
                 );
-                return None;
+                unread.insert(policy_id);
+                continue;
             }
         };
         // A read that answered WITHOUT the policy itself leaves the listing's own record of
@@ -347,8 +354,17 @@ pub async fn observed_iam_policies(
             .map(|tag| (tag.key, tag.value))
             .collect();
 
-        let versions = observed_policy_versions(&client, &arn).await?;
-        let relationships = observed_policy_attachments(&client, &arn).await?;
+        // A policy whose versions or attachments could not be read goes unread: an item
+        // assembled without them would record a state the policy was never in, and nothing
+        // that read says anything about the other policies, which were read.
+        let Some(versions) = observed_policy_versions(&client, &arn).await else {
+            unread.insert(policy_id);
+            continue;
+        };
+        let Some(relationships) = observed_policy_attachments(&client, &arn).await else {
+            unread.insert(policy_id);
+            continue;
+        };
 
         // The configuration item Config records for a customer managed policy: the
         // members IAM's own reads report for it, each named on the read it comes from.
@@ -414,7 +430,10 @@ pub async fn observed_iam_policies(
             history: Vec::new(),
         });
     }
-    Some(observed)
+    Some(super::ObservedResources {
+        read: observed,
+        unread,
+    })
 }
 
 /// Every version of the managed policy `arn`, newest first, as the recorded

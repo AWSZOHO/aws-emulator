@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
-    service_state, DiscoveredResourceEntry, RecorderEntry, RecorderStatusEntry,
+    service_state, DiscoveredResourceEntry, ObservedResources, RecorderEntry, RecorderStatusEntry,
     S3_BUCKET_RESOURCE_TYPE, SQS_QUEUE_RESOURCE_TYPE,
 };
 
@@ -176,10 +176,19 @@ fn a_recorded_configuration_item_is_the_event_the_status_reports() {
             recorded_at,
         )];
         let recorded = match observation {
-            Observation::WholeType => store.record_observed(resource_type, found, recorded_at),
+            Observation::WholeType => store.record_observed(
+                resource_type,
+                ObservedResources::read_in_full(found),
+                recorded_at,
+            ),
             Observation::NamedKeys => {
                 let ids = [resource_id.to_string()].into_iter().collect();
-                store.record_observed_keys(resource_type, &ids, found, recorded_at)
+                store.record_observed_keys(
+                    resource_type,
+                    &ids,
+                    ObservedResources::read_in_full(found),
+                    recorded_at,
+                )
             }
         };
         assert_eq!(
@@ -265,7 +274,11 @@ fn an_observation_that_recorded_no_item_processes_no_event() {
     let state = recording_since(&engine, started_at);
     {
         let mut store = state.lock();
-        let recorded = store.record_observed(SQS_QUEUE_RESOURCE_TYPE, Vec::new(), recorded_at);
+        let recorded = store.record_observed(
+            SQS_QUEUE_RESOURCE_TYPE,
+            ObservedResources::read_in_full(Vec::new()),
+            recorded_at,
+        );
         assert!(
             recorded.is_empty(),
             "case \"nothing to record\": an observation that found no resource records no \
@@ -291,12 +304,12 @@ fn an_observation_that_recorded_no_item_processes_no_event() {
         let mut store = state.lock();
         let first = store.record_observed(
             SQS_QUEUE_RESOURCE_TYPE,
-            vec![observed(
+            ObservedResources::read_in_full(vec![observed(
                 SQS_QUEUE_RESOURCE_TYPE,
                 resource_id,
                 configuration,
                 recorded_at,
-            )],
+            )]),
             recorded_at,
         );
         assert_eq!(
@@ -306,12 +319,12 @@ fn an_observation_that_recorded_no_item_processes_no_event() {
         );
         let again = store.record_observed(
             SQS_QUEUE_RESOURCE_TYPE,
-            vec![observed(
+            ObservedResources::read_in_full(vec![observed(
                 SQS_QUEUE_RESOURCE_TYPE,
                 resource_id,
                 configuration,
                 observed_again_at,
-            )],
+            )]),
             observed_again_at,
         );
         assert!(

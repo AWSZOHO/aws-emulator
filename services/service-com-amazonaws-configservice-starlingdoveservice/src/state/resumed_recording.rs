@@ -57,20 +57,23 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// noted: nothing changed for it while the recorder was stopped, so there is nothing
     /// for the write path to hold back, and its next change is recorded as an update of the
     /// item it holds. A resource the inventory holds an item for that the observation did
-    /// not see went away while the recorder was stopped ([`StateAtResumption::Gone`]).
+    /// not see went away while the recorder was stopped ([`StateAtResumption::Gone`]) —
+    /// unless the observation could not READ it ([`super::ObservedResources::unread`]), which
+    /// says nothing about whether it is still there.
     ///
     /// Nothing is noted for a type the account does not RECORD: such a type is not observed
     /// at all, so no state of it was left behind to hold back.
     pub fn note_state_at_resumption(
         &mut self,
         resource_type: &str,
-        observed: Vec<DiscoveredResourceEntry>,
+        observed: super::ObservedResources,
     ) {
         if !self.records_resource_type(resource_type) {
             return;
         }
+        let super::ObservedResources { read, unread } = observed;
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-        for entry in observed {
+        for entry in read {
             let key = (entry.resource_type.clone(), entry.resource_id.clone());
             seen.insert(key.clone());
             let already_recorded = self.discovered_resources.get(&key).is_some_and(|held| {
@@ -87,6 +90,7 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             .filter(|(key, held)| {
                 key.0 == resource_type
                     && !seen.contains(*key)
+                    && !unread.contains(&key.1)
                     && held.last_recorded_at.is_some()
                     && held.deleted_at.is_none()
             })
