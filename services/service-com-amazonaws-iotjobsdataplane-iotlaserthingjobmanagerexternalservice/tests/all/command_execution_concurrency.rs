@@ -24,23 +24,18 @@
 //! so what is asserted is the HTTP behaviour a fleet-control client sees.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::ops::types::JOB_EXECUTION_STATUS_VALUES;
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
-    command_registry, iot_commands::CommandFacts, now_epoch_seconds, service_state,
-    MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING,
+    now_epoch_seconds, MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING,
 };
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-/// A SigV4 `Authorization` header whose credential scope names this service's
-/// signing name, which is how the router picks the service for a request.
-const SIGV4: &str = "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/iot-jobs-data/aws4_request, SignedHeaders=host, Signature=0";
+use crate::support::{error_code, Emulator, COMMAND_ARN};
 
-const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
+/// The read a row makes of one execution sends no `includeJobDocument` and no
+/// `executionNumber`, so the shared harness's query string is empty.
+const NO_QUERY: &str = "";
 
 /// The device's published command-execution concurrency limit, under a short name.
 const LIMIT: usize = MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING;
@@ -67,114 +62,41 @@ fn terminal_statuses() -> Vec<&'static str> {
         .collect()
 }
 
-/// One emulator holding one shared engine, driven over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
+/// One `StartCommandExecution` for `thing`, optionally carrying a
+/// `clientToken` and an `executionTimeoutSeconds`.
+async fn start(
+    emulator: &Emulator,
+    thing: &str,
+    client_token: Option<&str>,
+    timeout_seconds: Option<i64>,
+) -> (u16, Value) {
+    let mut body = json!({
+        "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
+        "commandArn": COMMAND_ARN,
+    });
+    if let Some(token) = client_token {
+        body["clientToken"] = Value::from(token);
+    }
+    if let Some(seconds) = timeout_seconds {
+        body["executionTimeoutSeconds"] = Value::from(seconds);
+    }
+    emulator.start_command_body(body).await
 }
 
-impl Emulator {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        // An execution starts only for a command that EXISTS; commands are the
-        // control plane's resource, so the shared index is seeded with the one
-        // command these bursts start.
-        command_registry(&*engine)
-            .expect("the shared IoT command index")
-            .lock()
-            .register(COMMAND_ARN, CommandFacts::default())
-            .expect("register the command these tests start");
-        let mut router = MultiServiceRouter::new();
-        // These tests exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(Arc::clone(&engine)));
-        Self { router, engine }
-    }
-
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let payload = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
-        let request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://data.jobs.iot.us-east-1.amazonaws.com{path}"))
-            .header("authorization", SIGV4)
-            .header("content-type", "application/json")
-            .body(payload)
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    /// One `StartCommandExecution` for `thing`, optionally carrying a
-    /// `clientToken` and an `executionTimeoutSeconds`.
-    async fn start(
-        &self,
-        thing: &str,
-        client_token: Option<&str>,
-        timeout_seconds: Option<i64>,
-    ) -> (u16, Value) {
-        let mut body = json!({
-            "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
-            "commandArn": COMMAND_ARN,
-        });
-        if let Some(token) = client_token {
-            body["clientToken"] = Value::from(token);
-        }
-        if let Some(seconds) = timeout_seconds {
-            body["executionTimeoutSeconds"] = Value::from(seconds);
-        }
-        self.call("POST", "/command-executions", Some(body)).await
-    }
-
-    async fn pending(&self, thing: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing}/jobs"), None).await
-    }
-
-    async fn describe(&self, thing: &str, execution_id: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing}/jobs/{execution_id}"), None)
-            .await
-    }
-
-    async fn update(&self, thing: &str, execution_id: &str, status: &str) -> (u16, Value) {
-        self.call(
-            "POST",
-            &format!("/things/{thing}/jobs/{execution_id}"),
-            Some(json!({"status": status})),
-        )
-        .await
-    }
-
-    /// Backdate one execution's own command-execution timer so the deadline it was
-    /// created with has already passed: the same record the clock moves to
-    /// `TIMED_OUT` once `executionTimeoutSeconds` elapses, without a test that
-    /// sleeps for it.
-    fn expire_execution_timer(&self, thing: &str, execution_id: &str) {
-        let store = service_state(&*self.engine).expect("the shared job-execution store");
-        let mut store = store.lock();
-        let index = store
-            .execution_index(thing, execution_id, None)
-            .unwrap_or_else(|| panic!("the execution {execution_id} of {thing} must be stored"));
-        store
-            .record_mut(thing, index)
-            .expect("the index came from this store")
-            .execution_timeout_expires_at = Some(now_epoch_seconds() - 1);
-    }
+/// Backdate one execution's own command-execution timer so the deadline it was
+/// created with has already passed: the same record the clock moves to
+/// `TIMED_OUT` once `executionTimeoutSeconds` elapses, without a test that
+/// sleeps for it.
+fn expire_execution_timer(emulator: &Emulator, thing: &str, execution_id: &str) {
+    emulator.with_stored_execution(thing, execution_id, |record| {
+        record.execution_timeout_expires_at = Some(now_epoch_seconds() - 1);
+    });
 }
 
 fn execution_id(body: &Value) -> &str {
     body["executionId"]
         .as_str()
         .unwrap_or_else(|| panic!("expected an executionId, got {body}"))
-}
-
-/// The wire error code of a modeled failure (restJson1 carries it in `__type`).
-fn error_code(body: &Value) -> &str {
-    body["__type"].as_str().unwrap_or("")
 }
 
 /// The ids the device's own pending listing reports.
@@ -192,7 +114,7 @@ fn queued_ids(list: &Value) -> BTreeSet<String> {
 async fn fill_to_the_limit(emulator: &Emulator, case: &str, thing: &str) -> Vec<String> {
     let mut admitted = Vec::new();
     for attempt in 0..=LIMIT {
-        let (status, body) = emulator.start(thing, None, None).await;
+        let (status, body) = start(emulator, thing, None, None).await;
         if status == 200 {
             admitted.push(execution_id(&body).to_string());
             continue;
@@ -243,7 +165,7 @@ async fn a_device_admits_only_the_published_number_of_concurrent_command_executi
         let mut admitted: Vec<String> = Vec::new();
         let mut refused = 0usize;
         for index in 0..burst {
-            let (status, body) = emulator.start(thing, None, timeout_seconds).await;
+            let (status, body) = start(&emulator, thing, None, timeout_seconds).await;
             if status == 200 {
                 admitted.push(execution_id(&body).to_string());
                 continue;
@@ -296,7 +218,7 @@ async fn a_device_admits_only_the_published_number_of_concurrent_command_executi
         // last of the burst).
         for position in [0, admitted.len() / 2, admitted.len() - 1] {
             let id = &admitted[position];
-            let (status, described) = emulator.describe(thing, id).await;
+            let (status, described) = emulator.describe(thing, id, NO_QUERY).await;
             assert_eq!(
                 status, 200,
                 "case {case:?} (admitted {position}): expected the execution readable, got {status} {described}"
@@ -333,7 +255,7 @@ async fn a_slot_is_released_by_every_terminal_status_and_by_the_execution_timer(
 
     for (index, status) in terminal.iter().enumerate() {
         // At the limit, a fresh start is refused.
-        let (code, refusal) = emulator.start(thing, None, None).await;
+        let (code, refusal) = start(&emulator, thing, None, None).await;
         assert!(
             ADMISSION_REFUSALS.contains(&(code, error_code(&refusal))),
             "case {status:?}: expected a modelled admission refusal at the limit, got {code} {refusal}"
@@ -341,13 +263,13 @@ async fn a_slot_is_released_by_every_terminal_status_and_by_the_execution_timer(
 
         // Finish ONE execution in this terminal status: one slot is released.
         let finished = &admitted[index];
-        let (code, body) = emulator.update(thing, finished, status).await;
+        let (code, body) = emulator.update(thing, finished, json!({"status": status})).await;
         assert_eq!(
             code, 200,
             "case {status:?}: expected the update accepted, got {code} {body}"
         );
 
-        let (code, body) = emulator.start(thing, None, None).await;
+        let (code, body) = start(&emulator, thing, None, None).await;
         assert_eq!(
             code, 200,
             "case {status:?}: expected the released slot admitted, got {code} {body}"
@@ -355,7 +277,7 @@ async fn a_slot_is_released_by_every_terminal_status_and_by_the_execution_timer(
         let replacement = execution_id(&body).to_string();
 
         // And only ONE: the device is at the limit again.
-        let (code, refusal) = emulator.start(thing, None, None).await;
+        let (code, refusal) = start(&emulator, thing, None, None).await;
         assert!(
             ADMISSION_REFUSALS.contains(&(code, error_code(&refusal))),
             "case {status:?}: exactly one slot was released, so the next start must be refused, got {code} {refusal}"
@@ -380,7 +302,7 @@ async fn a_slot_is_released_by_every_terminal_status_and_by_the_execution_timer(
     // whose `executionTimeoutSeconds` has elapsed is TIMED_OUT, hence terminal,
     // hence no longer outstanding — and admission reads that at the instant it is
     // asked, without anyone having called in between.
-    let (code, refusal) = emulator.start(thing, None, None).await;
+    let (code, refusal) = start(&emulator, thing, None, None).await;
     assert!(
         ADMISSION_REFUSALS.contains(&(code, error_code(&refusal))),
         "case \"before the timer elapses\": expected a modelled admission refusal, got {code} {refusal}"
@@ -390,9 +312,9 @@ async fn a_slot_is_released_by_every_terminal_status_and_by_the_execution_timer(
         .into_iter()
         .next()
         .expect("the device holds outstanding executions");
-    emulator.expire_execution_timer(thing, &timing_out);
+    expire_execution_timer(&emulator, thing, &timing_out);
 
-    let (code, body) = emulator.start(thing, None, None).await;
+    let (code, body) = start(&emulator, thing, None, None).await;
     assert_eq!(
         code, 200,
         "case \"after the timer elapses\": expected the timed-out execution's slot admitted, got {code} {body}"
@@ -415,31 +337,31 @@ async fn a_replay_of_an_admitted_client_token_is_answered_at_the_limit() {
 
     let thing = "laser-idempotent";
     let token = "client-token-1";
-    let (status, body) = emulator.start(thing, Some(token), None).await;
+    let (status, body) = start(&emulator, thing, Some(token), None).await;
     assert_eq!(status, 200, "the first start must be admitted, got {status} {body}");
     let first = execution_id(&body).to_string();
 
     // Fill the rest of the device's slots, then confirm it is at the limit.
     for index in 1..LIMIT {
-        let (status, body) = emulator.start(thing, None, None).await;
+        let (status, body) = start(&emulator, thing, None, None).await;
         assert_eq!(
             status, 200,
             "case \"filling the device\" (call {index}): expected 200 below the limit, got {status} {body}"
         );
     }
-    let (status, refusal) = emulator.start(thing, None, None).await;
+    let (status, refusal) = start(&emulator, thing, None, None).await;
     assert!(
         ADMISSION_REFUSALS.contains(&(status, error_code(&refusal))),
         "case \"a fresh start at the limit\": expected a modelled admission refusal, got {status} {refusal}"
     );
-    let (status, refusal) = emulator.start(thing, Some("client-token-2"), None).await;
+    let (status, refusal) = start(&emulator, thing, Some("client-token-2"), None).await;
     assert!(
         ADMISSION_REFUSALS.contains(&(status, error_code(&refusal))),
         "case \"a fresh token at the limit\": expected a modelled admission refusal, got {status} {refusal}"
     );
 
     // The replay of the admitted token is NOT refused and mints nothing.
-    let (status, replay) = emulator.start(thing, Some(token), None).await;
+    let (status, replay) = start(&emulator, thing, Some(token), None).await;
     assert_eq!(
         status, 200,
         "case \"a replayed token at the limit\": expected 200, got {status} {replay}"

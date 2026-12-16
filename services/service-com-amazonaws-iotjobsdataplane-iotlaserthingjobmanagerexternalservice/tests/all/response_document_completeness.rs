@@ -12,21 +12,9 @@
 //! the rows span which members have a value — none of them, some, all — across all
 //! five operations.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
-    command_registry, iot_commands::CommandFacts,
-};
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-/// A SigV4 `Authorization` header whose credential scope names this service's
-/// signing name, which is how the router picks the service for a request.
-const SIGV4: &str = "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/iot-jobs-data/aws4_request, SignedHeaders=host, Signature=0";
-
-const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
+use crate::support::{Emulator, COMMAND_ARN};
 
 /// The modelled output members of each operation, from
 /// `smithy_query(query="operation", operation="…")` on this service's model
@@ -43,99 +31,36 @@ const UPDATE_MEMBERS: &[&str] = &["executionState", "jobDocument"];
 const PENDING_MEMBERS: &[&str] = &["inProgressJobs", "queuedJobs"];
 const START_COMMAND_MEMBERS: &[&str] = &["executionId"];
 
-/// One emulator holding one shared engine, driven over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
+/// A read of one execution here names neither `includeJobDocument` nor
+/// `executionNumber`, so the shared harness's query string is empty.
+const NO_QUERY: &str = "";
+
+/// Start a command on `thing_name` and return the response body plus the
+/// execution id it minted (which is the job id of the execution it queued).
+async fn start_command_on(emulator: &Emulator, thing_name: &str) -> (Value, String) {
+    let (status, body) = emulator
+        .start_command_body(json!({
+            "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing_name}"),
+            "commandArn": COMMAND_ARN,
+        }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "thing {thing_name:?}: expected 200 from StartCommandExecution, got {status} {body}"
+    );
+    let id = body["executionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("thing {thing_name:?}: expected an executionId, got {body}"))
+        .to_string();
+    (body, id)
 }
 
-impl Emulator {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        // `StartCommandExecution` starts an execution only for a command that
-        // EXISTS. Commands are control-plane resources (`iot:CreateCommand`, a
-        // scaffold in its own crate under its own issue), so the shared index they
-        // are registered in is seeded here with the one command these tests start
-        // — the same write that create makes.
-        command_registry(&*engine)
-            .expect("the shared IoT command index")
-            .lock()
-            .register(COMMAND_ARN, CommandFacts::default())
-            .expect("register the command these tests start");
-        let mut router = MultiServiceRouter::new();
-        // These tests exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
-    }
-
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let payload = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
-        let request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://data.jobs.iot.us-east-1.amazonaws.com{path}"))
-            .header("authorization", SIGV4)
-            .header("content-type", "application/json")
-            .body(payload)
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        // An empty body parses as `Value::Null`, which is exactly the shape this
-        // suite refuses: a 200 must carry a JSON object.
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    /// Start a command on `thing_name` and return the response body plus the
-    /// execution id it minted (which is the job id of the execution it queued).
-    async fn start_command_on(&self, thing_name: &str) -> (Value, String) {
-        let (status, body) = self
-            .call(
-                "POST",
-                "/command-executions",
-                Some(json!({
-                    "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing_name}"),
-                    "commandArn": COMMAND_ARN,
-                })),
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "thing {thing_name:?}: expected 200 from StartCommandExecution, got {status} {body}"
-        );
-        let id = body["executionId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("thing {thing_name:?}: expected an executionId, got {body}"))
-            .to_string();
-        (body, id)
-    }
-
-    async fn pending(&self, thing_name: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing_name}/jobs"), None)
-            .await
-    }
-
-    async fn start_next(&self, thing_name: &str) -> (u16, Value) {
-        self.call("PUT", &format!("/things/{thing_name}/jobs/$next"), None)
-            .await
-    }
-
-    async fn describe(&self, thing_name: &str, job_id: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing_name}/jobs/{job_id}"), None)
-            .await
-    }
-
-    async fn update(&self, thing_name: &str, job_id: &str, body: Value) -> (u16, Value) {
-        self.call(
-            "POST",
-            &format!("/things/{thing_name}/jobs/{job_id}"),
-            Some(body),
-        )
+/// `StartNextPendingJobExecution` with NO request document at all — every member of
+/// its input is optional, so a device may send an empty body.
+async fn start_next(emulator: &Emulator, thing_name: &str) -> (u16, Value) {
+    emulator
+        .call("PUT", &format!("/things/{thing_name}/jobs/$next"), None)
         .await
-    }
 }
 
 /// Assert the rule for one answer: the body is a JSON object that carries EVERY
@@ -207,19 +132,19 @@ async fn start_next_pending_job_execution_always_carries_the_execution_member() 
     for (case, thing, commands, drive, expect_execution) in rows {
         let mut job_id = String::new();
         for _ in 0..*commands {
-            job_id = emulator.start_command_on(thing).await.1;
+            job_id = start_command_on(&emulator, thing).await.1;
         }
         match drive {
             Drive::None => {}
             Drive::Start => {
-                let (status, body) = emulator.start_next(thing).await;
+                let (status, body) = start_next(&emulator, thing).await;
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected 200 while arranging the case, got {status} {body}"
                 );
             }
             Drive::Finish => {
-                let (status, body) = emulator.start_next(thing).await;
+                let (status, body) = start_next(&emulator, thing).await;
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected 200 while arranging the case, got {status} {body}"
@@ -234,7 +159,7 @@ async fn start_next_pending_job_execution_always_carries_the_execution_member() 
             }
         }
 
-        let (status, body) = emulator.start_next(thing).await;
+        let (status, body) = start_next(&emulator, thing).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected 200 from $next, got {status} {body}"
@@ -286,7 +211,7 @@ async fn update_job_execution_always_carries_both_modelled_members() {
     for (index, (case, include_state, include_document, status_value)) in rows.iter().enumerate() {
         // One fresh thing per row, so no row depends on another's execution.
         let thing = format!("laser-update-{index}");
-        let (_, job_id) = emulator.start_command_on(&thing).await;
+        let (_, job_id) = start_command_on(&emulator, &thing).await;
 
         let mut request = json!({"status": status_value});
         if let Some(flag) = include_state {
@@ -323,7 +248,7 @@ async fn every_other_operation_answers_a_complete_document() {
     let emulator = Emulator::new();
 
     // StartCommandExecution: the minted id.
-    let (created, job_id) = emulator.start_command_on("laser-complete").await;
+    let (created, job_id) = start_command_on(&emulator, "laser-complete").await;
     assert_complete_document(
         "a started command execution",
         "StartCommandExecution",
@@ -357,7 +282,9 @@ async fn every_other_operation_answers_a_complete_document() {
         ("by job id", job_id.as_str()),
         ("through $next", "$next"),
     ] {
-        let (status, body) = emulator.describe("laser-complete", requested_id).await;
+        let (status, body) = emulator
+            .describe("laser-complete", requested_id, NO_QUERY)
+            .await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected 200 from DescribeJobExecution, got {status} {body}"

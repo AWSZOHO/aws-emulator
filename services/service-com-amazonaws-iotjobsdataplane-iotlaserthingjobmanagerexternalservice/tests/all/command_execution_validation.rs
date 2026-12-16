@@ -23,116 +23,20 @@
 //! Every request goes over the wire (restJson1 through the multi-service router),
 //! so what is asserted is the HTTP behaviour a client sees.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
-    command_registry, iot_commands::CommandFacts,
-};
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
+use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::iot_commands::CommandFacts;
 
-/// A SigV4 `Authorization` header whose credential scope names this service's
-/// signing name, which is how the router picks the service for a request.
-const SIGV4: &str = "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/iot-jobs-data/aws4_request, SignedHeaders=host, Signature=0";
+use crate::support::{error_code, error_message as message, Emulator, COMMAND_ARN};
 
-/// One emulator holding one shared engine, driven over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
-}
+/// The one read a per-execution row makes of an execution it just started: the
+/// shared harness takes this read's query string, and these rows send none.
+const NO_QUERY: &str = "";
 
-impl Emulator {
-    /// An emulator whose shared IoT command index holds exactly `commands`, each
-    /// with the facts its create decided.
-    ///
-    /// The index is the control plane's (`iot:CreateCommand` registers an ARN and
-    /// its facts there, `iot:UpdateCommand` records a deprecation), so a test that
-    /// needs a command to exist — in a particular form, or deprecated — writes it
-    /// the way those operations do.
-    fn with_commands(commands: &[(&str, CommandFacts)]) -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        {
-            let index = command_registry(&*engine).expect("the shared IoT command index");
-            let mut index = index.lock();
-            for (command_arn, facts) in commands {
-                index
-                    .register(command_arn, *facts)
-                    .unwrap_or_else(|refusal| panic!("register {command_arn}: {refusal}"));
-            }
-        }
-        let mut router = MultiServiceRouter::new();
-        // These tests exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
-    }
-
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let payload = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
-        let request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://data.jobs.iot.us-east-1.amazonaws.com{path}"))
-            .header("authorization", SIGV4)
-            .header("content-type", "application/json")
-            .body(payload)
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    async fn start_command(&self, target_arn: &str, command_arn: &str) -> (u16, Value) {
-        self.start_command_with(target_arn, command_arn, None).await
-    }
-
-    /// `StartCommandExecution` carrying `parameters`, when the row supplies any.
-    async fn start_command_with(
-        &self,
-        target_arn: &str,
-        command_arn: &str,
-        parameters: Option<&Value>,
-    ) -> (u16, Value) {
-        let mut request = json!({"targetArn": target_arn, "commandArn": command_arn});
-        if let Some(parameters) = parameters {
-            request["parameters"] = parameters.clone();
-        }
-        self.call("POST", "/command-executions", Some(request)).await
-    }
-
-    async fn pending(&self, thing_name: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing_name}/jobs"), None)
-            .await
-    }
-
-    async fn describe(&self, thing_name: &str, job_id: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing_name}/jobs/{job_id}"), None)
-            .await
-    }
-
-    async fn update(&self, thing_name: &str, job_id: &str) -> (u16, Value) {
-        self.call(
-            "POST",
-            &format!("/things/{thing_name}/jobs/{job_id}"),
-            Some(json!({"status": "IN_PROGRESS"})),
-        )
-        .await
-    }
-}
-
-/// The wire error code of a modeled failure (restJson1 carries it in `__type`).
-fn error_code(body: &Value) -> &str {
-    body["__type"].as_str().unwrap_or("")
-}
-
-/// The `message` of a modeled failure.
-fn message(body: &Value) -> &str {
-    body["message"].as_str().unwrap_or("")
+/// The status a device's own write reports in the rows that drive
+/// `UpdateJobExecution` — a pending value of the model's `JobExecutionStatus`, so
+/// what the row asserts is the refusal and not a transition.
+fn in_progress_report() -> Value {
+    json!({"status": "IN_PROGRESS"})
 }
 
 /// A thing ARN for `thing_name` in the `aws` partition — the accepted target
@@ -205,7 +109,9 @@ async fn an_execution_starts_only_for_a_command_that_exists() {
     ];
 
     for (case, thing, command_arn, exists) in rows {
-        let (status, body) = emulator.start_command(&thing_arn(thing), command_arn).await;
+        let (status, body) = emulator
+            .start_command(&thing_arn(thing), command_arn, None)
+            .await;
         if exists {
             assert_eq!(
                 status, 200,
@@ -218,7 +124,7 @@ async fn an_execution_starts_only_for_a_command_that_exists() {
 
             // Round trip: the execution the accept created is readable back, and
             // its job document names the command it was started for.
-            let (status, described) = emulator.describe(thing, &execution_id).await;
+            let (status, described) = emulator.describe(thing, &execution_id, NO_QUERY).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the started execution to be readable, got {status} {described}"
@@ -285,7 +191,6 @@ async fn an_execution_starts_only_for_a_command_that_exists() {
 /// the message is parsed and not looked up in a list.
 #[tokio::test]
 async fn an_unsupported_target_is_read_back_in_the_refusal() {
-    const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
     let emulator = Emulator::with_commands(&[(COMMAND_ARN, CommandFacts::default())]);
 
     // (case, targetArn, how the message must say the value was read)
@@ -358,7 +263,7 @@ async fn an_unsupported_target_is_read_back_in_the_refusal() {
 
     let mut reported: Vec<String> = Vec::new();
     for (case, target_arn, reading) in rows {
-        let (status, body) = emulator.start_command(target_arn, COMMAND_ARN).await;
+        let (status, body) = emulator.start_command(target_arn, COMMAND_ARN, None).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected 400 for an unsupported target, got {status} {body}"
@@ -389,7 +294,7 @@ async fn an_unsupported_target_is_read_back_in_the_refusal() {
     // The supported type is accepted, so the refusal is about what the value
     // names and not about the ARN's shape.
     let (status, body) = emulator
-        .start_command(&thing_arn("laser-target-ok"), COMMAND_ARN)
+        .start_command(&thing_arn("laser-target-ok"), COMMAND_ARN, None)
         .await;
     assert_eq!(
         status, 200,
@@ -418,7 +323,6 @@ async fn an_unsupported_target_is_read_back_in_the_refusal() {
 /// admits.
 #[tokio::test]
 async fn a_thing_arn_naming_no_addressable_thing_is_read_back_in_the_refusal() {
-    const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
     const MAX_LEN: usize = ::service_common::iot_job_executions::MAX_THING_NAME_LEN;
     let emulator = Emulator::with_commands(&[(COMMAND_ARN, CommandFacts::default())]);
 
@@ -436,7 +340,7 @@ async fn a_thing_arn_naming_no_addressable_thing_is_read_back_in_the_refusal() {
     let mut reported: Vec<String> = Vec::new();
     for (case, thing_name) in refused {
         let target_arn = thing_arn(thing_name);
-        let (status, body) = emulator.start_command(&target_arn, COMMAND_ARN).await;
+        let (status, body) = emulator.start_command(&target_arn, COMMAND_ARN, None).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected 400 for an unaddressable thing, got {status} {body}"
@@ -471,7 +375,7 @@ async fn a_thing_arn_naming_no_addressable_thing_is_read_back_in_the_refusal() {
     ];
     for (case, thing_name) in accepted {
         let (status, body) = emulator
-            .start_command(&thing_arn(&thing_name), COMMAND_ARN)
+            .start_command(&thing_arn(&thing_name), COMMAND_ARN, None)
             .await;
         assert_eq!(
             status, 200,
@@ -502,13 +406,12 @@ async fn a_thing_arn_naming_no_addressable_thing_is_read_back_in_the_refusal() {
 /// mixed case, a 64-character id).
 #[tokio::test]
 async fn a_missing_execution_reports_the_job_and_the_thing_it_was_asked_for() {
-    const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
     let emulator = Emulator::with_commands(&[(COMMAND_ARN, CommandFacts::default())]);
 
     // A thing that DOES hold an execution, so a missing job on a known thing is
     // covered as well as one on a thing nobody has ever targeted.
     let (status, started) = emulator
-        .start_command(&thing_arn("laser-known"), COMMAND_ARN)
+        .start_command(&thing_arn("laser-known"), COMMAND_ARN, None)
         .await;
     assert_eq!(status, 200, "seeding an execution: got {status} {started}");
 
@@ -528,8 +431,14 @@ async fn a_missing_execution_reports_the_job_and_the_thing_it_was_asked_for() {
     for (case, thing, job_id) in rows {
         let expected = format!("Job {job_id} not found for {thing}");
         for (operation, (status, body)) in [
-            ("DescribeJobExecution", emulator.describe(thing, job_id).await),
-            ("UpdateJobExecution", emulator.update(thing, job_id).await),
+            (
+                "DescribeJobExecution",
+                emulator.describe(thing, job_id, NO_QUERY).await,
+            ),
+            (
+                "UpdateJobExecution",
+                emulator.update(thing, job_id, in_progress_report()).await,
+            ),
         ] {
             assert_eq!(
                 status, 404,
@@ -553,7 +462,9 @@ async fn a_missing_execution_reports_the_job_and_the_thing_it_was_asked_for() {
     let execution_id = started["executionId"]
         .as_str()
         .unwrap_or_else(|| panic!("expected an executionId, got {started}"));
-    let (status, body) = emulator.describe("laser-known", execution_id).await;
+    let (status, body) = emulator
+        .describe("laser-known", execution_id, NO_QUERY)
+        .await;
     assert_eq!(
         status, 200,
         "the seeded execution must still be readable, got {status} {body}"
@@ -714,7 +625,7 @@ async fn a_command_admits_only_the_starts_its_payload_and_lifecycle_allow() {
                 .unwrap_or_else(|why| panic!("case {case:?}: the row's parameters must be JSON: {why}"))
         });
         let (status, body) = emulator
-            .start_command_with(&thing_arn(thing), command_arn, parameters.as_ref())
+            .start_command(&thing_arn(thing), command_arn, parameters.as_ref())
             .await;
         let (status, queue) = match &refusal {
             None => {
@@ -848,7 +759,9 @@ async fn a_deprecated_command_is_read_back_in_the_refusal() {
             ..
         } = *row;
         let command_id = command_arn.rsplit('/').next().unwrap_or_default();
-        let (status, body) = emulator.start_command(&thing_arn(thing), command_arn).await;
+        let (status, body) = emulator
+            .start_command(&thing_arn(thing), command_arn, None)
+            .await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected 400 for a deprecated command, got {status} {body}"
@@ -889,7 +802,7 @@ async fn a_deprecated_command_is_read_back_in_the_refusal() {
 
     // The command that was never deprecated is still one an execution starts for.
     let (status, body) = emulator
-        .start_command(&thing_arn("laser-retired-live"), LIVE)
+        .start_command(&thing_arn("laser-retired-live"), LIVE, None)
         .await;
     assert_eq!(
         status, 200,

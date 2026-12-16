@@ -12,24 +12,17 @@
 //! makes on the device's own reserved `jobs/notify-next` topic — is read out of the
 //! shared broker's session, so no test here holds a socket open or waits on a span.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::state::mqtt_jobs::notify_next_topic;
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::ops::types::JOB_EXECUTION_STATUS_VALUES;
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
-    command_registry, iot_commands::CommandFacts, MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING,
+    MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING,
     MAX_STATUS_DETAIL_NAME_LEN,
     MAX_STATUS_DETAIL_PAIRS, MAX_STATUS_DETAIL_VALUE_LEN, MAX_TERMINAL_EXECUTIONS_PER_THING,
 };
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
 use service_common::iot_mqtt_broker::{broker_state, MqttSession};
-use smithy_server_runtime::MultiServiceRouter;
 
-/// A SigV4 `Authorization` header whose credential scope names this service's
-/// signing name, which is how the router picks the service for a request.
-const SIGV4: &str = "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/iot-jobs-data/aws4_request, SignedHeaders=host, Signature=0";
+use crate::support::{error_code, job_ids, Emulator, COMMAND_ARN};
 
 /// The two values of the model's `JobExecutionStatus` enum that
 /// `GetPendingJobExecutions` documents as "not in a terminal status".
@@ -51,165 +44,52 @@ fn terminal_statuses() -> Vec<&'static str> {
 const MIN_STEP_TIMEOUT: i64 = 1;
 const MAX_STEP_TIMEOUT: i64 = 10_080;
 
-const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
-
-/// One emulator holding one shared engine, driven over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
-    /// The shared engine the router's service was built from — the store the broker's
-    /// sessions live in too, which is where a device's announcements are delivered.
-    engine: Arc<engine::InMemoryEngine>,
+/// Put a device's MQTT session in the shared broker, subscribed to the one topic its
+/// jobs announcements arrive on and OFFLINE — a persistent session, so what the
+/// service published for it is readable from the session itself instead of over a
+/// socket this test would have to hold open.
+fn subscribe_to_announcements(emulator: &Emulator, thing_name: &str) {
+    let session = MqttSession {
+        client_id: thing_name.to_string(),
+        subscriptions: [(notify_next_topic(thing_name), 1)].into_iter().collect(),
+        ..MqttSession::default()
+    };
+    broker_state(&**emulator.engine())
+        .expect("the shared MQTT broker store")
+        .lock()
+        .sessions
+        .insert(thing_name.to_string(), session);
 }
 
-impl Emulator {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        // `StartCommandExecution` starts an execution only for a command that
-        // EXISTS. Commands are control-plane resources (`iot:CreateCommand`, a
-        // scaffold in its own crate under its own issue), so the shared index
-        // they are registered in is seeded here with the one command these tests
-        // start — the same write that create makes. The refusal an unregistered
-        // command gets is asserted in `command_execution_validation.rs`.
-        command_registry(&*engine)
-            .expect("the shared IoT command index")
-            .lock()
-            .register(COMMAND_ARN, CommandFacts::default())
-            .expect("register the command these tests start");
-        let mut router = MultiServiceRouter::new();
-        // These tests exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(Arc::clone(&engine)));
-        Self { router, engine }
-    }
-
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let payload = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
-        let request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://data.jobs.iot.us-east-1.amazonaws.com{path}"))
-            .header("authorization", SIGV4)
-            .header("content-type", "application/json")
-            .body(payload)
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    async fn start_command(&self, body: Value) -> (u16, Value) {
-        self.call("POST", "/command-executions", Some(body)).await
-    }
-
-    /// Start a command on `thing_name` and return its execution id.
-    async fn start_on(&self, thing_name: &str) -> String {
-        let (status, body) = self
-            .start_command(json!({
-                "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing_name}"),
-                "commandArn": COMMAND_ARN,
-            }))
-            .await;
-        assert_eq!(status, 200, "thing {thing_name}: expected 200, got {status} {body}");
-        execution_id(&body).to_string()
-    }
-
-    async fn pending(&self, thing_name: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing_name}/jobs"), None)
-            .await
-    }
-
-    async fn start_next(&self, thing_name: &str, body: Value) -> (u16, Value) {
-        self.call(
-            "PUT",
-            &format!("/things/{thing_name}/jobs/$next"),
-            Some(body),
-        )
-        .await
-    }
-
-    async fn describe(&self, thing_name: &str, job_id: &str, query: &str) -> (u16, Value) {
-        self.call(
-            "GET",
-            &format!("/things/{thing_name}/jobs/{job_id}{query}"),
-            None,
-        )
-        .await
-    }
-
-    async fn update(&self, thing_name: &str, job_id: &str, body: Value) -> (u16, Value) {
-        self.call(
-            "POST",
-            &format!("/things/{thing_name}/jobs/{job_id}"),
-            Some(body),
-        )
-        .await
-    }
-
-    /// Put a device's MQTT session in the shared broker, subscribed to the one topic its
-    /// jobs announcements arrive on and OFFLINE — a persistent session, so what the
-    /// service published for it is readable from the session itself instead of over a
-    /// socket this test would have to hold open.
-    fn subscribe_to_announcements(&self, thing_name: &str) {
-        let session = MqttSession {
-            client_id: thing_name.to_string(),
-            subscriptions: [(notify_next_topic(thing_name), 1)].into_iter().collect(),
-            ..MqttSession::default()
-        };
-        broker_state(&*self.engine)
-            .expect("the shared MQTT broker store")
-            .lock()
-            .sessions
-            .insert(thing_name.to_string(), session);
-    }
-
-    /// What the service has published to that device's session since this was last asked,
-    /// each message as its topic and its parsed body, oldest first.
-    fn announcements(&self, thing_name: &str) -> Vec<(String, Value)> {
-        let broker = broker_state(&*self.engine).expect("the shared MQTT broker store");
-        let mut broker = broker.lock();
-        let session = broker
-            .sessions
-            .get_mut(thing_name)
-            .unwrap_or_else(|| panic!("{thing_name} must hold an MQTT session"));
-        session
-            .queued_messages
-            .drain(..)
-            .map(|message| {
-                let body: Value = serde_json::from_slice(&message.payload).unwrap_or_else(|error| {
-                    panic!(
-                        "the message on {} is not JSON ({error}): {:?}",
-                        message.topic,
-                        String::from_utf8_lossy(&message.payload)
-                    )
-                });
-                (message.topic, body)
-            })
-            .collect()
-    }
+/// What the service has published to that device's session since this was last asked,
+/// each message as its topic and its parsed body, oldest first.
+fn announcements(emulator: &Emulator, thing_name: &str) -> Vec<(String, Value)> {
+    let broker = broker_state(&**emulator.engine()).expect("the shared MQTT broker store");
+    let mut broker = broker.lock();
+    let session = broker
+        .sessions
+        .get_mut(thing_name)
+        .unwrap_or_else(|| panic!("{thing_name} must hold an MQTT session"));
+    session
+        .queued_messages
+        .drain(..)
+        .map(|message| {
+            let body: Value = serde_json::from_slice(&message.payload).unwrap_or_else(|error| {
+                panic!(
+                    "the message on {} is not JSON ({error}): {:?}",
+                    message.topic,
+                    String::from_utf8_lossy(&message.payload)
+                )
+            });
+            (message.topic, body)
+        })
+        .collect()
 }
 
 fn execution_id(body: &Value) -> &str {
     body["executionId"]
         .as_str()
         .unwrap_or_else(|| panic!("expected an executionId, got {body}"))
-}
-
-/// The wire error code of a modeled failure (restJson1 carries it in `__type`).
-fn error_code(body: &Value) -> &str {
-    body["__type"].as_str().unwrap_or("")
-}
-
-/// The `jobId`s of one pending list, in the order the service returned them.
-fn job_ids(list: &Value) -> Vec<String> {
-    list.as_array()
-        .unwrap_or_else(|| panic!("expected a list of summaries, got {list}"))
-        .iter()
-        .map(|summary| summary["jobId"].as_str().unwrap_or_default().to_string())
-        .collect()
 }
 
 /// A minted `executionId` satisfies `CommandExecutionId`: len 1..64, pattern
@@ -278,7 +158,7 @@ async fn every_started_command_is_persisted_as_a_queued_execution_of_its_thing()
             request["executionTimeoutSeconds"] = json!(timeout);
         }
 
-        let (status, body) = emulator.start_command(request).await;
+        let (status, body) = emulator.start_command_body(request).await;
         assert_eq!(status, 200, "case {case:?}: expected 200, got {status} {body}");
         let id = execution_id(&body).to_string();
         assert!(
@@ -403,7 +283,7 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
     // A device listening on its OWN announcement topic: what another device's work must
     // never be announced to.
     let bystander = "laser-bystander";
-    emulator.subscribe_to_announcements(bystander);
+    subscribe_to_announcements(&emulator, bystander);
 
     // (case, thing name, the parameters of each start the row makes in order, whether
     //  the device takes its first execution up before the last start, whether it then
@@ -458,7 +338,7 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
     ];
 
     for (case, thing, starts, takes_up_first, finishes_first, announced, status) in cases {
-        emulator.subscribe_to_announcements(thing);
+        subscribe_to_announcements(&emulator, thing);
         let last = starts.len() - 1;
         let mut ids: Vec<String> = Vec::new();
 
@@ -469,7 +349,7 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
                     code, 200,
                     "case {case:?}: expected 200 from $next, got {code} {handed}"
                 );
-                let published = emulator.announcements(thing);
+                let published = announcements(&emulator, thing);
                 assert!(
                     published.is_empty(),
                     "case {case:?}: handing work OUT enqueues nothing, so it announces \
@@ -491,7 +371,7 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
                     code, 200,
                     "case {case:?}: expected 200 finishing the execution, got {code} {reported}"
                 );
-                let published = emulator.announcements(thing);
+                let published = announcements(&emulator, thing);
                 assert!(
                     published.is_empty(),
                     "case {case:?}: finishing work enqueues nothing, so it announces \
@@ -506,14 +386,14 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
             if let Some(parameters) = parameters.clone() {
                 request["parameters"] = parameters;
             }
-            let (code, body) = emulator.start_command(request).await;
+            let (code, body) = emulator.start_command_body(request).await;
             assert_eq!(
                 code, 200,
                 "case {case:?} start {step}: expected 200, got {code} {body}"
             );
             ids.push(execution_id(&body).to_string());
 
-            let published = emulator.announcements(thing);
+            let published = announcements(&emulator, thing);
             assert_eq!(
                 published.len(),
                 1,
@@ -569,7 +449,7 @@ async fn every_enqueue_announces_the_device_s_next_pending_execution() {
         }
     }
 
-    let published = emulator.announcements(bystander);
+    let published = announcements(&emulator, bystander);
     assert!(
         published.is_empty(),
         "a device is told about its OWN next work only, got {published:?}"
@@ -588,7 +468,7 @@ async fn a_call_that_enqueues_nothing_announces_nothing() {
     let emulator = Emulator::new();
     let thing = "laser-silent";
     let target = format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}");
-    emulator.subscribe_to_announcements(thing);
+    subscribe_to_announcements(&emulator, thing);
 
     // The replay's FIRST call is an enqueue, so it is announced; everything after it
     // enqueues nothing.
@@ -597,9 +477,9 @@ async fn a_call_that_enqueues_nothing_announces_nothing() {
         "commandArn": COMMAND_ARN,
         "clientToken": "tok-silent",
     });
-    let (code, body) = emulator.start_command(first.clone()).await;
+    let (code, body) = emulator.start_command_body(first.clone()).await;
     assert_eq!(code, 200, "the first start must be served, got {code} {body}");
-    let announced = emulator.announcements(thing);
+    let announced = announcements(&emulator, thing);
     assert_eq!(
         announced.len(),
         1,
@@ -641,14 +521,14 @@ async fn a_call_that_enqueues_nothing_announces_nothing() {
     // nothing either.
     for index in 1..MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING {
         let (code, body) = emulator
-            .start_command(json!({"targetArn": target, "commandArn": COMMAND_ARN}))
+            .start_command_body(json!({"targetArn": target, "commandArn": COMMAND_ARN}))
             .await;
         assert_eq!(
             code, 200,
             "start {index} up to the limit must be served, got {code} {body}"
         );
     }
-    let filled = emulator.announcements(thing);
+    let filled = announcements(&emulator, thing);
     assert_eq!(
         filled.len(),
         MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING - 1,
@@ -661,12 +541,12 @@ async fn a_call_that_enqueues_nothing_announces_nothing() {
     ));
 
     for (case, request, expected) in silent {
-        let (code, body) = emulator.start_command(request).await;
+        let (code, body) = emulator.start_command_body(request).await;
         assert_eq!(
             code, expected,
             "case {case:?}: expected {expected}, got {code} {body}"
         );
-        let announced = emulator.announcements(thing);
+        let announced = announcements(&emulator, thing);
         assert!(
             announced.is_empty(),
             "case {case:?}: nothing was enqueued, so nothing is announced, got {announced:?}"
@@ -704,9 +584,9 @@ async fn client_token_replays_return_the_first_execution_and_differing_replays_c
             "clientToken": token,
         });
 
-        let (status, first) = emulator.start_command(request.clone()).await;
+        let (status, first) = emulator.start_command_body(request.clone()).await;
         assert_eq!(status, 200, "case {case:?}: expected 200, got {status} {first}");
-        let (status, replay) = emulator.start_command(request).await;
+        let (status, replay) = emulator.start_command_body(request).await;
         assert_eq!(
             status, 200,
             "case {case:?}: a replay must succeed, got {status} {replay}"
@@ -721,7 +601,7 @@ async fn client_token_replays_return_the_first_execution_and_differing_replays_c
         // Same token, different parameters: a conflict, and still no new execution.
         let other = rows[(index + 1) % rows.len()].1.clone();
         let (status, conflict) = emulator
-            .start_command(json!({
+            .start_command_body(json!({
                 "targetArn": target,
                 "commandArn": COMMAND_ARN,
                 "parameters": other,
@@ -748,8 +628,8 @@ async fn client_token_replays_return_the_first_execution_and_differing_replays_c
 
     // Two calls carrying NO token are two executions, even when identical.
     let request = json!({"targetArn": target, "commandArn": COMMAND_ARN});
-    let (_, one) = emulator.start_command(request.clone()).await;
-    let (_, two) = emulator.start_command(request).await;
+    let (_, one) = emulator.start_command_body(request.clone()).await;
+    let (_, two) = emulator.start_command_body(request).await;
     assert_ne!(
         execution_id(&one),
         execution_id(&two),
@@ -772,7 +652,7 @@ async fn client_token_replays_return_the_first_execution_and_differing_replays_c
 async fn the_execution_lifecycle_is_persisted_and_read_back_at_every_step() {
     let emulator = Emulator::new();
     let thing = "laser-1";
-    let id = emulator.start_on(thing).await;
+    let id = emulator.start_command_on(thing, None).await;
 
     let (status, started) = emulator
         .start_next(
@@ -947,7 +827,7 @@ async fn update_returns_only_the_opt_in_members_the_request_asked_for() {
         ("both", Some(true), Some(true)),
         ("both explicitly off", Some(false), Some(false)),
     ] {
-        let id = emulator.start_on(thing).await;
+        let id = emulator.start_command_on(thing, None).await;
         let mut request = json!({"status": "IN_PROGRESS"});
         if let Some(flag) = state_flag {
             request["includeJobExecutionState"] = json!(flag);
@@ -987,7 +867,7 @@ async fn pending_executions_are_reported_and_served_oldest_first() {
 
     let mut ids = Vec::new();
     for _ in 0..4 {
-        ids.push(emulator.start_on(thing).await);
+        ids.push(emulator.start_command_on(thing, None).await);
     }
 
     let (_, pending) = emulator.pending(thing).await;
@@ -1062,7 +942,7 @@ async fn each_modeled_status_lands_the_execution_in_the_right_list() {
 
     for status in &terminal {
         let thing = format!("laser-{}", status.to_lowercase().replace('_', "-"));
-        let id = emulator.start_on(&thing).await;
+        let id = emulator.start_command_on(&thing, None).await;
         let (code, body) = emulator
             .update(&thing, &id, json!({"status": status}))
             .await;
@@ -1139,7 +1019,7 @@ async fn each_modeled_status_lands_the_execution_in_the_right_list() {
 
     for status in PENDING_STATUSES {
         let thing = format!("laser-pending-{}", status.to_lowercase().replace('_', "-"));
-        let id = emulator.start_on(&thing).await;
+        let id = emulator.start_command_on(&thing, None).await;
         let (code, body) = emulator
             .update(&thing, &id, json!({"status": status}))
             .await;
@@ -1165,7 +1045,7 @@ async fn each_modeled_status_lands_the_execution_in_the_right_list() {
 async fn an_unexpected_version_rejects_the_update_and_changes_nothing() {
     let emulator = Emulator::new();
     let thing = "laser-version";
-    let id = emulator.start_on(thing).await;
+    let id = emulator.start_command_on(thing, None).await;
 
     // The stored version is 1 before any device update.
     for stale in [0_i64, 2, 3, 99] {
@@ -1230,7 +1110,7 @@ async fn an_unexpected_version_rejects_the_update_and_changes_nothing() {
 async fn unknown_executions_are_404_but_a_thing_with_none_still_reports() {
     let emulator = Emulator::new();
     let known = "laser-known";
-    let id = emulator.start_on(known).await;
+    let id = emulator.start_command_on(known, None).await;
 
     // (case, thing, job id, describe query, extra update members)
     let missing: Vec<(&str, &str, String, &str, Value)> = vec![
@@ -1402,7 +1282,7 @@ async fn start_command_execution_refuses_arns_that_name_no_thing_or_command() {
 
     for (case, target_arn, command_arn) in refused {
         let (status, body) = emulator
-            .start_command(json!({"targetArn": target_arn, "commandArn": command_arn}))
+            .start_command_body(json!({"targetArn": target_arn, "commandArn": command_arn}))
             .await;
         assert_eq!(status, 400, "case {case:?}: expected 400, got {status} {body}");
         assert_eq!(
@@ -1432,7 +1312,7 @@ async fn start_command_execution_refuses_arns_that_name_no_thing_or_command() {
         ),
     ] {
         let (status, body) = emulator
-            .start_command(json!({"targetArn": target_arn, "commandArn": COMMAND_ARN}))
+            .start_command_body(json!({"targetArn": target_arn, "commandArn": COMMAND_ARN}))
             .await;
         assert_eq!(status, 200, "case {case:?}: expected 200, got {status} {body}");
         let (status, pending) = emulator.pending(thing).await;
@@ -1460,7 +1340,7 @@ async fn the_execution_store_is_bounded_per_thing() {
     let thing = "laser-quota";
     for index in 0..MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING {
         let (status, body) = emulator
-            .start_command(json!({
+            .start_command_body(json!({
                 "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
                 "commandArn": COMMAND_ARN,
             }))
@@ -1472,7 +1352,7 @@ async fn the_execution_store_is_bounded_per_thing() {
     }
 
     let (status, refused) = emulator
-        .start_command(json!({
+        .start_command_body(json!({
             "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
             "commandArn": COMMAND_ARN,
         }))
@@ -1497,7 +1377,7 @@ async fn the_execution_store_is_bounded_per_thing() {
     let thing = "laser-retention";
     let mut finished = Vec::new();
     for index in 0..=MAX_TERMINAL_EXECUTIONS_PER_THING {
-        let id = emulator.start_on(thing).await;
+        let id = emulator.start_command_on(thing, None).await;
         let (status, body) = emulator
             .update(thing, &id, json!({"status": "SUCCEEDED"}))
             .await;
@@ -1516,7 +1396,7 @@ async fn the_execution_store_is_bounded_per_thing() {
     );
 
     // Enqueueing one more evicts the OLDEST finished execution and keeps the rest.
-    emulator.start_on(thing).await;
+    emulator.start_command_on(thing, None).await;
     let (status, gone) = emulator.describe(thing, &finished[0], "").await;
     assert_eq!(
         status, 404,
@@ -1540,7 +1420,7 @@ async fn the_step_timeout_is_honoured_inside_its_published_range_and_refused_out
 
     for minutes in [MIN_STEP_TIMEOUT, 10, MAX_STEP_TIMEOUT] {
         let thing = format!("laser-step-{minutes}");
-        emulator.start_on(&thing).await;
+        emulator.start_command_on(&thing, None).await;
         let (status, started) = emulator
             .start_next(&thing, json!({"stepTimeoutInMinutes": minutes}))
             .await;
@@ -1561,7 +1441,7 @@ async fn the_step_timeout_is_honoured_inside_its_published_range_and_refused_out
     // Each published bound, and one step past it on each side.
     for minutes in [MIN_STEP_TIMEOUT - 1, MAX_STEP_TIMEOUT + 1, -1, -100] {
         let thing = "laser-step-bad";
-        let id = emulator.start_on(thing).await;
+        let id = emulator.start_command_on(thing, None).await;
         let (status, refused) = emulator
             .start_next(thing, json!({"stepTimeoutInMinutes": minutes}))
             .await;
@@ -1648,7 +1528,7 @@ async fn status_details_are_bounded_and_an_over_bound_map_changes_nothing() {
         ),
     ] {
         let thing = "laser-details-ok";
-        let id = emulator.start_on(thing).await;
+        let id = emulator.start_command_on(thing, None).await;
         let (status, body) = emulator
             .update(
                 thing,
@@ -1688,7 +1568,7 @@ async fn status_details_are_bounded_and_an_over_bound_map_changes_nothing() {
         ),
     ] {
         let thing = "laser-details-refused";
-        let id = emulator.start_on(thing).await;
+        let id = emulator.start_command_on(thing, None).await;
 
         // Both operations that accept `statusDetails` refuse it.
         let (status, refused) = emulator
@@ -1749,7 +1629,7 @@ async fn status_details_are_bounded_and_an_over_bound_map_changes_nothing() {
     // the stored one, so a record holds exactly what the last write sent and the
     // bound is a bound on one request's map.
     let thing = "laser-details-accumulate";
-    let id = emulator.start_on(thing).await;
+    let id = emulator.start_command_on(thing, None).await;
     for index in 0..MAX_STATUS_DETAIL_PAIRS {
         let (status, body) = emulator
             .update(

@@ -30,22 +30,13 @@
 //! Every request goes over the wire (restJson1 through the multi-service router), so
 //! what is asserted is the HTTP behaviour a device agent sees.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::ops::types::JOB_EXECUTION_STATUS_VALUES;
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
-    command_registry, iot_commands::CommandFacts, now_epoch_seconds, service_state,
+    now_epoch_seconds, service_state,
 };
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-/// A SigV4 `Authorization` header whose credential scope names this service's
-/// signing name, which is how the router picks the service for a request.
-const SIGV4: &str = "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/iot-jobs-data/aws4_request, SignedHeaders=host, Signature=0";
-
-const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
+use crate::support::Emulator;
 
 /// The status the clock moves an execution to when a timer armed on it expires, and
 /// the one the refusal must name whatever the device reported.
@@ -56,122 +47,40 @@ const STATUS_TIMED_OUT: &str = "TIMED_OUT";
 /// run.
 const SECONDS_OF_HEADROOM: i64 = 300;
 
-/// One emulator holding one shared engine, driven over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
-}
+/// A read of one execution here names neither `includeJobDocument` nor
+/// `executionNumber`, so the shared harness's query string is empty.
+const NO_QUERY: &str = "";
 
-impl Emulator {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        // An execution starts only for a command that EXISTS, and commands are the
-        // control plane's resource, so the shared index is seeded with the one
-        // command these rows start.
-        command_registry(&*engine)
-            .expect("the shared IoT command index")
-            .lock()
-            .register(COMMAND_ARN, CommandFacts::default())
-            .expect("register the command these tests start");
-        let mut router = MultiServiceRouter::new();
-        // These tests exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(Arc::clone(&engine)));
-        Self { router, engine }
-    }
-
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let payload = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
-        let request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://data.jobs.iot.us-east-1.amazonaws.com{path}"))
-            .header("authorization", SIGV4)
-            .header("content-type", "application/json")
-            .body(payload)
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    /// Start a command execution on `thing`, arming the command timer when
-    /// `execution_timeout_seconds` is given, and answer the minted id — the `jobId`
-    /// the device's own operations name the execution by.
-    async fn start_command_on(
-        &self,
-        thing: &str,
-        execution_timeout_seconds: Option<i64>,
-    ) -> String {
-        let mut body = json!({
-            "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
-            "commandArn": COMMAND_ARN,
-        });
-        if let Some(seconds) = execution_timeout_seconds {
-            body["executionTimeoutSeconds"] = json!(seconds);
-        }
-        let (status, started) = self.call("POST", "/command-executions", Some(body)).await;
-        assert_eq!(
-            status, 200,
-            "starting a command on {thing} must answer 200, got {status} {started}"
-        );
-        started["executionId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("expected an executionId, got {started}"))
-            .to_string()
-    }
-
-    async fn describe(&self, thing: &str, job_id: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing}/jobs/{job_id}"), None)
-            .await
-    }
-
-    async fn update(&self, thing: &str, job_id: &str, body: Value) -> (u16, Value) {
-        self.call("POST", &format!("/things/{thing}/jobs/{job_id}"), Some(body))
-            .await
-    }
-
-    /// Move every deadline ARMED on the stored execution to `instant`, which is how
-    /// a live service reaches the state a row describes — time passing — without a
-    /// test that sleeps for it. A timer no request armed stays unarmed.
-    fn move_armed_deadlines_to(&self, thing: &str, job_id: &str, instant: i64) {
-        let store = service_state(&*self.engine).expect("the shared job-execution store");
-        let mut store = store.lock();
-        let index = store
-            .execution_index(thing, job_id, None)
-            .unwrap_or_else(|| panic!("{thing} must hold the execution {job_id}"));
-        let record = store
-            .record_mut(thing, index)
-            .expect("the index came from this store");
+/// Move every deadline ARMED on the stored execution to `instant`, which is how
+/// a live service reaches the state a row describes — time passing — without a
+/// test that sleeps for it. A timer no request armed stays unarmed.
+fn move_armed_deadlines_to(emulator: &Emulator, thing: &str, job_id: &str, instant: i64) {
+    emulator.with_stored_execution(thing, job_id, |record| {
         record.step_timeout_expires_at = record.step_timeout_expires_at.map(|_| instant);
         record.execution_timeout_expires_at = record.execution_timeout_expires_at.map(|_| instant);
-    }
+    });
+}
 
-    /// What the SHARED store holds for an execution — the record the IoT control
-    /// plane reads too: (status, `lastUpdatedAt`, `versionNumber`, `statusDetails`,
-    /// whether any timer is still armed).
-    fn stored(&self, thing: &str, job_id: &str) -> StoredExecution {
-        let store = service_state(&*self.engine).expect("the shared job-execution store");
-        let store = store.lock();
-        store
-            .execution_index(thing, job_id, None)
-            .and_then(|index| store.record(thing, index))
-            .map(|record| StoredExecution {
-                status: record.status.clone(),
-                last_updated_at: record.last_updated_at,
-                version_number: record.version_number,
-                // The stored details are a `BTreeMap`, so its keys are already in
-                // one order whatever order they were written in.
-                status_detail_names: record.status_details.keys().cloned().collect(),
-                has_armed_timer: record.step_timeout_expires_at.is_some()
-                    || record.execution_timeout_expires_at.is_some(),
-            })
-            .unwrap_or_else(|| panic!("{thing} must hold the execution {job_id}"))
-    }
+/// What the SHARED store holds for an execution — the record the IoT control
+/// plane reads too: (status, `lastUpdatedAt`, `versionNumber`, `statusDetails`,
+/// whether any timer is still armed).
+fn stored(emulator: &Emulator, thing: &str, job_id: &str) -> StoredExecution {
+    let store = service_state(&**emulator.engine()).expect("the shared job-execution store");
+    let store = store.lock();
+    store
+        .execution_index(thing, job_id, None)
+        .and_then(|index| store.record(thing, index))
+        .map(|record| StoredExecution {
+            status: record.status.clone(),
+            last_updated_at: record.last_updated_at,
+            version_number: record.version_number,
+            // The stored details are a `BTreeMap`, so its keys are already in
+            // one order whatever order they were written in.
+            status_detail_names: record.status_details.keys().cloned().collect(),
+            has_armed_timer: record.step_timeout_expires_at.is_some()
+                || record.execution_timeout_expires_at.is_some(),
+        })
+        .unwrap_or_else(|| panic!("{thing} must hold the execution {job_id}"))
 }
 
 /// The part of a stored execution these rules are about.
@@ -306,8 +215,8 @@ async fn seed(
         );
     }
     let deadline = now_epoch_seconds() + deadline_offset;
-    emulator.move_armed_deadlines_to(case.thing, &id, deadline);
-    let before = emulator.stored(case.thing, &id);
+    move_armed_deadlines_to(emulator, case.thing, &id, deadline);
+    let before = stored(emulator, case.thing, &id);
     assert!(
         before.has_armed_timer,
         "case {label:?}: the row must arm a timer, got {before:?}"
@@ -365,7 +274,7 @@ async fn a_report_that_arrives_after_its_deadline_is_refused_and_writes_nothing(
                 "case {label:?} {request}: expected {wanted:?}, got {refused}"
             );
 
-            let after = emulator.stored(case.thing, &id);
+            let after = stored(&emulator, case.thing, &id);
             assert_eq!(
                 after, timed_out,
                 "case {label:?} {request}: the refused report must leave {timed_out:?}, got {after:?}"
@@ -374,7 +283,7 @@ async fn a_report_that_arrives_after_its_deadline_is_refused_and_writes_nothing(
 
         // And the reader of the same record agrees it is finished, so the device
         // cannot resume the execution by polling for it either.
-        let (status, described) = emulator.describe(case.thing, &id).await;
+        let (status, described) = emulator.describe(case.thing, &id, NO_QUERY).await;
         assert_eq!(
             (status, error_code(&described)),
             (410, "TerminalStateException"),
@@ -430,7 +339,7 @@ async fn the_same_report_before_its_deadline_is_accepted_and_does_write() {
             "case {label:?}: expected the reported state back, got {accepted}"
         );
 
-        let after = emulator.stored(case.thing, &id);
+        let after = stored(&emulator, case.thing, &id);
         assert_eq!(
             (
                 after.status.as_str(),
@@ -453,7 +362,7 @@ async fn the_same_report_before_its_deadline_is_accepted_and_does_write() {
         // The status the DEVICE reported is the one the execution finished in, so
         // the reader refuses it as terminal for the device's status and not for a
         // timeout nothing reached.
-        let (status, described) = emulator.describe(case.thing, &id).await;
+        let (status, described) = emulator.describe(case.thing, &id, NO_QUERY).await;
         assert_eq!(
             (status, error_code(&described)),
             (410, "TerminalStateException"),

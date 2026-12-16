@@ -21,140 +21,86 @@
 //! Every request goes over the wire (restJson1 through the multi-service router), so
 //! what is asserted is the HTTP behaviour a fleet-control client sees.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
     command_registry, iot_commands::CommandFacts, MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING,
 };
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-/// A SigV4 `Authorization` header whose credential scope names this service's
-/// signing name, which is how the router picks the service for a request.
-const SIGV4: &str = "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/iot-jobs-data/aws4_request, SignedHeaders=host, Signature=0";
-
-/// The command every row starts an execution of: a control-plane resource, so the
-/// shared index is seeded with it exactly as `iot:CreateCommand` would.
-const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
+use crate::support::{error_code, error_message, Emulator, COMMAND_ARN};
 
 /// The device's published command-execution concurrency limit, under a short name.
 const LIMIT: usize = MAX_CONCURRENT_COMMAND_EXECUTIONS_PER_THING;
 
-/// One emulator holding one shared engine, driven over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
+/// One `StartCommandExecution` as a row asks for it, answered as it came off the
+/// wire so a refusal is as assertable as an accept.
+async fn start(emulator: &Emulator, thing: &str, request: &Request<'_>) -> (u16, Value) {
+    let mut body = json!({
+        "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
+        "commandArn": COMMAND_ARN,
+    });
+    if let Some(token) = request.client_token {
+        body["clientToken"] = Value::from(token);
+    }
+    if let Some(parameters) = request.parameters.as_ref() {
+        body["parameters"] = parameters.clone();
+    }
+    if let Some(seconds) = request.execution_timeout_seconds {
+        body["executionTimeoutSeconds"] = Value::from(seconds);
+    }
+    emulator.start_command_body(body).await
 }
 
-impl Emulator {
-    /// An emulator whose shared IoT command index holds the one command these rows
-    /// start, created with a payload template (so a start may carry `parameters`).
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        command_registry(&*engine)
+/// How many executions the device's own queue reports — the record of whether a
+/// call created anything.
+async fn queued(emulator: &Emulator, thing: &str) -> usize {
+    let (status, list) = emulator.pending(thing).await;
+    assert_eq!(
+        status, 200,
+        "the queue read of {thing} must answer 200, got {status} {list}"
+    );
+    list["queuedJobs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected a list of queued summaries, got {list}"))
+        .len()
+}
+
+/// What `iot:UpdateCommand(deprecated=true)` writes to the shared index.
+fn deprecate_the_command(emulator: &Emulator) {
+    assert!(
+        command_registry(&**emulator.engine())
             .expect("the shared IoT command index")
             .lock()
-            .register(COMMAND_ARN, CommandFacts::default())
-            .expect("register the command these rows start");
-        let mut router = MultiServiceRouter::new();
-        // These tests exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(Arc::clone(&engine)));
-        Self { router, engine }
-    }
+            .set_deprecated(COMMAND_ARN, true),
+        "deprecating the command must find it registered"
+    );
+}
 
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let payload = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
-        let request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://data.jobs.iot.us-east-1.amazonaws.com{path}"))
-            .header("authorization", SIGV4)
-            .header("content-type", "application/json")
-            .body(payload)
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    /// One `StartCommandExecution` as a row asks for it, answered as it came off the
-    /// wire so a refusal is as assertable as an accept.
-    async fn start(&self, thing: &str, request: &Request<'_>) -> (u16, Value) {
-        let mut body = json!({
-            "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing}"),
-            "commandArn": COMMAND_ARN,
-        });
-        if let Some(token) = request.client_token {
-            body["clientToken"] = Value::from(token);
-        }
-        if let Some(parameters) = request.parameters.as_ref() {
-            body["parameters"] = parameters.clone();
-        }
-        if let Some(seconds) = request.execution_timeout_seconds {
-            body["executionTimeoutSeconds"] = Value::from(seconds);
-        }
-        self.call("POST", "/command-executions", Some(body)).await
-    }
-
-    /// How many executions the device's own queue reports — the record of whether a
-    /// call created anything.
-    async fn queued(&self, thing: &str) -> usize {
-        let (status, list) = self.call("GET", &format!("/things/{thing}/jobs"), None).await;
-        assert_eq!(
-            status, 200,
-            "the queue read of {thing} must answer 200, got {status} {list}"
-        );
-        list["queuedJobs"]
-            .as_array()
-            .unwrap_or_else(|| panic!("expected a list of queued summaries, got {list}"))
-            .len()
-    }
-
-    /// What `iot:UpdateCommand(deprecated=true)` writes to the shared index.
-    fn deprecate_the_command(&self) {
-        assert!(
-            command_registry(&*self.engine)
-                .expect("the shared IoT command index")
-                .lock()
-                .set_deprecated(COMMAND_ARN, true),
-            "deprecating the command must find it registered"
-        );
-    }
-
-    /// What `iot:DeleteCommand` writes to the shared index.
-    fn delete_the_command(&self) {
-        assert!(
-            command_registry(&*self.engine)
-                .expect("the shared IoT command index")
-                .lock()
-                .remove(COMMAND_ARN),
-            "deleting the command must find it registered"
-        );
-    }
-
-    /// A command of the same ARN created again, this time with a literal payload:
-    /// `CreateCommand` decides the payload kind, so this is a delete and a create.
-    fn recreate_the_command_with_a_static_payload(&self) {
-        self.delete_the_command();
-        command_registry(&*self.engine)
+/// What `iot:DeleteCommand` writes to the shared index.
+fn delete_the_command(emulator: &Emulator) {
+    assert!(
+        command_registry(&**emulator.engine())
             .expect("the shared IoT command index")
             .lock()
-            .register(
-                COMMAND_ARN,
-                CommandFacts {
-                    static_payload: true,
-                    deprecated: false,
-                },
-            )
-            .expect("register the recreated command");
-    }
+            .remove(COMMAND_ARN),
+        "deleting the command must find it registered"
+    );
+}
+
+/// A command of the same ARN created again, this time with a literal payload:
+/// `CreateCommand` decides the payload kind, so this is a delete and a create.
+fn recreate_the_command_with_a_static_payload(emulator: &Emulator) {
+    delete_the_command(emulator);
+    command_registry(&**emulator.engine())
+        .expect("the shared IoT command index")
+        .lock()
+        .register(
+            COMMAND_ARN,
+            CommandFacts {
+                static_payload: true,
+                deprecated: false,
+            },
+        )
+        .expect("register the recreated command");
 }
 
 /// The parts of a `StartCommandExecution` a row varies.
@@ -275,16 +221,6 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The wire error code of a modeled failure (restJson1 carries it in `__type`).
-fn error_code(body: &Value) -> &str {
-    body["__type"].as_str().unwrap_or("")
-}
-
-/// The `message` of a modeled failure.
-fn error_message(body: &Value) -> &str {
-    body["message"].as_str().unwrap_or("")
-}
-
 fn execution_id(body: &Value) -> &str {
     body["executionId"]
         .as_str()
@@ -295,16 +231,16 @@ fn execution_id(body: &Value) -> &str {
 /// next request that is not a replay meets the limit.
 async fn fill_the_remaining_slots(emulator: &Emulator, case: &str, thing: &str, held: usize) {
     for slot in held..LIMIT {
-        let (status, body) = emulator
-            .start(
-                thing,
-                &Request {
-                    client_token: None,
-                    parameters: None,
-                    execution_timeout_seconds: None,
-                },
-            )
-            .await;
+        let (status, body) = start(
+            emulator,
+            thing,
+            &Request {
+                client_token: None,
+                parameters: None,
+                execution_timeout_seconds: None,
+            },
+        )
+        .await;
         assert_eq!(
             status, 200,
             "case {case:?}: filling slot {slot} must be admitted, got {status} {body}"
@@ -331,9 +267,7 @@ async fn a_client_token_replay_outlives_every_change_to_the_state_around_it() {
         };
 
         // The first call, which commits the token.
-        let (status, first) = emulator
-            .start(thing, &replayed_request(Some(client_token)))
-            .await;
+        let (status, first) = start(&emulator, thing, &replayed_request(Some(client_token))).await;
         assert_eq!(
             status, 200,
             "case {case:?}: the first start must be served, got {status} {first}"
@@ -343,21 +277,20 @@ async fn a_client_token_replay_outlives_every_change_to_the_state_around_it() {
         // The state around the caller moves.
         match change {
             Change::Nothing => {}
-            Change::TheCommandIsDeprecated => emulator.deprecate_the_command(),
-            Change::TheCommandIsDeleted => emulator.delete_the_command(),
+            Change::TheCommandIsDeprecated => deprecate_the_command(&emulator),
+            Change::TheCommandIsDeleted => delete_the_command(&emulator),
             Change::TheCommandNowHasAStaticPayload => {
-                emulator.recreate_the_command_with_a_static_payload();
+                recreate_the_command_with_a_static_payload(&emulator);
             }
             Change::TheDeviceIsAtItsConcurrencyLimit => {
                 fill_the_remaining_slots(&emulator, case, thing, 1).await;
             }
         }
-        let queued_before_the_retry = emulator.queued(thing).await;
+        let queued_before_the_retry = queued(&emulator, thing).await;
 
         // The identical retry completes with the execution the first call minted.
-        let (status, replay) = emulator
-            .start(thing, &replayed_request(Some(client_token)))
-            .await;
+        let (status, replay) =
+            start(&emulator, thing, &replayed_request(Some(client_token))).await;
         assert_eq!(
             status, 200,
             "case {case:?}: the identical retry must complete, got {status} {replay}"
@@ -367,7 +300,7 @@ async fn a_client_token_replay_outlives_every_change_to_the_state_around_it() {
             committed,
             "case {case:?}: the retry must answer the first call's executionId, got {replay}"
         );
-        let queued_after_the_retry = emulator.queued(thing).await;
+        let queued_after_the_retry = queued(&emulator, thing).await;
         assert_eq!(
             queued_after_the_retry, queued_before_the_retry,
             "case {case:?}: the retry must create no second execution, expected \
@@ -376,9 +309,12 @@ async fn a_client_token_replay_outlives_every_change_to_the_state_around_it() {
 
         // The same request under a FRESH token is a NEW request, so the changed state
         // judges it exactly as it judges a first start.
-        let (status, fresh) = emulator
-            .start(thing, &replayed_request(Some("a-token-never-used-before")))
-            .await;
+        let (status, fresh) = start(
+            &emulator,
+            thing,
+            &replayed_request(Some("a-token-never-used-before")),
+        )
+        .await;
         match refusal_for(change) {
             None => {
                 assert_eq!(
@@ -391,7 +327,7 @@ async fn a_client_token_replay_outlives_every_change_to_the_state_around_it() {
                     "case {case:?}: a fresh token must mint its own execution, got {fresh}"
                 );
                 assert_eq!(
-                    emulator.queued(thing).await,
+                    queued(&emulator, thing).await,
                     queued_after_the_retry + 1,
                     "case {case:?}: an admitted start queues exactly one execution, got {fresh}"
                 );
@@ -413,7 +349,7 @@ async fn a_client_token_replay_outlives_every_change_to_the_state_around_it() {
                     "case {case:?}: expected the message {expected_message:?}, got {fresh}"
                 );
                 assert_eq!(
-                    emulator.queued(thing).await,
+                    queued(&emulator, thing).await,
                     queued_after_the_retry,
                     "case {case:?}: a refused start must queue nothing, got {fresh}"
                 );
@@ -532,35 +468,35 @@ async fn a_reused_token_with_different_values_is_the_tokens_conflict() {
         } = row;
         let emulator = Emulator::new();
         let thing = "laser-conflict";
-        let (status, first) = emulator
-            .start(
-                thing,
-                &Request {
-                    client_token: Some(client_token),
-                    parameters: Some(committed_parameters()),
-                    execution_timeout_seconds: Some(60),
-                },
-            )
-            .await;
+        let (status, first) = start(
+            &emulator,
+            thing,
+            &Request {
+                client_token: Some(client_token),
+                parameters: Some(committed_parameters()),
+                execution_timeout_seconds: Some(60),
+            },
+        )
+        .await;
         assert_eq!(
             status, 200,
             "case {case:?}: the first start must be served, got {status} {first}"
         );
         let committed = execution_id(&first).to_string();
 
-        emulator.deprecate_the_command();
+        deprecate_the_command(&emulator);
 
         let retry_target = retry_thing.unwrap_or(thing);
-        let (status, body) = emulator
-            .start(
-                retry_target,
-                &Request {
-                    client_token: Some(client_token),
-                    parameters: parameters.clone(),
-                    execution_timeout_seconds,
-                },
-            )
-            .await;
+        let (status, body) = start(
+            &emulator,
+            retry_target,
+            &Request {
+                client_token: Some(client_token),
+                parameters: parameters.clone(),
+                execution_timeout_seconds,
+            },
+        )
+        .await;
         assert_eq!(
             status, 409,
             "case {case:?}: expected 409 for a reused token with different values, got {status} \
@@ -583,13 +519,13 @@ async fn a_reused_token_with_different_values_is_the_tokens_conflict() {
             "case {case:?}: the conflict must name the execution the token holds, got {body}"
         );
         assert_eq!(
-            emulator.queued(thing).await,
+            queued(&emulator, thing).await,
             1,
             "case {case:?}: the conflicting retry must create nothing, got {body}"
         );
         if let Some(other) = retry_thing {
             assert_eq!(
-                emulator.queued(other).await,
+                queued(&emulator, other).await,
                 0,
                 "case {case:?}: the conflicting retry must queue nothing on {other}, got {body}"
             );

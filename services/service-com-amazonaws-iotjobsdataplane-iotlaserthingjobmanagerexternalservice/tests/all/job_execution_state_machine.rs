@@ -22,133 +22,18 @@
 //! Every request goes over the wire (restJson1 through the multi-service router), so
 //! what is asserted is the HTTP behaviour a device agent sees.
 
-use std::sync::Arc;
-
-use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::ops::types::JOB_EXECUTION_STATUS_VALUES;
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::state::{
-    command_registry, iot_commands::CommandFacts,
-};
-use service_com_amazonaws_iotjobsdataplane_iotlaserthingjobmanagerexternalservice::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
 
-/// A SigV4 `Authorization` header whose credential scope names this service's
-/// signing name, which is how the router picks the service for a request.
-const SIGV4: &str = "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/iot-jobs-data/aws4_request, SignedHeaders=host, Signature=0";
-
-const COMMAND_ARN: &str = "arn:aws:iot:us-east-1:111122223333:command/reboot";
+use crate::support::{error_code, job_ids, Emulator};
 
 /// The two statuses an execution is pending in, as `GetPendingJobExecutions`
 /// documents them ("not in a terminal status").
 const PENDING_STATUSES: &[&str] = &["QUEUED", "IN_PROGRESS"];
 
-/// One emulator holding one shared engine, driven over HTTP.
-struct Emulator {
-    router: MultiServiceRouter,
-}
-
-impl Emulator {
-    fn new() -> Self {
-        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
-        // Commands are control-plane resources (`iot:CreateCommand`, a scaffold in
-        // its own crate under its own issue), so the shared index they are
-        // registered in is seeded here with the one command these tests start.
-        command_registry(&*engine)
-            .expect("the shared IoT command index")
-            .lock()
-            .register(COMMAND_ARN, CommandFacts::default())
-            .expect("register the command these tests start");
-        let mut router = MultiServiceRouter::new();
-        // These tests exercise handler behaviour, not request signing.
-        router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
-    }
-
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
-        let payload = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
-        let request = http::Request::builder()
-            .method(method)
-            .uri(format!("https://data.jobs.iot.us-east-1.amazonaws.com{path}"))
-            .header("authorization", SIGV4)
-            .header("content-type", "application/json")
-            .body(payload)
-            .expect("build the request");
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let parsed = if response.body().is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
-        };
-        (status, parsed)
-    }
-
-    /// Enqueue one execution for `thing_name` and return its job id.
-    async fn enqueue_on(&self, thing_name: &str) -> String {
-        let (status, body) = self
-            .call(
-                "POST",
-                "/command-executions",
-                Some(json!({
-                    "targetArn": format!("arn:aws:iot:us-east-1:111122223333:thing/{thing_name}"),
-                    "commandArn": COMMAND_ARN,
-                })),
-            )
-            .await;
-        assert_eq!(
-            status, 200,
-            "thing {thing_name}: expected 200 from StartCommandExecution, got {status} {body}"
-        );
-        body["executionId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("thing {thing_name}: expected an executionId, got {body}"))
-            .to_string()
-    }
-
-    async fn pending(&self, thing_name: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing_name}/jobs"), None)
-            .await
-    }
-
-    async fn start_next(&self, thing_name: &str, body: Value) -> (u16, Value) {
-        self.call(
-            "PUT",
-            &format!("/things/{thing_name}/jobs/$next"),
-            Some(body),
-        )
-        .await
-    }
-
-    async fn describe(&self, thing_name: &str, job_id: &str) -> (u16, Value) {
-        self.call("GET", &format!("/things/{thing_name}/jobs/{job_id}"), None)
-            .await
-    }
-
-    async fn update(&self, thing_name: &str, job_id: &str, body: Value) -> (u16, Value) {
-        self.call(
-            "POST",
-            &format!("/things/{thing_name}/jobs/{job_id}"),
-            Some(body),
-        )
-        .await
-    }
-}
-
-/// The wire error code of a modeled failure (restJson1 carries it in `__type`).
-fn error_code(body: &Value) -> &str {
-    body["__type"].as_str().unwrap_or("")
-}
-
-/// The `jobId`s of one pending list, in the order the service returned them.
-fn job_ids(list: &Value) -> Vec<String> {
-    list.as_array()
-        .unwrap_or_else(|| panic!("expected a list of summaries, got {list}"))
-        .iter()
-        .map(|summary| summary["jobId"].as_str().unwrap_or_default().to_string())
-        .collect()
-}
+/// A read of one execution here names neither `includeJobDocument` nor
+/// `executionNumber`, so the shared harness's query string is empty.
+const NO_QUERY: &str = "";
 
 /// How far through its lifecycle a status leaves an execution: enqueued, taken up by
 /// its device, finished. Every value of the model's `JobExecutionStatus` enum that is
@@ -194,7 +79,7 @@ async fn a_status_update_may_never_carry_an_execution_backward() {
                 current.to_lowercase().replace('_', "-"),
                 requested.to_lowercase().replace('_', "-")
             );
-            let id = emulator.enqueue_on(&thing).await;
+            let id = emulator.start_command_on(&thing, None).await;
 
             // Arrange the stage the update starts from. `$next` is what takes a
             // queued execution up, so it is also what moves the version to 2.
@@ -254,7 +139,7 @@ async fn a_status_update_may_never_carry_an_execution_backward() {
             );
             // The refusal is total: the execution is still exactly where it was, so
             // it is still the thing's pending work at the version it had.
-            let (status, described) = emulator.describe(&thing, &id).await;
+            let (status, described) = emulator.describe(&thing, &id, NO_QUERY).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: the refused update leaves a live execution, got {status} {described}"
@@ -298,7 +183,7 @@ async fn a_mismatched_expected_version_is_a_bad_request_that_changes_nothing() {
     // (case, how many updates to apply before the guard is tested)
     for (case, warmups) in [("a freshly queued execution", 0), ("after two updates", 2)] {
         let thing = format!("laser-guard-{warmups}");
-        let id = emulator.enqueue_on(&thing).await;
+        let id = emulator.start_command_on(&thing, None).await;
 
         let mut stored = 1_i64;
         for _ in 0..warmups {
@@ -355,7 +240,7 @@ async fn a_mismatched_expected_version_is_a_bad_request_that_changes_nothing() {
                 "case {case:?} expectedVersion={expected}: expected {wanted:?}, got {refused}"
             );
 
-            let (status, described) = emulator.describe(&thing, &id).await;
+            let (status, described) = emulator.describe(&thing, &id, NO_QUERY).await;
             assert_eq!(
                 status, 200,
                 "case {case:?} expectedVersion={expected}: the refused update leaves a live execution, got {status} {described}"
@@ -430,7 +315,7 @@ async fn a_mismatched_expected_version_is_a_bad_request_that_changes_nothing() {
 async fn a_supplied_status_details_map_replaces_the_stored_one_and_an_omitted_one_keeps_it() {
     let emulator = Emulator::new();
     let thing = "laser-details";
-    let id = emulator.enqueue_on(thing).await;
+    let id = emulator.start_command_on(thing, None).await;
 
     // The map `$next` writes is the first stored map.
     let (status, started) = emulator
@@ -506,7 +391,7 @@ async fn a_supplied_status_details_map_replaces_the_stored_one_and_an_omitted_on
         );
 
         // And the stored map is what a later read reports.
-        let (status, described) = emulator.describe(thing, &id).await;
+        let (status, described) = emulator.describe(thing, &id, NO_QUERY).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected 200 reading it back, got {status} {described}"
@@ -534,8 +419,8 @@ async fn re_polling_an_in_progress_execution_applies_only_what_it_carries_and_th
     let emulator = Emulator::new();
     let thing = "laser-rehand";
 
-    let first = emulator.enqueue_on(thing).await;
-    let second = emulator.enqueue_on(thing).await;
+    let first = emulator.start_command_on(thing, None).await;
+    let second = emulator.start_command_on(thing, None).await;
 
     let (status, started) = emulator
         .start_next(thing, json!({"statusDetails": {"stage": "download"}}))

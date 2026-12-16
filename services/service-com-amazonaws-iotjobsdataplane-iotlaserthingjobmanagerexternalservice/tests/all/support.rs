@@ -88,7 +88,17 @@ impl Emulator {
         self.call("POST", "/command-executions", Some(body)).await
     }
 
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    /// `StartCommandExecution` carrying exactly `body` — for a suite whose rows vary
+    /// members the helpers above do not take (`clientToken`,
+    /// `executionTimeoutSeconds`, a deliberately malformed document).
+    pub(crate) async fn start_command_body(&self, body: Value) -> (u16, Value) {
+        self.call("POST", "/command-executions", Some(body)).await
+    }
+
+    /// One request of this plane on the wire, answered as its status and its body —
+    /// the call every helper above is built from, and the one a suite reaches for
+    /// when its row names a method and path none of them covers.
+    pub(crate) async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         let answered = self.answer(method, path, body).await;
         (answered.status, answered.body)
     }
