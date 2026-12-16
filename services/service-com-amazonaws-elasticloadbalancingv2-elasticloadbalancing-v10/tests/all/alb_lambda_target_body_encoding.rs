@@ -27,6 +27,12 @@
 //! carrying no AWS credential, served by a real deployment package created through Lambda's OWN
 //! API and run by the Lambda emulator mounted on this suite's engine, which echoes back the
 //! event it was handed. Nothing here is read from a record a test invented.
+//!
+//! The request is handed to the router already framed, which is how a client INSIDE this emulator
+//! reaches the plane. The same rows over a real CONNECTION to the address the load balancer
+//! publishes — where the client frames the body itself and the socket leg reads it off the wire —
+//! are [`crate::alb_lambda_target_body_over_a_connection`], which stands up this suite's own
+//! deployment ([`deploy`]) and judges an answer by its own reading ([`assert_echoed_event`]).
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -78,7 +84,11 @@ def lambda_handler(event, context):
 
 /// A .zip deployment package holding [`HANDLER_SOURCE`] as `lambda_function.py`, written in
 /// memory the way a caller uploads one.
-fn package() -> Vec<u8> {
+///
+/// `pub(crate)` with the rest of this suite's deployment, so the sibling suite that drives the
+/// SAME rule over a dialled connection ([`crate::alb_lambda_target_body_over_a_connection`])
+/// runs the very same echoing function rather than a second copy of it.
+pub(crate) fn package() -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -97,7 +107,7 @@ fn package() -> Vec<u8> {
 /// This service and Lambda over ONE shared engine, as `core/router/src/lib.rs` mounts them: the
 /// function the load balancer forwards to is run by that Lambda, so the event this suite reads
 /// back is the event the data plane built.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -139,18 +149,18 @@ async fn post(
 
 /// One row: the headers the client sends, the bytes it sends, and whether the event must carry
 /// the body base64-encoded.
-struct Row {
-    case: &'static str,
-    headers: &'static [(&'static str, &'static str)],
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
+    pub(crate) headers: &'static [(&'static str, &'static str)],
     /// The bytes the client sends, `None` for the row that sends none.
-    body: Option<&'static [u8]>,
-    encoded: bool,
+    pub(crate) body: Option<&'static [u8]>,
+    pub(crate) encoded: bool,
 }
 
 /// The rows, spanning the classification: the text classes, a parameterised type, a type in
 /// another case, types outside the catalogue, a transfer encoding over text, bytes no text
 /// carries, and requests stating nothing or sending nothing.
-fn rows() -> Vec<Row> {
+pub(crate) fn rows() -> Vec<Row> {
     let text = PAYLOAD.as_bytes();
     vec![
         Row {
@@ -240,16 +250,21 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: `isBase64Encoded` and the encoding of `body` in the event a Lambda target is handed
-/// follow what the request said the body IS — text content with no transfer encoding travels as
-/// text, and everything else base64-encoded.
-#[tokio::test]
-async fn a_lambda_target_event_encodes_the_body_by_the_content_it_is_stated_to_be() {
-    let (router, engine) = emulator();
-
+/// Stand up the deployment every row of this rule is driven against: the echoing function
+/// created through Lambda's own API, the load balancer, the `lambda` target group, the grant
+/// that admits the invocation, the registration it admits and the HTTP:80 listener that forwards
+/// to the group. Answers the address the load balancer published.
+///
+/// `pub(crate)` because the sibling suite that drives the same rule over a DIALLED connection
+/// ([`crate::alb_lambda_target_body_over_a_connection`]) stands up the same deployment: one
+/// reading of it, so the two cannot drift on what is in front of the function.
+pub(crate) async fn deploy(
+    router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+) -> String {
     // The function the load balancer forwards to, created through Lambda's own API.
     let (status, created) = lambda(
-        &router,
+        router,
         "POST",
         "/2015-03-31/functions",
         json!({
@@ -271,15 +286,15 @@ async fn a_lambda_target_event_encodes_the_body_by_the_content_it_is_stated_to_b
         .unwrap_or_else(|| panic!("setup CreateFunction: no FunctionArn in {created}"))
         .to_string();
     // The activation span Lambda owes a freshly created function, placed rather than slept for.
-    activate_functions(&engine);
+    activate_functions(engine);
 
     // The load balancer, the `lambda` target group, the grant that admits the invocation and
     // the registration it admits, then the listener that forwards to the group.
-    let (lb_arn, published) = create_load_balancer(&router, LOAD_BALANCER).await;
-    let group = create_target_group(&router, TARGET_GROUP, &[("TargetType", "lambda")]).await;
+    let (lb_arn, published) = create_load_balancer(router, LOAD_BALANCER).await;
+    let group = create_target_group(router, TARGET_GROUP, &[("TargetType", "lambda")]).await;
 
     let (status, granted) = lambda(
-        &router,
+        router,
         "POST",
         &format!("/2015-03-31/functions/{FUNCTION}/policy"),
         json!({
@@ -298,7 +313,7 @@ async fn a_lambda_target_event_encodes_the_body_by_the_content_it_is_stated_to_b
     let mut form = action("RegisterTargets");
     form.push(p("TargetGroupArn", &group));
     form.push(p("Targets.member.1.Id", &function_arn));
-    let reply = call(&router, &form).await;
+    let reply = call(router, &form).await;
     assert_eq!(
         reply.status, 200,
         "setup RegisterTargets: expected 200, got {} body {}",
@@ -311,7 +326,7 @@ async fn a_lambda_target_event_encodes_the_body_by_the_content_it_is_stated_to_b
     form.push(p("Port", "80"));
     form.push(p("DefaultActions.member.1.Type", "forward"));
     form.push(p("DefaultActions.member.1.TargetGroupArn", &group));
-    let reply = call(&router, &form).await;
+    let reply = call(router, &form).await;
     assert_eq!(
         reply.status, 200,
         "setup CreateListener: expected 200, got {} body {}",
@@ -319,7 +334,52 @@ async fn a_lambda_target_event_encodes_the_body_by_the_content_it_is_stated_to_b
     );
 
     // The move to `active` the clock owes the load balancer, placed rather than slept for.
-    settle(&engine, &lb_arn, SystemTime::now() - Duration::from_secs(1));
+    settle(engine, &lb_arn, SystemTime::now() - Duration::from_secs(1));
+    published
+}
+
+/// Judge the event the function echoed for one row against the rule: the flag says how the body
+/// travelled, and `body` read the way the flag says is exactly the bytes the client sent.
+///
+/// `answered` is the body of the load balancer's answer, which is the JSON the function returned.
+///
+/// `pub(crate)` for the same reason as [`deploy`]: the sibling suite that drives the rule over a
+/// dialled connection judges an answer by the very same reading.
+pub(crate) fn assert_echoed_event(case: &str, encoded: bool, sent: &[u8], answered: &str) {
+    let event: Value = serde_json::from_str(answered).unwrap_or_else(|error| {
+        panic!("case {case:?}: the echoed event is JSON: {error} in {answered:?}")
+    });
+    let flag = event.get("isBase64Encoded").and_then(Value::as_bool);
+    assert_eq!(
+        flag,
+        Some(encoded),
+        "case {case:?}: expected isBase64Encoded {encoded}, got {flag:?} in {event}"
+    );
+    // And `body` carries exactly the bytes the client sent, read the way the flag says.
+    let carried = event.get("body").and_then(Value::as_str).unwrap_or_default();
+    let bytes = if encoded {
+        aws_smithy_types::base64::decode(carried).unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: the body must be base64 when the flag is set: {error} in \
+                 {carried:?}"
+            )
+        })
+    } else {
+        carried.as_bytes().to_vec()
+    };
+    assert_eq!(
+        bytes, sent,
+        "case {case:?}: expected the bytes the client sent, got {bytes:?} from {carried:?}"
+    );
+}
+
+/// RULE: `isBase64Encoded` and the encoding of `body` in the event a Lambda target is handed
+/// follow what the request said the body IS — text content with no transfer encoding travels as
+/// text, and everything else base64-encoded.
+#[tokio::test]
+async fn a_lambda_target_event_encodes_the_body_by_the_content_it_is_stated_to_be() {
+    let (router, engine) = emulator();
+    let published = deploy(&router, &engine).await;
 
     for row in rows() {
         let sent = row.body.unwrap_or_default();
@@ -329,34 +389,6 @@ async fn a_lambda_target_event_encodes_the_body_by_the_content_it_is_stated_to_b
             "case {:?}: expected the function's own 200, got {status} with body {answered:?}",
             row.case
         );
-        let event: Value = serde_json::from_str(&answered).unwrap_or_else(|error| {
-            panic!("case {:?}: the echoed event is JSON: {error} in {answered:?}", row.case)
-        });
-        let flag = event.get("isBase64Encoded").and_then(Value::as_bool);
-        assert_eq!(
-            flag,
-            Some(row.encoded),
-            "case {:?}: expected isBase64Encoded {}, got {flag:?} in {event}",
-            row.case,
-            row.encoded
-        );
-        // And `body` carries exactly the bytes the client sent, read the way the flag says.
-        let carried = event.get("body").and_then(Value::as_str).unwrap_or_default();
-        let bytes = if row.encoded {
-            aws_smithy_types::base64::decode(carried).unwrap_or_else(|error| {
-                panic!(
-                    "case {:?}: the body must be base64 when the flag is set: {error} in \
-                     {carried:?}",
-                    row.case
-                )
-            })
-        } else {
-            carried.as_bytes().to_vec()
-        };
-        assert_eq!(
-            bytes, sent,
-            "case {:?}: expected the bytes the client sent, got {bytes:?} from {carried:?}",
-            row.case
-        );
+        assert_echoed_event(row.case, row.encoded, sent, &answered);
     }
 }
