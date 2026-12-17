@@ -62,6 +62,11 @@ pub(super) use crate::state::provisioner::redshift_serverless;
 // ([`crate::state::provisioner::resiliencehubv2`]), for the same reason.
 pub(in crate::state) use crate::state::provisioner::resiliencehubv2;
 
+// The three Security Hub V2 types: their own NAMES and the attributes each publishes live
+// beside the arms that provision them
+// ([`crate::state::provisioner::securityhub_v2`]), for the same reason.
+pub(in crate::state) use crate::state::provisioner::securityhub_v2;
+
 // The Amazon AppFlow connector profile: its own NAME and the attributes it publishes live
 // beside the arms that provision it
 // ([`crate::state::provisioner::appflow_connector_profiles`]), for the same reason.
@@ -989,6 +994,16 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // An Amazon Detective behavior graph publishes the one value its own "Return values"
         // section names: the ARN Detective drew for it, which is also what its `Ref` returns.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ATTRIBUTES,
+        // Each Security Hub V2 resource publishes what that service reports for it: the
+        // subscription's ARN, the aggregator's ARN beside the Region it aggregates into, and
+        // the rule's ARN and identifier beside the two instants of its own clock.
+        securityhub_v2::SECURITYHUB_HUB_V2 => securityhub_v2::SECURITYHUB_HUB_V2_ATTRIBUTES,
+        securityhub_v2::SECURITYHUB_AGGREGATOR_V2 => {
+            securityhub_v2::SECURITYHUB_AGGREGATOR_V2_ATTRIBUTES
+        }
+        securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2 => {
+            securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2_ATTRIBUTES
+        }
         // Each Amazon Redshift Serverless resource publishes the values that service reports
         // for it, under the prefix its own "Return values" section names — the catalogue living
         // beside the arms that read them off that service's answers
@@ -2231,6 +2246,17 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == resiliencehubv2::RESILIENCEHUBV2_POLICY
         || resource_type == resiliencehubv2::RESILIENCEHUBV2_SERVICE
         || resource_type == resiliencehubv2::RESILIENCEHUBV2_SYSTEM
+        // The three SECURITY HUB V2 resources are three more: `EnableSecurityHubV2` takes no
+        // identifier at all and answers the `HubV2Arn` of the one subscription the account
+        // holds in the Region, and neither `CreateAggregatorV2` nor `CreateAutomationRuleV2`
+        // takes an identifier either — each answers the ARN that service minted, whose
+        // resource path carries an id of its own. That ARN is what the type's `Ref` returns
+        // and what every later call of that service on the resource takes, and no name
+        // CloudFormation decides is such an ARN, so the identity in force is the one that
+        // service answered.
+        || resource_type == securityhub_v2::SECURITYHUB_HUB_V2
+        || resource_type == securityhub_v2::SECURITYHUB_AGGREGATOR_V2
+        || resource_type == securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2
         // The four AWS NETWORK SECURITY MANAGER entities are four more: `CreateRule`,
         // `CreateTemplate`, `CreatePolicy` and `CreateScope` each take the entity's NAME and
         // no identifier at all, and each answers the `…Id` that service minted

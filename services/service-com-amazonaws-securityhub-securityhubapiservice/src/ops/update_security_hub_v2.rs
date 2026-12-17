@@ -188,7 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             UpdateSecurityHubV2Error::Modeled(
                 UpdateSecurityHubV2ErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::hub_v2_not_found_message(&key.0)),
+                        message: Some(crate::state::HUB_V2_NOT_FOUND_MESSAGE.to_string()),
                         code: Some("ResourceNotFoundException".to_string()),
                     },
                 ),

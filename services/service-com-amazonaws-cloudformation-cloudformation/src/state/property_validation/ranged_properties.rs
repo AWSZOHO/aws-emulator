@@ -61,6 +61,36 @@ pub const KINESIS_STREAM_MAX_RETENTION_HOURS: i64 = 8_760;
 /// so no smaller count describes a stream that service could open.
 pub const KINESIS_STREAM_MIN_SHARD_COUNT: i64 = 1;
 
+/// How a resource type's schema SPELLS the bounds of one property, which is how a failure of
+/// one quotes the bound it broke.
+///
+/// A schema states a bound in the NUMBER TYPE of the property it belongs to: the bound of a
+/// property the schema types as an `integer` is a whole number, and the bound of one it types
+/// as a `number` carries the fractional part a decimal has — a floor of one is `1.0` there.
+/// The schema validator quotes the bound as the schema wrote it, so which of the two a row is
+/// in decides the sentence a declaration outside it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundSpelling {
+    /// The bounds of a property the schema types as an `integer`.
+    Whole,
+    /// The bounds of a property the schema types as a `number`.
+    Decimal,
+}
+
+impl BoundSpelling {
+    /// `bound` as the schema writes it.
+    fn spell(self, bound: i64) -> String {
+        match self {
+            Self::Whole => bound.to_string(),
+            // A `number`-typed bound is written as a decimal, which for a whole value is that
+            // value and a zero fraction. Every such bound this stage knows is a whole number
+            // (`@range(min: 1.0, max: 1000.0)` and its kind), so one decimal place is the
+            // whole of it.
+            Self::Decimal => format!("{:.1}", bound as f64),
+        }
+    }
+}
+
 /// One property whose admitted numbers its type's schema states as a closed range.
 #[derive(Debug, Clone, Copy)]
 pub struct RangedProperty {
@@ -75,6 +105,9 @@ pub struct RangedProperty {
     pub minimum: Option<i64>,
     /// The largest number the schema admits, where it states one.
     pub maximum: Option<i64>,
+    /// How the schema SPELLS those bounds ([`BoundSpelling`]), which is how a failure of one
+    /// quotes it.
+    pub spelling: BoundSpelling,
 }
 
 impl RangedProperty {
@@ -96,12 +129,20 @@ impl RangedProperty {
         let reported = super::reported_value(resource_type, rejected);
         if let Some(maximum) = self.maximum {
             if judged > maximum as f64 {
-                return Some(maximum_failure_reason(at, reported, maximum));
+                return Some(maximum_failure_reason(
+                    at,
+                    reported,
+                    self.spelling.spell(maximum),
+                ));
             }
         }
         if let Some(minimum) = self.minimum {
             if judged < minimum as f64 {
-                return Some(minimum_failure_reason(at, reported, minimum));
+                return Some(minimum_failure_reason(
+                    at,
+                    reported,
+                    self.spelling.spell(minimum),
+                ));
             }
         }
         None
@@ -292,6 +333,20 @@ pub const RESILIENCEHUBV2_MAX_AVAILABILITY_SLO_TARGET: i64 = 100;
 /// DataRecoveryTargets")`), which states a floor and no ceiling.
 pub const RESILIENCEHUBV2_MIN_RECOVERY_MINUTES: i64 = 0;
 
+/// The bounds the `AWS::SecurityHub::AutomationRuleV2` schema admits its `RuleOrder` in.
+///
+/// Source: the bound the owning API's own member carries, which the type's registry schema
+/// carries as that property's `minimum`/`maximum` — `RuleOrder` is "The value for the rule
+/// priority", a `RuleOrderValueV2` with `@range(min: 1.0, max: 1000.0)`
+/// (`smithy_query(query="operation", operation="CreateAutomationRuleV2",
+/// model_path="services/service-com-amazonaws-securityhub-securityhubapiservice/smithy-model/\
+/// com-amazonaws-securityhub-securityhubapiservice.json")`). The member is typed as a NUMBER
+/// rather than an integer, so the schema states the bounds as decimals and a failure of one
+/// quotes them that way ([`BoundSpelling::Decimal`]).
+pub const SECURITYHUB_MIN_RULE_ORDER: i64 = 1;
+/// See [`SECURITYHUB_MIN_RULE_ORDER`].
+pub const SECURITYHUB_MAX_RULE_ORDER: i64 = 1_000;
+
 /// The properties this stage knows a schema-stated numeric bound of.
 ///
 /// Source for each row: the bound the resource type's REGISTRY SCHEMA states for the property,
@@ -301,6 +356,16 @@ pub const RESILIENCEHUBV2_MIN_RECOVERY_MINUTES: i64 = 0;
 /// member as a plain number, which is why this question cannot be left to the service that
 /// creates the resource.
 pub const RANGED_PROPERTIES: &[RangedProperty] = &[
+    // The `RuleOrder` of an `AWS::SecurityHub::AutomationRuleV2`, the priority a rule is
+    // evaluated at, which the schema bounds at both ends as DECIMALS — the member being typed
+    // as a number ([`SECURITYHUB_MIN_RULE_ORDER`]).
+    RangedProperty {
+        resource_type: crate::state::provisioner::securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2,
+        property: &["RuleOrder"],
+        minimum: Some(SECURITYHUB_MIN_RULE_ORDER),
+        maximum: Some(SECURITYHUB_MAX_RULE_ORDER),
+        spelling: BoundSpelling::Decimal,
+    },
     // The `AvailabilitySlo.Target` of an `AWS::ResilienceHubV2::Policy`, a percentage the
     // schema bounds at both ends ([`RESILIENCEHUBV2_MAX_AVAILABILITY_SLO_TARGET`]), and the
     // four recovery targets of the same type, each a count of minutes the schema states a floor
@@ -311,36 +376,42 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["AvailabilitySlo", "Target"],
         minimum: Some(RESILIENCEHUBV2_MIN_AVAILABILITY_SLO_TARGET),
         maximum: Some(RESILIENCEHUBV2_MAX_AVAILABILITY_SLO_TARGET),
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
         property: &["MultiAz", "RtoInMinutes"],
         minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
         property: &["MultiAz", "RpoInMinutes"],
         minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
         property: &["MultiRegion", "RtoInMinutes"],
         minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
         property: &["MultiRegion", "RpoInMinutes"],
         minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_POLICY,
         property: &["DataRecovery", "TimeBetweenBackupsInMinutes"],
         minimum: Some(RESILIENCEHUBV2_MIN_RECOVERY_MINUTES),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     // The `Priority` of an `AWS::Batch::JobQueue`, "the priority of the job queue … a higher
     // value for priority indicates a higher priority": the schema states the ceiling
@@ -350,6 +421,7 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["Priority"],
         minimum: None,
         maximum: Some(BATCH_JOB_QUEUE_MAX_PRIORITY),
+        spelling: BoundSpelling::Whole,
     },
     // The two bounded members of an `AWS::Batch::SchedulingPolicy`'s `FairsharePolicy`, each
     // nested one level down inside that structured property.
@@ -358,12 +430,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["FairsharePolicy", "ComputeReservation"],
         minimum: Some(BATCH_MIN_COMPUTE_RESERVATION),
         maximum: Some(BATCH_MAX_COMPUTE_RESERVATION),
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::template::BATCH_SCHEDULING_POLICY,
         property: &["FairsharePolicy", "ShareDecaySeconds"],
         minimum: Some(BATCH_MIN_SHARE_DECAY_SECONDS),
         maximum: Some(BATCH_MAX_SHARE_DECAY_SECONDS),
+        spelling: BoundSpelling::Whole,
     },
     // The two bounded members of an `AWS::ApiGateway::UsagePlan`'s `Quota`, each nested one
     // level down inside that structured property: a request count is a count, so neither the
@@ -375,12 +449,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["Quota", "Limit"],
         minimum: Some(APIGATEWAY_MIN_QUOTA_REQUESTS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::template::APIGATEWAY_USAGE_PLAN,
         property: &["Quota", "Offset"],
         minimum: Some(APIGATEWAY_MIN_QUOTA_REQUESTS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     // The four bounded members of an `AWS::IVS::EncoderConfiguration`'s `Video`, each nested
     // one level down inside that structured property: the bitrate the transcoded output is
@@ -390,24 +466,28 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["Video", "Bitrate"],
         minimum: Some(IVS_MIN_VIDEO_BITRATE),
         maximum: Some(IVS_MAX_VIDEO_BITRATE),
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::template::IVS_ENCODER_CONFIGURATION,
         property: &["Video", "Framerate"],
         minimum: Some(IVS_MIN_VIDEO_FRAMERATE),
         maximum: Some(IVS_MAX_VIDEO_FRAMERATE),
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::template::IVS_ENCODER_CONFIGURATION,
         property: &["Video", "Height"],
         minimum: Some(IVS_MIN_VIDEO_RESOLUTION),
         maximum: Some(IVS_MAX_VIDEO_RESOLUTION),
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::template::IVS_ENCODER_CONFIGURATION,
         property: &["Video", "Width"],
         minimum: Some(IVS_MIN_VIDEO_RESOLUTION),
         maximum: Some(IVS_MAX_VIDEO_RESOLUTION),
+        spelling: BoundSpelling::Whole,
     },
     // The two bounded properties of an `AWS::IVSChat::Room`: how long one message may be, and
     // how many messages a second every client of the room may send between them.
@@ -416,12 +496,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["MaximumMessageLength"],
         minimum: Some(IVSCHAT_ROOM_MIN_MESSAGE_LENGTH),
         maximum: Some(IVSCHAT_ROOM_MAX_MESSAGE_LENGTH),
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::template::IVSCHAT_ROOM,
         property: &["MaximumMessageRatePerSecond"],
         minimum: Some(IVSCHAT_ROOM_MIN_MESSAGE_RATE_PER_SECOND),
         maximum: Some(IVSCHAT_ROOM_MAX_MESSAGE_RATE_PER_SECOND),
+        spelling: BoundSpelling::Whole,
     },
     // The two bounded properties of an `AWS::Kinesis::Stream`: the window its records stay
     // readable for, and how many shards the stream is opened with.
@@ -430,12 +512,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["RetentionPeriodHours"],
         minimum: Some(KINESIS_STREAM_MIN_RETENTION_HOURS),
         maximum: Some(KINESIS_STREAM_MAX_RETENTION_HOURS),
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::template::KINESIS_STREAM,
         property: &["ShardCount"],
         minimum: Some(KINESIS_STREAM_MIN_SHARD_COUNT),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     // The largest message an `AWS::SNS::Topic` publishes, which the topic's own schema bounds
     // at both ends.
@@ -444,6 +528,7 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["MaximumMessageSize"],
         minimum: Some(SNS_TOPIC_MIN_MAXIMUM_MESSAGE_SIZE),
         maximum: Some(SNS_TOPIC_MAX_MAXIMUM_MESSAGE_SIZE),
+        spelling: BoundSpelling::Whole,
     },
     // The file size an `AWS::S3Tables::Table`'s `Compaction` compacts the table towards,
     // nested one level down inside that structured property.
@@ -452,6 +537,7 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["Compaction", "TargetFileSizeMB"],
         minimum: Some(S3TABLES_MIN_TARGET_FILE_SIZE_MB),
         maximum: Some(S3TABLES_MAX_TARGET_FILE_SIZE_MB),
+        spelling: BoundSpelling::Whole,
     },
     // The two capacity figures an `AWS::DynamoDB::Table`'s `ProvisionedThroughput` states, each
     // nested one level down inside that structured property and each held to its own floor — so
@@ -462,12 +548,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["ProvisionedThroughput", "ReadCapacityUnits"],
         minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
         property: &["ProvisionedThroughput", "WriteCapacityUnits"],
         minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     // ...and the window that type's `PointInTimeRecoverySpecification` keeps continuous backups
     // over, nested one level down inside that structured property.
@@ -476,6 +564,7 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["PointInTimeRecoverySpecification", "RecoveryPeriodInDays"],
         minimum: Some(DYNAMODB_MIN_RECOVERY_PERIOD_IN_DAYS),
         maximum: Some(DYNAMODB_MAX_RECOVERY_PERIOD_IN_DAYS),
+        spelling: BoundSpelling::Whole,
     },
     // ...and the two figures its `WarmThroughput` prewarms the table for, each held to the same
     // floor a capacity figure is: an operation per second is what the table is prewarmed for, so
@@ -485,12 +574,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["WarmThroughput", "ReadUnitsPerSecond"],
         minimum: Some(DYNAMODB_MIN_WARM_UNITS_PER_SECOND),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
         property: &["WarmThroughput", "WriteUnitsPerSecond"],
         minimum: Some(DYNAMODB_MIN_WARM_UNITS_PER_SECOND),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     // ...and the two ceilings its `OnDemandThroughput` sets, each held to its own floor, on the
     // table itself and on every secondary index that states one of its own — an index's
@@ -501,24 +592,28 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["OnDemandThroughput", "MaxReadRequestUnits"],
         minimum: Some(DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
         property: &["OnDemandThroughput", "MaxWriteRequestUnits"],
         minimum: Some(DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
         property: &["GlobalSecondaryIndexes", "OnDemandThroughput", "MaxReadRequestUnits"],
         minimum: Some(DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
         property: &["GlobalSecondaryIndexes", "OnDemandThroughput", "MaxWriteRequestUnits"],
         minimum: Some(DYNAMODB_MIN_ON_DEMAND_REQUEST_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     // ...and the provisioned pair of every secondary index that states one, held to the floor
     // the table's own pair is.
@@ -527,12 +622,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["GlobalSecondaryIndexes", "ProvisionedThroughput", "ReadCapacityUnits"],
         minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
     RangedProperty {
         resource_type: crate::state::provisioning::dynamodb_table::DYNAMODB_TABLE,
         property: &["GlobalSecondaryIndexes", "ProvisionedThroughput", "WriteCapacityUnits"],
         minimum: Some(DYNAMODB_MIN_CAPACITY_UNITS),
         maximum: None,
+        spelling: BoundSpelling::Whole,
     },
 ];
 
@@ -617,7 +714,11 @@ fn judged_number(declared: &Value) -> Option<(String, f64)> {
 /// stage may say it ([`super::reported_value`]) — and the number is named, as it is for a value
 /// outside its set or its pattern, because a rejected number is only actionable beside the
 /// bound it had to be inside.
-pub fn maximum_failure_reason(property: &[&str], value: &str, maximum: i64) -> String {
+pub fn maximum_failure_reason(
+    property: &[&str],
+    value: &str,
+    maximum: impl ::std::fmt::Display,
+) -> String {
     format!(
         "{}: {value} is not less or equal to {maximum}",
         pointer(property)
@@ -626,7 +727,11 @@ pub fn maximum_failure_reason(property: &[&str], value: &str, maximum: i64) -> S
 
 /// How the same validator reports a number below the `minimum` its property's schema states,
 /// which is that sentence for the other end of the range.
-pub fn minimum_failure_reason(property: &[&str], value: &str, minimum: i64) -> String {
+pub fn minimum_failure_reason(
+    property: &[&str],
+    value: &str,
+    minimum: impl ::std::fmt::Display,
+) -> String {
     format!(
         "{}: {value} is not greater or equal to {minimum}",
         pointer(property)

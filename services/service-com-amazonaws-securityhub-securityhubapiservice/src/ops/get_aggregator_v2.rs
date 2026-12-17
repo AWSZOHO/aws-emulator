@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAggregatorV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAggregatorV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAggregatorV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the calling account's cross-Region aggregator, addressed by the ARN the create
+//! answered: the Region findings are aggregated into, the linking mode and the linked
+//! Regions, read back exactly as they were stored. An ARN that names no aggregator of this
+//! account, and an account that holds no V2 subscription at all, are both the modelled
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +153,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAggregatorV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAggregatorV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAggregatorV2"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetAggregatorV2Error::Modeled(GetAggregatorV2ErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(crate::state::STATE_UNAVAILABLE_MESSAGE.to_string()),
+                    code: Some("InternalServerException".to_string()),
+                },
+            ))
+        })?;
+
+        let hub = crate::state::hub_key(ctx);
+        let store = state.lock();
+        let not_found = |message: String| {
+            GetAggregatorV2Error::Modeled(GetAggregatorV2ErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(message),
+                    code: Some("ResourceNotFoundException".to_string()),
+                },
+            ))
+        };
+        // The aggregator belongs to the account's V2 service, so an account that has not
+        // enabled it holds none.
+        if !store.hubs_v2.contains_key(&hub) {
+            return Err(not_found(
+                crate::state::HUB_V2_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        }
+        let aggregator =
+            crate::state::aggregator_v2_by_arn(&store, &hub.0, &input.aggregator_v2_arn)
+                .ok_or_else(|| {
+                    not_found(crate::state::aggregator_v2_not_found_message(
+                        &input.aggregator_v2_arn,
+                    ))
+                })?;
+
+        Ok(GetAggregatorV2Output {
+            aggregator_v2_arn: Some(aggregator.aggregator_v2_arn.clone()),
+            aggregation_region: Some(aggregator.aggregation_region.clone()),
+            region_linking_mode: Some(aggregator.region_linking_mode.clone()),
+            linked_regions: (!aggregator.linked_regions.is_empty())
+                .then(|| aggregator.linked_regions.clone()),
+        })
     }
 }

@@ -2960,6 +2960,19 @@ pub(crate) fn return_values(
                 attributes,
             )
         }
+        // AWS Security Hub's V2 control plane: the subscription, the account's cross-Region
+        // aggregator and one automation rule of that subscription, whose rows live beside each
+        // other ([`securityhub_v2_rows`]) rather than inline here.
+        crate::state::provisioner::securityhub_v2::SECURITYHUB_HUB_V2
+        | crate::state::provisioner::securityhub_v2::SECURITYHUB_AGGREGATOR_V2
+        | crate::state::provisioner::securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2 => {
+            securityhub_v2_rows::securityhub_v2_return_values(
+                resource_type,
+                region,
+                name,
+                attributes,
+            )
+        }
         // AWS Elemental MediaPackage v2: the channel group, the channel and the origin endpoint
         // the three NAMED `AWS::MediaPackageV2::*` types declare, whose rows live beside each
         // other ([`mediapackagev2_rows`]) rather than inline here.

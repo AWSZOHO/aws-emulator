@@ -22,6 +22,10 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+// The sentence this service words for the absent subscription, read from the crate rather
+// than restated, so the case that asserts it cannot drift from it.
+use service_com_amazonaws_securityhub_securityhubapiservice::state::HUB_V2_NOT_FOUND_MESSAGE;
+
 /// The Region the test signs for; the handler reads it out of the SigV4 credential scope,
 /// exactly as a signed SDK request carries it.
 const REGION: &str = "us-east-1";
@@ -342,9 +346,11 @@ async fn update_needs_a_subscription() {
             "ResourceNotFoundException",
             "case {plan:?}: expected the modelled not-found shape, got {body}"
         );
-        assert!(
-            error_message(&body).contains(ACCOUNT_ID),
-            "case {plan:?}: the sentence must name the account, got {body}"
+        assert_eq!(
+            error_message(&body),
+            HUB_V2_NOT_FOUND_MESSAGE,
+            "case {plan:?}: the sentence must be the one this service words for the absent \
+             subscription, got {body}"
         );
     }
 }

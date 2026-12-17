@@ -1752,6 +1752,20 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 create_detective_graph(ctx, region, resource, propagated).await
             }
+            // Each `AWS::SecurityHub::*V2` type publishes `Tags` as a MAP, which is the shape
+            // the `TagMap` of its own create takes, so a subscription, an aggregator and a
+            // rule a stack creates carry the tags CloudFormation gives them beside the ones
+            // their declaration asks for.
+            Self::SecurityHubV2(resource_kind) => {
+                Box::pin(create_securityhub_v2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // Both `AWS::InspectorV2::*` types publish `Tags`, which each create takes as its
             // own `TagMap`, so a filter and a scan configuration a stack creates carry the tags
             // the declaration asks for.

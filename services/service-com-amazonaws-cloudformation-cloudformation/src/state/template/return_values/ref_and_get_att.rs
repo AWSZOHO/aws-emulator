@@ -87,6 +87,9 @@ mod aps_resources;
 /// service, the system and one user journey of such a system — carried in a file of their own
 /// for the same reason.
 mod resiliencehubv2;
+/// The three Security Hub V2 rows — the subscription, the aggregator and the automation rule
+/// — carried in a file of their own for the same reason.
+mod securityhub_v2_rows;
 /// The per-type TABLE itself — the one `match` the rows above are reached from — carried in a
 /// file of its own for the same reason, and re-exported so this module stays the one path every
 /// caller of it uses.

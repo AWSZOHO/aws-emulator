@@ -2152,6 +2152,13 @@ pub(super) enum Provisioner {
     /// its one published `Fn::GetAtt` attribute and the handle every call on a graph takes —
     /// so the ARN it answered is the resource's physical id ([`detective_graphs`]).
     DetectiveGraph,
+    /// The three `AWS::SecurityHub::*V2` types: the subscription the V2 service is enabled
+    /// through, the account's cross-Region aggregator and one automation rule of that
+    /// subscription. Each is created in Security Hub itself and identified by the ARN that
+    /// service answers — which is what each type's `Ref` returns and the handle every later
+    /// call on the resource takes — so the variant carries which of the three the declaration
+    /// is ([`securityhub_v2`]).
+    SecurityHubV2(securityhub_v2::Resource),
     /// `AWS::InspectorV2::Filter`: the finding filter Amazon Inspector's own `CreateFilter`
     /// records and `DeleteFilter` removes. That create takes no identifier at all — the
     /// declaration states the filter's name, criteria and action — and answers the `arn` it
@@ -2723,6 +2730,12 @@ mod cleanrooms_ml_training_datasets;
 /// created in the service that owns it so a client's own `ListGraphs`, `ListTagsForResource`
 /// and every member call resolve the ARN the stack publishes.
 mod detective_graphs;
+/// The SECURITY HUB V2 arms: the subscription an `AWS::SecurityHub::HubV2` declares, the
+/// aggregator an `AWS::SecurityHub::AggregatorV2` declares and the automation rule an
+/// `AWS::SecurityHub::AutomationRuleV2` declares, each created in the service that owns it so
+/// a client's own `DescribeSecurityHubV2`, `GetAggregatorV2`, `GetAutomationRuleV2` and
+/// `ListAutomationRulesV2` resolve what the stack publishes.
+pub(crate) mod securityhub_v2;
 /// The AMAZON INSPECTOR arms: the finding filter an `AWS::InspectorV2::Filter` declares and the
 /// code-security scan configuration an `AWS::InspectorV2::CodeSecurityScanConfiguration`
 /// declares, each created in the service that owns it so a client's own `ListFilters`,
@@ -3273,6 +3286,10 @@ use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
 use detective_graphs::*;
+use securityhub_v2::{
+    create_securityhub_v2_resource, delete_securityhub_v2_resource,
+    describe_securityhub_v2_resource,
+};
 /// The AWS TRANSFER FAMILY arms beside the server's: the imported certificate, the AS2
 /// profile, the workflow and the connector an `AWS::Transfer::{Certificate,Profile,Workflow,\
 /// Connector}` declares, each created in the service that owns it so a client's own

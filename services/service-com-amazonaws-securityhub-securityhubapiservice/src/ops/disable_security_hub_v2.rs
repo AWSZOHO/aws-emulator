@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisableSecurityHubV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisableSecurityHubV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisableSecurityHubV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the hub V2 subscription of the account and Region the request is signed for,
+//! together with everything that lived inside it: every opt-in feature's status goes with
+//! the subscription, and so do the V2 automation rules of that account and Region and the
+//! cross-Region aggregator whose aggregation Region it is — all of them resources OF that
+//! subscription, which no read of this service could reach once it is gone. Disabling an
+//! account that holds no subscription changes nothing and succeeds, the state it asks for
+//! being the state already in force.
 //!
 //! ## Shape of an operation
 //!
@@ -138,18 +136,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisableSecurityHubV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisableSecurityHubV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisableSecurityHubV2"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DisableSecurityHubV2Error::Modeled(
+                DisableSecurityHubV2ErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(crate::state::STATE_UNAVAILABLE_MESSAGE.to_string()),
+                        code: Some("InternalServerException".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        let _ = &input;
+        let key = crate::state::hub_key(ctx);
+        let mut store = state.lock();
+        // The subscription is what the V2 resources of this account and Region live inside,
+        // so removing it removes them: a rule of a hub nobody is subscribed to would be a
+        // resource no read of this service could ever reach.
+        store.hubs_v2.remove(&key);
+        store
+            .automation_rules_v2
+            .retain(|rule, _| !(rule.account_id == key.0 && rule.region == key.1));
+        // ...and so is the aggregator whose AGGREGATION Region this is: the account holds one
+        // at a time, so one left behind here would be an aggregator no subscribed Region's
+        // read could reach while it still refused the next create.
+        if crate::state::aggregator_v2_by_region(&store, &key).is_some() {
+            store.aggregators_v2.remove(&key.0);
+        }
+
+        Ok(DisableSecurityHubV2Output {})
     }
 }

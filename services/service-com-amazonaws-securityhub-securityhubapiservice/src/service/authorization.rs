@@ -31,7 +31,7 @@
 //!
 //! A V2 operation whose model declares a NOT-FOUND shape states the absent subscription as
 //! that instead, which this service already words for the resource
-//! ([`crate::state::hub_v2_not_found_message`], which `DescribeSecurityHubV2` and the feature
+//! ([`crate::state::HUB_V2_NOT_FOUND_MESSAGE`], which `DescribeSecurityHubV2` and the feature
 //! opt-ins answer with), so none of those stands behind this decision.
 //!
 //! The sentence an unauthorized call reads is the one IAM states for a call the caller may not

@@ -1507,8 +1507,13 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::SecretsManager::RotationSchedule",
     "AWS::SecretsManager::Secret",
     "AWS::SecretsManager::SecretTargetAttachment",
-    // AWS Security Hub
+    // AWS Security Hub. The CSPM hub, and the three V2 resources the account's V2
+    // subscription is enabled and configured through, each created in that service
+    // (`super::provisioner::securityhub_v2`).
     "AWS::SecurityHub::Hub",
+    crate::state::provisioner::securityhub_v2::SECURITYHUB_AGGREGATOR_V2,
+    crate::state::provisioner::securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2,
+    crate::state::provisioner::securityhub_v2::SECURITYHUB_HUB_V2,
     // AWS Serverless Application Model: the types the `AWS::Serverless-2016-10-31`
     // transform expands. Catalogued because a SAM template declares them directly.
     "AWS::Serverless::Api",

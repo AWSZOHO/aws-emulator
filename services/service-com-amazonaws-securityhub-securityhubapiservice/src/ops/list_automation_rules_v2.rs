@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAutomationRulesV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAutomationRulesV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAutomationRulesV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the V2 automation rules of the hub V2 subscription the request is signed for,
+//! oldest first, one page at a time: each rule's metadata and the TYPE of each of its
+//! actions, with a `NextToken` whenever rules remain past the page. A call from an account
+//! that holds no V2 subscription never reaches here: such a call is refused with the
+//! modelled `ConflictException` in front of this operation
+//! (`crate::service::authorization`).
 //!
 //! ## Shape of an operation
 //!
@@ -135,6 +132,14 @@ impl<Eng> ListAutomationRulesV2<Eng> {
     }
 }
 
+/// `MaxResults`' upper bound (`@range(min: 1, max: 100)` on `MaxResults`), which is also
+/// the page size used when the caller names none.
+const MAX_RESULTS_LIMIT: usize = 100;
+
+/// Marker this operation's opaque `NextToken` carries, so a token minted for another list
+/// — or a value a caller invented — is rejected rather than read as an offset.
+const NEXT_TOKEN_PREFIX: &str = "securityhub:automationrulesv2:";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListAutomationRulesV2<Eng>
 {
@@ -152,18 +157,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAutomationRulesV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAutomationRulesV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAutomationRulesV2"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListAutomationRulesV2Error::Modeled(
+                ListAutomationRulesV2ErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(crate::state::STATE_UNAVAILABLE_MESSAGE.to_string()),
+                        code: Some("InternalServerException".to_string()),
+                    },
+                ),
+            )
+        })?;
+        let invalid_input = |message: String| {
+            ListAutomationRulesV2Error::Modeled(
+                ListAutomationRulesV2ErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                    code: Some("ValidationException".to_string()),
+                }),
+            )
+        };
+
+        let hub = crate::state::hub_key(ctx);
+        let store = state.lock();
+        let rules = crate::state::automation_rules_v2_of(&store, &hub);
+
+        // `MaxResults` is modelled `@range(min: 1, max: 100)`, so the boundary validator
+        // already refuses a value outside it; clamping here keeps the page bounded even if
+        // this handler is reached another way.
+        let page_size = input.max_results.map_or(MAX_RESULTS_LIMIT, |requested| {
+            usize::try_from(requested)
+                .unwrap_or(MAX_RESULTS_LIMIT)
+                .clamp(1, MAX_RESULTS_LIMIT)
+        });
+        let offset = match input.next_token.as_deref() {
+            Some(token) => crate::state::decode_list_token(NEXT_TOKEN_PREFIX, token).ok_or_else(
+                || invalid_input("NextToken is not a token this operation issued".to_string()),
+            )?,
+            None => 0,
+        };
+        if offset > rules.len() {
+            return Err(invalid_input(
+                "NextToken refers to a position past the end of the result set".to_string(),
+            ));
+        }
+
+        let page: Vec<AutomationRulesMetadataV2> = rules
+            .iter()
+            .skip(offset)
+            .take(page_size)
+            .map(|rule| crate::state::automation_rule_v2_metadata(rule))
+            .collect();
+        let next_offset = offset + page.len();
+        let next_token = (next_offset < rules.len())
+            .then(|| crate::state::encode_list_token(NEXT_TOKEN_PREFIX, next_offset));
+
+        Ok(ListAutomationRulesV2Output {
+            rules: Some(page),
+            next_token,
+        })
     }
 }

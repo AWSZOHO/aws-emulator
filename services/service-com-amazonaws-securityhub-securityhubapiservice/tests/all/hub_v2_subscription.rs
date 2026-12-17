@@ -17,7 +17,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The cap the store's Region dimension carries, read from the crate rather than
 // restated, so the case that drives it past the bound cannot drift from the bound.
-use service_com_amazonaws_securityhub_securityhubapiservice::state::MAX_HUB_V2_REGIONS;
+use service_com_amazonaws_securityhub_securityhubapiservice::state::{
+    HUB_V2_NOT_FOUND_MESSAGE, MAX_HUB_V2_REGIONS,
+};
 
 /// The Region the test signs for; the handler reads it out of the SigV4 credential
 /// scope, exactly as a signed SDK request carries it.
@@ -338,7 +340,7 @@ async fn describe_without_a_subscription_is_not_found() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Account {ACCOUNT_ID} is not subscribed to AWS Security Hub"),
+            HUB_V2_NOT_FOUND_MESSAGE,
             "case {region:?}: unexpected refusal message in {body}"
         );
     }

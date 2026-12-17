@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAggregatorV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAggregatorV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateAggregatorV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Enables cross-Region aggregation for the calling account: the Region the request is
+//! signed for becomes the aggregation Region, the request's linking mode and linked
+//! Regions are stored with it, and the call answers the ARN this service minted for the
+//! aggregator beside what it aggregates. Aggregation is ONE account-wide setting, so an
+//! account that already aggregates is refused with the modelled `ConflictException` and
+//! nothing is stored; an account that holds no hub V2 subscription has nothing to
+//! aggregate findings for, which is the modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +164,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAggregatorV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAggregatorV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAggregatorV2"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateAggregatorV2Error::Modeled(
+                CreateAggregatorV2ErrorModeled::InternalServerException(InternalServerException {
+                    message: Some(crate::state::STATE_UNAVAILABLE_MESSAGE.to_string()),
+                    code: Some("InternalServerException".to_string()),
+                }),
+            )
+        })?;
+        let invalid_input = |message: String| {
+            CreateAggregatorV2Error::Modeled(
+                CreateAggregatorV2ErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                    code: Some("ValidationException".to_string()),
+                }),
+            )
+        };
+
+        let hub = crate::state::hub_key(ctx);
+        // Whether the request is well formed is decided before the account's own state is
+        // consulted, so an invalid mode is refused identically on an account that already
+        // aggregates and on one that does not. `RegionLinkingMode` is modelled
+        // `NonEmptyString` rather than an enum, so the handler is what holds it to the
+        // modes this service publishes.
+        let region_linking_mode = input.region_linking_mode;
+        if !crate::state::REGION_LINKING_MODES.contains(&region_linking_mode.as_str()) {
+            return Err(invalid_input(format!(
+                "RegionLinkingMode {region_linking_mode} is not one of {}",
+                crate::state::REGION_LINKING_MODES.join(", ")
+            )));
+        }
+        let linked_regions: Vec<String> = input.linked_regions.unwrap_or_default();
+        if let Some(message) = crate::state::linked_regions_violation(&linked_regions) {
+            return Err(invalid_input(message));
+        }
+
+        let mut store = state.lock();
+        // The aggregator aggregates the findings of the account's V2 service, so an account
+        // that has not enabled it has nothing to aggregate.
+        if !store.hubs_v2.contains_key(&hub) {
+            return Err(CreateAggregatorV2ErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::HUB_V2_NOT_FOUND_MESSAGE.to_string()),
+                    code: Some("ResourceNotFoundException".to_string()),
+                },
+            )
+            .into());
+        }
+        // Cross-Region aggregation is one account-wide setting, so an account that already
+        // aggregates cannot create a second aggregator: deleting the one it has (or
+        // `UpdateAggregatorV2`) is what changes it. That is "conflict with the current
+        // state of the service resource", the shape this operation models for it.
+        if store.aggregators_v2.contains_key(&hub.0) {
+            return Err(CreateAggregatorV2ErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::aggregator_v2_conflict_message(&hub.0)),
+                    code: Some("ConflictException".to_string()),
+                },
+            )
+            .into());
+        }
+
+        let aggregator_id = crate::state::new_aggregator_v2_id(
+            &hub.0,
+            &hub.1,
+            store.next_write_seq(),
+            crate::state::now_nanos(),
+        );
+        let aggregator = crate::state::AggregatorV2 {
+            aggregator_v2_arn: crate::state::aggregator_v2_arn(&hub.1, &aggregator_id),
+            aggregation_region: hub.1.clone(),
+            region_linking_mode,
+            linked_regions,
+            tags: input.tags.unwrap_or_default(),
+        };
+        store.aggregators_v2.insert(hub.0.clone(), aggregator.clone());
+
+        Ok(CreateAggregatorV2Output {
+            aggregator_v2_arn: Some(aggregator.aggregator_v2_arn),
+            aggregation_region: Some(aggregator.aggregation_region),
+            region_linking_mode: Some(aggregator.region_linking_mode),
+            linked_regions: (!aggregator.linked_regions.is_empty())
+                .then_some(aggregator.linked_regions),
+        })
     }
 }

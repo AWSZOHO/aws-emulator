@@ -1385,6 +1385,17 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 describe_detective_graph(ctx, region, physical_resource_id).await
             }
+            // Security Hub's own read of each V2 resource, by the ARN that service answered
+            // for it.
+            Self::SecurityHubV2(resource_kind) => {
+                Box::pin(describe_securityhub_v2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Amazon Inspector publishes no read of ONE filter, so the filter is read out of
             // its own `ListFilters` narrowed to the ARN that is this resource's physical id;
             // the scan configuration has a read of its own, addressed by that same ARN.

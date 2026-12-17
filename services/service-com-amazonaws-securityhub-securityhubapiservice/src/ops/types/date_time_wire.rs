@@ -92,8 +92,14 @@ macro_rules! securityhub_shape_type {
     (date_time) => {
         ::aws_smithy_schema::ShapeType::Timestamp
     };
+    (float) => {
+        ::aws_smithy_schema::ShapeType::Float
+    };
     (struct_of) => {
         ::aws_smithy_schema::ShapeType::Structure
+    };
+    (union_of) => {
+        ::aws_smithy_schema::ShapeType::Union
     };
     (list_of) => {
         ::aws_smithy_schema::ShapeType::List
@@ -107,9 +113,10 @@ macro_rules! securityhub_shape_type {
 /// `@timestampFormat("date-time")` chain call it cannot.
 ///
 /// `$kind` is the member's shape kind — `string` (a `string` or an `enum` shape, both
-/// string-encoded), `integer`, `boolean`, `date_time`, `struct_of(T)`, `list_of(T)`
-/// for a list whose element is the structure `T`, or `list_of_strings` for a list of
-/// strings.
+/// string-encoded), `integer`, `boolean`, `float`, `date_time`, `struct_of(T)`,
+/// `union_of(T)` for a union shape (which the codecs treat exactly as a structure, under
+/// its own `ShapeType::Union`), `list_of(T)` for a list whose element is the structure `T`,
+/// or `list_of_strings` for a list of strings.
 #[macro_export]
 macro_rules! securityhub_member_schema {
     ($ns:literal, $local:literal, $wire:literal, $idx:literal, date_time) => {
@@ -149,6 +156,9 @@ macro_rules! securityhub_write_member {
     ($s:ident, $m:expr, $v:expr, integer) => {
         $s.write_integer($m, *$v)?;
     };
+    ($s:ident, $m:expr, $v:expr, float) => {
+        $s.write_float($m, *$v)?;
+    };
     ($s:ident, $m:expr, $v:expr, boolean) => {
         $s.write_boolean($m, *$v)?;
     };
@@ -156,6 +166,11 @@ macro_rules! securityhub_write_member {
         $s.write_timestamp($m, $v)?;
     };
     ($s:ident, $m:expr, $v:expr, struct_of($inner:ty)) => {
+        $s.write_struct($m, $v)?;
+    };
+    // A union writes exactly as a structure does, which is what the vendored codegen emits
+    // for a union-targeting member too.
+    ($s:ident, $m:expr, $v:expr, union_of($inner:ty)) => {
         $s.write_struct($m, $v)?;
     };
     // A list of structures writes each element against the ELEMENT shape's own schema,
@@ -193,6 +208,9 @@ macro_rules! securityhub_read_member {
     ($d:ident, $m:expr, integer) => {
         $d.read_integer($m)?
     };
+    ($d:ident, $m:expr, float) => {
+        $d.read_float($m)?
+    };
     ($d:ident, $m:expr, boolean) => {
         $d.read_boolean($m)?
     };
@@ -200,6 +218,9 @@ macro_rules! securityhub_read_member {
         $d.read_timestamp($m)?
     };
     ($d:ident, $m:expr, struct_of($inner:ty)) => {
+        <$inner as ::aws_smithy_schema_server::DeserializableStruct>::deserialize($d)?
+    };
+    ($d:ident, $m:expr, union_of($inner:ty)) => {
         <$inner as ::aws_smithy_schema_server::DeserializableStruct>::deserialize($d)?
     };
     ($d:ident, $m:expr, list_of($inner:ty)) => {{

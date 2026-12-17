@@ -259,14 +259,12 @@ pub fn hub_v2_region_ceiling_reached(
 /// because we can't find the specified resource" (`smithy_query(query="operation",
 /// operation="DescribeSecurityHubV2")`).
 ///
-/// The account id is the one variable part. The Region is NOT interpolated: Security
-/// Hub answers through per-Region endpoints, so the Region a refusal is about is the
-/// endpoint the caller dialled rather than anything the request stated, and the
-/// service states only the precondition that failed — which is also what the replayed
-/// recording of this refusal carries.
-pub fn hub_v2_not_found_message(account_id: &str) -> String {
-    format!("Account {account_id} is not subscribed to AWS Security Hub")
-}
+/// FIXED TEXT, with no variable part at all: the service states only the precondition
+/// that failed, naming the resource those operations address. Neither the account nor
+/// the Region is interpolated — Security Hub answers through per-Region endpoints, so the
+/// Region a refusal is about is the endpoint the caller dialled rather than anything the
+/// request stated, and the account is the one the request is signed for.
+pub const HUB_V2_NOT_FOUND_MESSAGE: &str = "You are not subscribed to HubV2";
 
 /// The message a V2 operation that declares the CONFLICT shape refuses a caller with when
 /// the account holds no hub V2 subscription in the request's Region: the operation is
@@ -276,7 +274,7 @@ pub fn hub_v2_not_found_message(account_id: &str) -> String {
 ///
 /// The account id is the one variable part, read from the request's own credentials as the
 /// not-found sentence's is. The Region is NOT interpolated, for the reason stated on
-/// [`hub_v2_not_found_message`]: Security Hub answers through per-Region endpoints, so the
+/// [`HUB_V2_NOT_FOUND_MESSAGE`]: Security Hub answers through per-Region endpoints, so the
 /// Region a refusal is about is the endpoint the caller dialled rather than anything the
 /// request stated.
 pub fn hub_v2_not_enabled_message(account_id: &str) -> String {

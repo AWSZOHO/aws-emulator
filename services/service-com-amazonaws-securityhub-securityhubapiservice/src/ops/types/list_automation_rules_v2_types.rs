@@ -25,7 +25,15 @@ pub struct ListAutomationRulesV2Output {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityhub#AutomationRulesMetadataV2")]
+/// `AutomationRulesMetadataV2`. Its schema and codec come from
+/// [`securityhub_schema_and_codec!`](crate::securityhub_schema_and_codec) rather than
+/// `#[smithy_macros::smithy(shape = ...)]` because `CreatedAt` and `UpdatedAt` target
+/// `Timestamp`, which carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="AutomationRulesMetadataV2")`), and the derive does
+/// not put that trait on a member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member: same shape ids, same wire
+/// names, same order, same shape types.
 #[derive(Debug, Clone, Default)]
 pub struct AutomationRulesMetadataV2 {
     pub rule_arn: Option<String>,
@@ -38,6 +46,30 @@ pub struct AutomationRulesMetadataV2 {
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+crate::securityhub_schema_and_codec!(
+    AutomationRulesMetadataV2,
+    AUTOMATION_RULES_METADATA_V2_SCHEMA,
+    "com.amazonaws.securityhub#AutomationRulesMetadataV2",
+    "com.amazonaws.securityhub",
+    "AutomationRulesMetadataV2",
+    (M_RULE_ARN, rule_arn, "RuleArn", 0, opt, string),
+    (M_RULE_ID, rule_id, "RuleId", 1, opt, string),
+    (M_RULE_ORDER, rule_order, "RuleOrder", 2, opt, float),
+    (M_RULE_NAME, rule_name, "RuleName", 3, opt, string),
+    (M_RULE_STATUS, rule_status, "RuleStatus", 4, opt, string),
+    (M_DESCRIPTION, description, "Description", 5, opt, string),
+    (
+        M_ACTIONS,
+        actions,
+        "Actions",
+        6,
+        opt,
+        list_of(AutomationRulesActionTypeObjectV2)
+    ),
+    (M_CREATED_AT, created_at, "CreatedAt", 7, opt, date_time),
+    (M_UPDATED_AT, updated_at, "UpdatedAt", 8, opt, date_time),
+);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.securityhub#AutomationRulesActionTypeObjectV2")]
 #[derive(Debug, Clone, Default)]

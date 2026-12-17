@@ -3407,6 +3407,12 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
     // Detective draws for it, which is also what its `Ref` resolves to.
     DETECTIVE_GRAPH,
+    // The three Security Hub V2 resources, each publishing what that service reports for it:
+    // the subscription's ARN, the aggregator's ARN beside the Region it aggregates into, and
+    // the rule's ARN and identifier beside the two instants of its clock.
+    crate::state::provisioner::securityhub_v2::SECURITYHUB_AGGREGATOR_V2,
+    crate::state::provisioner::securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2,
+    crate::state::provisioner::securityhub_v2::SECURITYHUB_HUB_V2,
     // The Agent Registry registry and the record inside one, each publishing the ARN that
     // control plane mints for it — the value its `Ref` resolves to — beside the id inside that
     // ARN, the status it reports the resource in and the two instants of its clock.

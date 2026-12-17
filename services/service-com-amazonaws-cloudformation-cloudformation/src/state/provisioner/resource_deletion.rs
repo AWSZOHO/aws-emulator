@@ -1412,6 +1412,18 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 delete_detective_graph(ctx, region, physical_resource_id).await
             }
+            // Each Security Hub V2 resource is addressed by the ARN that service answered for
+            // it, which is this resource's physical id — the subscription by its account and
+            // Region, which that ARN names and the call is signed for.
+            Self::SecurityHubV2(resource_kind) => {
+                Box::pin(delete_securityhub_v2_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // A filter and a scan configuration are each addressed by the ARN Amazon Inspector
             // minted for it, which is this resource's physical id.
             Self::InspectorV2Filter => {

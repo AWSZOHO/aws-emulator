@@ -428,6 +428,14 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         SYNTHETICS_CANARY => Some(Provisioner::SyntheticsCanary),
         SYNTHETICS_GROUP => Some(Provisioner::SyntheticsGroup),
         DETECTIVE_GRAPH => Some(Provisioner::DetectiveGraph),
+        // Each Security Hub V2 resource names which of the three it is, so the one set of
+        // arms serves every type; the catalogue still lists every provisioned type here.
+        securityhub_v2::SECURITYHUB_HUB_V2
+        | securityhub_v2::SECURITYHUB_AGGREGATOR_V2
+        | securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2 => {
+            securityhub_v2::resource_of(resource_type).map(Provisioner::SecurityHubV2)
+        }
+
         inspectorv2_resources::INSPECTORV2_FILTER => Some(Provisioner::InspectorV2Filter),
         inspectorv2_resources::INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION => {
             Some(Provisioner::InspectorV2CodeSecurityScanConfiguration)

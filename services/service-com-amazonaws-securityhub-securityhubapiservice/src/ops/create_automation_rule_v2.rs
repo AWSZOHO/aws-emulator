@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAutomationRuleV2
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAutomationRuleV2`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateAutomationRuleV2::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates one V2 automation rule in the hub V2 subscription of the account and Region
+//! the request is signed for: the rule is stored with the name, description, priority,
+//! filtering criteria and actions the request states, active unless it names a status,
+//! and the call answers the ARN and the identifier this service minted for it. A create
+//! that would take the hub past the published quota on automation rules is refused with
+//! the modelled `ServiceQuotaExceededException` and stores nothing. A call from an
+//! account that holds no V2 subscription never reaches here: such a call is refused with
+//! the modelled `ConflictException` in front of this operation
+//! (`crate::service::authorization`).
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +166,114 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAutomationRuleV2` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAutomationRuleV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAutomationRuleV2"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateAutomationRuleV2Error::Modeled(
+                CreateAutomationRuleV2ErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(crate::state::STATE_UNAVAILABLE_MESSAGE.to_string()),
+                        code: Some("InternalServerException".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        let hub = crate::state::hub_key(ctx);
+        // `RuleStatus` is optional and the model publishes the two values it admits, so a
+        // request carrying another one is refused for that value — reachable only on a
+        // protocol that does not refuse an unmodelled enum value at the boundary.
+        let rule_status = match input.rule_status.as_deref() {
+            None => crate::state::DEFAULT_RULE_STATUS_V2.to_string(),
+            Some(status)
+                if status == crate::state::RULE_STATUS_V2_ENABLED
+                    || status == crate::state::RULE_STATUS_V2_DISABLED =>
+            {
+                status.to_string()
+            }
+            Some(other) => {
+                return Err(CreateAutomationRuleV2ErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(format!(
+                            "RuleStatus {other} is not one of {}, {}",
+                            crate::state::RULE_STATUS_V2_ENABLED,
+                            crate::state::RULE_STATUS_V2_DISABLED
+                        )),
+                        code: Some("ValidationException".to_string()),
+                    },
+                )
+                .into())
+            }
+        };
+        // The model bounds neither the name nor the description, so the stored record is
+        // capped here for the reason the V1 rule's is: one record is cloned by every read
+        // of it, so its size must not grow with whatever a caller sends.
+        if let Some(message) =
+            crate::state::rule_text_violation(Some(&input.rule_name), Some(&input.description))
+        {
+            return Err(CreateAutomationRuleV2ErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                    code: Some("ValidationException".to_string()),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        // The published quota on automation rules per account and Region: a create that
+        // would take the hub past it writes nothing.
+        if crate::state::automation_rules_v2_of(&store, &hub).len()
+            >= crate::state::MAX_AUTOMATION_RULES_V2_PER_HUB
+        {
+            return Err(
+                CreateAutomationRuleV2ErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(crate::state::automation_rule_v2_quota_message(
+                            &hub.0, &hub.1,
+                        )),
+                        code: Some("ServiceQuotaExceededException".to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A freshly created rule has never been modified, so `UpdatedAt` is the instant it
+        // was created; `UpdateAutomationRuleV2` is what moves it.
+        let created_at = crate::state::now_date_time();
+        // The write sequence and the clock are what make the minted id unique, so the id
+        // is minted after the sequence has moved: two creates in one instant cannot mint
+        // the same rule.
+        let created_seq = store.next_write_seq();
+        let key = crate::state::AutomationRuleV2Key {
+            account_id: hub.0.clone(),
+            region: hub.1.clone(),
+            rule_id: crate::state::new_automation_rule_v2_id(
+                &hub.0,
+                &hub.1,
+                created_seq,
+                crate::state::datetime_nanos(&created_at),
+            ),
+        };
+        let rule = crate::state::AutomationRuleV2 {
+            rule_arn: crate::state::automation_rule_v2_arn(&key),
+            rule_id: key.rule_id.clone(),
+            rule_name: input.rule_name,
+            rule_status,
+            rule_order: input.rule_order,
+            description: input.description,
+            criteria: input.criteria,
+            actions: input.actions,
+            created_at,
+            updated_at: created_at,
+            tags: input.tags.unwrap_or_default(),
+            created_seq,
+        };
+        let answered = CreateAutomationRuleV2Output {
+            rule_arn: Some(rule.rule_arn.clone()),
+            rule_id: Some(rule.rule_id.clone()),
+        };
+        store.automation_rules_v2.insert(key, rule);
+
+        Ok(answered)
     }
 }

@@ -54,6 +54,20 @@ mod organization;
 
 pub use organization::*;
 
+/// The V2 automation rules of a hub V2 subscription, kept beside that subscription
+/// rather than inside it, because a rule is its own resource with its own ARN and its
+/// own lifecycle — and a different resource from the CSPM automation rule below.
+mod automation_rules_v2;
+
+pub use automation_rules_v2::*;
+
+/// The account's V2 cross-Region aggregator, kept beside the CSPM finding aggregator
+/// below for the same reason the hub V2 is kept beside the CSPM hub: the two are
+/// separate resources with separate ARNs and separate lifecycles.
+mod aggregators_v2;
+
+pub use aggregators_v2::*;
+
 /// The hub resource is one per account and Region, named `hub/default`.
 pub type HubKey = (String, String);
 
@@ -342,6 +356,14 @@ pub struct ComAmazonawsSecurityhubSecurityhubapiserviceState {
     pub action_targets: HashMap<ActionTargetKey, ActionTargetRecord>,
     /// The automation rules of each hub, keyed by hub + minted rule ARN.
     pub automation_rules: HashMap<AutomationRuleKey, AutomationRule>,
+    /// The V2 automation rules of each hub V2 subscription, keyed by hub + the
+    /// identifier `CreateAutomationRuleV2` minted — a different resource from the CSPM
+    /// rules above ([`automation_rules_v2`] says why neither map nor record is shared).
+    pub automation_rules_v2: HashMap<AutomationRuleV2Key, AutomationRuleV2>,
+    /// The V2 cross-Region aggregators, keyed by account id: aggregation is one
+    /// account-wide setting, so an account holds at most one, exactly as it holds at
+    /// most one CSPM finding aggregator above.
+    pub aggregators_v2: HashMap<String, AggregatorV2>,
     /// The enabled standards, keyed by hub + standard ARN.
     pub standards: HashMap<StandardsSubscriptionKey, StandardsSubscriptionRecord>,
     /// The organization's delegated administrator designations, keyed by Region +
@@ -1839,8 +1861,10 @@ pub fn is_well_formed_arn(arn: &str) -> bool {
 /// nothing here, which is the 404 the call owes it. Every resource kind this crate
 /// persists and the model gives a tag set is looked up here — today the
 /// `hub/default` resource `EnableSecurityHub` creates, the `hubv2/default` resource
-/// `EnableSecurityHubV2` creates and the `automation-rule/...` resources
-/// `CreateAutomationRule` creates; a resource kind whose create operation is still a
+/// `EnableSecurityHubV2` creates, the `automation-rule/...` resources
+/// `CreateAutomationRule` creates, and the two V2 resources of that subscription (the
+/// `aggregatorv2/...` of `CreateAggregatorV2` and the `automation-rulev2/...` of
+/// `CreateAutomationRuleV2`); a resource kind whose create operation is still a
 /// stub has nothing in state to find.
 pub fn resource_tags<'a>(
     store: &'a ComAmazonawsSecurityhubSecurityhubapiserviceState,
@@ -1860,6 +1884,17 @@ pub fn resource_tags<'a>(
         .get(key)
         .filter(|hub| hub.hub_v2_arn == resource_arn)
         .map(|hub| &hub.tags)
+    {
+        return Some(tags);
+    }
+    if let Some(tags) =
+        aggregator_v2_by_arn(store, &key.0, resource_arn).map(|aggregator| &aggregator.tags)
+    {
+        return Some(tags);
+    }
+    if let Some(tags) = automation_rule_v2_key_for(store, key, resource_arn)
+        .and_then(|rule| store.automation_rules_v2.get(&rule))
+        .map(|rule| &rule.tags)
     {
         return Some(tags);
     }
@@ -1896,6 +1931,18 @@ pub fn resource_tags_mut<'a>(
         .is_some_and(|hub| hub.hub_v2_arn == resource_arn)
     {
         return store.hubs_v2.get_mut(key).map(|hub| &mut hub.tags);
+    }
+    if aggregator_v2_by_arn(store, &key.0, resource_arn).is_some() {
+        return store
+            .aggregators_v2
+            .get_mut(&key.0)
+            .map(|aggregator| &mut aggregator.tags);
+    }
+    if let Some(rule) = automation_rule_v2_key_for(store, key, resource_arn) {
+        return store
+            .automation_rules_v2
+            .get_mut(&rule)
+            .map(|rule| &mut rule.tags);
     }
     store
         .automation_rules

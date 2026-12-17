@@ -255,6 +255,20 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SYSTEM => {
             crate::state::provisioner::resiliencehubv2::RESILIENCEHUBV2_SYSTEM_ARN_ATTRIBUTE
         }
+        // The three Security Hub V2 resources, each identified by the ARN that service
+        // answered for it — the handle every later call of that service on the resource takes.
+        // None of the three declares a name a client could name one by: the subscription is
+        // the single `hubv2/default` of the account and Region, and the aggregator and the
+        // rule are each addressed by their minted ARN.
+        crate::state::provisioner::securityhub_v2::SECURITYHUB_HUB_V2 => {
+            crate::state::provisioner::securityhub_v2::SECURITYHUB_HUB_V2_ARN_ATTRIBUTE
+        }
+        crate::state::provisioner::securityhub_v2::SECURITYHUB_AGGREGATOR_V2 => {
+            crate::state::provisioner::securityhub_v2::SECURITYHUB_AGGREGATOR_V2_ARN_ATTRIBUTE
+        }
+        crate::state::provisioner::securityhub_v2::SECURITYHUB_AUTOMATION_RULE_V2 => {
+            crate::state::provisioner::securityhub_v2::SECURITYHUB_RULE_ARN_ATTRIBUTE
+        }
         // The four AWS End User Messaging SMS and Voice types whose identity that service
         // assigns, each identified by the identifier its create minted — the handle every
         // later call of that service on the resource takes. None of them declares a name a
