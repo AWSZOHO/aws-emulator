@@ -192,6 +192,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A membership belongs to the ONE account that joined the collaboration with it (the
+        // store's membership index is keyed by collaboration and account), and a caller creates
+        // only in its own: a membership another account holds names nothing here, and the refusal
+        // says no more than the one an id nothing was minted for gets.
+        if store.membership_owner(&membership.id) != Some(caller) {
+            return Err(CreateIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(&membership.id, caller),
+                    resource_id: membership.id,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
         // A membership outlives the collaboration behind it (its status records that), and a
         // collaboration that is gone can hold no new table.
         let Some(record) = store
@@ -318,7 +333,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status_reason: None,
             kms_key_arn: input.kms_key_arn,
             population_analysis_configuration: input.population_analysis_configuration,
-            retention_in_days: input.retention_in_days,
+            // A table always has a retention: the request's when it names one, and the
+            // service's own default when it names none (`st::DEFAULT_RETENTION_IN_DAYS`), so the
+            // lifetime populated data expires by is never left unstated.
+            retention_in_days: Some(
+                input
+                    .retention_in_days
+                    .unwrap_or(st::DEFAULT_RETENTION_IN_DAYS),
+            ),
             // The base tables the table depends on, its active version and its column schema
             // are all products of RUNNING the population analysis — `IntermediateTable$schema`
             // is "available after the table has been successfully populated" — so a table

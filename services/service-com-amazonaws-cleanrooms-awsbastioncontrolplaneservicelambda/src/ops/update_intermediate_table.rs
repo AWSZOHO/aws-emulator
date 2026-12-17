@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateIntermediateTable
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateIntermediateTable`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateIntermediateTable::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -156,20 +147,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateIntermediateTable` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateIntermediateTableErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateIntermediateTable"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(UpdateIntermediateTableErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let caller = st::caller_account_id();
+        let mut store = state.lock();
+
+        // The table is addressed under the membership that holds it, so an unknown membership
+        // reaches no table at all.
+        let Some(membership) = store.memberships.get(&input.membership_identifier).cloned() else {
+            return Err(UpdateIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(&input.membership_identifier, caller),
+                    resource_id: input.membership_identifier,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A membership belongs to the ONE account that joined the collaboration with it (the
+        // store's membership index is keyed by collaboration and account), and a caller reaches
+        // only its own: a membership another account holds names nothing here, and the refusal
+        // says no more than the one an id nothing was minted for gets, so the call cannot be used
+        // to tell the two apart — nor to learn which of that account's tables exist.
+        if store.membership_owner(&membership.id) != Some(caller) {
+            return Err(UpdateIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(&input.membership_identifier, caller),
+                    resource_id: input.membership_identifier,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // Scoped to the membership in the path, exactly as the read is: a table of another
+        // membership is not updatable here, and one a delete removed is not found either. The id
+        // it answers is the table's OWN, which is what the write below addresses.
+        let Some(id) = store
+            .intermediate_table_in(
+                &input.membership_identifier,
+                &input.intermediate_table_identifier,
+            )
+            .map(|table| table.id.clone())
+        else {
+            return Err(UpdateIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::intermediate_table_not_found_message(
+                        &input.intermediate_table_identifier,
+                        &input.membership_identifier,
+                    ),
+                    resource_id: input.intermediate_table_identifier,
+                    resource_type: st::RESOURCE_TYPE_INTERMEDIATE_TABLE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // "Only the intermediate table owner can call this operation", and an intermediate table
+        // "is owned by the member with the CAN_QUERY ability" — the same ability its create is
+        // judged by, read from the collaboration behind the membership in the path.
+        let owns_tables = store
+            .collaborations
+            .get(&membership.collaboration_id)
+            .and_then(|record| record.grant_for(caller))
+            .is_some_and(|grant| {
+                grant
+                    .member_abilities
+                    .iter()
+                    .any(|ability| ability == st::ABILITY_CAN_QUERY)
+            });
+        if !owns_tables {
+            return Err(UpdateIntermediateTableErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(st::authorization_denied_message(Self::NAME, &membership.arn)),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        let Some(table) = store.intermediate_tables.get_mut(&id) else {
+            return Err(UpdateIntermediateTableErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!("intermediate table {id} was not persisted")),
+                },
+            )
+            .into());
+        };
+
+        // "Only the type of existing columns can be updated": a restated column is resolved by
+        // NAME against the columns the table's own schema holds, so a request that names a column
+        // the table holds none of asks for a column this update cannot make and is refused before
+        // anything is written.
+        if let Some(columns) = input.columns.as_deref() {
+            if let Some(message) = st::intermediate_table_column_refusal(table, columns) {
+                return Err(UpdateIntermediateTableErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                        reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                        field_list: Some(vec![ValidationExceptionField {
+                            name: st::INTERMEDIATE_TABLE_COLUMNS_MEMBER.to_string(),
+                            message: "only the type of existing columns can be updated".to_string(),
+                        }]),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // Each member the request states is written onto the stored record; a member it states
+        // nothing for asks for no change to that member and keeps the stored value.
+        if let Some(description) = input.description {
+            table.description = Some(description);
+        }
+        if let Some(kms_key_arn) = input.kms_key_arn {
+            table.kms_key_arn = Some(kms_key_arn);
+        }
+        if let Some(columns) = input.columns.as_deref() {
+            st::retype_intermediate_table_columns(table, columns);
+        }
+        table.update_time = st::now();
+
+        // Answer from the store, so the response is the persisted resource rather than a value
+        // computed beside it — which is what makes a following read report the same table.
+        Ok(UpdateIntermediateTableOutput {
+            intermediate_table: table.clone(),
+        })
     }
 }

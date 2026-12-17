@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteIntermediateTable
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteIntermediateTable`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteIntermediateTable::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -147,20 +138,98 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteIntermediateTable` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteIntermediateTableErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteIntermediateTable"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(DeleteIntermediateTableErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let caller = st::caller_account_id();
+        let mut store = state.lock();
+
+        // The table is addressed under the membership that holds it, so an unknown membership
+        // reaches no table at all.
+        let Some(membership) = store.memberships.get(&input.membership_identifier).cloned() else {
+            return Err(DeleteIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(&input.membership_identifier, caller),
+                    resource_id: input.membership_identifier,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // A membership belongs to the ONE account that joined the collaboration with it (the
+        // store's membership index is keyed by collaboration and account), and a caller reaches
+        // only its own: a membership another account holds names nothing here, and the refusal
+        // says no more than the one an id nothing was minted for gets, so the call cannot be used
+        // to tell the two apart.
+        if store.membership_owner(&membership.id) != Some(caller) {
+            return Err(DeleteIntermediateTableErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: st::membership_not_found_message(&input.membership_identifier, caller),
+                    resource_id: input.membership_identifier,
+                    resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // "Only the intermediate table owner can call this operation", and an intermediate table
+        // "is owned by the member with the CAN_QUERY ability" — the same ability its create is
+        // judged by, read from the collaboration behind the membership the caller holds.
+        let owns_tables = store
+            .collaborations
+            .get(&membership.collaboration_id)
+            .and_then(|record| record.grant_for(caller))
+            .is_some_and(|grant| {
+                grant
+                    .member_abilities
+                    .iter()
+                    .any(|ability| ability == st::ABILITY_CAN_QUERY)
+            });
+        if !owns_tables {
+            return Err(DeleteIntermediateTableErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(st::authorization_denied_message(Self::NAME, &membership.arn)),
+                    reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // Scoped to the membership in the path, exactly as the read is: a table of another
+        // membership is not deletable here either. "The delete is idempotent": once the
+        // identifier names no table under this membership the deletion it asks for has already
+        // happened, so the call reports the same success as the one that removed it rather than
+        // a failure — a client that retries a delete, or deletes what it already deleted, is
+        // told the resource is gone either way.
+        let removed = store
+            .intermediate_table_in(
+                &input.membership_identifier,
+                &input.intermediate_table_identifier,
+            )
+            .map(|table| table.id.clone());
+        if let Some(id) = removed {
+            // The record, its order entry, its name index entry and its tags go together, so the
+            // membership can hold a new table under this name afterwards and no tags stay
+            // reachable through an ARN nothing is stored at.
+            store.remove_intermediate_table(&id);
+            ::tracing::debug!(
+                membership = %input.membership_identifier,
+                intermediate_table = %id,
+                "deleted an intermediate table"
+            );
+        }
+
+        Ok(DeleteIntermediateTableOutput {})
     }
 }
