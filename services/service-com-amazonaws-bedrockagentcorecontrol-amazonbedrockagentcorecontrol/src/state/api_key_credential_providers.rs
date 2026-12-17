@@ -194,6 +194,27 @@ pub const MAX_API_KEY_CREDENTIAL_PROVIDERS: usize = 1_000;
 /// cannot collide with a name a client chose for a secret of its own.
 pub const MANAGED_SECRET_PREFIX: &str = "bedrock-agentcore-identity";
 
+/// What separates that prefix from the PATH of the resource a managed secret
+/// belongs to: a secret a service manages on the caller's behalf is named
+/// `<service-namespace>!<path>`, and `SecretArn`'s own pattern admits `!` in a
+/// secret name for exactly that reason (`smithy_query shape=Secret`) while no
+/// name a client chooses for itself may carry it. So the separator is what tells
+/// a secret of this service's namespace from a path segment inside it, and a
+/// client that parses the name back recovers the namespace from it.
+pub const MANAGED_SECRET_NAMESPACE_SEPARATOR: char = '!';
+
+/// The name a secret this service manages for `path` is created under: the
+/// service's own namespace, then the path of the resource the secret belongs to.
+///
+/// Every managed secret of this service is named through here — an API key
+/// provider's ([`managed_api_key_secret_name`]), an OAuth2 provider's and a
+/// payment provider's — so one rule states where the namespace ends and the
+/// resource path begins, and a client that recovers the namespace from one of
+/// them recovers it from all of them.
+pub fn managed_secret_name(path: &str) -> String {
+    format!("{MANAGED_SECRET_PREFIX}{MANAGED_SECRET_NAMESPACE_SEPARATOR}{path}")
+}
+
 /// The segment of a managed secret's name that says what is in it.
 const MANAGED_SECRET_KIND: &str = "apikey";
 
@@ -217,12 +238,14 @@ pub fn managed_api_key_secret_value(api_key: &str) -> String {
 /// anything else the caller sent.
 ///
 /// Every character of it is one Secrets Manager admits in a secret name (ASCII
-/// letters, numbers and `/_+=.@-`, which `CreateSecret` refuses anything outside
-/// of), and a `CredentialProviderName` is `^[a-zA-Z0-9\-_]+$` of at most 128
-/// characters (`smithy_query shape=CredentialProviderName`), so the whole name
-/// stays well inside that operation's 1..512 length.
+/// letters, numbers and `/_+=.@-!`, which `CreateSecret` refuses anything
+/// outside of), and a `CredentialProviderName` is `^[a-zA-Z0-9\-_]+$` of at most
+/// 128 characters (`smithy_query shape=CredentialProviderName`), so the whole
+/// name stays well inside that operation's 1..512 length.
 pub fn managed_api_key_secret_name(token_vault_id: &str, provider_name: &str) -> String {
-    format!("{MANAGED_SECRET_PREFIX}/{token_vault_id}/{MANAGED_SECRET_KIND}/{provider_name}")
+    managed_secret_name(&format!(
+        "{token_vault_id}/{MANAGED_SECRET_KIND}/{provider_name}"
+    ))
 }
 
 /// `arn:aws:bedrock-agentcore:{region}:{account}:token-vault/{tokenVaultId}/apikeycredentialprovider/{name}`
@@ -432,8 +455,9 @@ impl RequestedApiKeySecret {
     /// carrying both is served rather than refused over it.
     ///
     /// Call it with NO state guard held — it awaits.
-    pub async fn resolve(
+    pub async fn resolve<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         self,
+        engine: &Eng,
         ctx: &::smithy_server_runtime::OperationContext<'_>,
         region: &str,
         token_vault_id: &str,
@@ -442,6 +466,7 @@ impl RequestedApiKeySecret {
         match self {
             Self::Managed(api_key) => Ok(StoredApiKeySecret {
                 secret_arn: store_managed_api_key(
+                    engine,
                     ctx,
                     region,
                     token_vault_id,
@@ -522,7 +547,8 @@ pub enum ApiKeySecretProblem {
 /// answered with.
 ///
 /// Call it with NO state guard held — it awaits.
-pub async fn store_managed_api_key(
+pub async fn store_managed_api_key<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     token_vault_id: &str,
@@ -530,8 +556,10 @@ pub async fn store_managed_api_key(
     api_key: &str,
 ) -> Result<String, ApiKeySecretProblem> {
     store_managed_secret(
+        engine,
         ctx,
         region,
+        token_vault_id,
         &managed_api_key_secret_name(token_vault_id, provider_name),
         &managed_api_key_secret_value(api_key),
     )
@@ -539,7 +567,8 @@ pub async fn store_managed_api_key(
 }
 
 /// Put `value` into the Secrets Manager secret named `name`, which is a secret
-/// this SERVICE manages for a credential provider, and report that secret's ARN.
+/// this SERVICE manages for a credential provider of the token vault
+/// `token_vault_id`, and report that secret's ARN.
 ///
 /// A secret already standing under that name is the provider's own — the name is
 /// derived from the provider — so the value is put into it as a new version
@@ -548,14 +577,33 @@ pub async fn store_managed_api_key(
 /// them differ about how a managed secret is written or which ARN is reported
 /// for it.
 ///
+/// The write is made as this service's OWN principal
+/// ([`super::service_principal_call`]), for the token vault the provider belongs
+/// to: the name is in the namespace Secrets Manager reserves for this service's
+/// managed secrets, which only this service may write in, and a secret it holds
+/// is likewise only this service's to change. A call that cannot be made that way
+/// falls back to this emulator's own identity, which is the narrower of the two.
+///
 /// Call it with NO state guard held — it awaits.
-pub(crate) async fn store_managed_secret(
+pub(crate) async fn store_managed_secret<
+    Eng: ::std::marker::Send + ::std::marker::Sync + 'static,
+>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    token_vault_id: &str,
     name: &str,
     value: &str,
 ) -> Result<String, ApiKeySecretProblem> {
-    let client = secrets_manager_client(ctx, region);
+    let own_call = super::service_principal_call::ServicePrincipalCall::begin(
+        engine,
+        ctx,
+        &super::token_vault_arn(region, token_vault_id),
+    );
+    let client = match &own_call {
+        Some(call) => call.secrets_manager_client(ctx, region),
+        None => secrets_manager_client(ctx, region),
+    };
     let created = client
         .create_secret()
         .name(name)
@@ -648,19 +696,38 @@ pub(crate) fn unavailable(detail: impl ::std::fmt::Display) -> ApiKeySecretProbl
 /// resolve a secret through: the in-process callback into this same emulator, at
 /// the endpoint of the REQUEST's own Region, so the secret lands where the
 /// provider's own ARN says the provider is.
+///
+/// Signed with the emulator's own credentials, which is what a READ of a secret
+/// needs. A WRITE of a secret this service manages is made as this service's own
+/// principal instead ([`super::service_principal_call`]), through the same client
+/// below.
 pub(crate) fn secrets_manager_client(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
+) -> ::aws_sdk_secretsmanager::Client {
+    secrets_manager_client_signed_by(ctx, region, None)
+}
+
+/// [`secrets_manager_client`], signed with `credentials` — an access key id and
+/// its secret — when a call is made as something other than this emulator's own
+/// identity, and with the emulator's own credentials otherwise.
+///
+/// One client configuration, so a read and a write of the same secret cannot
+/// differ in transport, Region or endpoint; only the identity the call presents
+/// differs, which is the whole point of the distinction.
+pub(crate) fn secrets_manager_client_signed_by(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    credentials: Option<(&str, &str)>,
 ) -> ::aws_sdk_secretsmanager::Client {
     let region = if region.is_empty() {
         DEFAULT_REGION.to_string()
     } else {
         region.to_string()
     };
-    let config = ::aws_sdk_secretsmanager::Config::builder()
+    let builder = ::aws_sdk_secretsmanager::Config::builder()
         .behavior_version(::aws_sdk_secretsmanager::config::BehaviorVersion::latest())
         .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
         .region(::aws_sdk_secretsmanager::config::Region::new(
             region.clone(),
         ))
@@ -674,7 +741,119 @@ pub(crate) fn secrets_manager_client(
         .identity_cache(::aws_sdk_secretsmanager::config::IdentityCache::no_cache())
         .stalled_stream_protection(
             ::aws_sdk_secretsmanager::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
+        );
+    // Only the IDENTITY the call presents differs: the credential minted for one
+    // call this service makes as its own principal, or the emulator's own.
+    let config = match credentials {
+        Some((access_key_id, secret)) => builder
+            .credentials_provider(::aws_sdk_secretsmanager::config::Credentials::new(
+                access_key_id,
+                secret,
+                None,
+                None,
+                "aws-emulator",
+            ))
+            .build(),
+        None => builder
+            .credentials_provider(ctx.callback().aws_credentials_provider())
+            .build(),
+    };
     ::aws_sdk_secretsmanager::Client::from_conf(config)
+}
+
+#[cfg(test)]
+mod tests {
+    //! What the name of a secret this service manages has to be true of, read off the
+    //! minting itself rather than off a request.
+
+    use super::*;
+
+    /// Every character `SecretArn`'s pattern admits in a secret's name:
+    /// `[a-zA-Z0-9-_/+=.@!]` (`smithy_query shape=Secret`).
+    fn is_secret_arn_name_character(character: char) -> bool {
+        character.is_ascii_alphanumeric()
+            || matches!(character, '-' | '_' | '/' | '+' | '=' | '.' | '@' | '!')
+    }
+
+    /// Every secret this service manages is named `<namespace>!<resource path>`: the
+    /// namespace, then the separator a service-managed secret's name carries, then the path
+    /// of the resource the secret belongs to — and nothing in the name is outside what
+    /// `SecretArn` admits.
+    ///
+    /// The rows span the three families that hold a managed secret (an API key provider's,
+    /// an OAuth2 provider's and each of a payment provider's two), the token vault the
+    /// provider belongs to, and the character classes a `CredentialProviderName` admits.
+    #[test]
+    fn every_managed_secret_name_separates_the_namespace_with_the_service_separator() {
+        let rows: [(&str, String, &str); 6] = [
+            (
+                "an API key provider of the default vault",
+                managed_api_key_secret_name("default", "my-provider"),
+                "default/apikey/my-provider",
+            ),
+            (
+                "an API key provider of another vault",
+                managed_api_key_secret_name("vault_2", "Provider_9"),
+                "vault_2/apikey/Provider_9",
+            ),
+            (
+                "an OAuth2 provider",
+                super::super::oauth2_credential_providers::managed_oauth2_secret_name(
+                    "default",
+                    "idp-provider",
+                ),
+                "default/oauth2/idp-provider",
+            ),
+            (
+                "an OAuth2 provider of another vault",
+                super::super::oauth2_credential_providers::managed_oauth2_secret_name(
+                    "vault-3",
+                    "IDP_9",
+                ),
+                "vault-3/oauth2/IDP_9",
+            ),
+            (
+                "one secret of a payment provider",
+                super::super::payment_credential_providers::managed_payment_secret_name(
+                    "default",
+                    "pay-provider",
+                    "apiKey",
+                ),
+                "default/paymentcredentialprovider/pay-provider/apiKey",
+            ),
+            (
+                "the other secret of the same payment provider",
+                super::super::payment_credential_providers::managed_payment_secret_name(
+                    "default",
+                    "pay-provider",
+                    "apiSecret",
+                ),
+                "default/paymentcredentialprovider/pay-provider/apiSecret",
+            ),
+        ];
+
+        for (case, name, path) in rows {
+            let expected = format!("{MANAGED_SECRET_PREFIX}{MANAGED_SECRET_NAMESPACE_SEPARATOR}{path}");
+            assert_eq!(
+                name, expected,
+                "case {case:?}: expected {expected}, got {name}"
+            );
+            // The separator appears where the namespace ENDS and nowhere else, so a client
+            // that splits the name on it recovers the namespace and the resource path.
+            assert_eq!(
+                name.matches(MANAGED_SECRET_NAMESPACE_SEPARATOR).count(),
+                1,
+                "case {case:?}: expected one namespace separator, got {name}"
+            );
+            assert_eq!(
+                name.split_once(MANAGED_SECRET_NAMESPACE_SEPARATOR),
+                Some((MANAGED_SECRET_PREFIX, path)),
+                "case {case:?}: expected the namespace before the separator, got {name}"
+            );
+            assert!(
+                name.chars().all(is_secret_arn_name_character),
+                "case {case:?}: every character must be one a secret ARN admits, got {name}"
+            );
+        }
+    }
 }

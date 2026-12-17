@@ -23,7 +23,7 @@
 //! `MultiServiceRouter::dispatch` (through [`super::harness`]), so the wire protocol
 //! (`restJson1`), the boundary constraint validation and the handlers are all exercised.
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::harness::{
     assert_not_found, carries_no_member, create_identity, delete_identity, expected_arn,
@@ -336,8 +336,8 @@ async fn a_delete_removes_the_identity_and_is_refused_the_second_time() {
         let (status, read) = get_identity(&router, name).await;
         assert_eq!(
             (status, read["allowedResourceOauth2ReturnUrls"].clone()),
-            (200, Value::Null),
-            "case {case:?}: the re-created identity carries no return URLs, got {status} ({read})"
+            (200, json!([])),
+            "case {case:?}: the re-created identity holds no return URLs, got {status} ({read})"
         );
     }
 }

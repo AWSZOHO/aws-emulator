@@ -29,10 +29,6 @@ const REGION: &str = "us-west-2";
 /// The account id every emulated ARN carries (`engine::mock_account_id`).
 const ACCOUNT: &str = "000000000000";
 
-/// The settle span `src/state/datasets.rs` gives the transition out of `CREATING`, plus
-/// slack, so a test can wait the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(3_300);
-
 /// How long a poll waits for a status the clock owes before giving up. Generous: it
 /// bounds a transition the emulator makes in seconds, so a loaded host still passes.
 const POLL_DEADLINE: Duration = Duration::from_secs(120);
@@ -495,10 +491,16 @@ async fn a_dataset_is_created_and_read_back_for_every_source_and_configuration()
             read.body["failureReason"]
         );
         assert!(
-            read.body["downloadUrl"].is_null() && read.body["downloadUrlExpiresAt"].is_null(),
-            "case {case:?}: no consolidated file exists, so no downloadUrl is reported, got {} \
-             and {}",
-            read.body["downloadUrl"],
+            read.body["downloadUrl"]
+                .as_str()
+                .is_some_and(|url| url.contains("X-Amz-Signature=")),
+            "case {case:?}: the read announces where the resolved version's file is \
+             downloaded from, got {}",
+            read.body["downloadUrl"]
+        );
+        assert!(
+            read.body["downloadUrlExpiresAt"].is_number(),
+            "case {case:?}: the announced download reports when it expires, got {}",
             read.body["downloadUrlExpiresAt"]
         );
         assert_eq!(
@@ -515,10 +517,11 @@ async fn a_dataset_is_created_and_read_back_for_every_source_and_configuration()
     }
 
     // The transition out of CREATING is the clock's: it is due at the settle instant
-    // whether or not anybody reads the dataset.
-    tokio::time::sleep(PAST_SETTLE).await;
+    // whether or not anybody reads the dataset. Waited for as the CONDITION it is —
+    // the poll looks again until the status holds — so the loop below does not depend
+    // on how fast the host runs.
     for (case, id, created_at) in settling {
-        let read = emulator.get_dataset(&id).await;
+        let read = emulator.poll_until_settled(case, &id).await;
         assert_eq!(
             read.text("status"),
             "ACTIVE",

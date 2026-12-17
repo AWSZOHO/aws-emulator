@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation answers about is reported only when every secret of it
         // resolved.
         let configuration = requested
-            .resolve(ctx, &region, token_vault_id, &input.name)
+            .resolve(&*self.engine, ctx, &region, token_vault_id, &input.name)
             .await
             .map_err(|problem| secret_problem(problem, &input.name))?;
 

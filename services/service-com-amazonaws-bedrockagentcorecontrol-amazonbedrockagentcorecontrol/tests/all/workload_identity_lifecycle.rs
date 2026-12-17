@@ -18,8 +18,8 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    create_identity, error_code, expected_arn, get_identity, list_identities, listed, listed_names,
-    router, text, MAX_RESULTS_MAX, NAME_MAX_LENGTH, NAME_MIN_LENGTH,
+    create_identity, error_code, expected_arn, expected_url_list, get_identity, list_identities,
+    listed, listed_names, router, text, MAX_RESULTS_MAX, NAME_MAX_LENGTH, NAME_MIN_LENGTH,
 };
 
 /// The modelled minimum of `ListWorkloadIdentities`'s `maxResults` (range 1..20) and the
@@ -127,8 +127,8 @@ async fn a_created_workload_identity_is_read_back_as_it_was_stored() {
         }
         assert_eq!(
             fetched["allowedResourceOauth2ReturnUrls"],
-            urls.as_ref().map_or(Value::Null, |urls| json!(urls)),
-            "case {case:?}: expected the return URLs the request carried, got {}",
+            expected_url_list(urls.as_ref()),
+            "case {case:?}: expected the return URLs the identity holds, got {}",
             fetched["allowedResourceOauth2ReturnUrls"]
         );
         // `createdTime` / `lastUpdatedTime` target the prelude `Timestamp` with no

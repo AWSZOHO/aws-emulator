@@ -56,6 +56,7 @@ use crate::ops::types::{
     ValidationException,
 };
 
+use super::dataset_downloads::DatasetDownload;
 use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
 
 /// The ARN resource type a dataset carries — `DatasetArn` is
@@ -1753,18 +1754,21 @@ impl DatasetRecord {
     /// Only the version's own members differ between the two — the identifier it
     /// is addressed by and the examples it holds; everything else is a property
     /// of the dataset.
+    ///
+    /// `download` is where that version's consolidated file is fetched from, as
+    /// the read announced it ([`super::dataset_downloads::dataset_download`]):
+    /// the presigned address and the instant it stops working, which the two
+    /// download members report.
     pub fn get_output(
         &self,
         version: Option<&DatasetVersionRecord>,
+        download: Option<&DatasetDownload>,
         now: SystemTime,
     ) -> GetDatasetOutput {
         GetDatasetOutput {
             dataset_arn: self.dataset_arn.clone(),
             dataset_id: self.dataset_id.clone(),
-            dataset_version: version.map_or_else(
-                || DATASET_VERSION_DRAFT.to_string(),
-                |published| published.version.to_string(),
-            ),
+            dataset_version: resolved_dataset_version(version),
             dataset_name: self.dataset_name.clone(),
             description: self.description.clone(),
             status: self.status_at(now).to_string(),
@@ -1778,20 +1782,33 @@ impl DatasetRecord {
                 .map_or_else(|| self.example_count(), DatasetVersionRecord::example_count),
             // Counted off the examples the resolved version holds, so the
             // per-field counts and `example_count` describe the same set.
-            example_count_by_field: Some(example_count_by_field(version.map_or(
-                self.draft_examples(),
-                |published| published.examples.as_slice(),
-            ))),
+            example_count_by_field: Some(example_count_by_field(self.version_examples(version))),
             // "Presigned Amazon S3 URL to download the consolidated dataset
-            // file for the resolved version. … Omitted if the file does not yet
-            // exist": this emulator consolidates no file into object storage, so
-            // there is no URL to publish and none is invented.
-            download_url: None,
-            download_url_expires_at: None,
+            // file for the resolved version. Expires after 5 minutes": the
+            // address this emulator serves that version's file at, and the
+            // instant the signature on it stops verifying, so a client knows
+            // when to read the dataset again for a fresh one.
+            download_url: download.map(|announced| announced.url.clone()),
+            download_url_expires_at: download.map(|announced| timestamp(announced.expires_at)),
             created_at: timestamp(self.created_at),
             updated_at: timestamp(self.updated_at),
             tags: self.reported_tags(),
         }
+    }
+
+    /// The examples the version a read resolved to holds: the DRAFT working
+    /// copy's, or the snapshot one published version froze.
+    ///
+    /// One reading of "the resolved version", so everything a read reports about
+    /// that version — its example counts and the consolidated file served for it
+    /// — describes the same set of examples.
+    pub fn version_examples<'a>(
+        &'a self,
+        version: Option<&'a DatasetVersionRecord>,
+    ) -> &'a [DatasetExampleRecord] {
+        version.map_or(self.draft_examples(), |published| {
+            published.examples.as_slice()
+        })
     }
 
     /// This dataset as `ListDatasets` reports it: the members `DatasetSummary`
@@ -1811,6 +1828,18 @@ impl DatasetRecord {
             updated_at: timestamp(self.updated_at),
         }
     }
+}
+
+/// The `datasetVersion` a read resolved to, as every answer spells it: the
+/// number of the published version it named, and `DRAFT` for the working copy.
+///
+/// One spelling, so the version a read REPORTS and the version its download
+/// address names cannot differ.
+pub fn resolved_dataset_version(version: Option<&DatasetVersionRecord>) -> String {
+    version.map_or_else(
+        || DATASET_VERSION_DRAFT.to_string(),
+        |published| published.version.to_string(),
+    )
 }
 
 impl super::ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {

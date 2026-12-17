@@ -199,7 +199,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::WorkloadIdentityRecord {
             workload_identity_arn: crate::state::workload_identity_arn(&region, &input.name),
             name: input.name,
-            allowed_resource_oauth2_return_urls: input.allowed_resource_oauth2_return_urls,
+            allowed_resource_oauth2_return_urls: input
+                .allowed_resource_oauth2_return_urls
+                .unwrap_or_default(),
             tags: crate::state::sorted_map(input.tags),
             created_at: now,
             updated_at: now,

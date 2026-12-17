@@ -217,7 +217,9 @@ pub fn instant(case: &str, body: &Value, member: &str) -> f64 {
 }
 
 /// How a stored `allowedResourceOauth2ReturnUrls` reads back on the wire: the list the
-/// caller supplied, in that order, or no member at all when the identity carries none.
+/// identity HOLDS, in the order the last accepted mutation supplied it — the empty list for
+/// an identity whose create or update supplied none, because the member is reported by every
+/// response that describes an identity and absent and empty are different answers.
 pub fn expected_url_list(urls: Option<&Vec<&str>>) -> Value {
-    urls.map_or(Value::Null, |urls| json!(urls))
+    urls.map_or_else(|| json!([]), |urls| json!(urls))
 }

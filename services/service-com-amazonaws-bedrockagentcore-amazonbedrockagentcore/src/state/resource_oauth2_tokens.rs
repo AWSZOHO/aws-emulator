@@ -417,8 +417,11 @@ pub fn resource_oauth2_return_url_allowed<Eng: Send + Sync + 'static>(
     let allowed = store
         .workload_identities
         .get(workload_name)
-        .and_then(|held| held.allowed_resource_oauth2_return_urls.as_ref())
-        .is_some_and(|urls| urls.iter().any(|url| url == return_url));
+        .is_some_and(|held| {
+            held.allowed_resource_oauth2_return_urls
+                .iter()
+                .any(|url| url == return_url)
+        });
     Some(allowed)
 }
 

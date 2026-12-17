@@ -106,10 +106,19 @@
 //! ([`crate::state::payment_connector_authorization_url`]). `can_handle` claims a fetch of
 //! exactly that path and `override_routing_error` answers it with the stored connector's
 //! page. [`payment_connector_authorization`] documents what answers there.
+//!
+//! ## This service's other edited seam: the file a dataset read announces
+//!
+//! `GetDataset` reports `downloadUrl` for a client to fetch the resolved version's
+//! consolidated file from, published on this emulator's OWN endpoint because AWS serves it
+//! from Amazon S3 ([`crate::state::dataset_download_path`]). `can_handle` claims a fetch of
+//! that path and `override_operation` names [`dataset_download`]'s plane for it, so the
+//! emulator verifies the signature the announced URL carries before the file is served.
 
 pub mod authorization;
 pub mod consent_portal;
 pub(crate) mod dataset_collection_reads;
+pub(crate) mod dataset_download;
 pub mod entitlement;
 pub mod mcp;
 pub mod payment_connector_authorization;
@@ -160,6 +169,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// held here for the same reason the denial above is: this seam hands the router a
     /// borrow of one of the service's own operations. It holds nothing per request.
     dataset_collection_read: dataset_collection_reads::CollectionRead,
+    /// Serves the CONSOLIDATED FILE of one dataset version, at the presigned address
+    /// `GetDataset` announces in `downloadUrl`. Held on the service for the same reason
+    /// the surfaces above are, and it owns the shared engine so the file a fetch yields
+    /// is computed from the store the dataset handlers write.
+    dataset_download: dataset_download::DatasetDownloadPlane<Eng>,
     /// The same modelled operations the generated table holds, each wrapped in
     /// [`StatedPerOperation`] so a refused request is worded the way the backend serving
     /// that operation words it. Keyed by the routing key the protocol resolves — the key
@@ -420,6 +434,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         );
         Self {
             gateway_mcp: mcp::GatewayMcpSurface::new(Arc::clone(&engine)),
+            dataset_download: dataset_download::DatasetDownloadPlane::new(Arc::clone(&engine)),
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             engine,
             denial: CapacityProviderDenial,
@@ -660,6 +675,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if consent_portal::claimed(parts) {
             return true;
         }
+        // And a fetch of the address a dataset read announces its CONSOLIDATED FILE at,
+        // which this service minted under a plane segment of its own: the URL is
+        // presigned against this emulator's endpoint, so no routing key of the model can
+        // name it. See [`dataset_download`].
+        if dataset_download::claimed(parts) {
+            return true;
+        }
         // And a fetch of the address a `QUICK_CREATE` PAYMENT CONNECTOR publishes in its
         // `authorizationUrl`, which this service minted under a plane segment of its own
         // and is opened the same way, by whoever holds the URL. See
@@ -721,6 +743,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return Some(&self.dataset_collection_read as &dyn ErasedOperation);
         }
+        // And a fetch of the consolidated file of one dataset version, named as an
+        // operation so the router verifies the signature the announced URL carries in
+        // its query before the file is served ([`dataset_download`]).
+        if dataset_download::serves(req) {
+            return Some(&self.dataset_download as &dyn ErasedOperation);
+        }
         let key = self.entry.protocol().routing_key(req).ok()?;
         self.stated.get(key)
     }
@@ -775,6 +803,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // follow. It is answered here because the router consults this seam before it
         // authenticates anything, which is how AWS serves its own portal host —
         // unauthenticated, and as a web page rather than a modelled API call.
+        //
+        // WHY THESE TWO ARE NOT NAMED AS OPERATIONS, unlike the gateway and dataset-file
+        // planes above. Both are opened by an END USER's browser, which holds no
+        // credential of this account and can sign nothing: AWS itself serves them
+        // anonymously, so requiring a signature here would make an address this service
+        // publishes unreachable by the only client it is published for. What bounds the
+        // answer instead is the address: a fetch resolves only the exact path this
+        // service minted for ONE resource, whose identifier ends in the ten characters
+        // this service derived for it from its name, a mint counter and the instant it
+        // was created, and the page renders that resource's own published fields alone —
+        // its name, its id, its status and the scopes it asks consent for — never a
+        // credential, a secret, another resource, or any other account's state. A path
+        // naming no stored resource renders the same not-found page, so neither answer
+        // discloses whether some other identifier exists.
         consent_portal::answer(&*self.engine, req)
             // And the authorization address a `QUICK_CREATE` payment connector publishes,
             // served here for the same reason and in the same way.

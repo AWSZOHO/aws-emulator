@@ -1604,6 +1604,11 @@ pub mod gateway_rules;
 /// Re-exported, so a handler names `crate::state::…` for it exactly as it does
 /// for the resources beside it.
 pub mod datasets;
+/// WHERE one dataset version's consolidated file is downloaded from: the
+/// presigned address a dataset read announces for it, the file served at that
+/// address, and the reading of the address back. Re-exported, so the handler
+/// that announces it and the route that answers there name the one module.
+pub mod dataset_downloads;
 /// What a requested memory strategy becomes before it is stored: the union
 /// member it was read off, the namespace list the rule gives it, its validated
 /// record expiry and the `MemoryStrategy` every operation that reports one
@@ -1679,6 +1684,11 @@ pub mod payment_connector_deletion;
 /// itself lives in. Re-exported, so a handler names `crate::state::…` for it
 /// exactly as it does for the token vault the providers belong to.
 pub mod api_key_credential_providers;
+/// The identity a call this service makes OF ITS OWN presents to the service
+/// serving it: the credential it mints for one call and the record that says
+/// whose call it is, which is what lets this service write the secrets it manages
+/// in the namespace Secrets Manager reserves for them.
+pub mod service_principal_call;
 /// Synchronizing a gateway target's tool definitions: which targets have any to
 /// fetch, how one that has none is refused, and the envelope the
 /// synchronization reports a target in. Re-exported, so a handler names
@@ -1841,6 +1851,7 @@ pub use api_key_credential_providers::*;
 pub use capacity_providers::*;
 pub use consent_portals::*;
 pub use datasets::*;
+pub use dataset_downloads::*;
 pub use gateway_rate_limits::*;
 pub use gateway_rules::*;
 pub use gateway_target_credentials::*;
@@ -1931,10 +1942,12 @@ pub fn workload_identity_not_found_by_name(name: &str) -> ResourceNotFoundExcept
 pub struct WorkloadIdentityRecord {
     pub name: String,
     pub workload_identity_arn: String,
-    /// The caller's `allowedResourceOauth2ReturnUrls`, optional on every
-    /// request and every response that reports an identity, so an identity
-    /// created without one reports none rather than an empty list.
-    pub allowed_resource_oauth2_return_urls: Option<Vec<String>>,
+    /// The caller's `allowedResourceOauth2ReturnUrls`: the list the identity
+    /// HOLDS, which is empty for an identity whose create or update supplied
+    /// none. The member is optional on every REQUEST, so a request may send no
+    /// list; what the identity then holds is no URL at all rather than an
+    /// unknown list, which is why the stored value is a list and not an option.
+    pub allowed_resource_oauth2_return_urls: Vec<String>,
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
     pub updated_at: SystemTime,
@@ -1952,13 +1965,19 @@ impl WorkloadIdentityRecord {
     }
 
     /// This identity as `CreateWorkloadIdentity`'s response envelope.
+    ///
+    /// `allowedResourceOauth2ReturnUrls` is REPORTED by every response that
+    /// describes an identity, as the list the identity holds — the empty list
+    /// for one holding no URL, rather than an absent member: absent and empty
+    /// are different answers to a client that iterates the list, and what the
+    /// identity holds is known either way.
     pub fn create_output(&self) -> CreateWorkloadIdentityOutput {
         CreateWorkloadIdentityOutput {
             name: self.name.clone(),
             workload_identity_arn: self.workload_identity_arn.clone(),
-            allowed_resource_oauth2_return_urls: self
-                .allowed_resource_oauth2_return_urls
-                .clone(),
+            allowed_resource_oauth2_return_urls: Some(
+                self.allowed_resource_oauth2_return_urls.clone(),
+            ),
         }
     }
 
@@ -1994,10 +2013,10 @@ impl WorkloadIdentityRecord {
     /// REPLACES the stored one ("This list replaces the existing list",
     /// `smithy_query doc shape=UpdateWorkloadIdentityRequest
     /// member=allowedResourceOauth2ReturnUrls`), so a request carrying no list
-    /// leaves the identity with none, and the instant the change was applied
-    /// becomes the identity's `lastUpdatedTime`.
+    /// leaves the identity holding no URL, and the instant the change was
+    /// applied becomes the identity's `lastUpdatedTime`.
     pub fn apply_update(&mut self, urls: Option<Vec<String>>, now: SystemTime) {
-        self.allowed_resource_oauth2_return_urls = urls;
+        self.allowed_resource_oauth2_return_urls = urls.unwrap_or_default();
         self.updated_at = now;
     }
 }

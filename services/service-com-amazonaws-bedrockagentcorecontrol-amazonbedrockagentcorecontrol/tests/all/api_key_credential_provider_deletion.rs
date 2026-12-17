@@ -73,7 +73,7 @@ fn generated_provider_name(rng: &mut StdRng) -> String {
 /// The name the secret holding a managed provider's key is created under. Spelled out here
 /// rather than read off the implementation, so a drift in either is a failing test.
 fn managed_secret_name(provider: &str) -> String {
-    format!("bedrock-agentcore-identity/{VAULT}/apikey/{provider}")
+    format!("bedrock-agentcore-identity!{VAULT}/apikey/{provider}")
 }
 
 /// The emulator the rows run against: the control plane, and Secrets Manager beside it on

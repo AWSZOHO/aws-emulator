@@ -136,6 +136,17 @@ fn registered_policy_information_providers(
 /// by every response that describes it.
 pub const POLICY_DELETION_INITIATED_REASON: &str = "Deletion initiated by user";
 
+/// The entry a policy resource's `statusReasons` carries while a MODIFICATION the
+/// caller asked for is under way, beside the deletion's own
+/// ([`POLICY_DELETION_INITIATED_REASON`]): "additional information about the
+/// policy status" for an `UPDATING` resource is that the update was initiated by
+/// the user, which is what distinguishes an update in flight from a status the
+/// service reached by failing.
+///
+/// Fixed text, for the same reason the deletion's is: the reason does not depend
+/// on which resource was updated or on what the update changed.
+pub const POLICY_UPDATE_INITIATED_REASON: &str = "Update initiated by user";
+
 /// How long a freshly created policy engine or policy stays `CREATING` before
 /// the clock owes it `ACTIVE`, and how long a policy whose deletion was accepted
 /// stays readable in `DELETING` before the clock owes its removal.
@@ -399,18 +410,19 @@ pub fn policy_applies_to_scope(policy: &PolicyRecord, scope: &str) -> bool {
     })
 }
 
-/// The `statusReasons` a policy resource in `status` reports: the deletion the
-/// caller asked for while that is what the resource is doing, and nothing for
-/// any other status — a create or an update this emulator accepted has failed in
-/// no way, so there is nothing to report beside the status itself.
+/// The `statusReasons` a policy resource in `status` reports: the CALLER-REQUESTED
+/// change the resource is in the middle of — the deletion while it is `DELETING`,
+/// the modification while it is `UPDATING` — and nothing for a status that is not
+/// one of those, because a resource at rest and one this emulator brought into
+/// being have failed in no way and so carry no reason beside the status itself.
 ///
 /// Shared by the engine and by the policies it holds, so one transition is
 /// reported in one sentence whichever resource is in it.
 fn status_reasons_for(status: &str) -> Vec<String> {
-    if status == POLICY_STATUS_DELETING {
-        vec![POLICY_DELETION_INITIATED_REASON.to_string()]
-    } else {
-        Vec::new()
+    match status {
+        POLICY_STATUS_DELETING => vec![POLICY_DELETION_INITIATED_REASON.to_string()],
+        POLICY_STATUS_UPDATING => vec![POLICY_UPDATE_INITIATED_REASON.to_string()],
+        _ => Vec::new(),
     }
 }
 
@@ -538,10 +550,10 @@ impl PolicyEngineRecord {
         }
     }
 
-    /// The reasons this engine's status at `now` carries: the deletion the caller
-    /// asked for while that is what the engine is doing, and nothing otherwise —
-    /// a create or an update this emulator accepted has failed in no way, so
-    /// there is nothing to report beside the status itself.
+    /// The reasons this engine's status at `now` carries: the change the caller
+    /// asked for while that is what the engine is doing, and nothing otherwise
+    /// — an engine at rest has failed in no way, so there is nothing to report
+    /// beside the status itself.
     pub fn status_reasons_at(&self, now: SystemTime) -> Vec<String> {
         status_reasons_for(self.status_at(now))
     }
@@ -723,9 +735,9 @@ impl PolicyEngineRecord {
             description: self.description.clone(),
             // "Additional information about the policy status. This provides
             // details about any failures or the current state": what the engine
-            // is doing, which is the deletion the caller asked for while one is
-            // under way and nothing for a create or an update this emulator
-            // accepted, which has failed in no way.
+            // is doing, which is the change the caller asked for while one is
+            // under way and nothing for an engine at rest, which has failed in
+            // no way.
             status_reasons: self.status_reasons_at(now),
             policy_information_provider_configuration: self
                 .policy_information_provider_configuration(parts, served_base),
@@ -1020,7 +1032,7 @@ impl PolicyRecord {
             enforcement_mode: self.enforcement_mode.clone(),
             definition: self.definition.clone(),
             description: self.description.clone(),
-            // What the policy is doing: the deletion the caller asked for while
+            // What the policy is doing: the change the caller asked for while
             // one is under way, and nothing otherwise — nothing failed, so the
             // status carries no reason of its own.
             status_reasons: self.status_reasons_at(now),

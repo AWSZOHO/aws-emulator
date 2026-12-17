@@ -62,7 +62,7 @@ mod tests {
                 control_plane::state::WorkloadIdentityRecord {
                     name: (*name).to_string(),
                     workload_identity_arn: super::super::workload_identity_arn("us-east-1", name),
-                    allowed_resource_oauth2_return_urls: None,
+                    allowed_resource_oauth2_return_urls: Vec::new(),
                     tags: std::collections::BTreeMap::new(),
                     created_at: now,
                     updated_at: now,

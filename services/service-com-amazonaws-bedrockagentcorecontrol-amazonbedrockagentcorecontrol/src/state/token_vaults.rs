@@ -24,3 +24,20 @@ pub fn token_vault_not_found() -> ResourceNotFoundException {
         message: Some("Token Vault not found".to_string()),
     }
 }
+
+/// `arn:aws:bedrock-agentcore:{region}:{account}:token-vault/{tokenVaultId}` —
+/// the vault itself, in the ARN namespace of the service that holds it
+/// ([`super::ARN_SERVICE`]).
+///
+/// The credential providers of an account are nested UNDER this ARN
+/// (`token-vault/{tokenVaultId}/apikeycredentialprovider/{name}` and the two
+/// beside it), so the vault is the resource a call this service makes for one of
+/// its providers is made on behalf of
+/// ([`super::service_principal_call::ServicePrincipalCall`]).
+pub fn token_vault_arn(region: &str, token_vault_id: &str) -> String {
+    ::engine::emulator_arn(
+        super::ARN_SERVICE,
+        region,
+        &format!("token-vault/{token_vault_id}"),
+    )
+}

@@ -314,7 +314,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // provider is recorded — and no success reported — when there is no
         // secret to name.
         let configuration = requested
-            .resolve(ctx, &region, token_vault_id, &input.name)
+            .resolve(&*self.engine, ctx, &region, token_vault_id, &input.name)
             .await
             .map_err(secret_problem)?;
 

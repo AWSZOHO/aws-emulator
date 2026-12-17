@@ -251,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The model states no rule making the two members exclusive, so the
         // request is served rather than refused over it.
         let secret = requested
-            .resolve(ctx, &region, vault, &input.name)
+            .resolve(&*self.engine, ctx, &region, vault, &input.name)
             .await
             .map_err(|problem| secret_problem(problem, &input.name))?;
 

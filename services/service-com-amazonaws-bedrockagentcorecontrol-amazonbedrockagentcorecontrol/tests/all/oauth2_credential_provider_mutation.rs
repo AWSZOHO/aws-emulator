@@ -228,7 +228,7 @@ const VAULT: &str = "default";
 /// The name the secret holding a managed provider's client secret is created under. Spelled
 /// out here rather than read off the implementation, so a drift in either is a failing test.
 fn managed_secret_name(provider: &str) -> String {
-    format!("bedrock-agentcore-identity/{VAULT}/oauth2/{provider}")
+    format!("bedrock-agentcore-identity!{VAULT}/oauth2/{provider}")
 }
 
 /// The `message` an answer carries, as a plain string.

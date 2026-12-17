@@ -229,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so the provider is left untouched — and no success reported — when
         // there is no secret to name.
         let client_secret = requested
-            .resolve_secret(ctx, &region, vault, &input.name)
+            .resolve_secret(&*self.engine, ctx, &region, vault, &input.name)
             .await
             .map_err(secret_problem)?;
 

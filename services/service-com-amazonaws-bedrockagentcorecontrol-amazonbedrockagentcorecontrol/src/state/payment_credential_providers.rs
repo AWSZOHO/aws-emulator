@@ -48,8 +48,8 @@
 use std::collections::HashMap;
 
 use super::api_key_credential_providers::{
-    referenced_external_secret_arn, store_managed_secret, ApiKeySecretProblem,
-    MANAGED_SECRET_PREFIX, SECRET_SOURCE_EXTERNAL, SECRET_SOURCE_MANAGED,
+    managed_secret_name, referenced_external_secret_arn, store_managed_secret,
+    ApiKeySecretProblem, SECRET_SOURCE_EXTERNAL, SECRET_SOURCE_MANAGED,
 };
 use super::*;
 
@@ -265,19 +265,22 @@ pub fn payment_credential_provider_arn(region: &str, token_vault_id: &str, name:
 /// two secrets one vendor needs never collide.
 ///
 /// Every character of it is one Secrets Manager admits in a secret name (ASCII
-/// letters, numbers and `/_+=.@-`), as the API key provider's own managed name
+/// letters, numbers and `/_+=.@-!`), as the API key provider's own managed name
 /// is, and a `CredentialProviderName` is at most 128 characters of
 /// `^[a-zA-Z0-9\-_]+$`, so the whole name stays well inside `CreateSecret`'s
 /// 1..512 length.
+///
+/// Named through the one place this service's managed secrets are named
+/// ([`managed_secret_name`]), so every managed secret of this service puts the
+/// namespace boundary in the same place.
 pub fn managed_payment_secret_name(
     token_vault_id: &str,
     provider_name: &str,
     member: &str,
 ) -> String {
-    format!(
-        "{MANAGED_SECRET_PREFIX}/{token_vault_id}/{PAYMENT_CREDENTIAL_PROVIDER_ARN_TYPE}/\
-         {provider_name}/{member}"
-    )
+    managed_secret_name(&format!(
+        "{token_vault_id}/{PAYMENT_CREDENTIAL_PROVIDER_ARN_TYPE}/{provider_name}/{member}"
+    ))
 }
 
 /// The value a managed payment secret is stored with: the JSON document carrying
@@ -541,8 +544,9 @@ impl RequestedPaymentSecret {
     /// secrets, and report what the provider is to carry for this one.
     ///
     /// Call it with NO state guard held — it awaits.
-    async fn resolve(
+    async fn resolve<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         self,
+        engine: &Eng,
         ctx: &::smithy_server_runtime::OperationContext<'_>,
         region: &str,
         token_vault_id: &str,
@@ -551,8 +555,10 @@ impl RequestedPaymentSecret {
         match self.target {
             RequestedSecretTarget::Managed(value) => {
                 let secret_arn = store_managed_secret(
+                    engine,
                     ctx,
                     region,
+                    token_vault_id,
                     &managed_payment_secret_name(token_vault_id, provider_name, self.members.value),
                     &managed_payment_secret_value(self.members.value, &value),
                 )
@@ -862,8 +868,9 @@ impl RequestedPaymentProviderConfiguration {
     /// Manager, and report the configuration the provider is to carry.
     ///
     /// Call it with NO state guard held — it awaits.
-    pub async fn resolve(
+    pub async fn resolve<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         self,
+        engine: &Eng,
         ctx: &::smithy_server_runtime::OperationContext<'_>,
         region: &str,
         token_vault_id: &str,
@@ -877,10 +884,10 @@ impl RequestedPaymentProviderConfiguration {
             } => Ok(StoredPaymentProviderConfiguration::CoinbaseCdp {
                 api_key_id,
                 api_key_secret: api_key_secret
-                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .resolve(engine, ctx, region, token_vault_id, provider_name)
                     .await?,
                 wallet_secret: wallet_secret
-                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .resolve(engine, ctx, region, token_vault_id, provider_name)
                     .await?,
             }),
             Self::StripePrivy {
@@ -892,10 +899,10 @@ impl RequestedPaymentProviderConfiguration {
                 app_id,
                 authorization_id,
                 app_secret: app_secret
-                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .resolve(engine, ctx, region, token_vault_id, provider_name)
                     .await?,
                 authorization_private_key: authorization_private_key
-                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .resolve(engine, ctx, region, token_vault_id, provider_name)
                     .await?,
             }),
             Self::Stripe {
@@ -904,7 +911,7 @@ impl RequestedPaymentProviderConfiguration {
             } => Ok(StoredPaymentProviderConfiguration::Stripe {
                 publishable_key,
                 restricted_key: restricted_key
-                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .resolve(engine, ctx, region, token_vault_id, provider_name)
                     .await?,
             }),
             Self::PayPal {
@@ -915,7 +922,7 @@ impl RequestedPaymentProviderConfiguration {
                 client_id,
                 environment,
                 client_secret: client_secret
-                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .resolve(engine, ctx, region, token_vault_id, provider_name)
                     .await?,
             }),
             Self::AmazonPay {
@@ -930,7 +937,7 @@ impl RequestedPaymentProviderConfiguration {
                 environment,
                 amazon_pay_region,
                 authorization_token: authorization_token
-                    .resolve(ctx, region, token_vault_id, provider_name)
+                    .resolve(engine, ctx, region, token_vault_id, provider_name)
                     .await?,
             }),
         }

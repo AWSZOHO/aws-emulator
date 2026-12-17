@@ -182,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetDatasetErrorModeled::InternalServerException(InternalServerException {
@@ -235,6 +235,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        Ok(record.get_output(version, now))
+        // Where the consolidated file of the version this read resolved to is
+        // fetched from: "presigned Amazon S3 URL to download the consolidated
+        // dataset file for the resolved version. Expires after 5 minutes",
+        // beside the instant it stops working. The address is this emulator's
+        // own and it SERVES that file (`crate::state::dataset_downloads`), so
+        // the URL a client follows yields the examples this read counts.
+        let resolved = crate::state::resolved_dataset_version(version);
+        let download =
+            crate::state::dataset_download(ctx, &input.dataset_id, &resolved);
+
+        Ok(record.get_output(version, download.as_ref(), now))
     }
 }

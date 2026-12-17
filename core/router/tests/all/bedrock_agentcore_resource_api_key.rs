@@ -145,7 +145,7 @@ fn hold_workload_identity(engine: &engine::InMemoryEngine, name: &str) {
         control::state::WorkloadIdentityRecord {
             name: name.to_string(),
             workload_identity_arn: control::state::workload_identity_arn(REGION, name),
-            allowed_resource_oauth2_return_urls: None,
+            allowed_resource_oauth2_return_urls: Vec::new(),
             tags: std::collections::BTreeMap::new(),
             created_at: now,
             updated_at: now,

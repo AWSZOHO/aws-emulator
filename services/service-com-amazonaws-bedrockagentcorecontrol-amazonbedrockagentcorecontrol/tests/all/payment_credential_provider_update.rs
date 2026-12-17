@@ -97,7 +97,7 @@ fn original_api_key_secret() -> String {
 /// provider and the member the secret holds. Spelled out here rather than read
 /// off the implementation, so a drift in either is a failing test.
 fn managed_secret_name(provider: &str, member: &str) -> String {
-    format!("bedrock-agentcore-identity/{VAULT}/paymentcredentialprovider/{provider}/{member}")
+    format!("bedrock-agentcore-identity!{VAULT}/paymentcredentialprovider/{provider}/{member}")
 }
 
 /// The ARN a payment credential provider named `name` carries in `region`: the

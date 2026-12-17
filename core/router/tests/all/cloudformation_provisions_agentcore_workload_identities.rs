@@ -400,11 +400,13 @@ async fn every_declared_workload_identity_is_created_in_the_agentcore_control_pl
                     expected,
                     "case {case:?}: expected the declared return URLs, got {reported}"
                 ),
-                None => assert!(
-                    reported
-                        .get("allowedResourceOauth2ReturnUrls")
-                        .is_none_or(Value::is_null),
-                    "case {case:?}: expected no return URLs for a declaration carrying \
+                // An identity holds the list it was created with, which is the EMPTY
+                // list for a declaration carrying none: the member is reported by every
+                // answer that describes an identity.
+                None => assert_eq!(
+                    reported["allowedResourceOauth2ReturnUrls"],
+                    json!([]),
+                    "case {case:?}: expected the empty list for a declaration carrying \
                      none, got {reported}"
                 ),
             }

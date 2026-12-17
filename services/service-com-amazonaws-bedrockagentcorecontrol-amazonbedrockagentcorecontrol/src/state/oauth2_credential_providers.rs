@@ -183,11 +183,17 @@ pub const OAUTH2_MANAGED_SECRET_JSON_KEY: &str = "clientSecret";
 pub const OAUTH2_PROVIDER_STATUS_READY: &str = "READY";
 
 /// The name the secret holding a provider's client secret is created under: the
-/// service's own prefix, the token vault the provider belongs to, and the
+/// service's own namespace, the token vault the provider belongs to, and the
 /// provider's name, so the name is a function of the resource rather than of
 /// anything else the caller sent.
+///
+/// Named through the one place this service's managed secrets are named
+/// ([`super::managed_secret_name`]), so this secret and an API key provider's
+/// cannot disagree about where the namespace ends.
 pub fn managed_oauth2_secret_name(token_vault_id: &str, provider_name: &str) -> String {
-    format!("{MANAGED_SECRET_PREFIX}/{token_vault_id}/{MANAGED_SECRET_KIND}/{provider_name}")
+    super::managed_secret_name(&format!(
+        "{token_vault_id}/{MANAGED_SECRET_KIND}/{provider_name}"
+    ))
 }
 
 /// The request member that carries the vendor's configuration, named as the wire
@@ -736,8 +742,9 @@ impl RequestedOauth2Configuration {
     /// Manager, and report the secret the provider is to carry.
     ///
     /// Call it with NO state guard held — it awaits.
-    pub async fn resolve_secret(
+    pub async fn resolve_secret<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         &self,
+        engine: &Eng,
         ctx: &::smithy_server_runtime::OperationContext<'_>,
         region: &str,
         token_vault_id: &str,
@@ -766,8 +773,10 @@ impl RequestedOauth2Configuration {
         .to_string();
         Ok(StoredOauth2Secret {
             secret_arn: store_managed_secret(
+                engine,
                 ctx,
                 region,
+                token_vault_id,
                 &managed_oauth2_secret_name(token_vault_id, provider_name),
                 &value,
             )

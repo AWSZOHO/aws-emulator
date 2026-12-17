@@ -208,7 +208,7 @@ pub(crate) fn create_workload_identity(
         service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::state::WorkloadIdentityRecord {
             name: name.to_string(),
             workload_identity_arn: service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol::state::workload_identity_arn(region, name),
-            allowed_resource_oauth2_return_urls: None,
+            allowed_resource_oauth2_return_urls: Vec::new(),
             tags: std::collections::BTreeMap::new(),
             created_at: now,
             updated_at: now,

@@ -58,6 +58,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// (`smithy_query(query="shape",shape="UpdatedDescription")`).
 const MAX_DESCRIPTION_LENGTH: usize = 4096;
 
+/// The entry `statusReasons` carries while the update the caller asked for is in flight:
+/// `Policy$statusReasons` is "additional information about the policy status", which for an
+/// `UPDATING` policy is the change that put it there.
+const UPDATE_INITIATED_REASON: &str = "Update initiated by user";
+
 /// The members `UpdatePolicyResponse` and `GetPolicyResponse` both declare, so a round trip
 /// compares the whole envelope rather than the members one row happens to set
 /// (`smithy_query(query="operation",operation="UpdatePolicy,GetPolicy")`).
@@ -528,8 +533,8 @@ async fn an_accepted_change_replaces_only_the_members_it_carries() {
         );
         assert_eq!(
             updated.body.get("statusReasons").cloned(),
-            Some(json!([])),
-            "case {:?}: nothing failed, so the status carries no reason, got {}",
+            Some(json!([UPDATE_INITIATED_REASON])),
+            "case {:?}: an update in flight reports the change the caller asked for, got {}",
             row.case,
             updated.body
         );
@@ -587,8 +592,9 @@ async fn an_accepted_change_replaces_only_the_members_it_carries() {
         );
         for member in POLICY_MEMBERS {
             // `status` is read at the instant of the answer, so it is compared through the
-            // settled read below rather than between the two envelopes.
-            if member == "status" {
+            // settled read below rather than between the two envelopes — and `statusReasons`
+            // reports what that status is doing, so it travels with it.
+            if member == "status" || member == "statusReasons" {
                 continue;
             }
             assert_eq!(

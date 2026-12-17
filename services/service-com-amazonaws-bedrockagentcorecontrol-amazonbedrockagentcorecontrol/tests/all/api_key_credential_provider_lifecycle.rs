@@ -72,7 +72,7 @@ const MANAGED_DOCUMENT_OVERHEAD: usize = 13;
 /// rather than read off the implementation, so a drift in either is a failing
 /// test.
 fn managed_secret_name(provider: &str) -> String {
-    format!("bedrock-agentcore-identity/{VAULT}/apikey/{provider}")
+    format!("bedrock-agentcore-identity!{VAULT}/apikey/{provider}")
 }
 const MANAGED_SECRET_JSON_KEY: &str = "apiKey";
 
