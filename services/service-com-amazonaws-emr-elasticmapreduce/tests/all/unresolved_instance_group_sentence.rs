@@ -29,12 +29,13 @@ use crate::input_refusals::error_message;
 use crate::job_flow_lifecycle::{assert_refused, Emr, INSTANCE_PROFILE, SERVICE_ROLE};
 
 /// The `InstanceGroupId` member's constraint is `@length 0..256`
-/// (`smithy_query(query="shape",shape="com.amazonaws.emr#InstanceGroupId")`), so a value
-/// this long reaches the handler's lookup rather than the boundary validator. One past
-/// the bound is the boundary validator's class, and `tests/all/malformed_input_refusals.rs`
-/// owns it.
+/// (`smithy_query(query="shape",shape="com.amazonaws.emr#InstanceGroupId")`), and an
+/// identifier shorter than that bound is a value the handler's lookup reaches rather than
+/// one the service refuses on its shape. A value that FILLS the bound, or goes past it, is
+/// no identifier at all and is refused as the member it came in on
+/// (`tests/all/identifier_class_refusals.rs` owns that half).
 fn longest_group_id() -> String {
-    format!("ig-{}", "Z".repeat(253))
+    format!("ig-{}", "Z".repeat(252))
 }
 
 /// A `RunJobFlow` request launching a primary and a core instance group.
@@ -129,7 +130,7 @@ async fn an_unresolved_instance_group_is_refused_naming_that_member_not_the_clus
             "no such group".to_string(),
         ),
         (
-            "the longest group id the member admits".to_string(),
+            "the longest group id that is still an identifier".to_string(),
             longest,
         ),
         (

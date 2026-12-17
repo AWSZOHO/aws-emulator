@@ -318,8 +318,8 @@ async fn cluster_id_scopes_the_tag_removal() {
         pair("stack", Some("Prod")),
         pair("team", Some("data")),
         pair("owner", Some("ops")),
-        pair("scope-at-max", Some("256")),
-        pair("scope-over-max", Some("257")),
+        pair("scope-prefix", Some("yes")),
+        pair("scope-unknown", Some("yes")),
     ];
     add_tags_ok(&emr, "the scoped cluster", &cluster, &held).await;
 
@@ -340,8 +340,8 @@ async fn cluster_id_scopes_the_tag_removal() {
         &cluster,
         &[
             pair("owner", Some("ops")),
-            pair("scope-at-max", Some("256")),
-            pair("scope-over-max", Some("257")),
+            pair("scope-prefix", Some("yes")),
+            pair("scope-unknown", Some("yes")),
             pair("team", Some("data")),
         ],
     )
@@ -363,8 +363,8 @@ async fn cluster_id_scopes_the_tag_removal() {
         CLUSTER,
         &cluster,
         &[
-            pair("scope-at-max", Some("256")),
-            pair("scope-over-max", Some("257")),
+            pair("scope-prefix", Some("yes")),
+            pair("scope-unknown", Some("yes")),
             pair("team", Some("data")),
         ],
     )
@@ -372,18 +372,13 @@ async fn cluster_id_scopes_the_tag_removal() {
 
     // A `ClusterId` this account holds no cluster for, beside a `ResourceId` that names the
     // cluster: the resource is the cluster, so the scoping member is never resolved and the
-    // keys are taken off it. The rows span the id forms a caller sends, including values the
-    // modelled bound on the member would refuse.
+    // keys are taken off it. The rows span the id forms a caller sends; a value that is no
+    // identifier at all is refused instead, whatever the `ResourceId` names
+    // (`tests/all/identifier_class_refusals.rs`).
     for (unknown, key) in [
         ("j-ZZZZZZZZZZZZZ".to_string(), "team"),
-        (
-            format!("{cluster}{}", "Z".repeat(256 - cluster.chars().count())),
-            "scope-at-max",
-        ),
-        (
-            format!("{cluster}{}", "Z".repeat(257 - cluster.chars().count())),
-            "scope-over-max",
-        ),
+        ("j-".to_string(), "scope-prefix"),
+        ("not-a-cluster-id".to_string(), "scope-unknown"),
     ] {
         let case = format!("ClusterId {} characters long", unknown.chars().count());
         emr.ok(

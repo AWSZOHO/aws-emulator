@@ -73,8 +73,8 @@ impl ComAmazonawsEmrElasticmapreduceState {
         instance_group_id: &str,
         now: SystemTime,
     ) -> Result<AutoScalingTarget<'_>, String> {
-        if !self.holds_instance_group(instance_group_id) {
-            return Err(unknown_instance_group_message(instance_group_id));
+        if let Some(message) = self.auto_scaling_target_refusal(cluster_id, instance_group_id) {
+            return Err(message);
         }
         let Some(cluster) = self.cluster_mut(cluster_id, now) else {
             return Err(unknown_cluster_message(cluster_id));
@@ -84,6 +84,37 @@ impl ComAmazonawsEmrElasticmapreduceState {
             Some(group) => Ok(AutoScalingTarget { cluster_arn, group }),
             None => Err(unknown_instance_group_message(instance_group_id)),
         }
+    }
+
+    /// Why an automatic-scaling policy call naming the pair `cluster_id` /
+    /// `instance_group_id` cannot be served, or `None` when the pair names a group this
+    /// account holds inside the cluster it scoped it to.
+    ///
+    /// The ORDER and the wording are this module's one reading of the pair, so the call that
+    /// goes on to ACT on the group ([`Self::auto_scaling_target_mut`]) and the layer that
+    /// restores this check's precedence over the request's other members
+    /// ([`crate::service`]) cannot judge the two ids differently. Reads alone: resolving the
+    /// pair is not a report of either resource, so nothing the clock owes is materialised
+    /// here — the call that acts on the group does that for the cluster it serves.
+    pub fn auto_scaling_target_refusal(
+        &self,
+        cluster_id: &str,
+        instance_group_id: &str,
+    ) -> Option<String> {
+        if !self.holds_instance_group(instance_group_id) {
+            return Some(unknown_instance_group_message(instance_group_id));
+        }
+        let Some(cluster) = self.clusters.get(cluster_id) else {
+            return Some(unknown_cluster_message(cluster_id));
+        };
+        if !cluster
+            .groups
+            .iter()
+            .any(|group| group.id == instance_group_id)
+        {
+            return Some(unknown_instance_group_message(instance_group_id));
+        }
+        None
     }
 }
 

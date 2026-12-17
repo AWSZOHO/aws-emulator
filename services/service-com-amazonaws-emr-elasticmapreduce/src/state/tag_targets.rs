@@ -105,3 +105,30 @@ impl ComAmazonawsEmrElasticmapreduceState {
         }
     }
 }
+
+/// How a tag operation refuses a `ResourceId` it cannot use: the resource the member names,
+/// then the id the request sent, quoted, through the tail every quoted-value sentence of
+/// this service ends in ([`not_valid_message`]).
+///
+/// Recorded behavior for the text, on a tag call that carried no `ResourceId` at all, where
+/// the id reads [`ABSENT_VALUE`]. The pair of members says WHICH resource the call is about
+/// (see this module's docs), so with the member that names the resource missing there is no
+/// surface to answer for, and Amazon EMR states the member's own class instead: an id of
+/// that class the account holds no resource under is refused by the surface that owns an id
+/// of its form ([`TagTargetRefusal`]).
+pub fn malformed_resource_id_message(resource_id: &str) -> String {
+    format!("Resource id {}", not_valid_message(resource_id))
+}
+
+/// The refusal a tag operation answers a `ResourceId` it cannot use with: that sentence
+/// under the discriminator the tag plane publishes for the class
+/// ([`error_code::MALFORMED_RESOURCE_ID`]).
+///
+/// The code is paired with the wording HERE, in the one place the wording is built, so the
+/// two tag operations cannot answer this sentence under two codes.
+pub fn malformed_resource_id(resource_id: &str) -> InvalidRequestException {
+    InvalidRequestException {
+        error_code: Some(error_code::MALFORMED_RESOURCE_ID.to_string()),
+        message: Some(malformed_resource_id_message(resource_id)),
+    }
+}

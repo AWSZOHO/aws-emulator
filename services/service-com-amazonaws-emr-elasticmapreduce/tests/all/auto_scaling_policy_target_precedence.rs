@@ -100,7 +100,10 @@ async fn groups_by_role(emr: &Emr, case: &str, cluster_id: &str) -> BTreeMap<Str
 }
 
 /// The id of the core instance group of `cluster_id`.
-async fn core_group_of(emr: &Emr, case: &str, cluster_id: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that needs the group an automatic scaling policy may be
+/// attached to reads it through this one helper rather than its own copy.
+pub(crate) async fn core_group_of(emr: &Emr, case: &str, cluster_id: &str) -> String {
     groups_by_role(emr, case, cluster_id).await["CORE"]["Id"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the core group must carry an Id"))

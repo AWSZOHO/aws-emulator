@@ -92,6 +92,11 @@
 //! is refused for the CLUSTER — which is what the recorded `ListSteps` carrying an
 //! unresolvable cluster id beside an undeclared step state answers.
 //!
+//! The same layer is where the IDENTIFIER members of a request are judged, before every
+//! other refusal of its arguments: a value that no id of the member it came in on could be
+//! is refused as a bad request, naming that member and quoting the value
+//! ([`identifier_class`]).
+//!
 //! And it is where the `@pattern` this model declares for a string member is APPLIED: the
 //! framework's constraint walk declares that expression and cannot compile it, so a value
 //! outside it would otherwise reach a handler and be stored or served
@@ -117,6 +122,7 @@ use crate::ops::types::InvalidRequestException;
 pub mod declared_patterns;
 pub mod editors_plane;
 pub mod enum_value_sets;
+pub mod identifier_class;
 pub mod request_layer;
 pub mod reserved_pagination;
 pub mod stated_request_id;
@@ -215,12 +221,19 @@ const RESOLVES_CLUSTER_ID: &[&str] = &[
     "DescribeCluster",
     "DescribeStep",
     "GetClusterSessionCredentials",
+    "GetOnClusterAppUIPresignedURL",
     "GetSession",
+    "GetSessionEndpoint",
+    "ListBootstrapActions",
     "ListInstanceFleets",
     "ListInstanceGroups",
+    "ListInstances",
+    "ListSessions",
     "ListSteps",
     "ModifyCluster",
     "ModifyInstanceFleet",
+    "StartSession",
+    "TerminateSession",
 ];
 
 /// Whether `operation` resolves a cluster from a `ClusterId` of its own input shape.
@@ -231,6 +244,21 @@ fn resolves_cluster_id(operation: &str) -> bool {
 /// The `ClusterId` member as the wire spells it, which is how a request names it and how
 /// a validator member path spells it once lower-camelled.
 const CLUSTER_ID: &str = "ClusterId";
+
+/// The operations that act on an INSTANCE GROUP of a cluster, naming the two by their ids:
+/// the automatic-scaling policy pair, which resolves both through one reading
+/// ([`crate::state::ComAmazonawsEmrElasticmapreduceState::auto_scaling_target_refusal`]).
+///
+/// Amazon EMR resolves that pair BEFORE it judges the policy the request carries — a
+/// recorded `PutAutoScalingPolicy` naming an instance group this account holds none of,
+/// beside an adjustment type outside the value set the nested policy declares, is refused
+/// for the GROUP. The framework validates the whole input ahead of the handler, which would
+/// invert that order, so this table is what [`OperationScopedRefusal`] restores it with —
+/// see `auto_scaling_target_first_response`.
+const RESOLVES_AUTO_SCALING_TARGET: &[&str] = &["PutAutoScalingPolicy", "RemoveAutoScalingPolicy"];
+
+/// The `InstanceGroupId` member as the wire spells it.
+const INSTANCE_GROUP_ID: &str = "InstanceGroupId";
 
 /// The operation that resizes an instance fleet from a configuration of its own input.
 ///
@@ -275,6 +303,11 @@ const CLUSTER_ID_MEMBER: &str = "clusterId";
 /// The input member whose absence this service refuses as a release label it cannot
 /// resolve, as a validator member path spells it.
 const RELEASE_LABEL_MEMBER: &str = "releaseLabel";
+
+/// The input member whose absence this service refuses as a resource id it cannot use — the
+/// member a tag call names the resource being tagged by — as a validator member path spells
+/// it.
+const RESOURCE_ID_MEMBER: &str = "resourceId";
 
 /// The legacy job-flow surface's refusal of a `ClusterId` it cannot use: that surface
 /// states one fixed sentence, so the value is no part of it.
@@ -509,6 +542,16 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
                 }
             }
             let served = ServedOperation::of(operation);
+            // An IDENTIFIER member carries an id Amazon EMR minted, and a value outside the
+            // class that member's ids are drawn from names no resource the service could
+            // ever hold: it is refused as a bad REQUEST, ahead of the generic validator's
+            // own envelope, ahead of the member checks below and ahead of every lookup
+            // ([`identifier_class`]).
+            if let Some(message) = identifier_class::refusal_of_an_unusable_identifier(req) {
+                if let Some(response) = validation_refusal_response(svc, req, message) {
+                    return response;
+                }
+            }
             // The `@pattern` a member of this model declares is a rule about the REQUEST,
             // and the boundary validator declares the ones this model writes without
             // applying them: a value outside one is refused HERE, before the handler reads
@@ -569,6 +612,11 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
             if let Some(first) = instance_fleet_capacity_first_response(operation, svc, req) {
                 return first;
             }
+            // The pair of ids an automatic-scaling policy call acts on is resolved before
+            // the POLICY it carries is judged, for the same reason and in the same way.
+            if let Some(first) = self.auto_scaling_target_first_response(operation, svc, req) {
+                return first;
+            }
             // The framework rendered the chosen code and sentence already; what it
             // cannot render is the modelled shape's OTHER member. Re-serializing is
             // therefore an improvement on an answer that is already correct in code,
@@ -611,6 +659,9 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
             }
         }
         if let Some(first) = job_flow_role_first_response(operation, svc, req, ctx).await {
+            return Some(first);
+        }
+        if let Some(first) = self.auto_scaling_target_first_response(operation, svc, req) {
             return Some(first);
         }
         // A value the operation's OWN input shape carries is Amazon EMR's own check of its
@@ -662,6 +713,47 @@ impl<Eng: Send + Sync + 'static> OperationScopedRefusal<Eng> {
             return None;
         }
         modelled_refusal_response(svc, req, (served.cluster_id_refusal)(&cluster_id))
+    }
+
+    /// The refusal the served operation would have answered for the pair of ids an
+    /// automatic-scaling policy call acts on, when the pair names no instance group of this
+    /// account inside the cluster it scoped it to. `None` when the operation acts on no such
+    /// pair, when the request omits either member — an absent member is its own refusal —
+    /// or when the pair resolves.
+    ///
+    /// Amazon EMR resolves that pair BEFORE it judges the policy the request carries, while
+    /// the framework validates every member of the request — the nested policy structure
+    /// included — ahead of the handler, which would invert that order. The order the two ids
+    /// are judged in and the sentence each is refused with are the handler's own
+    /// ([`crate::state::ComAmazonawsEmrElasticmapreduceState::auto_scaling_target_refusal`]),
+    /// so the two paths cannot word one refusal two ways; only the envelope is chosen here,
+    /// and it is the request-validation one both operations answer every refusal in, neither
+    /// declaring a client error of its own ([`NO_INVALID_REQUEST_EXCEPTION`]).
+    fn auto_scaling_target_first_response(
+        &self,
+        operation: &str,
+        svc: &dyn Service,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> Option<aws_smithy_runtime_api::http::Response> {
+        if !RESOLVES_AUTO_SCALING_TARGET.contains(&operation) {
+            return None;
+        }
+        let cluster_id = request_member(req, CLUSTER_ID)?;
+        let instance_group_id = request_member(req, INSTANCE_GROUP_ID)?;
+        // The SHAPE of the cluster id is settled before any cluster is resolved, exactly as
+        // the handler settles it.
+        if !crate::state::is_cluster_id_shaped(&cluster_id) {
+            return validation_refusal_response(
+                svc,
+                req,
+                crate::state::malformed_cluster_id_message(&cluster_id),
+            );
+        }
+        let state = crate::state::service_state(&*self.engine)?;
+        let refusal = state
+            .lock()
+            .auto_scaling_target_refusal(&cluster_id, &instance_group_id)?;
+        validation_refusal_response(svc, req, refusal)
     }
 }
 
@@ -960,6 +1052,9 @@ fn absent_member_refusal(
     match absent_input_member(violations)? {
         CLUSTER_ID_MEMBER => Some((served.cluster_id_refusal)(crate::state::ABSENT_VALUE)),
         RELEASE_LABEL_MEMBER => Some(crate::state::invalid_release_label(
+            crate::state::ABSENT_VALUE,
+        )),
+        RESOURCE_ID_MEMBER => Some(crate::state::malformed_resource_id(
             crate::state::ABSENT_VALUE,
         )),
         _ => None,

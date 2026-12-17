@@ -21,9 +21,14 @@
 //! router's `dispatch`, so these are the same bytes an SDK client sends.
 //!
 //! The rows span what the rule generalises over: which constraint is violated and on
-//! which operation, at each published bound of a range, one past it, and one character
+//! which operation, at each published bound of a range, one past it, and a value at and
 //! past a maximum length. The admitted rows are the last part of the rule: a value the
 //! model does admit is never refused at the boundary.
+//!
+//! An IDENTIFIER member is the one class that is NOT the generic validator's: the service
+//! checks it itself and refuses a value no id of that member could be with its own
+//! member-named sentence, which `tests/all/identifier_class_refusals.rs` owns; the rows
+//! here keep its code and its member path.
 
 use serde_json::{json, Value};
 
@@ -164,17 +169,20 @@ fn admitted_then_refused(
     }
 }
 
-fn cases() -> Vec<Case> {
+fn cases(cluster: &str) -> Vec<Case> {
     let over_long_cluster_id = "j".repeat(CLUSTER_ID_MAX_LENGTH + 1);
     let longest_cluster_id = "j".repeat(CLUSTER_ID_MAX_LENGTH);
     vec![
-        // A @range, one past each published bound.
+        // A @range, one past each published bound. Every row below names a cluster the
+        // account HOLDS, because a cluster-scoped request's cluster is resolved BEFORE the
+        // request's other members are checked (`tests/all/malformed_input_refusals.rs` owns
+        // that order), so an unresolvable id would be the refusal rather than the bound.
         refused_generic(
             "MaxResults one below the range minimum",
             "ListSessions",
             "maxResults",
             json!({
-                "ClusterId": "j-ABCDEFGHIJKLM",
+                "ClusterId": cluster,
                 "MaxResults": MAX_RESULTS_RANGE.0 - 1,
             }),
         ),
@@ -183,21 +191,32 @@ fn cases() -> Vec<Case> {
             "ListSessions",
             "maxResults",
             json!({
-                "ClusterId": "j-ABCDEFGHIJKLM",
+                "ClusterId": cluster,
                 "MaxResults": MAX_RESULTS_RANGE.1 + 1,
             }),
         ),
-        // A @length Amazon EMR does NOT enforce: the `ClusterId` that scopes a tag
-        // operation is not the resource being tagged, so a value past the bound reaches the
-        // handler, which answers about the RESOURCE the call names
-        // (`service::unenforced_lengths`). Both published lengths and one past the bound are
-        // rows, so the member's bound is asserted where it is not applied.
-        admitted_then_refused(
+        // An IDENTIFIER member is Amazon EMR's own check rather than the validator's
+        // counted envelope: a value that fills the bound its member declares, or goes past
+        // it, is no id at all and is refused naming that member, ahead of the `ResourceId`
+        // the tag call names and of the list it carries (`service::identifier_class`). Both
+        // the published length and one past it are rows, so the boundary of the class is
+        // asserted from both sides.
+        refused_generic(
+            "a ClusterId at its maximum length",
+            "AddTags",
+            "clusterId",
+            json!({
+                "ResourceId": cluster,
+                "Tags": [{ "Key": "env", "Value": "test" }],
+                "ClusterId": longest_cluster_id,
+            }),
+        ),
+        refused_generic(
             "a ClusterId one character past its maximum length",
             "AddTags",
-            "is not valid.",
+            "clusterId",
             json!({
-                "ResourceId": "j-ABCDEFGHIJKLM",
+                "ResourceId": cluster,
                 "Tags": [{ "Key": "env", "Value": "test" }],
                 "ClusterId": over_long_cluster_id,
             }),
@@ -208,7 +227,7 @@ fn cases() -> Vec<Case> {
             "AddTags with no Tags at all",
             "AddTags",
             "tags",
-            json!({ "ResourceId": "j-ABCDEFGHIJKLM" }),
+            json!({ "ResourceId": cluster }),
         ),
         // The other half of the rule: what the model admits is not refused.
         admitted(
@@ -223,43 +242,38 @@ fn cases() -> Vec<Case> {
         ),
         admitted("no filter at all", "ListClusters", json!({})),
         // `ListSessions` is implemented, so a request the boundary admits reaches the
-        // handler and is refused there for naming no cluster — the cluster-id sentence,
-        // not the validator's member-path envelope.
-        admitted_then_refused(
+        // handler, which answers for the cluster the account holds.
+        admitted(
             "every declared SessionState at once",
             "ListSessions",
-            "is not valid.",
-            json!({ "ClusterId": "j-ABCDEFGHIJKLM", "SessionStates": SESSION_STATES }),
+            json!({ "ClusterId": cluster, "SessionStates": SESSION_STATES }),
         ),
-        admitted_then_refused(
+        admitted(
             "MaxResults at the range minimum",
             "ListSessions",
-            "is not valid.",
             json!({
-                "ClusterId": "j-ABCDEFGHIJKLM",
+                "ClusterId": cluster,
                 "MaxResults": MAX_RESULTS_RANGE.0,
             }),
         ),
-        admitted_then_refused(
+        admitted(
             "MaxResults at the range maximum",
             "ListSessions",
-            "is not valid.",
             json!({
-                "ClusterId": "j-ABCDEFGHIJKLM",
+                "ClusterId": cluster,
                 "MaxResults": MAX_RESULTS_RANGE.1,
             }),
         ),
-        // `AddTags` is implemented, so a `ClusterId` the boundary admits reaches the
-        // handler and is refused there for naming no cluster — the cluster-id sentence,
-        // not the validator's member-path envelope.
+        // A `ClusterId` the identifier class admits reaches the handler, which answers
+        // about the RESOURCE the tag call names.
         admitted_then_refused(
-            "a ClusterId exactly at its maximum length",
+            "a ClusterId one character below its maximum length",
             "AddTags",
             "is not valid.",
             json!({
                 "ResourceId": "j-ABCDEFGHIJKLM",
                 "Tags": [{ "Key": "env", "Value": "test" }],
-                "ClusterId": longest_cluster_id,
+                "ClusterId": "j".repeat(CLUSTER_ID_MAX_LENGTH - 1),
             }),
         ),
         admitted(
@@ -273,7 +287,19 @@ fn cases() -> Vec<Case> {
 #[tokio::test]
 async fn constrained_input_is_refused_with_the_error_identity_emr_models() {
     let emr = Emr::new();
-    for case in cases() {
+    // A cluster the account holds, so a cluster-scoped row is about the constraint it
+    // probes rather than about a cluster that does not resolve.
+    let cluster = emr
+        .run_job_flow({
+            let mut request = crate::job_flow_lifecycle::kept_alive_request("constrained");
+            // "Set SessionEnabled to true when creating the cluster" (`RunJobFlow$SessionEnabled`
+            // doc): the session rows below are about the bound they probe, so the cluster they
+            // name is one whose sessions can be listed at all.
+            request["SessionEnabled"] = json!(true);
+            request
+        })
+        .await;
+    for case in cases(&cluster) {
         let label = case.case;
         let (status, payload) = emr.call(case.operation, case.body.clone()).await;
         let code = error_code(&payload);

@@ -2,9 +2,8 @@
 
 //! The account guardrail a cluster launch is held to: block public access.
 //!
-//! One concern of this service's state, and the GATE side of the configuration
-//! [`super::BlockPublicAccessRecord`] holds — as against the put and the read of it, which are
-//! that record's own.
+//! One concern of this service's state: the configuration [`BlockPublicAccessRecord`] holds —
+//! the put and the read of it — and the GATE a cluster launch is held to by it.
 //!
 //! # The rule this module implements
 //!
@@ -383,6 +382,88 @@ mod tests {
                 expected,
                 "case {case:?}: expected {expected:?} for {from}..={to} of {permitted:?}"
             );
+        }
+    }
+}
+
+/// The account's block public access configuration, with the metadata EMR keeps beside
+/// it: "Properties that describe the Amazon Web Services principal that created the
+/// `BlockPublicAccessConfiguration` using the `PutBlockPublicAccessConfiguration` action
+/// as well as the date and time that the configuration was created. Each time a
+/// configuration for block public access is updated, Amazon EMR updates this metadata."
+/// (`BlockPublicAccessConfigurationMetadata` doc, Smithy model.)
+///
+/// The configuration is held as the wire shape the caller supplied: a `Put` replaces the
+/// whole configuration, so what a later `Get` reports is what was put, and every port
+/// bound keeps the value it was given. The one member canonicalized on the way in is the
+/// exception list, which an account that has put a configuration always HAS: a `Put` that
+/// omits it permits no public port, exactly as an explicit empty list does, so
+/// [`BlockPublicAccessRecord::put`] stores the empty list for both and the two cases read
+/// back as one representation.
+#[derive(Debug, Clone)]
+pub struct BlockPublicAccessRecord {
+    pub configuration: BlockPublicAccessConfiguration,
+    pub creation_date_time: SystemTime,
+    pub created_by_arn: String,
+}
+
+impl BlockPublicAccessRecord {
+    /// The configuration an account has before anybody puts one: block public access on,
+    /// with Port 22 permitted. See [`DEFAULT_BLOCK_PUBLIC_SECURITY_GROUP_RULES`] and
+    /// [`DEFAULT_PERMITTED_PUBLIC_PORT`].
+    ///
+    /// `CreatedByArn` is "the Amazon Resource Name that created or last modified the
+    /// configuration" (`BlockPublicAccessConfigurationMetadata$CreatedByArn` doc), and NO
+    /// principal has created or last modified this one: the member is modelled required,
+    /// so it is reported — EMPTY — rather than filled with an ARN naming a principal that
+    /// never acted. A caller reading it therefore learns whether the configuration has
+    /// ever been written: empty while it is still the service default, the writing
+    /// principal once a `Put` has written it ([`Self::put`]).
+    pub fn account_default(at: SystemTime) -> Self {
+        Self {
+            configuration: BlockPublicAccessConfiguration {
+                block_public_security_group_rules: DEFAULT_BLOCK_PUBLIC_SECURITY_GROUP_RULES,
+                permitted_public_security_group_rule_ranges: Some(vec![PortRange {
+                    min_range: DEFAULT_PERMITTED_PUBLIC_PORT,
+                    max_range: Some(DEFAULT_PERMITTED_PUBLIC_PORT),
+                }]),
+                classification: None,
+                configurations: None,
+                properties: None,
+            },
+            creation_date_time: at,
+            created_by_arn: String::new(),
+        }
+    }
+
+    /// What `PutBlockPublicAccessConfiguration` stored, under the principal that called
+    /// it.
+    ///
+    /// The configuration REPLACES whatever was held, and the exception list it leaves out
+    /// is the empty list rather than an unknown: "Specifies ports and port ranges that are
+    /// permitted to have security group rules that allow inbound traffic from all public
+    /// sources" (`BlockPublicAccessConfiguration$PermittedPublicSecurityGroupRuleRanges`
+    /// doc) — a configuration that names none permits none.
+    pub fn put(
+        mut configuration: BlockPublicAccessConfiguration,
+        created_by_arn: String,
+        at: SystemTime,
+    ) -> Self {
+        configuration
+            .permitted_public_security_group_rule_ranges
+            .get_or_insert_with(Vec::new);
+        Self {
+            configuration,
+            creation_date_time: at,
+            created_by_arn,
+        }
+    }
+
+    /// The wire `BlockPublicAccessConfigurationMetadata` for this record.
+    pub fn to_metadata(&self) -> BlockPublicAccessConfigurationMetadata {
+        BlockPublicAccessConfigurationMetadata {
+            creation_date_time: timestamp(self.creation_date_time),
+            created_by_arn: self.created_by_arn.clone(),
         }
     }
 }

@@ -505,15 +505,15 @@ async fn cluster_id_scopes_the_tag_operation() {
 
     // A `ClusterId` this account holds no cluster for, beside a `ResourceId` that names
     // the cluster: the resource is the cluster, so the scoping member is never resolved and
-    // the tag is applied. Rows span the id forms a caller sends, including values the
-    // modelled bound on the member would refuse.
+    // the tag is applied. Rows span the id forms a caller sends; a value that is no
+    // identifier at all is refused instead, whatever the `ResourceId` names
+    // (`tests/all/identifier_class_refusals.rs`).
     let mut expected = vec![pair("stack", Some("Prod")), pair("team", Some("data"))];
     for (index, unknown) in [
         "j-ZZZZZZZZZZZZZ".to_string(),
         "j-".to_string(),
         "not-a-cluster-id".to_string(),
-        format!("{cluster}{}", "Z".repeat(256 - cluster.chars().count())),
-        format!("{cluster}{}", "Z".repeat(257 - cluster.chars().count())),
+        format!("{cluster}{}", "Z".repeat(255 - cluster.chars().count())),
     ]
     .into_iter()
     .enumerate()

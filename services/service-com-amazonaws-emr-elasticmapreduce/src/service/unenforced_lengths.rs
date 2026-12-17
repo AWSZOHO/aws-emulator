@@ -10,15 +10,9 @@
 //! answered by the boundary's constraint envelope at all:
 //!
 //! * a member that decides nothing the service has to bound, recorded being served as sent
-//!   whatever its length —
-//!   `CreateStudio$IdpRelayStateParameterName` ("the name that your identity provider (IdP)
-//!   uses for its RelayState parameter") is stored and read back byte for byte, at 256
-//!   characters and past them, and the Studio is created either way; and the `ClusterId` that
-//!   "scopes the tag operation" on `AddTags` / `RemoveTags` is not the resource being tagged:
-//!   when the `ResourceId` names a resource this account holds, the scoping member is not
-//!   resolved at all
-//!   ([`crate::state::ComAmazonawsEmrElasticmapreduceState::tag_target_mut`]), so a value of
-//!   any length is accepted and the tag is applied;
+//!   whatever its length: `CreateStudio$IdpRelayStateParameterName` ("the name that your
+//!   identity provider (IdP) uses for its RelayState parameter") is stored and read back byte
+//!   for byte, at 256 characters and past them, and the Studio is created either way;
 //! * an IDENTIFIER member Amazon EMR refuses with its OWN sentence rather than with the
 //!   boundary's counted constraint envelope: the `EditorId` the notebook surface takes names
 //!   an editor Amazon EMR MINTED, so a value no editor id could be — one past the width of a
@@ -27,7 +21,9 @@
 //!   quoting the value, which is the refusal the handler answers once the value reaches it.
 //!
 //! Every other member of this service keeps its bound as the boundary states it: a value past
-//! it is refused by the framework's own walk, in this service's wording.
+//! it is refused by the framework's own walk, in this service's wording — and a member that
+//! carries an identifier of a surface with no shape reading of its own is refused by the
+//! service itself, in its own words, from the bound on down ([`super::identifier_class`]).
 //!
 //! ## Why a seam in front of the walk
 //!
@@ -70,35 +66,23 @@ struct UnenforcedLength {
 /// value back name the member once ([`value_as_sent`]).
 pub const IDP_RELAY_STATE_PARAMETER_NAME: &str = "IdpRelayStateParameterName";
 
-/// The member a tag operation SCOPES the call by, as the wire spells it, named here for the
-/// same reason.
-pub const SCOPING_CLUSTER_ID: &str = "ClusterId";
-
 /// The member the notebook surface names an EMR Studio editor by, as the wire spells it,
 /// named here for the same reason.
 pub const EDITOR_ID: &str = "EditorId";
 
 /// Every member of this service that is carried past its modelled bound to the handler.
 ///
-/// Source: `smithy_query(query="operation", operation="CreateStudio,AddTags,RemoveTags,
-/// ListNotebookExecutions,StartNotebookExecution")` — `IdpRelayStateParameterName` and
-/// `EditorId` target `XmlStringMaxLen256` and the tag operations' `ClusterId` targets
-/// `ClusterId`, all `@length {min: 0, max: 256}`. Each row's recorded behaviour is written in
-/// this module's docs.
+/// Source: `smithy_query(query="operation", operation="CreateStudio,ListNotebookExecutions,
+/// StartNotebookExecution")` — `IdpRelayStateParameterName` and `EditorId` both target
+/// `XmlStringMaxLen256`, `@length {min: 0, max: 256}`. Each row's recorded behaviour is
+/// written in this module's docs. The `ClusterId` that scopes a tag operation has no row:
+/// a value of it that reaches the bound is recorded being refused as the identifier it is
+/// not, which is the class [`super::identifier_class`] answers for every member whose
+/// surface words no shape reading of its own.
 const UNENFORCED_LENGTHS: &[UnenforcedLength] = &[
     UnenforcedLength {
         operation: "CreateStudio",
         member: IDP_RELAY_STATE_PARAMETER_NAME,
-        longest: 256,
-    },
-    UnenforcedLength {
-        operation: "AddTags",
-        member: SCOPING_CLUSTER_ID,
-        longest: 256,
-    },
-    UnenforcedLength {
-        operation: "RemoveTags",
-        member: SCOPING_CLUSTER_ID,
         longest: 256,
     },
     UnenforcedLength {
@@ -279,24 +263,6 @@ mod tests {
                 "CreateStudio",
                 format!(r#"{{"IdpRelayStateParameterName":"{wide}"}}"#),
                 None,
-            ),
-            (
-                "a scoping cluster id past the bound",
-                "AddTags",
-                format!(r#"{{"ResourceId":"j-1","ClusterId":"{past_bound}"}}"#),
-                Some(past_bound.clone()),
-            ),
-            (
-                "a scoping cluster id the bound admits",
-                "AddTags",
-                format!(r#"{{"ResourceId":"j-1","ClusterId":"{at_bound}"}}"#),
-                None,
-            ),
-            (
-                "a scoping cluster id past the bound on the removal",
-                "RemoveTags",
-                format!(r#"{{"ResourceId":"j-1","ClusterId":"{past_bound}"}}"#),
-                Some(past_bound.clone()),
             ),
             (
                 "an editor id past the bound on the listing",

@@ -546,12 +546,14 @@ fn unknown_cluster_sentence(cluster_id: &str) -> String {
 }
 
 /// Ids no cluster is held under, spanning what the sentence's variable part can carry:
-/// the form a minted id has, a one-character body, a bare prefix, the empty string and a
-/// 256-character id — the published bounds of the member, `ClusterId` `@length min 0 max
-/// 256` (`smithy_query(query="operation", operation="PutAutoTerminationPolicy")`) — a
-/// body in the opposite case to the uppercase one Amazon EMR mints, a digits-only body,
-/// one carrying an underscore, a value in no cluster-id form at all, and the live
-/// cluster's own id with one character more.
+/// the form a minted id has, a one-character body, a bare prefix, the empty string and an
+/// id one character below the longest value that is still an identifier — the published
+/// bounds of the member, `ClusterId` `@length min 0 max 256`
+/// (`smithy_query(query="operation", operation="PutAutoTerminationPolicy")`), a value that
+/// FILLS that bound being no cluster id at all
+/// (`tests/all/identifier_class_refusals.rs`) — a body in the opposite case to the
+/// uppercase one Amazon EMR mints, a digits-only body, one carrying an underscore, a value
+/// in no cluster-id form at all, and the live cluster's own id with one character more.
 fn unresolvable_cluster_ids(live: &str) -> Vec<(&'static str, String)> {
     vec![
         ("the form a minted id has", "j-3ABCDEFGHIJKL".to_string()),
@@ -559,8 +561,8 @@ fn unresolvable_cluster_ids(live: &str) -> Vec<(&'static str, String)> {
         ("a bare prefix", "j-".to_string()),
         ("the empty id, the published minimum length", String::new()),
         (
-            "an id at the published maximum length",
-            format!("j-{}", "A".repeat(254)),
+            "the longest id that is still an identifier",
+            format!("j-{}", "A".repeat(253)),
         ),
         ("a lowercase body", "j-1abcdefghijk".to_string()),
         ("a digits-only id", "1234567890".to_string()),

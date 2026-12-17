@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The identifier members of this service's inputs, and the values no identifier can carry.
+//!
+//! ## The rule
+//!
+//! An input member that names a resource by its ID carries an id Amazon EMR MINTED, and the
+//! service checks a value against that class ITSELF — ahead of the generic request validator
+//! and ahead of every lookup — refusing one outside it as a bad REQUEST rather than as an
+//! unresolvable target: HTTP 400 in the request-validation envelope, naming the member as a
+//! validator member path spells it and quoting the value exactly as it arrived
+//! ([`crate::state::malformed_identifier_message`]). Nothing is read for it, so the refusal
+//! does not depend on what the service holds, and it is answered whatever ELSE the request
+//! gets wrong beside it — a required member the request omitted, a filter value outside a
+//! modelled enum, a value inside a nested structure the model bounds.
+//!
+//! A value of that class the service merely holds no resource under is the other half of the
+//! division, and stays where it is: the resource refusal the surface that owns an id of that
+//! form answers, from the handler that resolved it.
+//!
+//! ## The half of the class this module applies
+//!
+//! LENGTH. Every identifier shape of this model is bounded by `@length` alone
+//! (`smithy_query(query="shape", shape="ClusterId,InstanceGroupId,InstanceFleetId,SessionId,
+//! XmlStringMaxLen256")`: `len 0..256`), and an id Amazon EMR mints is a short prefixed
+//! token — two letters, a hyphen and a body of base-36 digits — so a value that FILLS the
+//! bound its member declares is longer than any id the service could have minted and names
+//! no resource at all. The recorded refusals are of values at that bound and past it, on
+//! the cluster id a tag call scopes by, the cluster id a listing of instances names, the
+//! persistent-application-UI id a read names and the editor id a notebook-execution listing
+//! filters by, and each is Amazon EMR's own member-named sentence rather than the validator's
+//! counted envelope — so the class admits a value only BELOW the bound, and the bound is per
+//! member, read off the member's own target.
+//!
+//! The CHARACTER half of the class is each surface's own and is applied where it is read:
+//! the cluster surface ([`crate::state::is_cluster_id_shaped`]) and the session surface
+//! ([`crate::state::is_session_id_shaped`]) refuse a value carrying characters no minted id
+//! is drawn from, in this same envelope and with this same sentence.
+//!
+//! ## Why a seam in front of the walk
+//!
+//! The framework's centralized walk is deserialize -> validate -> handle: the validate step
+//! refuses a value past a modelled bound before any handler runs, in its own counted
+//! envelope, and a handler reached by a value the bound admits can only answer about the
+//! resource. Checking the class HERE, in front of the walk, is what lets one reading answer
+//! both — the value at the bound, which the walk admits, and the value past it, which the
+//! walk refuses in the wrong words — and what puts it ahead of every other refusal of the
+//! request, which is the order Amazon EMR answers a request that gets more than one thing
+//! wrong in.
+//!
+//! Nothing else of the request changes: a request carrying no identifier member, and one
+//! whose identifiers are all of the class, travel to the walk exactly as they arrived.
+
+use ::aws_smithy_runtime_api::http::Request as RtRequest;
+
+/// One input member that names a resource by its id: the member as the wire spells it, and
+/// the bound the model declares on the member's target.
+struct IdentifierMember {
+    /// The input member, as this service's one protocol (awsJson1_1) spells it in the body.
+    member: &'static str,
+    /// The longest value the modelled `@length` on the member's target admits. An id is
+    /// SHORTER than this: a value that reaches it is no identifier (see this module's docs).
+    bound: usize,
+}
+
+/// Every input member of this service that names a resource by its id, and whose surface
+/// words no shape reading of its own.
+///
+/// Source: `smithy_query(query="operation", operation=...)` for the operations that carry
+/// them, which spell the target of each member and its `@length`: `ClusterId` and
+/// `SessionId` target the shapes of those names, `InstanceGroupId` and `InstanceFleetId`
+/// theirs, and `JobFlowId`, `StudioId`, `NotebookExecutionId` and `PersistentAppUIId` target
+/// `XmlStringMaxLen256` — every one of them `len 0..256`. The `ResourceId` a tag call names
+/// carries no modelled bound at all (`smithy_query(query="shape", shape="ResourceId")`), so
+/// there is nothing of its length to apply and it has no row; the id of a step is the same
+/// case (`StepId`), and a `Marker` is a page token rather than a resource id, judged by the
+/// listing that minted it. The `EditorId` the notebook surface takes has no row either, for
+/// the opposite reason: that surface reads the whole SHAPE of an editor id, down to the
+/// width Amazon EMR mints ([`crate::state::is_editor_id_shaped`]), which refuses every value
+/// this bound would and more.
+///
+/// A request carrying two unusable identifiers is refused for the first of them in this
+/// order.
+const IDENTIFIER_MEMBERS: &[IdentifierMember] = &[
+    IdentifierMember {
+        member: "ClusterId",
+        bound: 256,
+    },
+    IdentifierMember {
+        member: "JobFlowId",
+        bound: 256,
+    },
+    IdentifierMember {
+        member: "InstanceGroupId",
+        bound: 256,
+    },
+    IdentifierMember {
+        member: "InstanceFleetId",
+        bound: 256,
+    },
+    IdentifierMember {
+        member: "SessionId",
+        bound: 256,
+    },
+    IdentifierMember {
+        member: "StudioId",
+        bound: 256,
+    },
+    IdentifierMember {
+        member: "NotebookExecutionId",
+        bound: 256,
+    },
+    IdentifierMember {
+        member: "PersistentAppUIId",
+        bound: 256,
+    },
+];
+
+/// A member as a validator member path spells it: the wire spelling with its first letter
+/// lower cased (`PersistentAppUIId` -> `persistentAppUIId`), which is how Amazon EMR names
+/// the member in the sentence that refuses its value.
+fn as_a_member_path(member: &str) -> String {
+    let mut characters = member.chars();
+    match characters.next() {
+        Some(first) => first.to_lowercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
+/// The sentence this service refuses `req` with when one of the identifier members its body
+/// carries is outside the class that member's ids are drawn from.
+///
+/// `None` for every other request: an operation carrying no such member, a request carrying
+/// none of them, an identifier of the class, a value the member's modelled type cannot be
+/// read from as a string at all (which stays the layer that refuses it), and a body that is
+/// not a JSON object.
+#[must_use]
+pub fn refusal_of_an_unusable_identifier(req: &RtRequest) -> Option<String> {
+    let body = req.body().bytes()?;
+    let object = ::serde_json::from_slice::<::serde_json::Value>(body).ok()?;
+    unusable_identifier(&object).map(|(member, value)| {
+        crate::state::malformed_identifier_message(&as_a_member_path(member), &value)
+    })
+}
+
+/// The first identifier member of the request body `object` whose value is outside the class
+/// that member's ids are drawn from, beside the value as the request spelled it.
+fn unusable_identifier(object: &::serde_json::Value) -> Option<(&'static str, String)> {
+    IDENTIFIER_MEMBERS.iter().find_map(|identifier| {
+        let value = object.get(identifier.member)?.as_str()?;
+        (value.chars().count() >= identifier.bound)
+            .then(|| (identifier.member, value.to_string()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sentence a refusal of `member` carrying `value` states, read through the whole
+    /// reading rather than through its parts.
+    fn refusal(member: &str, value: &str) -> Option<String> {
+        let object = ::serde_json::json!({ member: value });
+        unusable_identifier(&object).map(|(member, value)| {
+            crate::state::malformed_identifier_message(&as_a_member_path(member), &value)
+        })
+    }
+
+    /// RULE: a value of an identifier member is refused exactly when it reaches the bound
+    /// that member's target declares, and the sentence names the member as a validator path
+    /// spells it and quotes the value as sent.
+    ///
+    /// The rows span the published bound, one below it, one past it, far past it, a
+    /// multi-byte value counted in characters rather than bytes, the members the recorded
+    /// refusals were NOT about (an instance group, an instance fleet, a session, a Studio, a
+    /// notebook execution, a legacy job flow), a member whose own surface reads the whole
+    /// shape of its id instead, a member that carries no identifier at all and a value no
+    /// string member can be read from.
+    #[test]
+    fn an_identifier_is_refused_exactly_when_it_reaches_its_members_bound() {
+        let at_bound = "Q".repeat(256);
+        let below_bound = "Q".repeat(255);
+        let past_bound = "Q".repeat(257);
+        let far_past = "Q".repeat(4_096);
+        // 200 three-byte characters: 200 CHARACTERS, 600 bytes, so a bound counted in bytes
+        // would refuse it and one counted in characters admits it.
+        let wide = "\u{4e2d}".repeat(200);
+        // (case, the member, the value sent, the sentence the refusal must state)
+        let rows: Vec<(&str, &str, String, Option<String>)> = vec![
+            (
+                "a cluster id at the bound",
+                "ClusterId",
+                at_bound.clone(),
+                Some(format!("clusterId '{at_bound}' is not valid.")),
+            ),
+            (
+                "a cluster id one below the bound",
+                "ClusterId",
+                below_bound.clone(),
+                None,
+            ),
+            (
+                "a cluster id one past the bound",
+                "ClusterId",
+                past_bound.clone(),
+                Some(format!("clusterId '{past_bound}' is not valid.")),
+            ),
+            (
+                "a cluster id far past the bound",
+                "ClusterId",
+                far_past.clone(),
+                Some(format!("clusterId '{far_past}' is not valid.")),
+            ),
+            (
+                "a cluster id of multi-byte characters the bound admits",
+                "ClusterId",
+                wide.clone(),
+                None,
+            ),
+            (
+                "a persistent application UI id at the bound",
+                "PersistentAppUIId",
+                at_bound.clone(),
+                Some(format!("persistentAppUIId '{at_bound}' is not valid.")),
+            ),
+            (
+                "an editor id at the bound, which its own surface judges",
+                "EditorId",
+                at_bound.clone(),
+                None,
+            ),
+            (
+                "an instance group id at the bound",
+                "InstanceGroupId",
+                at_bound.clone(),
+                Some(format!("instanceGroupId '{at_bound}' is not valid.")),
+            ),
+            (
+                "an instance fleet id past the bound",
+                "InstanceFleetId",
+                past_bound.clone(),
+                Some(format!("instanceFleetId '{past_bound}' is not valid.")),
+            ),
+            (
+                "a session id at the bound",
+                "SessionId",
+                at_bound.clone(),
+                Some(format!("sessionId '{at_bound}' is not valid.")),
+            ),
+            (
+                "a Studio id at the bound",
+                "StudioId",
+                at_bound.clone(),
+                Some(format!("studioId '{at_bound}' is not valid.")),
+            ),
+            (
+                "a notebook execution id at the bound",
+                "NotebookExecutionId",
+                at_bound.clone(),
+                Some(format!("notebookExecutionId '{at_bound}' is not valid.")),
+            ),
+            (
+                "a job flow id at the bound",
+                "JobFlowId",
+                at_bound.clone(),
+                Some(format!("jobFlowId '{at_bound}' is not valid.")),
+            ),
+            (
+                "an id Amazon EMR could have minted",
+                "ClusterId",
+                "j-ABCDEFGHIJKLM".to_string(),
+                None,
+            ),
+            (
+                "a member that names no resource, at the same length",
+                "Name",
+                at_bound.clone(),
+                None,
+            ),
+            (
+                "a resource id, which carries no modelled bound",
+                "ResourceId",
+                at_bound.clone(),
+                None,
+            ),
+        ];
+
+        for (case, member, sent, expected) in rows {
+            let said = refusal(member, &sent);
+            assert_eq!(
+                said, expected,
+                "case {case:?}: expected {expected:?}, got {said:?}"
+            );
+        }
+
+        // A value no string member can be read from, and a body that is no object, are
+        // nothing this reading answers for.
+        for (case, body) in [
+            (
+                "a cluster id sent as a number",
+                ::serde_json::json!({ "ClusterId": 7 }),
+            ),
+            (
+                "a body that is not an object",
+                ::serde_json::json!(["ClusterId"]),
+            ),
+        ] {
+            let said = unusable_identifier(&body);
+            assert!(
+                said.is_none(),
+                "case {case:?}: expected no refusal, got {said:?}"
+            );
+        }
+    }
+}

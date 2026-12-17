@@ -474,8 +474,10 @@ mod added_instance_groups;
 mod persistent_app_ui;
 
 /// WHICH resource a tag operation is about, out of the two members that name one; split out
-/// of this root as its own concern, and reached as a method of the state struct.
+/// of this root as its own concern, reached as a method of the state struct and re-exported
+/// the same way as every other part, so the sentences it words are reached from this root.
 mod tag_targets;
+pub use tag_targets::*;
 
 /// The tag namespace AWS keeps for its own services, which every path that takes a tag from
 /// a caller is held to; split out of this root as its own concern and re-exported the same
@@ -759,6 +761,16 @@ pub mod error_code {
     /// ([`super::invalid_release_label_message`]).
     pub const INVALID_RELEASE_LABEL: &str = "INVALID_RELEASE_LABEL";
 
+    /// The code the TAG plane publishes for a `ResourceId` it cannot use — "the Amazon EMR
+    /// resource identifier to which tags will be added" (`AddTags$ResourceId` doc), the
+    /// member a tag call names the resource being tagged by
+    /// ([`super::malformed_resource_id_message`]).
+    ///
+    /// Recorded behavior for the value, on a tag call that named no resource at all: the
+    /// model marks that member `clientOptional` beside `@required`, so a client omits it and
+    /// the SERVICE answers for it.
+    pub const MALFORMED_RESOURCE_ID: &str = "MalformedResourceId";
+
     /// The code the SESSION-CREDENTIALS read publishes for a cluster id it resolves no
     /// cluster for ([`super::unknown_cluster_without_id`]). That read states the
     /// cluster-id sentence without the id, and publishes its own discriminator for the
@@ -954,7 +966,25 @@ pub fn is_cluster_id_shaped(cluster_id: &str) -> bool {
 /// refusal, which is why it names the member rather than the resource: nothing has been
 /// looked up.
 pub fn malformed_cluster_id_message(cluster_id: &str) -> String {
-    format!("clusterId {}", not_valid_message(cluster_id))
+    malformed_identifier_message(CLUSTER_ID_MEMBER_PATH, cluster_id)
+}
+
+/// The `ClusterId` member as a validator member path spells it, which is how the sentence
+/// above names it.
+const CLUSTER_ID_MEMBER_PATH: &str = "clusterId";
+
+/// How ANY operation refuses an identifier member's value that is outside the class the ids
+/// of that member are drawn from: the member, named as a validator member path spells it,
+/// the value exactly as the request sent it, and that it is not valid.
+///
+/// Recorded behavior for the text, and ONE template for every identifier member of this
+/// service — the cluster id above, the session id beside it
+/// ([`malformed_session_id_message`]), and the length half of the class every identifier
+/// member shares ([`crate::service::identifier_class`]) — so two members cannot come to word
+/// the same refusal class differently. It is the request-validation refusal, which is why it
+/// names the MEMBER rather than the resource: nothing has been looked up.
+pub fn malformed_identifier_message(member: &str, value: &str) -> String {
+    format!("{member} {}", not_valid_message(value))
 }
 
 /// How every listing refuses a `Marker` it did not mint: the member, the value the
@@ -2828,88 +2858,6 @@ pub async fn instance_profile_violation(
                 "the job flow role could not be resolved against IAM"
             );
             None
-        }
-    }
-}
-
-/// The account's block public access configuration, with the metadata EMR keeps beside
-/// it: "Properties that describe the Amazon Web Services principal that created the
-/// `BlockPublicAccessConfiguration` using the `PutBlockPublicAccessConfiguration` action
-/// as well as the date and time that the configuration was created. Each time a
-/// configuration for block public access is updated, Amazon EMR updates this metadata."
-/// (`BlockPublicAccessConfigurationMetadata` doc, Smithy model.)
-///
-/// The configuration is held as the wire shape the caller supplied: a `Put` replaces the
-/// whole configuration, so what a later `Get` reports is what was put, and every port
-/// bound keeps the value it was given. The one member canonicalized on the way in is the
-/// exception list, which an account that has put a configuration always HAS: a `Put` that
-/// omits it permits no public port, exactly as an explicit empty list does, so
-/// [`BlockPublicAccessRecord::put`] stores the empty list for both and the two cases read
-/// back as one representation.
-#[derive(Debug, Clone)]
-pub struct BlockPublicAccessRecord {
-    pub configuration: BlockPublicAccessConfiguration,
-    pub creation_date_time: SystemTime,
-    pub created_by_arn: String,
-}
-
-impl BlockPublicAccessRecord {
-    /// The configuration an account has before anybody puts one: block public access on,
-    /// with Port 22 permitted. See [`DEFAULT_BLOCK_PUBLIC_SECURITY_GROUP_RULES`] and
-    /// [`DEFAULT_PERMITTED_PUBLIC_PORT`].
-    ///
-    /// `CreatedByArn` is "the Amazon Resource Name that created or last modified the
-    /// configuration" (`BlockPublicAccessConfigurationMetadata$CreatedByArn` doc), and NO
-    /// principal has created or last modified this one: the member is modelled required,
-    /// so it is reported — EMPTY — rather than filled with an ARN naming a principal that
-    /// never acted. A caller reading it therefore learns whether the configuration has
-    /// ever been written: empty while it is still the service default, the writing
-    /// principal once a `Put` has written it ([`Self::put`]).
-    pub fn account_default(at: SystemTime) -> Self {
-        Self {
-            configuration: BlockPublicAccessConfiguration {
-                block_public_security_group_rules: DEFAULT_BLOCK_PUBLIC_SECURITY_GROUP_RULES,
-                permitted_public_security_group_rule_ranges: Some(vec![PortRange {
-                    min_range: DEFAULT_PERMITTED_PUBLIC_PORT,
-                    max_range: Some(DEFAULT_PERMITTED_PUBLIC_PORT),
-                }]),
-                classification: None,
-                configurations: None,
-                properties: None,
-            },
-            creation_date_time: at,
-            created_by_arn: String::new(),
-        }
-    }
-
-    /// What `PutBlockPublicAccessConfiguration` stored, under the principal that called
-    /// it.
-    ///
-    /// The configuration REPLACES whatever was held, and the exception list it leaves out
-    /// is the empty list rather than an unknown: "Specifies ports and port ranges that are
-    /// permitted to have security group rules that allow inbound traffic from all public
-    /// sources" (`BlockPublicAccessConfiguration$PermittedPublicSecurityGroupRuleRanges`
-    /// doc) — a configuration that names none permits none.
-    pub fn put(
-        mut configuration: BlockPublicAccessConfiguration,
-        created_by_arn: String,
-        at: SystemTime,
-    ) -> Self {
-        configuration
-            .permitted_public_security_group_rule_ranges
-            .get_or_insert_with(Vec::new);
-        Self {
-            configuration,
-            creation_date_time: at,
-            created_by_arn,
-        }
-    }
-
-    /// The wire `BlockPublicAccessConfigurationMetadata` for this record.
-    pub fn to_metadata(&self) -> BlockPublicAccessConfigurationMetadata {
-        BlockPublicAccessConfigurationMetadata {
-            creation_date_time: timestamp(self.creation_date_time),
-            created_by_arn: self.created_by_arn.clone(),
         }
     }
 }

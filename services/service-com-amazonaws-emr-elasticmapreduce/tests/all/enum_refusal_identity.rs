@@ -192,8 +192,9 @@ fn scaling_rule(name: &str, comparison: &str, statistic: &str, adjustment: &str)
     })
 }
 
-/// A `PutAutoScalingPolicy` body carrying `rules`. The cluster and group ids never
-/// matter to these rows: a boundary refusal happens before the handler resolves them.
+/// A `PutAutoScalingPolicy` body carrying `rules`. The pair of ids it names is one the
+/// account holds, because Amazon EMR resolves that pair before it judges the policy the
+/// request carries (`tests/all/auto_scaling_policy_target_precedence.rs` owns that order).
 fn put_policy(cluster_id: &str, group_id: &str, rules: Value) -> Value {
     json!({
         "ClusterId": cluster_id,
@@ -210,11 +211,11 @@ fn good_rule(name: &str) -> Value {
     scaling_rule(name, COMPARISON_OPERATORS[1], "AVERAGE", "CHANGE_IN_CAPACITY")
 }
 
-/// Every row names a cluster that EXISTS, because a cluster-scoped request's cluster is
-/// resolved BEFORE its other members are checked: an unresolvable id would be the
-/// refusal, and these rows are about the enum value.
-fn refused_cases(cluster: &str) -> Vec<Case> {
-    let group = "ig-ABCDEFGHIJKLM";
+/// Every row names a cluster that EXISTS, and an instance group that cluster carries,
+/// because a cluster-scoped request's cluster — and the instance group a policy call acts
+/// on — is resolved BEFORE the request's other members are checked: an unresolvable
+/// reference would be the refusal, and these rows are about the enum value.
+fn refused_cases(cluster: &str, group: &str) -> Vec<Case> {
     vec![
         // ---- EMR's own check, on a collection-valued filter member --------------
         own_sentence(
@@ -521,7 +522,10 @@ fn refused_cases(cluster: &str) -> Vec<Case> {
 async fn an_out_of_enum_value_is_refused_by_the_layer_that_reaches_it() {
     let emr = Emr::new();
     let cluster = emr.run_job_flow(kept_alive_request("filtered")).await;
-    for case in refused_cases(&cluster) {
+    // A group the cluster carries: the policy rows below are about the enum value, and the
+    // pair of ids a policy call names is resolved before the policy it carries is judged.
+    let group = crate::malformed_input_refusals::a_group_of(&emr, &cluster).await;
+    for case in refused_cases(&cluster, &group) {
         let label = &case.case;
         let (status, payload) = emr.call(case.operation, case.body.clone()).await;
         assert_eq!(

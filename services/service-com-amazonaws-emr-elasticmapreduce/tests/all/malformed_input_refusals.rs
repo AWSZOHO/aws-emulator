@@ -208,7 +208,10 @@ fn no_client_error_requests(cluster_id: &str, group: &str) -> Vec<(&'static str,
 
 /// The id of an instance group the cluster `cluster_id` carries, read back through
 /// `ListInstanceGroups` so nothing of the service's state is reached into.
-async fn a_group_of(emr: &Emr, cluster_id: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that needs a group this account really holds reads it
+/// through this one helper rather than its own copy.
+pub(crate) async fn a_group_of(emr: &Emr, cluster_id: &str) -> String {
     let listed = emr
         .ok("ListInstanceGroups", json!({ "ClusterId": cluster_id }))
         .await;
