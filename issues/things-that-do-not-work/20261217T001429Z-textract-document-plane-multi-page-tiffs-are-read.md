@@ -1,0 +1,63 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: textract.analyze-document-two-page-tiff-rejected textract.analyze-id-two-page-tiff-rejected textract.analyze-document-zero-page-pdf-rejected textract.analyze-document-truncated-png-rejected textract.analyze-document-tables-cell-grid-maps-rendered-tokens textract.detect-document-text-line-and-word-geometry-follows-render-layout textract.get-document-text-detection-pages-three-page-pdf-by-max-results
+Issue-Shape-Id: com.amazonaws.textract#Textract
+Issue-Key: textract.analyze-document-two-page-tiff-rejected|_rejection#10|AssertionError|raise AssertionError(f"expected a refusal but got metadata {result.get('DocumentMetadata')!r}")
+Issue-Key: textract.analyze-id-two-page-tiff-rejected|_error_of#10|AssertionError|raise AssertionError(f"the request was accepted: {reply.get('DocumentMetadata')!r}")
+Issue-Key: textract|AnalyzeDocument|NotImplemented
+Issue-Key: textract.analyze-document-truncated-png-rejected|run#9|AssertionError|assert set(_WORDS) <= words, f"WORD blocks {sorted(words)!r} miss some of {list(_WORDS)!r}"
+Issue-Key: textract.analyze-document-tables-cell-grid-maps-rendered-tokens|run#14|AssertionError|assert holders == [pos], f"token {token!r} rendered at {pos!r} was read in cells {holders!r}"
+Issue-Key: textract.detect-document-text-line-and-word-geometry-follows-render-layout|run#7|AssertionError|assert all(len(v) == 1 for v in found.values()), (
+Issue-Key: textract.get-document-text-detection-pages-three-page-pdf-by-max-results|run#27|AssertionError|assert where == [n], f"marker {marker!r} rendered on page {n} was read on pages {where!r}"
+Issue-Finder-Service: com.amazonaws.textract#Textract
+Issue-Trace-Services: com.amazonaws.textract#Textract
+Issue-Commit: b9a19252c9379487c74376eb743a957120817e72
+
+# Textract document plane: multi-page TIFFs are read as one page instead of refused, FeatureTypes LAYOUT answers NotImplemented, and the OCR text layer returns wrong or missing words for rendered text
+
+> _Note: this issue was identified against the code base at commit `b9a19252c9379487c74376eb743a957120817e72`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+AnalyzeDocument
+
+## Description
+Three root causes in the Textract document-reading path (synchronous analysis and the asynchronous text-detection job), all grounded in failing behavioral checks of this suite. Related open issues name the OCR text layer from other entry points — 20261030T113700Z-textract-detectdocumenttext-positive-control-after-a-rejected-corrupt-image.md, 20261215T024552Z-textract-detectdocumenttext-inline-document-bytes-merges-two-adjacent.md and 20261216T202127Z-textract-document-results-diverge-insights-output-uri-is.md — but none of the checks below is marked OWNED by any of them, and Causes 1 and 2 are named by no open issue.
+
+Cause 1 of 3: a multi-page TIFF is accepted and reported as a one-page document instead of being refused.
+AWS: Smithy: AnalyzeDocument and AnalyzeID both model UnsupportedDocumentException (httpError 400, doc "The format of the input document isn't supported. Documents for operations can be in PNG, JPEG, PDF, or TIFF format"); AnalyzeIDRequest$DocumentPages is @length 1..2. The synchronous operations take a single-page image, so a TIFF holding more than one frame is refused: recorded behavior is HTTP 400 with code UnsupportedDocumentException and Message "Request has unsupported document format" — fixed text for that class, with no part taken from the request — and no DocumentMetadata at all. For AnalyzeID this holds both when the two-page TIFF is the only entry of DocumentPages and when it follows a legal one-page entry.
+Emulator: HTTP 200. AnalyzeDocument(Document.Bytes = 2-frame TIFF, FeatureTypes=['TABLES']) answers DocumentMetadata {'Pages': 1}; AnalyzeID(DocumentPages=[{Bytes: 2-frame TIFF}]) answers {'Pages': 1} with one IdentityDocument. The handler reads the document with Reads::OnePage and then asks state::synchronously_readable about what it read, so only the first frame is ever seen and the multi-page condition the refusal is built on never becomes true (see analyze_document.rs handle(): read_submitted_document(..., Reads::OnePage) then synchronously_readable(&content)).
+Why: a caller that submits a multi-page TIFF silently loses every page after the first and is told the document had one page, instead of being told to use the asynchronous API; a client's format-rejection path is never exercised.
+Fix: the synchronous document read shared by AnalyzeDocument and AnalyzeID — the page count must be taken from the submitted container (TIFF frame count) before a page is selected, and a container of more than one page must answer UnsupportedDocumentException with AWS's sentence.
+Traces: textract.analyze-document-two-page-tiff-rejected, textract.analyze-id-two-page-tiff-rejected.
+
+Cause 2 of 3: AnalyzeDocument with FeatureTypes ['LAYOUT'] answers NotImplemented.
+AWS: Smithy: FeatureType is an enum with values TABLES, FORMS, QUERIES, SIGNATURES and LAYOUT, and AnalyzeDocumentRequest$FeatureTypes documents "Add LAYOUT to the list to return information about the layout of the document"; BlockType carries the LAYOUT_TEXT/LAYOUT_TITLE/LAYOUT_HEADER/... members this feature returns. NotImplemented is not among the operation's modeled errors (AccessDenied/BadDocument/DocumentTooLarge/HumanLoopQuotaExceeded/InternalServerError/InvalidParameter/InvalidS3Object/ProvisionedThroughputExceeded/Throttling/UnsupportedDocument). Recorded behavior: a well-formed one-page PDF with FeatureTypes=['LAYOUT'] answers HTTP 200 with DocumentMetadata {'Pages': 1} and one PAGE block; the same file with an empty page tree is refused with HTTP 400, code UnsupportedDocumentException and Message "Request has unsupported document format" (fixed text).
+Emulator: every AnalyzeDocument naming LAYOUT fails with error code NotImplemented and the message "operation AnalyzeDocument with FeatureTypes LAYOUT is scaffolded but not implemented in this emulator" — state::parse_features returns FeatureError::NotDerived("LAYOUT") and the handler converts it to Scaffolded::not_implemented (analyze_document.rs:288-292).
+Why: a modeled feature of a bound operation is unusable: a client asking for document layout gets an error code the API does not model, which no SDK retry/handling path expects. It also hides the zero-page-PDF refusal behind the feature error, so that refusal is still unverified.
+Fix: AnalyzeDocument's handler/derivation — derive the LAYOUT block set (LAYOUT_* BlockTypes) alongside TABLES/FORMS instead of classifying LAYOUT as NotDerived, so the request is answered or refused on the document's own merits.
+Traces: textract.analyze-document-zero-page-pdf-rejected.
+
+Cause 3 of 3: the OCR text layer returns words that are not the words rendered on the page — characters substituted, or the word dropped entirely.
+AWS: Smithy: AnalyzeDocument and DetectDocumentText/GetDocumentTextDetection return Blocks of BlockType LINE and WORD whose Text is the text detected on the page, and AnalyzeDocument documents "All lines and words that are detected in the document are returned". The model does not state recognition quality, so recorded behavior only: a page that prints a plain large dictionary word returns a WORD block whose Text is that word, once, on the page it was printed on; for FeatureTypes=['TABLES'] the word printed in a grid cell appears among the WORD children of the CELL at that 1-based (RowIndex, ColumnIndex) and of no other cell.
+Emulator: words rendered large and plainly come back altered or missing, in every entry point exercised: 'QUARTERLY'/'LEDGER' come back as 'OUARTERLY'/'LEDOER' (AnalyzeDocument on a PNG); 'BRICK', rendered in cell (1,2) of a ruled 3x3 table, is in the WORD children of no CELL at all while 'APPLE' at (1,1) is correct (the TABLE/CELL structure itself is right — no orphan CELL blocks); 'COPPER' and 'SIGNAL' are read 0 times on a five-line page where their line-mate 'MEADOW' is read once (DetectDocumentText); and 'QUARTZ', the unique marker printed on page 2 of a three-page PDF, is read on no page at all, while page 1's marker is read correctly (GetDocumentTextDetection — the job itself reports Pages 3, pages 1..3 and pages of at most MaxResults blocks, so only the text is wrong).
+Why: every consumer of Textract output reads the wrong text: extraction keyed on a word never matches, a table cell comes back empty, and a per-page marker search finds nothing — all while the API reports success, so there is no signal to retry or fall back on.
+Fix: the shared OCR/glyph recognition in the service's document state (the component that turns a decoded page raster into LINE/WORD Text, used by DetectDocumentText, AnalyzeDocument's block derivation including the CELL child relationships, and the asynchronous text-detection job).
+Traces: textract.analyze-document-truncated-png-rejected, textract.analyze-document-tables-cell-grid-maps-rendered-tokens, textract.detect-document-text-line-and-word-geometry-follows-render-layout, textract.get-document-text-detection-pages-three-page-pdf-by-max-results.
+
+## Evidence
+Replay of simparity-behavioral-aws-v1 against the emulator (service heading '### textract'):
+- [mismatch] textract.analyze-document-two-page-tiff-rejected: "expected a refusal but got metadata {'Pages': 1}" — expected ('UnsupportedDocumentException', 'Request has unsupported document format') for a TIFF the check verified holds 2 frames.
+- [mismatch] textract.analyze-id-two-page-tiff-rejected: "the request was accepted: {'Pages': 1}" — same expectation, for DocumentPages=[{Bytes: 2-frame TIFF}].
+- [error] textract.analyze-document-zero-page-pdf-rejected: botocore ClientError "An error occurred (NotImplemented) when calling the AnalyzeDocument operation: operation AnalyzeDocument with FeatureTypes LAYOUT is scaffolded but not implemented in this emulator" — on the positive control (a one-page PDF with FeatureTypes=['LAYOUT'] that AWS answers 200 with Pages 1).
+- [mismatch] textract.analyze-document-truncated-png-rejected: "WORD blocks ['LEDOER', 'OUARTERLY'] miss some of ['QUARTERLY', 'LEDGER']".
+- [mismatch] textract.analyze-document-tables-cell-grid-maps-rendered-tokens: "token 'BRICK' rendered at (1, 2) was read in cells []".
+- [mismatch] textract.detect-document-text-line-and-word-geometry-follows-render-layout: "rendered words ['COPPER', 'MEADOW', 'SIGNAL'] were read {'COPPER': 0, 'MEADOW': 1, 'SIGNAL': 0} times".
+- [mismatch] textract.get-document-text-detection-pages-three-page-pdf-by-max-results: "marker 'QUARTZ' rendered on page 2 was read on pages []".
+Code: services/service-com-amazonaws-textract-textract/src/ops/analyze_document.rs — handle() reads with crate::state::Reads::OnePage and only then calls crate::state::synchronously_readable (lines ~306-336), so a multi-frame TIFF never trips the multi-page refusal; lines 279-293 map FeatureError::NotDerived (LAYOUT) to crate::scaffolded::Scaffolded::not_implemented.
+
+## Steps to Reproduce
+1. Run the behavioral suite (simparity-behavioral-aws-v1) and read the '### textract' section.
+2. Cause 1: build a 2-frame TIFF and call AnalyzeDocument(Document={'Bytes': tiff}, FeatureTypes=['TABLES']) — answered 200 with DocumentMetadata {'Pages': 1}; call AnalyzeID(DocumentPages=[{'Bytes': tiff}]) and AnalyzeID(DocumentPages=[{'Bytes': one_page_tiff}, {'Bytes': tiff}]) — both answered 200 with {'Pages': 1}. Each must be a 400 UnsupportedDocumentException 'Request has unsupported document format'.
+3. Cause 2: call AnalyzeDocument(Document={'Bytes': <one-page PDF>}, FeatureTypes=['LAYOUT']) — answered with error code NotImplemented instead of 200 with one PAGE block; then the same with a PDF whose page tree is empty, which must be the 400 UnsupportedDocumentException.
+4. Cause 3: render a PNG printing 'QUARTERLY' and 'LEDGER' on separate lines and call AnalyzeDocument(FeatureTypes=['TABLES']) — WORD blocks read 'OUARTERLY'/'LEDOER'. Render a ruled 3x3 table with one plain word per cell and call AnalyzeDocument(FeatureTypes=['TABLES']) — the word in cell (1,2) is under no CELL's CHILD relationship. Render five lines of three words at differing indents and call DetectDocumentText — two of the words on one line are not read at all. Put a three-page PDF, each page carrying a unique marker word, in S3, run StartDocumentTextDetection and page GetDocumentTextDetection with MaxResults=50 — page 2's marker appears in no WORD or LINE block.
