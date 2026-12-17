@@ -210,11 +210,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `IntegrationResponse$ContentHandlingStrategy` is "Supported only for WebSocket
         // APIs", `CreateIntegrationResponse$TemplateSelectionExpression` is "the template
         // selection expression for the integration response. Supported only for WebSocket
-        // APIs", and an HTTP api has no integration-response resource to create.
+        // APIs", and an HTTP api has no integration-response resource to create — its
+        // integrations may only be proxy integrations, which hand the call through
+        // untouched and so leave nothing for an integration response to configure. That
+        // reason is part of the sentence the gate answers with
+        // (`crate::state::ResourceProtocolRefusal`).
         if let Err(message) = crate::state::validate_protocol_restricted_resource(
             &api.protocol_type,
-            "Integration responses",
-            crate::state::WEBSOCKET_PROTOCOL_TYPE,
+            crate::state::ProtocolRestrictedResource::websocket_only_non_proxy(
+                "IntegrationResponses",
+            ),
         ) {
             return Err(bad_request(&message));
         }

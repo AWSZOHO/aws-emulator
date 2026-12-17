@@ -215,8 +215,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // empty, and an `ApiKeyRequired` it sent `false`, configure nothing: `false` is
         // the value a route carries either way (`Route$ApiKeyRequired`).
         let restricted = [
-            crate::state::ProtocolRestrictedMember::websocket_only(
+            // The flag's refusal names the ROUTE the request addressed: a patch carries its
+            // identifier, where a create has none to name
+            // (`crate::state::ProtocolRefusal`).
+            crate::state::ProtocolRestrictedMember::websocket_only_unsupported_flag(
                 "ApiKeyRequired",
+                crate::state::ROUTE_RESOURCE,
+                Some(input.route_id.as_str()),
                 input.api_key_required == Some(true),
             ),
             // A selection expression selects a WebSocket resource, so its refusal takes

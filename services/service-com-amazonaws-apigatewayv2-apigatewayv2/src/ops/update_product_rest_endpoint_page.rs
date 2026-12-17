@@ -232,20 +232,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // A page is addressed UNDER its product
-        // (`/v2/portalproducts/{PortalProductId}/productrestendpointpages/{Id}`), so an
-        // unknown product and an unknown page under a known one both name no page: 404
-        // `NotFoundException`, with the sentence `GetProductRestEndpointPage` refuses an
-        // unknown page with (see
+        // (`/v2/portalproducts/{PortalProductId}/productrestendpointpages/{Id}`), so the
+        // path's two identifiers resolve in that ORDER and the refusal reports the first one
+        // that named nothing: an id the account holds no product under is reported as the
+        // unresolved PRODUCT, in the account-qualified sentence every operation that works
+        // under a product refuses an unknown one with (see
+        // [`crate::state::portal_product_not_found_message`]).
+        let Some(product) = store.portal_products.get_mut(&input.portal_product_id) else {
+            return Err(UpdateProductRestEndpointPageErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::portal_product_not_found_message(
+                        &input.portal_product_id,
+                    )),
+                    resource_type: ::std::option::Option::None,
+                },
+            )
+            .into());
+        };
+
+        // The product resolved, so what is unknown is the PAGE: 404 `NotFoundException`,
+        // with the sentence `GetProductRestEndpointPage` refuses an unknown page with (see
         // [`crate::state::PRODUCT_REST_ENDPOINT_PAGE_NOT_FOUND_MESSAGE`]).
-        let stored = store
-            .portal_products
-            .get_mut(&input.portal_product_id)
-            .and_then(|product| {
-                product
-                    .product_rest_endpoint_pages
-                    .get_mut(&input.product_rest_endpoint_page_id)
-            });
-        let Some(page) = stored else {
+        let Some(page) = product
+            .product_rest_endpoint_pages
+            .get_mut(&input.product_rest_endpoint_page_id)
+        else {
             return Err(UpdateProductRestEndpointPageErrorModeled::NotFoundException(
                 NotFoundException {
                     message: Some(

@@ -613,7 +613,9 @@ async fn the_key_a_deleted_response_held_is_free_for_a_recreate() {
 }
 
 /// A portal product OWNS its pages, so deleting the product takes them with it: a page of
-/// a product that is gone resolves to nothing, reported as a missing page.
+/// a product that is gone resolves to nothing one identifier earlier than the page, so
+/// every operation addressed under it — the read of a page as much as the create of one —
+/// reports the PRODUCT that resolved to nothing.
 #[tokio::test]
 async fn deleting_a_portal_product_takes_the_pages_it_owns_with_it() {
     let emulator = emulator();
@@ -662,7 +664,7 @@ async fn deleting_a_portal_product_takes_the_pages_it_owns_with_it() {
             "GET",
             &format!("{pages}/{page_id}"),
             None,
-            PRODUCT_PAGE_NOT_FOUND,
+            &portal_product_not_found(&product_id),
         )
         .await;
     }

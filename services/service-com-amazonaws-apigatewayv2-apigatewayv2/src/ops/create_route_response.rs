@@ -178,8 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // APIs", and an HTTP api has no route-response resource to create.
         if let Err(message) = crate::state::validate_protocol_restricted_resource(
             &api.protocol_type,
-            "Route responses",
-            crate::state::WEBSOCKET_PROTOCOL_TYPE,
+            crate::state::ProtocolRestrictedResource::websocket_only("Route responses"),
         ) {
             return Err(bad_request(&message));
         }

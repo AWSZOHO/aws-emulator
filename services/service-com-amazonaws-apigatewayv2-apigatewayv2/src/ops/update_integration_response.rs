@@ -212,11 +212,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An integration response belongs to the WebSocket two-way communication model
         // (`IntegrationResponse$ContentHandlingStrategy` is "Supported only for WebSocket
         // APIs"), so an api of another protocol type has no integration-response resource
-        // to patch — the same whole-resource gate `CreateIntegrationResponse` applies.
+        // to patch — the same whole-resource gate `CreateIntegrationResponse` applies, in
+        // the same words: the api of the other protocol may only be configured with a proxy
+        // integration, which leaves nothing for an integration response to configure.
         if let Err(message) = crate::state::validate_protocol_restricted_resource(
             &api.protocol_type,
-            "Integration responses",
-            crate::state::WEBSOCKET_PROTOCOL_TYPE,
+            crate::state::ProtocolRestrictedResource::websocket_only_non_proxy(
+                "IntegrationResponses",
+            ),
         ) {
             return Err(bad_request(&message));
         }

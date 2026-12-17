@@ -273,10 +273,11 @@ fn rows() -> Vec<Row> {
 /// whole child resource is named in the plural, a member that configures behaviour the
 /// other protocol does not implement is named as the request spells it and "is not
 /// permitted", a member that selects WORK the other protocol does not perform is named with
-/// its article and "is not supported", and a selection expression — a member that only
+/// its article and "is not supported", a selection expression — a member that only
 /// selects a resource of the other protocol — is named as a feature in prose that "is not
-/// necessary". Every row is listed, so a row added without its sentence fails here rather
-/// than going unchecked.
+/// necessary", and a flag the other protocol does not support at all is refused with the
+/// REMEDY, naming the resource the request asked it for. Every row is listed, so a row
+/// added without its sentence fails here rather than going unchecked.
 fn expected_message(case: &str) -> &'static str {
     match case {
         "a Model, a resource only a WebSocket api holds" => {
@@ -287,8 +288,11 @@ fn expected_message(case: &str) -> &'static str {
              with  a protocol type of HTTP"
         }
         "CreateRoute$ApiKeyRequired, a flag, set to true" => {
-            "Currently, ApiKeyRequired is not permitted for APIs with a protocol type of \
-             HTTP"
+            // The flag's refusal states the remedy and names the route it is asked for:
+            // a CREATE has not minted one, so the identifier is the absent-identifier
+            // spelling.
+            "ApiKeyRequired is not currently supported for HTTP APIs. Please set \
+             ApiKeyRequired to false for route null"
         }
         "CreateRoute$ModelSelectionExpression, a string member" => {
             "Currently, a model selection expression is not necessary for APIs with  a \

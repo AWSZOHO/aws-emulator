@@ -3,20 +3,25 @@
 //! End-to-end HTTP tests for the SENTENCE a `NotFoundException` carries when a
 //! `ProductPageId` addressed under a portal product resolves to no page.
 //!
-//! The rule: every operation addressed at ONE product page
-//! (`/v2/portalproducts/{PortalProductId}/productpages/{ProductPageId}`) refuses a page
-//! that resolves to nothing with HTTP 404, error code `NotFoundException` and the
+//! The rule: a page is addressed UNDER its product
+//! (`/v2/portalproducts/{PortalProductId}/productpages/{ProductPageId}`), so the path's two
+//! identifiers resolve in that ORDER and the refusal reports the FIRST one that named
+//! nothing — HTTP 404 and error code `NotFoundException` either way. A `PortalProductId`
+//! the account holds no product under is reported as the unresolved PRODUCT, in the
+//! account-qualified sentence every operation addressed under a product refuses an unknown
+//! one with; a page that is unknown under a product that EXISTS is reported with the
 //! portal-plane sentence that names the resource TYPE alone — fixed text for the whole
 //! class, with no variable part: it carries neither the page id, nor the product id, nor
 //! the account the lookup was made in. The reader (`GetProductPage`) and the writer
-//! (`UpdateProductPage`) share one sentence, so the wording cannot drift between them.
+//! (`UpdateProductPage`) share both sentences, so the wording cannot drift between them.
 //!
 //! The rows span the ways a page id resolves to nothing — a page that was created and
 //! then deleted, an id nothing ever minted (a short one, a single character, one at the
 //! modelled 30-character maximum, a mixed-case one outside the minted alphabet), an id
 //! this account minted under ANOTHER product, a live id addressed under a product nothing
 //! minted, and (for the reader, the only operation that models the member) a live page
-//! whose `ResourceOwnerAccountId` names another account. The id forms come from
+//! whose `ResourceOwnerAccountId` names another account — the last two being the rows where
+//! the PRODUCT is what resolved to nothing. The id forms come from
 //! `GetProductPage$ProductPageId`'s reported shape `__stringMin10Max30PatternAZ09`
 //! (len 10..30, pattern `^[a-z0-9]+$`); a request may address the URI with any string,
 //! which is why forms outside that shape are rows too.
@@ -32,6 +37,17 @@ const PRODUCTS: &str = "/v2/portalproducts";
 /// AWS's sentence for a product page that resolves to nothing: the whole sentence is
 /// fixed text naming the resource type, with nothing interpolated.
 const PRODUCT_PAGE_NOT_FOUND: &str = "ProductPage not found";
+
+/// AWS's sentence for a `PortalProductId` the account holds no product under: a product is
+/// addressed within an ACCOUNT, so the account the lookup was made in is named beside the
+/// id the request supplied. Written out here rather than taken from the service, so the
+/// cases assert the rule.
+fn product_not_found(portal_product_id: &str) -> String {
+    format!(
+        "Product not found in account {} with id {portal_product_id}",
+        engine::emulator_account_id()
+    )
+}
 
 /// The product pages collection of one product.
 fn pages_of(product_id: &str) -> String {
@@ -79,6 +95,9 @@ struct Case {
     /// Whether only the reader can be addressed this way: `ResourceOwnerAccountId` is
     /// modelled on `GetProductPage` alone.
     reader_only: bool,
+    /// The sentence this address is refused with: the page's own, or — where the PRODUCT is
+    /// what resolved to nothing — the product's account-qualified one.
+    expected: String,
 }
 
 /// The account another account's resource owner is named with: an id this emulator does
@@ -100,9 +119,14 @@ fn addressing_operations() -> Vec<(&'static str, &'static str, Option<Value>)> {
 }
 
 #[tokio::test]
-async fn every_operation_addressing_an_unresolvable_product_page_answers_one_fixed_sentence() {
+async fn every_operation_addressing_an_unresolvable_product_page_answers_the_kind_that_was_missing()
+{
     let emulator = emulator();
     let account = engine::emulator_account_id();
+
+    /// A `PortalProductId` nothing minted, for the rows where the PRODUCT is what resolves
+    /// to nothing.
+    const UNMINTED_PRODUCT: &str = "zzzzzzzzzz";
 
     let product_id = product(&emulator, "page-not-found-sentence").await;
     let other_product_id = product(&emulator, "page-not-found-sentence-other").await;
@@ -134,16 +158,21 @@ async fn every_operation_addressing_an_unresolvable_product_page_answers_one_fix
             label: "a page this product's delete removed".to_string(),
             uri: format!("{}/{deleted_page_id}", pages_of(&product_id)),
             reader_only: false,
+            expected: PRODUCT_PAGE_NOT_FOUND.to_string(),
         },
         Case {
             label: "a page minted under another product".to_string(),
             uri: format!("{}/{elsewhere_page_id}", pages_of(&product_id)),
             reader_only: false,
+            expected: PRODUCT_PAGE_NOT_FOUND.to_string(),
         },
+        // The two rows where the PRODUCT is the identifier that resolved to nothing: the
+        // page id is live, so what the caller has to fix is the one in front of it.
         Case {
             label: "a live page under a product nothing minted".to_string(),
-            uri: format!("{}/{live_page_id}", pages_of("zzzzzzzzzz")),
+            uri: format!("{}/{live_page_id}", pages_of(UNMINTED_PRODUCT)),
             reader_only: false,
+            expected: product_not_found(UNMINTED_PRODUCT),
         },
         Case {
             label: "a live page whose resource owner is another account".to_string(),
@@ -152,6 +181,7 @@ async fn every_operation_addressing_an_unresolvable_product_page_answers_one_fix
                 pages_of(&product_id)
             ),
             reader_only: true,
+            expected: product_not_found(&product_id),
         },
     ];
 
@@ -169,6 +199,7 @@ async fn every_operation_addressing_an_unresolvable_product_page_answers_one_fix
             label: format!("a page id nothing minted ({unminted:?})"),
             uri: format!("{}/{unminted}", pages_of(&product_id)),
             reader_only: false,
+            expected: PRODUCT_PAGE_NOT_FOUND.to_string(),
         });
     }
 
@@ -192,25 +223,35 @@ async fn every_operation_addressing_an_unresolvable_product_page_answers_one_fix
             );
             let message = as_str(&answered, "message");
             assert_eq!(
-                message, PRODUCT_PAGE_NOT_FOUND,
-                "case {label:?}: expected the refusal to carry \
-                 {PRODUCT_PAGE_NOT_FOUND:?}, got {message:?}"
+                message, case.expected,
+                "case {label:?}: expected the refusal to carry {:?}, got {message:?}",
+                case.expected
             );
-            // The sentence is fixed text for the whole class, so what came back over the
-            // wire interpolates none of the request's or the store's values.
-            for hidden in [
-                account,
-                ANOTHER_ACCOUNT,
-                product_id.as_str(),
-                other_product_id.as_str(),
-                deleted_page_id.as_str(),
-                elsewhere_page_id.as_str(),
-                live_page_id.as_str(),
-            ] {
+            // The PAGE's sentence is fixed text for the whole class, so what came back over
+            // the wire interpolates none of the request's or the store's values. The
+            // product's own sentence is the one that names an identifier, and only the
+            // product's.
+            if message == PRODUCT_PAGE_NOT_FOUND {
+                for hidden in [
+                    account,
+                    ANOTHER_ACCOUNT,
+                    product_id.as_str(),
+                    other_product_id.as_str(),
+                    deleted_page_id.as_str(),
+                    elsewhere_page_id.as_str(),
+                    live_page_id.as_str(),
+                ] {
+                    assert!(
+                        !message.contains(hidden),
+                        "case {label:?}: expected a sentence with no variable part, but \
+                         {message:?} carries {hidden:?}"
+                    );
+                }
+            } else {
                 assert!(
-                    !message.contains(hidden),
-                    "case {label:?}: expected a sentence with no variable part, but \
-                     {message:?} carries {hidden:?}"
+                    message.contains(account) && !message.contains(live_page_id.as_str()),
+                    "case {label:?}: expected the product sentence to name the account the \
+                     lookup was made in and no page id, got {message:?}"
                 );
             }
         }

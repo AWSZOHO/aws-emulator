@@ -188,8 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // written, so a later GetModels on such an api reports none.
         if let Err(message) = crate::state::validate_protocol_restricted_resource(
             &api.protocol_type,
-            "Models",
-            crate::state::WEBSOCKET_PROTOCOL_TYPE,
+            crate::state::ProtocolRestrictedResource::websocket_only("Models"),
         ) {
             return Err(bad_request(&message));
         }

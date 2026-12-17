@@ -201,8 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applies — so an api of another protocol type has no model to patch.
         if let Err(message) = crate::state::validate_protocol_restricted_resource(
             &api.protocol_type,
-            "Models",
-            crate::state::WEBSOCKET_PROTOCOL_TYPE,
+            crate::state::ProtocolRestrictedResource::websocket_only("Models"),
         ) {
             return Err(bad_request(&message));
         }

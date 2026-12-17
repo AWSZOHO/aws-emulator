@@ -2558,8 +2558,8 @@ pub fn portal_product_not_found_message(portal_product_id: &str) -> String {
 }
 
 /// The sentence this service answers `NotFoundException` with for a product page that
-/// resolves to nothing — an id the addressed product holds no page under (including one
-/// a `DeleteProductPage` has already removed), or a product that is itself unknown.
+/// resolves to nothing — an id the addressed product holds no page under, including one
+/// a `DeleteProductPage` has already removed.
 ///
 /// A product page is one of this API's PORTAL-plane resources, and those report an
 /// unresolved identifier by naming the resource TYPE alone — the form
@@ -2568,6 +2568,12 @@ pub fn portal_product_not_found_message(portal_product_id: &str) -> String {
 /// already holds. This is the whole sentence AWS's own answer for an unresolved product
 /// page carries: fixed text with no variable part, as a recorded read of a page that had
 /// just been deleted shows.
+///
+/// This is the sentence for the PAGE. A page is addressed UNDER its product, so a request
+/// whose `PortalProductId` names no product resolves to nothing one identifier earlier and
+/// is reported as the unresolved PRODUCT instead
+/// ([`portal_product_not_found_message`]) — the caller learns which of the two identifiers
+/// it has to fix.
 pub const PRODUCT_PAGE_NOT_FOUND_MESSAGE: &str = "ProductPage not found";
 
 /// How [`invalid_identifier_message`] names a VPC LINK ("Invalid Vpc Link identifier
@@ -2836,8 +2842,12 @@ pub const MAX_STAGE_VARIABLE_VALUE_LEN: usize = 2048;
 /// Neither is a modelled trait, so the request walk does not enforce them and this
 /// does.
 ///
-/// `Ok(())` or the message for the operation's `BadRequestException`: it names the
-/// variable and the rule it broke.
+/// `Ok(())` or the message for the operation's `BadRequestException`. A NAME the rule does
+/// not admit is refused in the service's own words for that rule: it names the kind of
+/// thing that was invalid, quotes the offending name from the request, and states the rule
+/// as the remedy to apply — "Invalid stage variable name: <name>.  Please use names with
+/// only word characters." (the doubled space before "Please" is the service's own, so it is
+/// reproduced rather than normalised).
 pub fn validate_stage_variables<'a, I>(variables: I) -> Result<(), String>
 where
     I: IntoIterator<Item = (&'a String, &'a String)>,
@@ -2849,8 +2859,8 @@ where
                 .all(|character| character.is_ascii_alphanumeric() || character == '_')
         {
             return Err(format!(
-                "Invalid value for StageVariables: variable names can have alphanumeric \
-                 and underscore characters, got '{name}'."
+                "Invalid stage variable name: {name}.  Please use names with only word \
+                 characters."
             ));
         }
         let length = value.chars().count();

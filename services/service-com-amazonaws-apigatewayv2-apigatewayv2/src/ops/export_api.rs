@@ -223,8 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service goes through.
         if let Err(message) = crate::state::validate_protocol_restricted_resource(
             &api.protocol_type,
-            EXPORT_RESOURCE_PLURAL,
-            crate::state::HTTP_PROTOCOL_TYPE,
+            crate::state::ProtocolRestrictedResource::http_only(EXPORT_RESOURCE_PLURAL),
         ) {
             return Err(bad_request(message));
         }

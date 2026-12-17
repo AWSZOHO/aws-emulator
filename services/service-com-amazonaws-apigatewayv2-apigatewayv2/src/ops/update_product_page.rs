@@ -173,15 +173,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // A product page is addressed UNDER its product
-        // (`PATCH /v2/portalproducts/{PortalProductId}/productpages/{ProductPageId}`), so
-        // an unknown product and an unknown page under a known one both name no page: 404
-        // `NotFoundException`, with the sentence `GetProductPage` refuses an unknown page
-        // with.
-        let stored = store
-            .portal_products
-            .get_mut(&input.portal_product_id)
-            .and_then(|product| product.product_pages.get_mut(&input.product_page_id));
-        let Some(page) = stored else {
+        // (`PATCH /v2/portalproducts/{PortalProductId}/productpages/{ProductPageId}`), so the
+        // path's two identifiers resolve in that ORDER and the refusal reports the first one
+        // that named nothing. An id the account holds no product under is reported as the
+        // unresolved PRODUCT, in the account-qualified sentence every operation that works
+        // under a product refuses an unknown one with (`DeleteProductPage`,
+        // `CreateProductPage`; see [`crate::state::portal_product_not_found_message`]), so a
+        // caller learns WHICH of the two identifiers it has to fix.
+        let Some(product) = store.portal_products.get_mut(&input.portal_product_id) else {
+            return Err(UpdateProductPageErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::portal_product_not_found_message(
+                        &input.portal_product_id,
+                    )),
+                    resource_type: ::std::option::Option::None,
+                },
+            )
+            .into());
+        };
+
+        // The product resolved, so what is unknown is the PAGE: 404 `NotFoundException` with
+        // the sentence `GetProductPage` refuses an unknown page with.
+        let Some(page) = product.product_pages.get_mut(&input.product_page_id) else {
             return Err(UpdateProductPageErrorModeled::NotFoundException(
                 NotFoundException {
                     message: Some(

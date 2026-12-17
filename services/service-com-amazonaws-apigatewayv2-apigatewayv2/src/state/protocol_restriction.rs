@@ -14,7 +14,9 @@
 //! API Gateway words the refusal per restricted thing rather than from one template:
 //!
 //! * a whole child resource is named in the plural and "not permitted"
-//!   ("Currently, Models are not permitted for APIs with a protocol type of HTTP");
+//!   ("Currently, Models are not permitted for APIs with a protocol type of HTTP"), unless
+//!   the service states WHY the other protocol has no such resource, in which case the
+//!   reason is part of the sentence ([`ResourceProtocolRefusal`]);
 //! * a member that configures behaviour the other protocol does not have is named as the
 //!   request spells it and is likewise "not permitted";
 //! * a member that only SELECTS something — a selection expression — is named as the
@@ -32,7 +34,12 @@
 //!   configured with it;
 //! * a VALUE only one protocol's APIs implement — not the member carrying it, which an api of
 //!   either protocol carries — is named with the protocol that HAS it ("Currently, JWT
-//!   authorization type is restricted to APIs with a protocol type of HTTP").
+//!   authorization type is restricted to APIs with a protocol type of HTTP");
+//! * a member the other protocol's APIs do not support AT ALL and whose value the caller can
+//!   simply turn off is refused with the REMEDY: the member, the protocol's APIs that do not
+//!   support it, and the request to set the member to false on the resource being configured,
+//!   named by kind and identifier ("ApiKeyRequired is not currently supported for HTTP APIs.
+//!   Please set ApiKeyRequired to false for route null").
 //!
 //! Which sentence a member takes is therefore a property of the MEMBER, carried on
 //! [`ProtocolRestrictedMember`], not of the operation that happened to receive it.
@@ -41,7 +48,7 @@ use super::*;
 
 /// How API Gateway words the refusal of one [`ProtocolRestrictedMember`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProtocolRefusal {
+pub enum ProtocolRefusal<'a> {
     /// The member configures behaviour the other protocol has no implementation of, so
     /// the api MAY NOT carry it: the sentence names the member as the request spells it
     /// and reads "<Member> is not permitted".
@@ -69,6 +76,21 @@ pub enum ProtocolRefusal {
     /// every form. So a member added to the gate takes the form its own recording shows, and
     /// never one chosen by analogy with the member above it.
     NotSupported,
+    /// A member whose behaviour the other protocol's APIs do not implement and whose value the
+    /// caller can simply turn OFF. The sentence states the remedy rather than the
+    /// prohibition: it names the member, says it is not currently supported for the APIs of
+    /// the protocol the request was aimed at, and asks for the member to be set to `false` on
+    /// the resource being configured, named by its kind and its identifier.
+    ///
+    /// A CREATE has not minted that resource yet, so it has no identifier to name and the
+    /// service renders the absent one as [`ABSENT_RESOURCE_IDENTIFIER`]; a patch names the
+    /// resource the request addressed.
+    UnsupportedSetToFalse {
+        /// The kind of resource the request configures, as the sentence names it ("route").
+        resource: &'a str,
+        /// That resource's identifier, or `None` where the request addresses no resource yet.
+        identifier: Option<&'a str>,
+    },
     /// A VALUE the member may carry whose behaviour one protocol's APIs alone implement. The
     /// MEMBER is carried by an api of either protocol, so the sentence names the thing asked
     /// for and the protocol that HAS it rather than the api's own: "Currently, <thing> is
@@ -82,6 +104,12 @@ pub enum ProtocolRefusal {
 /// for WebSocket APIs" and both "affect the log entries pushed to Amazon CloudWatch Logs"
 /// (`RouteSettings$DataTraceEnabled`), so they switch the one facility and share its sentence.
 pub const EXECUTION_LOGS_FACILITY: &str = "Execution logs";
+
+/// How a refusal that names the resource being configured renders an identifier the request
+/// does not carry: a create has not minted the resource yet, so the service spells the
+/// absent identifier out rather than leaving a gap in the sentence (see
+/// [`ProtocolRefusal::UnsupportedSetToFalse`]).
+pub const ABSENT_RESOURCE_IDENTIFIER: &str = "null";
 
 /// One request member the model restricts to APIs of a single `ProtocolType`.
 ///
@@ -103,7 +131,7 @@ pub struct ProtocolRestrictedMember<'a> {
     /// may send those to an api of either protocol.
     pub configured: bool,
     /// Which of the service's sentences this member's refusal carries.
-    pub refusal: ProtocolRefusal,
+    pub refusal: ProtocolRefusal<'a>,
 }
 
 impl<'a> ProtocolRestrictedMember<'a> {
@@ -162,6 +190,26 @@ impl<'a> ProtocolRestrictedMember<'a> {
         }
     }
 
+    /// A member whose documentation reads "Supported only for WebSocket APIs", which the
+    /// other protocol's APIs do not support at all and whose value a caller can turn off: the
+    /// refusal states the remedy and names the resource being configured — `resource` is the
+    /// kind, `identifier` its id, `None` on a create that has not minted one (see
+    /// [`ProtocolRefusal::UnsupportedSetToFalse`]).
+    pub fn websocket_only_unsupported_flag(
+        member: &'a str,
+        resource: &'a str,
+        identifier: Option<&'a str>,
+        configured: bool,
+    ) -> Self {
+        Self {
+            refusal: ProtocolRefusal::UnsupportedSetToFalse {
+                resource,
+                identifier,
+            },
+            ..Self::websocket_only(member, configured)
+        }
+    }
+
     /// A VALUE whose behaviour only HTTP APIs implement, carried by a member an api of either
     /// protocol carries: the refusal names the thing asked for and the protocol that has it
     /// (see [`ProtocolRefusal::RestrictedTo`]).
@@ -197,6 +245,18 @@ impl<'a> ProtocolRestrictedMember<'a> {
             ProtocolRefusal::FacilityUnsupported(facility) => {
                 format!("{facility} are not supported on protocolType {protocol_type}")
             }
+            // The protocol is named as the APIs that do not support the member ("for HTTP
+            // APIs"), and the resource the caller is asked to fix carries its identifier —
+            // the one the request addressed, or the absent-identifier spelling.
+            ProtocolRefusal::UnsupportedSetToFalse {
+                resource,
+                identifier,
+            } => format!(
+                "{member} is not currently supported for {protocol_type} APIs. Please set \
+                 {member} to false for {resource} {}",
+                identifier.unwrap_or(ABSENT_RESOURCE_IDENTIFIER),
+                member = self.member,
+            ),
             // The protocol this form names is the SUPPORTING one, not the api's: what the
             // sentence states is where the thing asked for is served.
             ProtocolRefusal::RestrictedTo => format!(
@@ -270,26 +330,105 @@ pub fn validate_protocol_restricted_members(
     Ok(())
 }
 
+/// How API Gateway words the refusal of one whole [`ProtocolRestrictedResource`].
+///
+/// As for a member ([`ProtocolRefusal`]), the sentence belongs to the RESOURCE and not to
+/// the operation that received the request, so the create and the patch of one resource
+/// cannot word it two ways.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceProtocolRefusal {
+    /// The api of the other protocol simply may not carry the resource: the sentence names
+    /// it in the plural and reads "Currently, <Resources> are not permitted for APIs with a
+    /// protocol type of <protocol>".
+    NotPermitted,
+    /// The resource configures the behaviour of an integration, and the other protocol's
+    /// APIs may only be configured with a PROXY integration — one that hands the call
+    /// through untouched, leaving nothing for such a resource to configure. The sentence
+    /// states that reason: "<Resources> are currently not supported for this API protocol
+    /// type. This is because the API may only be configured with proxy integration at this
+    /// time." The api's own protocol is not named, because the reason holds for whichever
+    /// protocol only proxies.
+    NotSupportedProxyIntegrationOnly,
+}
+
+/// One whole child resource the model restricts to APIs of a single `ProtocolType` — the
+/// resource-level counterpart of [`ProtocolRestrictedMember`], for a create or a patch whose
+/// every member is moot once the parent api's protocol is wrong.
+#[derive(Debug, Clone, Copy)]
+pub struct ProtocolRestrictedResource<'a> {
+    /// The resource as the service's own messages name it, in the plural and in the
+    /// spelling the sentence it takes uses (`Models`, `Route responses`,
+    /// `IntegrationResponses`).
+    pub resource_plural: &'a str,
+    /// The one `ProtocolType` whose APIs hold the resource, from `PROTOCOL_TYPE_VALUES`.
+    pub supported_by: &'a str,
+    /// Which of the service's sentences this resource's refusal carries.
+    pub refusal: ResourceProtocolRefusal,
+}
+
+impl<'a> ProtocolRestrictedResource<'a> {
+    /// A resource only a WebSocket api holds, refused with the plural "not permitted"
+    /// sentence.
+    pub fn websocket_only(resource_plural: &'a str) -> Self {
+        Self {
+            resource_plural,
+            supported_by: WEBSOCKET_PROTOCOL_TYPE,
+            refusal: ResourceProtocolRefusal::NotPermitted,
+        }
+    }
+
+    /// A resource only an HTTP api holds, refused with the plural "not permitted" sentence.
+    pub fn http_only(resource_plural: &'a str) -> Self {
+        Self {
+            supported_by: HTTP_PROTOCOL_TYPE,
+            ..Self::websocket_only(resource_plural)
+        }
+    }
+
+    /// A resource only a WebSocket api holds because it configures a NON-PROXY
+    /// integration's behaviour, refused with the sentence that states that reason (see
+    /// [`ResourceProtocolRefusal::NotSupportedProxyIntegrationOnly`]).
+    pub fn websocket_only_non_proxy(resource_plural: &'a str) -> Self {
+        Self {
+            refusal: ResourceProtocolRefusal::NotSupportedProxyIntegrationOnly,
+            ..Self::websocket_only(resource_plural)
+        }
+    }
+
+    /// The sentence this resource's refusal carries, for an api of `protocol_type`.
+    fn refusal_message(&self, protocol_type: &str) -> String {
+        match self.refusal {
+            ResourceProtocolRefusal::NotPermitted => format!(
+                "Currently, {} are not permitted for APIs with a protocol type of \
+                 {protocol_type}",
+                self.resource_plural
+            ),
+            ResourceProtocolRefusal::NotSupportedProxyIntegrationOnly => format!(
+                "{} are currently not supported for this API protocol type. This is \
+                 because the API may only be configured with proxy integration at this \
+                 time.",
+                self.resource_plural
+            ),
+        }
+    }
+}
+
 /// Refuse a child resource one protocol's APIs have no behaviour for, on an api of
 /// another protocol — the whole-resource form of
 /// [`validate_protocol_restricted_members`], for a create whose every member is moot
 /// once the parent's protocol is wrong.
 ///
-/// `resource_plural` names the resource as the service's own messages do (`Models`,
-/// `Route responses`), and the message is the sentence API Gateway answers such a
-/// request with, built from the parent api's protocol type: "Currently, Models are not
-/// permitted for APIs with a protocol type of HTTP". `Ok(())` or the message for the
-/// operation's `BadRequestException`.
+/// `Ok(())` or the message for the operation's `BadRequestException`: the resource's own
+/// sentence (see [`ResourceProtocolRefusal`]), carrying the protocol type of the api the
+/// request was aimed at where that sentence names it. Every operation that works on one
+/// kind of restricted resource routes through here, so its create, its patch and its
+/// export cannot word the refusal differently.
 pub fn validate_protocol_restricted_resource(
     protocol_type: &str,
-    resource_plural: &str,
-    supported_by: &str,
+    resource: ProtocolRestrictedResource<'_>,
 ) -> Result<(), String> {
-    if protocol_type == supported_by {
+    if protocol_type == resource.supported_by {
         return Ok(());
     }
-    Err(format!(
-        "Currently, {resource_plural} are not permitted for APIs with a protocol type \
-         of {protocol_type}"
-    ))
+    Err(resource.refusal_message(protocol_type))
 }

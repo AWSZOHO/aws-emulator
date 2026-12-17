@@ -7,8 +7,9 @@
 //! `DELETE /v2/portalproducts/{PortalProductId}` takes all of them with the product, answers
 //! the modelled empty `204` that states the length it has, and leaves every product the call
 //! did not address holding exactly what it held, members and all.** Afterwards the product's
-//! own reader reports the account-qualified product sentence, and each reader of something
-//! that was under it reports that KIND's own unresolved-identifier sentence.
+//! own reader reports the account-qualified product sentence, and so does every reader of
+//! something that was under it: a page is addressed UNDER its product, so the product is the
+//! identifier that resolved to nothing.
 //! `smithy_query(query="operation",operation="DeletePortalProduct")` gives
 //! `http {method: DELETE, uri: /v2/portalproducts/{PortalProductId}, code: 204}` over an
 //! output of `Unit`, with `PortalProductId` a required `httpLabel`.
@@ -38,13 +39,6 @@ use crate::product_rest_endpoint_page_lifecycle::{
 /// The error code every reader of an identifier that resolves to nothing carries, from the
 /// model's own 404 error.
 const NOT_FOUND: &str = "NotFoundException";
-
-/// The sentence a `ProductPage` that resolves to nothing is reported with
-/// (`not_found_sentence_per_addressing_operation` owns the full table of these).
-const PRODUCT_PAGE_NOT_FOUND: &str = "ProductPage not found";
-
-/// The sentence a `ProductRestEndpointPage` that resolves to nothing is reported with.
-const REST_ENDPOINT_PAGE_NOT_FOUND: &str = "ProductRestEndpointPage not found";
 
 /// The policy document a product with no sharing policy of its own reports: a product shared
 /// with nobody grants nothing.
@@ -401,7 +395,8 @@ async fn deleting_a_portal_product_removes_everything_it_owns_and_nothing_else()
             &product_not_found(&deleted.portal_product_id),
         )
         .await;
-        // So did every page it owned, each reported as that kind of page resolving to nothing.
+        // So did every page it owned. A page is addressed UNDER its product, so the id that
+        // resolved to nothing is the PRODUCT's and the sentence is the account-qualified one.
         for page in &deleted.product_pages {
             assert_not_found(
                 &emulator,
@@ -411,7 +406,7 @@ async fn deleting_a_portal_product_removes_everything_it_owns_and_nothing_else()
                     "{}/{page}",
                     product_pages_of(&deleted.portal_product_id)
                 ),
-                PRODUCT_PAGE_NOT_FOUND,
+                &product_not_found(&deleted.portal_product_id),
             )
             .await;
         }
@@ -424,7 +419,7 @@ async fn deleting_a_portal_product_removes_everything_it_owns_and_nothing_else()
                     "{}/{page}",
                     rest_endpoint_pages_of(&deleted.portal_product_id)
                 ),
-                REST_ENDPOINT_PAGE_NOT_FOUND,
+                &product_not_found(&deleted.portal_product_id),
             )
             .await;
         }

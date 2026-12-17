@@ -495,6 +495,10 @@ pub const PRODUCT_REST_ENDPOINT_PAGE_RESOURCE_SEGMENT: &str = "/productrestendpo
 /// [`invalid_identifier_message`]) — so the sentence names neither the account nor the
 /// identifiers the request carried. Held here once so the wording cannot drift between the
 /// readers and the writers of one page.
+///
+/// This is the sentence for the PAGE: a request whose `PortalProductId` names no product
+/// resolves to nothing one identifier earlier, and is reported as the unresolved product
+/// ([`portal_product_not_found_message`]) by every operation addressed under a product.
 pub const PRODUCT_REST_ENDPOINT_PAGE_NOT_FOUND_MESSAGE: &str = "ProductRestEndpointPage not found";
 
 /// The ARN of a stored product REST endpoint page.
