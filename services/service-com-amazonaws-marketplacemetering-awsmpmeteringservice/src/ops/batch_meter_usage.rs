@@ -58,20 +58,18 @@
 //!   single product those licenses grant — so a set of ARNs that does not resolve to
 //!   one published product, for the customers the records name, inside the licenses'
 //!   activation periods, is `InvalidLicenseException`.
-//! * A request that names BOTH is a seller MIGRATING from one style to the other, and each
-//!   member still identifies what the model says it identifies: the request-level code names
-//!   the published product the batch meters against, and each record's `LicenseArn` names the
-//!   agreement that record's usage is billed under. Such a batch is METERED, not refused —
-//!   "Sending metering records with both `ProductCode` and `LicenseArn` for the same customer
-//!   within the same hour will result in duplicate billing", which only a processed record can
-//!   be, and the agreement is part of the ledger's de-duplication key, so the same usage
-//!   reported under both styles is two records. Each identifier keeps its own documented
-//!   refusal: a code no seller published is `InvalidProductCodeException` ("the product code
-//!   passed does not match the product code used for publishing the product"), and a license
-//!   that is not a valid, active license of that product for the customer the record names is
-//!   `InvalidLicenseException`. A `ProductCode` submitted EMPTY names no product, so it is not
-//!   a second identifier: such a request is on the license style like one that left the member
-//!   out.
+//! * A request that names BOTH is on neither style: one call identifies its product ONE way,
+//!   so a `ProductCode` named beside the licenses the records carry is the member the license
+//!   integration does not take — "do NOT include `ProductCode` at the request level" — and the
+//!   whole request is refused with `InvalidProductCodeException` and the fixed sentence for
+//!   that member ([`crate::state::UNSUPPORTED_PRODUCT_CODE_MESSAGE`]), before the code is
+//!   looked up or any license is resolved, with nothing metered. The member's duplicate-billing
+//!   warning is about the migration ACROSS calls that the same sentence then tells a seller how
+//!   to avoid — "stop sending `ProductCode` before you start sending `LicenseArn`" — the same
+//!   usage reported in one batch under the product and in another under the agreement, which is
+//!   two records in the ledger because the agreement is part of its de-duplication key.
+//!   A `ProductCode` submitted EMPTY names no product, so it is not a second identifier: such a
+//!   request is on the license style like one that left the member out.
 //! * A request that names neither identifies no product at all: it named nothing for the
 //!   member that names one, and is refused as that unnamed member.
 //!
@@ -305,7 +303,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .usage_records
             .iter()
             .any(|record| record_license_arn(record).is_some());
-        let licensed = named_product_code.is_empty() && license_named;
 
         // A `ProductCode` is the REQUEST's own member, so it is resolved before the
         // records are read at all: a batch naming a product nobody published is refused
@@ -316,12 +313,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an empty value, because the `""` the model would default to is not a value a
         // caller sent.
         //
-        // A request that names BOTH is a seller migrating between the two styles. Each
-        // member keeps the thing it identifies — the request-level code the product, each
-        // record's license the agreement its usage is billed under — so the code is
-        // resolved against the catalog exactly as it is for a batch carrying no license,
-        // and the licenses are resolved below, against that same product.
-        let named_product = if licensed {
+        // A request that names BOTH identifies its product twice, and one call identifies
+        // it ONE way: the member the license integration does not take is refused for being
+        // named at all — "do NOT include `ProductCode` at the request level" — so this is
+        // answered before the code is looked up and before any license is resolved, and the
+        // sentence names no value because no value is what was rejected.
+        if !named_product_code.is_empty() && license_named {
+            return Err(BatchMeterUsageErrorModeled::InvalidProductCodeException(
+                InvalidProductCodeException {
+                    message: Some(crate::state::UNSUPPORTED_PRODUCT_CODE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        // Past that guard exactly one style named the product: a batch whose records carry
+        // licenses is on the license style, and every other batch is on the code's.
+        let named_product = if license_named {
             None
         } else {
             if let Some(clause) = crate::service::required_members::member_naming_nothing(
@@ -403,30 +410,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Each BatchMeterUsage request is for only one product": every record is
         // metered against this one published product, so a set of licenses that resolves
-        // to no single published product fails the whole call.
-        let claims = licensed_usages(&input.usage_records);
-        let unresolvable_licenses = || {
-            BatchMeterUsageErrorModeled::InvalidLicenseException(InvalidLicenseException {
-                message: Some(crate::state::INVALID_LICENSE_MESSAGE.to_string()),
-            })
-        };
+        // to no single published product fails the whole call. A batch whose own member
+        // named the product carries no license at all — a request naming both was refused
+        // above — so this is the license style's resolution alone.
         let product_code = match named_product {
-            // The request named the product. A record may still name the AGREEMENT its
-            // usage is billed under, and that agreement is one of this product's: a
-            // license this store does not hold, one granted to another buyer, one whose
-            // activation period does not cover the reported instant, or one granting
-            // another product is `InvalidLicenseException` — "Ensure the LicenseArn is
-            // valid, matches the customer, and usage is within the license activation
-            // period" — never a refusal of the code, which names a published product.
-            Some(product_code) => {
-                if !state.licenses_grant_product(&product_code, &claims) {
-                    return Err(unresolvable_licenses().into());
-                }
-                product_code
-            }
+            Some(product_code) => product_code,
             None => state
-                .licensed_product(&claims)
-                .ok_or_else(unresolvable_licenses)?,
+                .licensed_product(&licensed_usages(&input.usage_records))
+                .ok_or_else(|| {
+                    BatchMeterUsageErrorModeled::InvalidLicenseException(InvalidLicenseException {
+                        message: Some(crate::state::INVALID_LICENSE_MESSAGE.to_string()),
+                    })
+                })?,
         };
         // Only the two sets the decisions below read are taken out of the store, so the
         // immutable borrow ends before the ledger writes without copying the whole
@@ -474,12 +469,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default();
 
             // The agreement this record's usage is billed under: the license the RECORD
-            // names, whichever member identified the batch's product. A record that names
-            // none is metered against the product alone, so it carries no agreement — and
-            // because the agreement is part of the ledger's de-duplication key, the same
-            // usage reported once under an agreement and once under the product alone is
-            // two records, which is the duplicate billing
-            // `BatchMeterUsageRequest$ProductCode` warns a migrating seller about.
+            // names. A record that names none is metered against the product alone, so it
+            // carries no agreement — and because the agreement is part of the ledger's
+            // de-duplication key, the same usage reported in one batch under an agreement
+            // and in another under the product alone is two records, which is the duplicate
+            // billing `BatchMeterUsageRequest$ProductCode` warns a migrating seller about.
             let license_arn = record_license_arn(&record).map(ToString::to_string);
 
             // Not entitled: the record is reported back unhonored, and nothing is
@@ -602,9 +596,8 @@ fn record_license_arn(record: &UsageRecord) -> Option<&str> {
 /// The claim every record of a batch makes on a license: the ARN it named (`None` when it
 /// named none), the buyer it meters for, and the instant that usage falls at.
 ///
-/// One reading for both styles, so the batch that RESOLVES its product from the licenses
-/// and the batch that checks the licenses against the product its own member named read the
-/// records the same way.
+/// One reading for every record of a license-named batch, so the set of claims the product is
+/// resolved from is the set each record was read into.
 fn licensed_usages(records: &[UsageRecord]) -> Vec<crate::state::LicensedUsage<'_>> {
     records
         .iter()

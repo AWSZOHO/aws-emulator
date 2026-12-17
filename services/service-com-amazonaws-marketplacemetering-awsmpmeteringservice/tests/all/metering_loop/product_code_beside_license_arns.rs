@@ -3,315 +3,237 @@
 //! What a `BatchMeterUsage` request that names a `ProductCode` BESIDE the licenses its
 //! records carry is answered.
 //!
-//! `BatchMeterUsageRequest$ProductCode` states the outcome of sending both identifiers, and
-//! it is not a refusal: "Sending metering records with both `ProductCode` and `LicenseArn`
-//! for the same customer within the same hour will result in duplicate billing. If you are
-//! migrating from product-based metering to license-based metering, stop sending
-//! `ProductCode` before you start sending `LicenseArn`." Only a PROCESSED record can be
-//! billed, let alone billed twice.
+//! One call identifies its product ONE way. `BatchMeterUsageRequest$ProductCode` names the
+//! two styles and which member belongs to which: "`ProductCode` is required only for legacy
+//! integrations that use `CustomerIdentifier`. For new integrations using `LicenseArn`
+//! (Concurrent Agreements), do NOT include `ProductCode` at the request level. The
+//! `LicenseArn` in each `UsageRecord` identifies both the product and the specific
+//! agreement." So a request that supplies a non-empty `ProductCode` while any of its records
+//! names a `LicenseArn` has named the member the license integration does not take, and the
+//! whole request is refused with `InvalidProductCodeException` (HTTP 400) and the fixed
+//! sentence for that member — before the code is looked up in the catalog and before any
+//! license is resolved, with nothing metered.
 //!
-//! So the rule driven here is that each identifier identifies what the model says it
-//! identifies, whichever other member the request also carries: the request-level code names
-//! the published product the batch meters against, and a record's `LicenseArn` names the
-//! agreement that record's usage is billed under. A batch naming both is metered, each record
-//! under the agreement it named — and since the agreement is part of the ledger's
-//! de-duplication key, the same usage reported once under an agreement and once under the
-//! product alone is two records, which is the duplicate billing the member warns about.
+//! The sentence names no value because no value is what was rejected: the remedy is to drop
+//! the member and keep the ARNs, whichever code was sent. The member's duplicate-billing
+//! warning is about the migration ACROSS calls that the same sentence tells a seller how to
+//! avoid ("stop sending `ProductCode` before you start sending `LicenseArn`"): one hour
+//! reported in one batch under the product and in another under the agreement is two records,
+//! because the agreement is part of the ledger's de-duplication key.
 //!
-//! Each identifier keeps its own documented refusal, and neither answers for the other:
-//! `InvalidProductCodeException` is "the product code passed does not match the product code
-//! used for publishing the product" (the parent suite's table), and
-//! `InvalidLicenseException` is "Ensure the LicenseArn is valid, matches the customer, and
-//! usage is within the license activation period" — which, for a batch whose own member
-//! already named the product, includes a license granting a DIFFERENT product.
-//!
-//! The tables below differ along what the rule generalises over: which product the request
-//! names, how many agreements one buyer reports under, whether a record names an agreement
-//! at all, the form the record names its buyer in, the quantity member, the dimension, and —
-//! for the refusals — the way the named license fails to be an agreement of that product.
+//! The refusal table's rows differ along what the rule generalises over: whether the catalog
+//! holds the code at all, which product it names, the length and form of the code, how many
+//! records the batch carries and where in it the agreement-naming records sit, whether some
+//! records name no agreement, the form the records name their buyer in, the quantity member
+//! and the dimension. The served table then pins the boundary — each member ALONE still
+//! identifies the product it is documented to identify.
 
 use serde_json::{json, Value};
 
 use super::*;
 
-/// One served batch: the product the request names, the records it carries, the `Status`
-/// each record must be answered with in input order, and the `(product code, agreement)`
-/// pair of every record the ledger must hold afterwards.
-struct MigrationRow {
+/// The whole sentence a request that named both identifiers is refused with: fixed text for
+/// this error class, carrying no product code, customer or ARN from the request. Spelled by
+/// the suite that drives the class, and read by the parent suite's one row for it, so the two
+/// cannot drift apart.
+pub(crate) const UNSUPPORTED_PRODUCT_CODE: &str =
+    "ProductCode is not supported for this product. Provide LicenseArn and retry";
+
+/// One refused batch: the `ProductCode` the request names beside its records' agreements, and
+/// the records it carries.
+struct BothIdentifiersRow {
     case: &'static str,
-    product_code: &'static str,
+    product_code: String,
     records: Vec<Value>,
-    statuses: Vec<&'static str>,
-    ledger: Vec<(&'static str, Option<&'static str>)>,
 }
 
-/// A record that names NO agreement: the usage is metered against the request's own
-/// `ProductCode`, as a legacy integration reports it. The parent suite's own reading of a
-/// record's buyer, so both tables name a buyer the one way.
+/// A record that names NO agreement: its usage would be metered against the request's own
+/// `ProductCode`, as a legacy integration reports it.
 fn product_named_record(customer: &str, timestamp: i64) -> Value {
     record_naming(timestamp, None, Some(customer), DIMENSIONS[0])
 }
 
-/// The batches a migrating seller sends, and what each must be answered.
-fn migration_rows(now: i64) -> Vec<MigrationRow> {
+/// The batches that name both identifiers, and so are refused whole.
+fn both_identifiers_rows(now: i64) -> Vec<BothIdentifiersRow> {
     vec![
-        MigrationRow {
-            case: "one record under an agreement of the very product the request named",
-            product_code: PRODUCT,
+        BothIdentifiersRow {
+            case: "the published code the records' own agreement grants",
+            product_code: PRODUCT.to_string(),
             records: vec![licensed_record(
                 LICENSE_BY_ACCOUNT,
                 CUSTOMER_BY_ACCOUNT,
                 now - 3600,
             )],
-            statuses: vec!["Success"],
-            ledger: vec![(PRODUCT, Some(LICENSE_BY_ACCOUNT))],
         },
-        MigrationRow {
-            case: "two agreements of one buyer, same dimension and hour",
-            product_code: PRODUCT,
+        BothIdentifiersRow {
+            // The catalog is never consulted, so a code it does not hold is refused for
+            // having been named rather than for naming no published product.
+            case: "a code nobody published",
+            product_code: UNKNOWN_PRODUCT.to_string(),
+            records: vec![licensed_record(
+                LICENSE_BY_ACCOUNT,
+                CUSTOMER_BY_ACCOUNT,
+                now - 3600,
+            )],
+        },
+        BothIdentifiersRow {
+            case: "a published code naming another product than the agreement does",
+            product_code: UNSUBSCRIBED_PRODUCT.to_string(),
+            records: vec![licensed_record(
+                LICENSE_BY_ACCOUNT,
+                CUSTOMER_BY_ACCOUNT,
+                now - 3600,
+            )],
+        },
+        BothIdentifiersRow {
+            // `ProductCode`'s `@length` maximum is 255
+            // (`smithy_query(query="shape", shape="ProductCode")`).
+            case: "a code at the modelled maximum length",
+            product_code: "z".repeat(255),
+            records: vec![licensed_record(
+                LICENSE_BY_ACCOUNT,
+                CUSTOMER_BY_ACCOUNT,
+                now - 60,
+            )],
+        },
+        BothIdentifiersRow {
+            // ANY record naming an agreement is enough: the member is sent at the REQUEST
+            // level, so it is named beside every record the batch carries.
+            case: "only the last of three records names an agreement",
+            product_code: PRODUCT.to_string(),
             records: vec![
-                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
+                product_named_record(CUSTOMER_BY_ACCOUNT, now - 3600),
+                product_named_record(CUSTOMER_BY_ACCOUNT, now - 1800),
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 900),
+            ],
+        },
+        BothIdentifiersRow {
+            case: "the first of two records names an agreement, the other names none",
+            product_code: PRODUCT.to_string(),
+            records: vec![
                 licensed_record(SECOND_LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ],
-            statuses: vec!["Success", "Success"],
-            ledger: vec![
-                (PRODUCT, Some(LICENSE_BY_ACCOUNT)),
-                (PRODUCT, Some(SECOND_LICENSE_BY_ACCOUNT)),
-            ],
-        },
-        MigrationRow {
-            // The documented outcome of the migration itself: one usage reported under the
-            // agreement and under the product alone is billed twice.
-            case: "the same usage under an agreement and under the product alone",
-            product_code: PRODUCT,
-            records: vec![
-                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
                 product_named_record(CUSTOMER_BY_ACCOUNT, now - 3600),
             ],
-            statuses: vec!["Success", "Success"],
-            ledger: vec![(PRODUCT, Some(LICENSE_BY_ACCOUNT)), (PRODUCT, None)],
         },
-        MigrationRow {
+        BothIdentifiersRow {
             case: "an agreement naming its buyer by the legacy identifier, a decimal quantity",
-            product_code: PRODUCT,
+            product_code: PRODUCT.to_string(),
             records: vec![json!({
                 "Timestamp": now - 23 * 3600,
                 "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
-                "Dimension": "Bandwidth",
+                "Dimension": DIMENSIONS[1],
                 "QuantityAsDecimal": "2.5",
                 "LicenseArn": LICENSE_BY_IDENTIFIER,
             })],
-            statuses: vec!["Success"],
-            ledger: vec![(PRODUCT, Some(LICENSE_BY_IDENTIFIER))],
         },
-        MigrationRow {
-            // Entitlement still comes from what identified the usage: the agreement entitles
-            // its buyer, while the record naming none is judged by the seller's list, which
-            // for this product names nobody.
-            case: "a product whose seller entitled nobody, reported under the buyer's agreement",
-            product_code: UNSUBSCRIBED_PRODUCT,
-            records: vec![
-                licensed_record(
-                    LICENSE_FOR_UNSUBSCRIBED_PRODUCT,
-                    CUSTOMER_BY_ACCOUNT,
-                    now - 120,
-                ),
-                product_named_record(CUSTOMER_BY_ACCOUNT, now - 120),
-            ],
-            statuses: vec!["Success", "CustomerNotSubscribed"],
-            ledger: vec![(
-                UNSUBSCRIBED_PRODUCT,
-                Some(LICENSE_FOR_UNSUBSCRIBED_PRODUCT),
+        BothIdentifiersRow {
+            // No license is resolved either: an ARN this store holds nothing for is still
+            // the license integration's member, so the request is refused for the code.
+            case: "an agreement this store never granted",
+            product_code: PRODUCT.to_string(),
+            records: vec![licensed_record(
+                UNKNOWN_LICENSE,
+                CUSTOMER_BY_ACCOUNT,
+                now - 3600,
             )],
         },
     ]
 }
 
-/// A batch naming a `ProductCode` beside the licenses its records carry is METERED: every
-/// record is written against the product the request named, under the agreement that record
-/// named, and a retry of the same batch replays the stored ids rather than writing again.
+/// A batch that names a `ProductCode` beside the licenses its records carry is refused whole,
+/// with the fixed sentence for that member, and meters nothing.
 #[tokio::test]
-async fn a_product_code_beside_license_arns_meters_every_record() {
+async fn a_product_code_beside_license_arns_is_refused_for_the_member_it_named() {
     let now = now_secs();
-    for row in migration_rows(now) {
+    for row in both_identifiers_rows(now) {
         let case = row.case;
         // A store of its own per row, so the ledger a row asserts holds only its records.
         let (router, engine) = seeded();
         let request = json!({"ProductCode": row.product_code, "UsageRecords": row.records});
 
-        let answered = ok_call(&router, "BatchMeterUsage", &request).await;
-        let results = answered["Results"]
-            .as_array()
-            .unwrap_or_else(|| panic!("case {case:?}: expected a Results list, got {answered}"));
-        assert_eq!(
-            results.len(),
-            row.statuses.len(),
-            "case {case:?}: expected {} results, got {answered}",
-            row.statuses.len()
-        );
-        let mut honored_ids: Vec<String> = Vec::new();
-        for (index, expected_status) in row.statuses.iter().enumerate() {
-            let result = &results[index];
-            assert_eq!(
-                result.get("Status").and_then(Value::as_str),
-                Some(*expected_status),
-                "case {case:?}: record {index} expected {expected_status}, got {result}"
-            );
-            if *expected_status == "Success" {
-                honored_ids.push(metering_record_id_of(case, result));
-            }
-        }
-        let distinct: BTreeSet<&String> = honored_ids.iter().collect();
-        assert_eq!(
-            distinct.len(),
-            honored_ids.len(),
-            "case {case:?}: each metered record takes an id of its own, got {honored_ids:?}"
-        );
-
-        let stored: Vec<(String, Option<String>)> = {
-            let state = engine.state::<MeteringState>();
-            let state = state.lock();
-            state
-                .metering_records
-                .iter()
-                .map(|record| (record.product_code.clone(), record.license_arn.clone()))
-                .collect()
-        };
-        let expected: Vec<(String, Option<String>)> = row
-            .ledger
-            .iter()
-            .map(|(product_code, license_arn)| {
-                (
-                    (*product_code).to_string(),
-                    license_arn.map(ToString::to_string),
-                )
-            })
-            .collect();
-        assert_eq!(
-            stored, expected,
-            "case {case:?}: expected the ledger to hold {expected:?}, got {stored:?}"
-        );
-
-        // "Identical requests are idempotent": the same batch replays the stored ids and
-        // writes nothing more, agreement by agreement.
-        let retried = ok_call(&router, "BatchMeterUsage", &request).await;
-        for (index, expected_status) in row.statuses.iter().enumerate() {
-            assert_eq!(
-                retried["Results"][index].get("Status").and_then(Value::as_str),
-                Some(*expected_status),
-                "case {case:?}: a retry answers record {index} the same, got {retried}"
-            );
-        }
-        let replayed: Vec<String> = row
-            .statuses
-            .iter()
-            .enumerate()
-            .filter(|(_, status)| **status == "Success")
-            .map(|(index, _)| metering_record_id_of(case, &retried["Results"][index]))
-            .collect();
-        assert_eq!(
-            replayed, honored_ids,
-            "case {case:?}: a retry replays the stored MeteringRecordIds {honored_ids:?}, got \
-             {replayed:?}"
-        );
-        let after_retry = engine
-            .state::<MeteringState>()
-            .lock()
-            .metering_records
-            .len();
-        assert_eq!(
-            after_retry,
-            expected.len(),
-            "case {case:?}: a retry stores no second record, got {after_retry} records"
-        );
-    }
-}
-
-/// A `LicenseArn` a batch carries beside its own `ProductCode` is still judged as a license:
-/// it must be a valid, active agreement OF THAT PRODUCT for the buyer the record names, and
-/// anything else is `InvalidLicenseException` — never a refusal of the code, which names a
-/// published product.
-#[tokio::test]
-async fn a_license_that_is_no_agreement_of_the_named_product_is_refused_as_a_license() {
-    let now = now_secs();
-    // Recorded behavior: the whole message, with no variable part.
-    let expected = "Provide valid, active LicenseArns for a single product and retry.";
-
-    // The rows differ along the way the named license fails to be an agreement of the
-    // product the request named, and along which product that is.
-    let rows: &[(&str, Value)] = &[
-        (
-            "an ARN this store holds no license for",
-            json!({"ProductCode": PRODUCT, "UsageRecords": [
-                licensed_record(UNKNOWN_LICENSE, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ]}),
-        ),
-        (
-            "an agreement granted to another buyer",
-            json!({"ProductCode": PRODUCT, "UsageRecords": [
-                licensed_record(LICENSE_OF_ANOTHER_BUYER, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ]}),
-        ),
-        (
-            "an agreement whose activation period has ended",
-            json!({"ProductCode": PRODUCT, "UsageRecords": [
-                licensed_record(EXPIRED_LICENSE, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ]}),
-        ),
-        (
-            "an agreement whose activation period has not begun",
-            json!({"ProductCode": PRODUCT, "UsageRecords": [
-                licensed_record(NOT_YET_ACTIVE_LICENSE, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ]}),
-        ),
-        (
-            "an agreement granting another published product than the code named",
-            json!({"ProductCode": PRODUCT, "UsageRecords": [
-                licensed_record(LICENSE_FOR_UNSUBSCRIBED_PRODUCT, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ]}),
-        ),
-        (
-            "the named product reported under an agreement for the other one",
-            json!({"ProductCode": UNSUBSCRIBED_PRODUCT, "UsageRecords": [
-                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ]}),
-        ),
-        (
-            "one unresolvable agreement beside a record that names none",
-            json!({"ProductCode": PRODUCT, "UsageRecords": [
-                product_named_record(CUSTOMER_BY_ACCOUNT, now - 3600),
-                licensed_record(UNKNOWN_LICENSE, CUSTOMER_BY_ACCOUNT, now - 3600),
-            ]}),
-        ),
-    ];
-
-    for (case, body) in rows {
-        let (router, engine) = seeded();
-        let (status, answered) = call(&router, "BatchMeterUsage", body).await;
+        let (status, answered) = call(&router, "BatchMeterUsage", &request).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400, got {status}: {answered}"
         );
         assert_eq!(
             error_code(&answered),
-            "InvalidLicenseException",
-            "case {case:?}: expected InvalidLicenseException, got {}",
+            "InvalidProductCodeException",
+            "case {case:?}: expected InvalidProductCodeException, got {}",
             error_code(&answered)
         );
         assert_eq!(
             error_message(&answered),
-            expected,
-            "case {case:?}: expected {expected:?}, got {:?}",
+            UNSUPPORTED_PRODUCT_CODE,
+            "case {case:?}: expected {UNSUPPORTED_PRODUCT_CODE:?}, got {:?}",
             error_message(&answered)
         );
-        let stored = engine
-            .state::<MeteringState>()
-            .lock()
-            .metering_records
-            .len();
+        // The sentence is the same for every row, so nothing the request carried reaches it.
+        assert!(
+            !error_message(&answered).contains(row.product_code.as_str()),
+            "case {case:?}: the sentence names no submitted value, got {:?}",
+            error_message(&answered)
+        );
+        let stored = ledger_len(&engine);
         assert_eq!(
             stored, 0,
             "case {case:?}: a refused batch meters nothing, got {stored} records"
+        );
+    }
+}
+
+/// The boundary of that refusal: each identifier ALONE still names what the model says it
+/// names, so a batch on one style is metered. The rows differ along which member identifies
+/// the product, how the `ProductCode` member is left unnamed on the license style, and how
+/// many records the batch carries.
+#[tokio::test]
+async fn either_identifier_on_its_own_still_meters_the_batch() {
+    let now = now_secs();
+
+    // (case, the request, how many records the ledger must hold afterwards)
+    let rows: Vec<(&str, Value, usize)> = vec![
+        (
+            "the legacy style: a published code, records naming no agreement",
+            json!({"ProductCode": PRODUCT, "UsageRecords": [
+                product_named_record(CUSTOMER_BY_ACCOUNT, now - 3600),
+                product_named_record(CUSTOMER_BY_ACCOUNT, now - 1800),
+            ]}),
+            2,
+        ),
+        (
+            "the license style: no ProductCode member, records naming their agreements",
+            json!({"UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
+                licensed_record(SECOND_LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
+            ]}),
+            2,
+        ),
+        (
+            "the license style with the member submitted EMPTY, which names no product",
+            json!({"ProductCode": "", "UsageRecords": [
+                licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 600),
+            ]}),
+            1,
+        ),
+    ];
+
+    for (case, request, metered) in rows {
+        let (router, engine) = seeded();
+        let answered = ok_call(&router, "BatchMeterUsage", &request).await;
+        let results = answered["Results"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a Results list, got {answered}"));
+        for (index, result) in results.iter().enumerate() {
+            assert_eq!(
+                result.get("Status").and_then(Value::as_str),
+                Some("Success"),
+                "case {case:?}: record {index} expected Success, got {result}"
+            );
+        }
+        let stored = ledger_len(&engine);
+        assert_eq!(
+            stored, metered,
+            "case {case:?}: expected {metered} metered records, got {stored}"
         );
     }
 }

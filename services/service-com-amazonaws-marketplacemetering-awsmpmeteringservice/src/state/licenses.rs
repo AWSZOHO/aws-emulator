@@ -6,10 +6,9 @@
 //! one, which names the product at the request level, and the Concurrent Agreements
 //! one, where "the `LicenseArn` in each `UsageRecord` identifies both the product and
 //! the specific agreement" and the caller is told NOT to send a `ProductCode` at all.
-//! This module is what the second style resolves against — and what a seller MIGRATING
-//! between the two, still naming a `ProductCode` beside the licenses its records carry,
-//! has those licenses checked against: a license is the agreement the usage is billed
-//! under either way.
+//! This module is what the second style resolves against: a request that named both
+//! identifies its product twice and is refused for the member the license integration does
+//! not take, so nothing here has to judge a license against a code the request also named.
 //!
 //! A license is granted by the buyer's purchase, exactly like a registration token, so it
 //! is published into this store by the service that holds the agreement that granted it
@@ -86,8 +85,7 @@ impl MeteringState {
     ///
     /// The one place `InvalidLicenseException`'s documented trigger is read — "Ensure the
     /// LicenseArn is valid, matches the customer, and usage is within the license
-    /// activation period" — so a batch that resolves its product FROM the licenses and one
-    /// that checks them against the product its own member named judge a license alike. A
+    /// activation period" — so every record of a license-named batch is judged alike. A
     /// claim naming no license resolves to nothing here; what that means is the caller's.
     #[must_use]
     pub fn granted_license(&self, usage: LicensedUsage<'_>) -> Option<&License> {
@@ -120,22 +118,5 @@ impl MeteringState {
             }
         }
         resolved.map(ToString::to_string)
-    }
-
-    /// Whether every claim that NAMES a license is an agreement of `product_code` the
-    /// record's buyer may report that usage under.
-    ///
-    /// What a batch whose own member names the product asks of the licenses its records
-    /// carry: the product is already resolved, so each named license must only be a valid,
-    /// active license OF IT for that record's customer. A record naming no license meters
-    /// against the product alone and makes no claim on an agreement, so it passes.
-    #[must_use]
-    pub fn licenses_grant_product(&self, product_code: &str, usages: &[LicensedUsage<'_>]) -> bool {
-        usages.iter().all(|usage| {
-            usage.license_arn.is_none()
-                || self
-                    .granted_license(*usage)
-                    .is_some_and(|license| license.product_code == product_code)
-        })
     }
 }

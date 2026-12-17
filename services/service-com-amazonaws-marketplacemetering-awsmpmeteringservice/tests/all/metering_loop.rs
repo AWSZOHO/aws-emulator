@@ -56,8 +56,9 @@ mod redeemed_tokens;
 mod dry_run_de_duplication;
 
 /// What a `BatchMeterUsage` request that names a `ProductCode` BESIDE the licenses its
-/// records carry is answered — the migration the member's own documentation describes.
-/// A `#[path]` child of this suite for the same reason as the modules above.
+/// records carry is answered — one call identifies its product one way, so the member the
+/// license integration does not take is refused for being named.
+/// A `#[path]` child of this suite for the same reason as the module above.
 #[path = "metering_loop/product_code_beside_license_arns.rs"]
 mod product_code_beside_license_arns;
 
@@ -2857,7 +2858,7 @@ async fn batch_meter_usage_refuses_license_arns_that_do_not_resolve() {
 }
 
 /// `InvalidProductCodeException` stays the refusal of a request whose own `ProductCode`
-/// names a product nobody published — whatever its records carry — while a request that
+/// names a product nobody published, while a request that
 /// names NEITHER identifier names no product at all and is refused as the member it left
 /// unnamed: as no value where it carried none, as a too-short value where it submitted one.
 /// What a request naming BOTH identifiers is answered is pinned by the child suite
@@ -2884,7 +2885,10 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
                 licensed_record(LICENSE_BY_ACCOUNT, CUSTOMER_BY_ACCOUNT, now - 3600),
             ]}),
             "InvalidProductCodeException",
-            format!("ProductCode: {UNKNOWN_PRODUCT} is invalid"),
+            // Named beside the agreements the records carry, the member is refused for
+            // having been named at all, before the catalog is consulted: the child suite
+            // that drives that class owns the sentence.
+            product_code_beside_license_arns::UNSUPPORTED_PRODUCT_CODE.to_string(),
         ),
         (
             "neither a product code nor a license anywhere in the request",

@@ -13,6 +13,13 @@
 //! A request that named NO code at all never reaches the lookup: it is refused as the
 //! member that named nothing ([`crate::service::required_members`]), so there is no
 //! codeless form of this refusal.
+//!
+//! The class has a second sentence, for the OTHER thing that can be wrong with a product
+//! code — that the caller named one at all, for usage it reports under agreements
+//! ([`UNSUPPORTED_PRODUCT_CODE_MESSAGE`]). It is worded here beside the first so the two
+//! stay one decision: a request on the license integration is refused for the member, before
+//! any code is looked up, and only a request that identifies its product BY the code reaches
+//! the catalog.
 
 use super::{ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState as MeteringState, Product};
 use crate::ops::types::InvalidProductCodeException;
@@ -53,6 +60,19 @@ impl MeteringState {
 pub fn invalid_product_code_message(product_code: &str) -> String {
     format!("ProductCode: {product_code} is invalid")
 }
+
+/// What a caller that named a `ProductCode` for usage it reports under agreements is told.
+///
+/// The other sentence of this error class, and the only one of the two that is wholly fixed:
+/// it names no value because nothing about the submitted code is what was rejected — the
+/// member itself is the one the license integration does not take.
+/// `BatchMeterUsageRequest$ProductCode` is explicit about that: "For new integrations using
+/// `LicenseArn` (Concurrent Agreements), do NOT include `ProductCode` at the request level.
+/// The `LicenseArn` in each `UsageRecord` identifies both the product and the specific
+/// agreement." So the remedy the sentence states — drop the code, keep the ARNs — is the
+/// whole of what the caller is told, whichever code it sent.
+pub const UNSUPPORTED_PRODUCT_CODE_MESSAGE: &str =
+    "ProductCode is not supported for this product. Provide LicenseArn and retry";
 
 #[cfg(test)]
 mod tests {
