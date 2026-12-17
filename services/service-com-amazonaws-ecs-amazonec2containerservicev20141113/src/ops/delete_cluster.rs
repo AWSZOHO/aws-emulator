@@ -335,7 +335,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that hosted it ends neither, so the record stays describable, and it holds the
         // tombstone's counters at zero all the same: a service that is not ACTIVE is not
         // one `activeServicesCount` counts, and the tasks it held went with the cluster.
-        guard.tasks.retain(|_, task| task.cluster_name != cluster_name);
+        // The interface each of those tasks RAN ON goes with the record rather than being
+        // left in Amazon VPC for a task nothing knows about, which is why the drop is made
+        // through the one seam that keeps it
+        // ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::forget_tasks`]).
+        guard.forget_tasks(|task| task.cluster_name == cluster_name);
         guard
             .task_sets
             .retain(|_, task_set| task_set.cluster_name != cluster_name);
@@ -373,6 +377,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ::std::time::SystemTime::now(),
         );
+        // And the interfaces Amazon VPC held for the tasks this delete dropped are deleted
+        // there, as the interface of a task that has stopped is
+        // ([`crate::state::settle_task_interfaces`]): the addresses of their subnets and the
+        // security groups those launches named are free of them once the cluster is gone, so a
+        // client that deleted the cluster can delete the groups its tasks ran in. Taken with
+        // this service's guard released, since that write takes the other store's lock.
+        crate::state::settle_task_interfaces(&*self.engine);
 
         Ok(DeleteClusterResponse {
             payload: DeleteClusterOutput {

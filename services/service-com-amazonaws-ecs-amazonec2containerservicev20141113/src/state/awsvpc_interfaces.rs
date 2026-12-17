@@ -313,6 +313,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// interface Amazon ECS created for a task is torn down with the task, so the address it
     /// held goes back to its subnet and nothing goes on resolving the id the attachment
     /// reported.
+    ///
+    /// The interfaces of tasks this store has FORGOTTEN are owed the same delete and stand
+    /// beside them ([`Self::forget_tasks`]): such a record took no interface with it, so the
+    /// delete is owed on the id alone.
     pub fn interfaces_awaiting_release(&self) -> Vec<String> {
         self.tasks
             .values()
@@ -325,7 +329,42 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     .as_ref()
                     .map(|allocated| allocated.network_interface_id.clone())
             })
+            .chain(self.unreleased_task_interfaces.iter().cloned())
             .collect()
+    }
+
+    /// Drop every task record `forgotten` names, keeping the interfaces Amazon VPC still
+    /// holds for them so the release pass deletes those too
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::unreleased_task_interfaces`]).
+    ///
+    /// The ONE way a task record leaves this store, so no caller of it can leave an interface
+    /// behind: the interface Amazon ECS created for an `awsvpc` task belongs to that task and
+    /// is deleted when the task stops, and a record dropped before the clock released its
+    /// interface — the tasks of a cluster the caller deleted, a stopped record the retention
+    /// reclaimed — would otherwise leave Amazon VPC holding an interface for a task nothing in
+    /// this account knows about, with the launch's security groups attached to it. A group
+    /// such an interface holds is one `DeleteSecurityGroup` refuses for as long as the
+    /// emulator runs, so the client that stopped its tasks could never take its network down.
+    pub fn forget_tasks(&mut self, forgotten: impl Fn(&TaskRecord) -> bool) {
+        let mut owed: Vec<String> = Vec::new();
+        self.tasks.retain(|_, task| {
+            if !forgotten(task) {
+                return true;
+            }
+            owed.extend(
+                task.attachments
+                    .iter()
+                    .filter(|attachment| !attachment.interface_released)
+                    .filter_map(|attachment| {
+                        attachment
+                            .allocated
+                            .as_ref()
+                            .map(|allocated| allocated.network_interface_id.clone())
+                    }),
+            );
+            false
+        });
+        self.unreleased_task_interfaces.extend(owed);
     }
 
     /// Record the interface Amazon VPC created for one attachment, and report it on that
@@ -359,7 +398,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
 
     /// Record that the interface `network_interface_id` has been deleted in Amazon VPC, so
     /// no later pass asks for it to be deleted again.
+    ///
+    /// An id this store was holding for a task it has FORGOTTEN is dropped by the same
+    /// recording ([`Self::forget_tasks`]): the delete it was kept for has been made.
     pub fn record_released_interface(&mut self, network_interface_id: &str) {
+        self.unreleased_task_interfaces.remove(network_interface_id);
         for task in self.tasks.values_mut() {
             for attachment in &mut task.attachments {
                 if attachment.allocated.as_ref().is_some_and(|allocated| {

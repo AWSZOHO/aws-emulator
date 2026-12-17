@@ -4541,6 +4541,24 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     pub deleted_daemons: BTreeMap<String, SystemTime>,
     /// `taskArn` -> the task.
     pub tasks: HashMap<String, TaskRecord>,
+    /// The elastic network interfaces Amazon VPC still holds for tasks this store no longer
+    /// has a record of, which the release pass deletes there
+    /// ([`settle_task_interfaces`]).
+    ///
+    /// The interface Amazon ECS creates for an `awsvpc` task is the TASK's — "it is deleted
+    /// when the task stops" ([`awsvpc_interfaces`]) — so a record that goes away before the
+    /// clock released its interface has to take that interface with it: a task record is
+    /// dropped when the cluster it ran in is deleted and when a stopped record is reclaimed,
+    /// and an interface left behind by either would go on holding its subnet's address and
+    /// the security groups the launch named for a task nothing in this account knows about.
+    /// The ids are kept HERE rather than deleted where the records are dropped, because that
+    /// delete is a write to another service's store and this store's guard is held at both
+    /// those places ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::forget_tasks`]).
+    ///
+    /// Drained by that pass, and bounded by the tasks themselves ([`MAX_TASKS`]): an entry
+    /// stands for a record that was dropped, so nothing grows this that did not first hold a
+    /// task.
+    pub unreleased_task_interfaces: BTreeSet<String>,
     /// `taskArn` -> the load-balancer registrations Amazon ECS has ALREADY made for that
     /// task's placement ([`PlacedRegistration`], one entry per binding it was placed under).
     ///

@@ -77,12 +77,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// is one this emulator still owes its caller.
     pub(super) fn reclaim_stopped_tasks(&mut self, now: SystemTime) {
         // The hour the record was reported for, which elapsed whether or not anybody called.
-        self.tasks.retain(|_, task| {
-            !task.is_stopped_record()
-                || task
+        // Each record is dropped through the one seam that keeps the interface Amazon VPC
+        // still holds for it ([`Self::forget_tasks`]).
+        self.forget_tasks(|task| {
+            task.is_stopped_record()
+                && task
                     .stop_instant()
                     .checked_add(STOPPED_TASK_RETENTION)
-                    .is_none_or(|purged_at| purged_at > now)
+                    .is_some_and(|purged_at| purged_at <= now)
         });
         // And the ceiling, which falls on the oldest stops and never on a live task.
         let mut stopped: Vec<(SystemTime, String)> = self
@@ -96,8 +98,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
         stopped.sort();
         let reclaimed = stopped.len() - MAX_STOPPED_TASKS;
-        for (_, arn) in stopped.into_iter().take(reclaimed) {
-            self.tasks.remove(&arn);
-        }
+        let dropped: BTreeSet<String> = stopped
+            .into_iter()
+            .take(reclaimed)
+            .map(|(_, arn)| arn)
+            .collect();
+        self.forget_tasks(|task| dropped.contains(&task.task_arn));
     }
 }
