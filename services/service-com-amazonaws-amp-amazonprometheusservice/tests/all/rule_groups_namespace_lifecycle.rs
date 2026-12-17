@@ -16,8 +16,8 @@
 use crate::workspace_lifecycle::{tags_of, text, wait_for_due_transition, Amp, Reply};
 use service_com_amazonaws_amp_amazonprometheusservice::ops::types::RULE_GROUPS_NAMESPACE_STATUS_CODE_VALUES;
 use service_com_amazonaws_amp_amazonprometheusservice::state::{
-    NAMESPACE_STATUS_ACTIVE, NAMESPACE_STATUS_CREATING, NAMESPACE_STATUS_DELETING,
-    NAMESPACE_STATUS_UPDATING,
+    INCONSISTENT_ARGUMENTS_MESSAGE, NAMESPACE_STATUS_ACTIVE, NAMESPACE_STATUS_CREATING,
+    NAMESPACE_STATUS_DELETING, NAMESPACE_STATUS_UPDATING,
 };
 use std::collections::BTreeMap;
 
@@ -284,10 +284,11 @@ async fn create_persists_the_namespace_and_describe_reads_it_back() {
     }
 }
 
-/// `clientToken` carries `@idempotencyToken`: replaying a token answers with the
-/// namespace it already created and writes nothing — not a second namespace, and not a
-/// new rules file over the stored one. A DIFFERENT token with the same name is a new
-/// create, which the name already in the workspace refuses.
+/// `clientToken` carries `@idempotencyToken`, so it names the request it was first served
+/// with: replaying THAT request answers with the namespace it already created and writes
+/// nothing — not a second namespace, and not a new rules file over the stored one — while
+/// the same token carrying other arguments is the reuse AWS refuses. A DIFFERENT token
+/// with the same name is a new create, which the name already in the workspace refuses.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_namespace_it_created() {
     let amp = Amp::new();
@@ -315,11 +316,9 @@ async fn a_replayed_client_token_answers_with_the_namespace_it_created() {
             "case {case:?}: the first create must answer 202, got {first:?}"
         );
 
-        // The replay carries DIFFERENT data under the same token: the answer must still
-        // be the namespace the first call created.
-        let mut replay_body = create_body(&name, b"groups: [{name: replaced}]", &[]);
-        replay_body["clientToken"] = serde_json::Value::String(token.clone());
-        let replay = create_namespace(&amp, region, &workspace_id, &replay_body).await;
+        // The replay carries the SAME data under the same token: the answer must be the
+        // namespace the first call created, and nothing is written a second time.
+        let replay = create_namespace(&amp, region, &workspace_id, &body).await;
         assert_eq!(
             replay.status, 202,
             "case {case:?}: replaying the token must answer 202, got {replay:?}"
@@ -331,11 +330,32 @@ async fn a_replayed_client_token_answers_with_the_namespace_it_created() {
              got {replay:?}"
         );
 
+        // The same token carrying DIFFERENT data is a token the caller reused for another
+        // request, which AWS refuses with its own sentence for that — and stores nothing.
+        let mut reused_body = create_body(&name, b"groups: [{name: replaced}]", &[]);
+        reused_body["clientToken"] = serde_json::Value::String(token.clone());
+        let reused = create_namespace(&amp, region, &workspace_id, &reused_body).await;
+        assert_eq!(
+            reused.status, 409,
+            "case {case:?}: a token reused for another request must be refused, got {reused:?}"
+        );
+        assert_eq!(
+            reused.error_code(),
+            "ConflictException",
+            "case {case:?}: the refusal must be the modelled ConflictException, got {reused:?}"
+        );
+        assert_eq!(
+            text(&reused.body["message"]),
+            INCONSISTENT_ARGUMENTS_MESSAGE,
+            "case {case:?}: unexpected message for a reused token, got {reused:?}"
+        );
+
         let described = describe_namespace(&amp, region, &workspace_id, &name).await;
         assert_eq!(
             blob(case, &described.body["ruleGroupsNamespace"]["data"]),
             first_data,
-            "case {case:?}: the replay must not overwrite the stored rules file"
+            "case {case:?}: neither the replay nor the refusal may overwrite the stored \
+             rules file"
         );
 
         // A different token naming the same namespace is a new create, and the name is

@@ -238,6 +238,17 @@ pub mod ec2_subnets;
 /// file format's own vocabulary stays beside it.
 pub mod rules_file;
 
+/// What a `clientToken` stands for: the request a writer first served it with, and how a
+/// later call carrying that token is read against it. Re-exported, so a handler names
+/// `crate::state::…` for it exactly as it does for a workspace.
+pub mod idempotency;
+pub use idempotency::*;
+
+/// The PromQL each rule of a rules file declares, parsed before the file is stored. Named
+/// rather than re-exported for the same reason [`rules_file`] is: the file format's own
+/// vocabulary stays beside it.
+pub mod rules_expressions;
+
 /// The RULER: the rule evaluations a workspace's rule groups namespaces declare, and the
 /// diagnostics its vended logging delivers for the ones that FAIL. Named rather than
 /// re-exported, so the one place this crate writes into another service's log group stays
@@ -412,6 +423,17 @@ pub const RESOURCE_NOT_FOUND_CODE: &str = "NotFoundException";
 /// namespace a workspace does not hold. Constant and id-free for the same reason
 /// [`WORKSPACE_NOT_FOUND_MESSAGE`] is; the namespace name is reported in `resourceId`.
 pub const RULE_GROUPS_NAMESPACE_NOT_FOUND_MESSAGE: &str = "Rule groups namespace not found.";
+
+/// The `message` the modelled `ConflictException` reports for a `CreateRuleGroupsNamespace`
+/// whose `name` the workspace already holds.
+///
+/// RECORDED BEHAVIOUR: the sentence is fixed but for the namespace NAME the request asked
+/// for, which is the one thing the caller has to change — so unlike the not-found sentences
+/// above, this one does carry it. "Use this operation only to create new rule groups
+/// namespaces. To update an existing rule groups namespace, use PutRuleGroupsNamespace."
+pub fn namespace_already_exists_message(name: &str) -> String {
+    format!("A namespace with name {name} already exists in this workspace.")
+}
 
 /// The `message` the modelled `ResourceNotFoundException` reports for a workspace that
 /// holds no rules-and-alerting logging configuration — constant and id-free for the same
@@ -896,16 +918,17 @@ pub struct RuleGroupsNamespace {
     /// When the clock owes this namespace's next lifecycle transition, if one is
     /// pending: `CREATING`/`UPDATING` become `ACTIVE`, `DELETING` is removed.
     pub transition_due: Option<SystemTime>,
-    /// The `clientToken` of the call that created this namespace, which is what makes
-    /// `CreateRuleGroupsNamespace` idempotent per its `@idempotencyToken`.
-    pub create_token: Option<String>,
-    /// The `clientToken` of the `PutRuleGroupsNamespace` update still in flight, which
-    /// is what makes that `@idempotent` operation idempotent per its
-    /// `@idempotencyToken`: replaying it answers with the update it already started
-    /// instead of starting a second one. Forgotten the moment the update settles (see
-    /// [`materialize_namespaces_due`]), so a later call reusing the token is a new
-    /// request.
-    pub update_token: Option<String>,
+    /// The `CreateRuleGroupsNamespace` call that created this namespace — its
+    /// `clientToken` and the arguments it was served with — which is what makes that
+    /// operation idempotent per its `@idempotencyToken` ([`IdempotentCall`]).
+    pub create_call: Option<IdempotentCall>,
+    /// The `PutRuleGroupsNamespace` call that last updated this namespace, recorded for
+    /// the same reason [`Self::create_call`] is: replaying it answers from the record that
+    /// call wrote instead of updating a second time, and the same token carrying other
+    /// arguments is the reuse that operation refuses. Kept for as long as the namespace
+    /// is — a token stands for the request it served, not for the window in which that
+    /// update was still settling.
+    pub update_call: Option<IdempotentCall>,
     /// The `clientToken` of the `DeleteRuleGroupsNamespace` call that started a pending
     /// deletion, so replaying that exact call stays idempotent rather than conflicting
     /// with the deletion it already started.
@@ -1004,11 +1027,13 @@ pub struct LoggingConfiguration {
     /// that exact create still answers from the stored record after later updates, which
     /// is what `@idempotencyToken` asks for.
     pub client_token: Option<String>,
-    /// The `clientToken` of the call that last UPDATED it. Replaying that exact token is
-    /// the SAME request, so `UpdateLoggingConfiguration` answers from the stored record
-    /// instead of applying the change twice. Kept apart from [`Self::client_token`] for
-    /// the same reason `QueryLoggingConfiguration` keeps its create token apart.
-    pub update_token: Option<String>,
+    /// The `UpdateLoggingConfiguration` call that last updated it — its `clientToken` and
+    /// the arguments it was served with ([`IdempotentCall`]). Replaying that exact call is
+    /// the SAME request, so the operation answers from the stored record instead of
+    /// applying the change twice, and the same token carrying another `logGroupArn` is the
+    /// reuse it refuses. Kept apart from [`Self::client_token`] for the same reason
+    /// `QueryLoggingConfiguration` keeps its create token apart.
+    pub update_call: Option<IdempotentCall>,
 }
 
 impl LoggingConfiguration {
@@ -1071,13 +1096,15 @@ pub struct QueryLoggingConfiguration {
     /// answers from the stored record after later updates, which is what
     /// `@idempotencyToken` asks for.
     pub create_token: Option<String>,
-    /// The `clientToken` of the call that last UPDATED this configuration. Replaying
-    /// that exact token is the SAME update, so `UpdateQueryLoggingConfiguration` answers
-    /// from the stored record instead of applying the change twice. Kept apart from
-    /// [`Self::create_token`] so a replay is only ever matched against the token the
-    /// SAME operation recorded: a token another operation used names a different
-    /// request, which this one has never carried out.
-    pub update_token: Option<String>,
+    /// The `UpdateQueryLoggingConfiguration` call that last updated this configuration —
+    /// its `clientToken` and the arguments it was served with ([`IdempotentCall`]).
+    /// Replaying that exact call is the SAME update, so the operation answers from the
+    /// stored record instead of applying the change twice, and the same token carrying
+    /// other destinations is the reuse it refuses. Kept apart from [`Self::create_token`]
+    /// so a replay is only ever matched against the call the SAME operation served: a
+    /// token another operation recorded names a different request, which this one has
+    /// never carried out.
+    pub update_call: Option<IdempotentCall>,
 }
 
 /// One scraper's logging configuration: every member
@@ -1195,13 +1222,13 @@ pub struct AnomalyDetector {
     /// pending: `CREATING` becomes `ACTIVE`, `UPDATING` becomes `ACTIVE`, `DELETING`
     /// is removed.
     pub transition_due: Option<SystemTime>,
-    /// The `clientToken` of the change STILL PENDING on this detector — the update a
-    /// `PutAnomalyDetector` applied, or the creation it performed — for the same reason
-    /// [`Scraper::update_token`] records a scraper's: replaying that exact call
-    /// is the SAME request, so it answers from the record that call wrote instead of
-    /// applying the change twice. Cleared once the change settles, since the token then
-    /// stands for no pending change.
-    pub update_token: Option<String>,
+    /// The `PutAnomalyDetector` call that last changed this detector — its `clientToken`
+    /// and the arguments it was served with ([`IdempotentCall`]) — for the same reason
+    /// [`Scraper::update_token`] records a scraper's token: replaying that exact call is
+    /// the SAME request, so it answers from the record that call wrote instead of applying
+    /// the change twice, and the same token carrying another specification is the reuse
+    /// that operation refuses.
+    pub update_call: Option<IdempotentCall>,
 }
 
 /// The transitions the clock owes inside ONE Region's store, and the ARN-addressed
@@ -1243,9 +1270,6 @@ impl RegionalState {
                     // Only the lifecycle status moves here — which `status` reports —
                     // so `modifiedAt` keeps the instant the record itself last changed.
                     detector.status_code = STATUS_ACTIVE.to_string();
-                    // The token identified the update that just settled, so it stops
-                    // standing for one: a later call carrying it is a new request.
-                    detector.update_token = None;
                 }
             }
             for detector_id in deleted_detectors {
@@ -1653,9 +1677,6 @@ fn materialize_namespaces_due(
                 false
             } else {
                 namespace.status_code = NAMESPACE_STATUS_ACTIVE.to_string();
-                // The token identified the update that just settled, so it stops
-                // standing for one: a later call carrying it is a new request.
-                namespace.update_token = None;
                 true
             }
         }
@@ -2251,6 +2272,46 @@ pub fn stored_query_logging_destinations(
             qsp_threshold: destination.filters.qsp_threshold,
         })
         .collect()
+}
+
+/// The `message` the modelled `ValidationException` reports for a query logging
+/// destination naming a log group CloudWatch Logs does not hold.
+///
+/// RECORDED BEHAVIOUR: one constant sentence, carrying nothing of the request — the
+/// destination the caller named is the one member the call carried.
+pub const LOG_GROUP_DESTINATION_NOT_FOUND_MESSAGE: &str = "Log group destination not found";
+
+/// Whether CloudWatch Logs answered that `region` holds no log group for one of the
+/// `destinations` a query logging configuration is being pointed at.
+///
+/// Query logging publishes INTO those groups, so a destination has to resolve where
+/// CloudWatch Logs holds it before the configuration is stored: otherwise the caller is
+/// answered a success for a destination no record can ever be delivered to. The question is
+/// put to the service that OWNS log groups
+/// ([`::service_common::cloudwatch_logs::log_group_is_absent`]), over the in-process
+/// callback into this same emulator, so nothing here opens a socket — and a refusal is
+/// never assumed from silence: a CloudWatch Logs that could not be asked establishes
+/// nothing and refuses nothing.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn absent_log_group_destination(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    destinations: &[crate::ops::types::LoggingDestination],
+) -> bool {
+    for destination in destinations {
+        let arn = &destination.cloud_watch_logs.log_group_arn;
+        // A destination of another kind names no log group at all, and the member's own
+        // modelled pattern is what admits only a log group's ARN here: nothing is
+        // established about a value this reading cannot name a group from.
+        let Some(name) = ::service_common::cloudwatch_logs::log_group_of_arn(arn) else {
+            continue;
+        };
+        if ::service_common::cloudwatch_logs::log_group_is_absent(ctx, region, name).await {
+            return true;
+        }
+    }
+    false
 }
 
 /// The `LoggingDestinations` a query logging reader reports, rebuilt from the STORED

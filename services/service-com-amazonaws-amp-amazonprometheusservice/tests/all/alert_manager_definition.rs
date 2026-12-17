@@ -24,7 +24,8 @@ use service_com_amazonaws_amp_amazonprometheusservice::ops::types::{
 use service_com_amazonaws_amp_amazonprometheusservice::state::{
     ALERT_MANAGER_DEFINITION_EXISTS_MESSAGE, ALERT_MANAGER_DEFINITION_MAX_BYTES,
     ALERT_MANAGER_DEFINITION_RESOURCE_TYPE, DEFINITION_STATUS_ACTIVE, DEFINITION_STATUS_CREATING,
-    DEFINITION_STATUS_DELETING, DEFINITION_STATUS_UPDATING, WORKSPACE_RESOURCE_TYPE,
+    DEFINITION_STATUS_DELETING, DEFINITION_STATUS_UPDATING, INCONSISTENT_ARGUMENTS_MESSAGE,
+    WORKSPACE_RESOURCE_TYPE,
 };
 
 use crate::workspace_lifecycle::{text, wait_for_due_transition, Amp, Reply};
@@ -473,13 +474,18 @@ async fn a_second_create_conflicts_and_a_replayed_token_answers_with_its_definit
             "case {case:?}: the replay reports the definition it created, got {replayed:?}"
         );
 
-        // A different document under that token, a token no earlier call used, and no
-        // token at all are all refused: the workspace already has a definition.
+        // A different document under that token is the token reused for another request,
+        // which AWS refuses with its own sentence for that; a token no earlier call used
+        // and no token at all are refused because the workspace already has a definition.
+        let reused = create(&amp, region, &ws, &second, Some(token)).await;
+        let which = format!("{case}: same token, other document");
+        assert_conflict(&which, &reused, &ws);
+        assert_eq!(
+            text(&reused.body["message"]),
+            INCONSISTENT_ARGUMENTS_MESSAGE,
+            "case {which:?}: a reused token must report AWS's sentence for it, got {reused:?}"
+        );
         for (which, reply) in [
-            (
-                "same token, other document",
-                create(&amp, region, &ws, &second, Some(token)).await,
-            ),
             (
                 "a fresh token",
                 create(&amp, region, &ws, &second, Some("fresh-token")).await,

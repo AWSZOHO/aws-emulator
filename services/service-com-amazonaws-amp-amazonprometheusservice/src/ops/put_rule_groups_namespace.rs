@@ -4,9 +4,12 @@
 //! IMPLEMENTED: replaces the rules file an EXISTING rule groups namespace holds, in the
 //! PERSISTED record, and answers from that record. The namespace moves to `UPDATING` and
 //! the clock owes its move back to `ACTIVE` ([`crate::state::TRANSITION_DELAY`]);
-//! `clientToken` makes the call idempotent while that update is in flight, a rules file
-//! declaring a rule group whose name exceeds the documented combined-length bound with
-//! the namespace name is refused `ValidationException`, a namespace
+//! `clientToken` names the request it was first served with, so replaying that request
+//! writes nothing a second time and the same token carrying other arguments is refused
+//! `ConflictException` ([`crate::state::token_replay`]); a rules file whose PromQL does
+//! not parse ([`crate::state::rules_expressions`]) or that declares a rule group whose
+//! name exceeds the documented combined-length bound with the namespace name is refused
+//! `ValidationException`, a namespace
 //! the workspace does not hold is refused `ResourceNotFoundException`, and a namespace or
 //! workspace that is not `ACTIVE` is refused `ConflictException`. Tags are left exactly
 //! as they are: "You can't use this operation to add tags to an existing rule groups
@@ -172,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -185,13 +188,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `data` IS a Prometheus rule groups file, and both rules this handler judges it by
+        // are read from it in ONE pass, off the async worker
+        // ([`crate::state::rules_expressions::read_off_thread`]): the reading is
+        // proportional to the document the caller sent, so the worker keeps serving and
+        // this `.await` is where a timeout or a cancellation lands.
+        let Some((data, verdict)) =
+            crate::state::rules_expressions::read_off_thread(&input.name, input.data).await
+        else {
+            return Err(PutRuleGroupsNamespaceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the rules file could not be read".to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+            .into());
+        };
+        input.data = data;
+
         // "The combined length of a rule group namespace and a rule group name cannot
         // exceed 721 UTF-8 bytes" — the `<important>` callout this operation's own
         // documentation carries. The bound spans TWO members (the namespace `name` and
         // each rule group name the `data` blob declares), so no single member is at
         // fault: the request is refused as a whole with `ValidationException` (400),
         // before anything is stored.
-        if crate::state::rule_group_name_bound_exceeded(&input.name, &input.data) {
+        if verdict.name_bound_exceeded {
             return Err(PutRuleGroupsNamespaceErrorModeled::ValidationException(
                 crate::state::request_validation_failed(
                     &crate::state::rule_group_name_bound_requirement(),
@@ -199,6 +220,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // Every rule such a file declares carries the PromQL its evaluation evaluates: a
+        // rule whose expression does not parse can never be evaluated, so the file is
+        // refused as a whole (`ValidationException`, 400) before anything is stored — the
+        // stored namespace keeps the rules file, the status and the `modifiedAt` it had —
+        // naming the rule at fault and the reason the parser gave. The same gate stands in
+        // front of `CreateRuleGroupsNamespace`, which takes the same body.
+        if let Some(message) = verdict.unparsable {
+            return Err(PutRuleGroupsNamespaceErrorModeled::ValidationException(
+                crate::state::request_validation_failed(&message),
+            )
+            .into());
+        }
+
+        // The arguments THIS request carries, as the one value a replay of its
+        // `clientToken` is read against ([`crate::state::request_arguments`]).
+        let arguments = crate::state::request_arguments(
+            Self::NAME,
+            &[
+                input.workspace_id.as_bytes(),
+                input.name.as_bytes(),
+                &input.data,
+            ],
+        );
 
         let now = ::std::time::SystemTime::now();
         // This service is REGIONAL, so the store this call acts on is the one of the
@@ -243,22 +288,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // Replaying the SAME `clientToken` that started the update STILL PENDING is not a
-        // conflict: the operation is `@idempotent` and `clientToken` carries
-        // `@idempotencyToken`, so that call answers with the update it already started
-        // rather than starting a second one. The match is deliberately narrow — only while
-        // that update is in flight, which is the window the token identifies;
-        // `materialize_due` forgets the token when the update settles, so a later call
-        // reusing it is a new request and is applied like any other. The workspace the
-        // namespace hangs off must still be able to take an update too: a namespace
-        // inside a workspace whose removal the clock already owes goes with it, so
-        // answering from it would accept the call and leave nothing behind.
-        let replaying_pending_update = input.client_token.is_some()
-            && namespace.status_code == crate::state::NAMESPACE_STATUS_UPDATING
-            && namespace.update_token == input.client_token
-            && workspace_status == crate::state::STATUS_ACTIVE;
-        if replaying_pending_update {
-            return Ok(response_for(namespace));
+        // `clientToken` carries `@idempotencyToken` and the operation is `@idempotent`, so
+        // the token names the request this operation first served it with
+        // ([`crate::state::token_replay`]): replaying that request — the same token with the
+        // same arguments — answers from the record that call wrote and writes NOTHING a
+        // second time, so the namespace keeps the status and the `modifiedAt` the first
+        // call left it with, whether or not that update has settled since. The same token
+        // carrying a DIFFERENT request is a token the caller's retry bookkeeping has
+        // reused, which is the modelled `ConflictException` (409), and it writes nothing
+        // either. The workspace the namespace hangs off must still be able to take an
+        // update for either answer: a namespace inside a workspace whose removal the clock
+        // already owes goes with it, so answering from it would accept the call and leave
+        // nothing behind.
+        let replay = crate::state::token_replay(
+            namespace.update_call.as_ref(),
+            input.client_token.as_deref(),
+            &arguments,
+        );
+        if workspace_status == crate::state::STATUS_ACTIVE {
+            match replay {
+                crate::state::TokenReplay::SameArguments => return Ok(response_for(namespace)),
+                crate::state::TokenReplay::OtherArguments => {
+                    return Err(PutRuleGroupsNamespaceErrorModeled::ConflictException(
+                        ConflictException {
+                            message: crate::state::INCONSISTENT_ARGUMENTS_MESSAGE.to_string(),
+                            resource_id: namespace.arn.clone(),
+                            resource_type: crate::state::RULE_GROUPS_NAMESPACE_RESOURCE_TYPE
+                                .to_string(),
+                        },
+                    )
+                    .into())
+                }
+                crate::state::TokenReplay::FirstRequest => {}
+            }
         }
 
         // Every entry of `RuleGroupsNamespaceStatusCode` documents the same rule:
@@ -311,7 +373,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The reason for the failure, if any": nothing has failed.
         namespace.status_reason = None;
         namespace.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-        namespace.update_token = input.client_token;
+        namespace.update_call =
+            crate::state::IdempotentCall::served(input.client_token.as_deref(), &arguments);
 
         let response = response_for(namespace);
         // This call CHANGED this service's state, so it leaves the audit record every

@@ -192,6 +192,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
+        // The arguments THIS request carries, as the one value a replay of its
+        // `clientToken` is read against ([`crate::state::request_arguments`]).
+        let arguments = crate::state::request_arguments(
+            Self::NAME,
+            &[input.workspace_id.as_bytes(), &input.data],
+        );
         let mut guard = state.lock();
         guard.materialize_due(now);
 
@@ -232,17 +238,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         if let Some(existing) = workspace.alert_manager_definition.as_ref() {
-            // `clientToken` carries `@idempotencyToken`: re-sending the very call that
-            // created this definition — the same token AND the same document — is that
-            // same call, so it answers with the definition it already created, as long as
-            // that definition is still the record that call left. A token reused with a
-            // different document is a different call, and conflicts too.
-            if input.client_token.is_some()
-                && existing.create_token == input.client_token
-                && existing.data == input.data
-                && existing.status_code != crate::state::DEFINITION_STATUS_DELETING
-            {
-                return Ok(response_for(existing));
+            // `clientToken` carries `@idempotencyToken`, so the token names the request this
+            // operation first served it with ([`crate::state::token_replay`]): re-sending
+            // that very call — the same token with the same document — answers with the
+            // definition it already created, as long as that definition is still the record
+            // the call left (one whose removal the clock owes is not). The same token
+            // carrying a DIFFERENT document is a token the caller's retry bookkeeping has
+            // reused, which AWS refuses with `ConflictException` (409) and its own sentence
+            // for a reused token rather than with the "already has a definition" one.
+            match crate::state::token_replay(
+                existing.create_call.as_ref(),
+                input.client_token.as_deref(),
+                &arguments,
+            ) {
+                crate::state::TokenReplay::SameArguments
+                    if existing.status_code != crate::state::DEFINITION_STATUS_DELETING =>
+                {
+                    return Ok(response_for(existing));
+                }
+                crate::state::TokenReplay::OtherArguments => {
+                    return Err(CreateAlertManagerDefinitionErrorModeled::ConflictException(
+                        ConflictException {
+                            message: crate::state::INCONSISTENT_ARGUMENTS_MESSAGE.to_string(),
+                            resource_id: workspace.workspace_id.clone(),
+                            resource_type: crate::state::ALERT_MANAGER_DEFINITION_RESOURCE_TYPE
+                                .to_string(),
+                        },
+                    )
+                    .into());
+                }
+                _ => {}
             }
             // "If a workspace already has an alert manager definition, don't use this
             // operation to update it. Instead, use PutAlertManagerDefinition" — a second
@@ -270,8 +295,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at: now,
             modified_at: now,
             transition_due: Some(now + crate::state::TRANSITION_DELAY),
-            create_token: input.client_token,
-            change_token: None,
+            create_call: crate::state::IdempotentCall::served(
+                input.client_token.as_deref(),
+                &arguments,
+            ),
+            change_call: None,
         };
         let response = response_for(&definition);
         let workspace_arn = workspace.arn.clone();

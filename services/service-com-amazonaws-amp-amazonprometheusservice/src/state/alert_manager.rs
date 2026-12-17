@@ -90,12 +90,16 @@ pub struct AlertManagerDefinition {
     /// When the clock owes the next transition, if one is pending:
     /// `CREATING`/`UPDATING` become `ACTIVE`, `DELETING` is removed.
     pub transition_due: Option<SystemTime>,
-    /// The `clientToken` of the create that MINTED this definition, so replaying that
-    /// exact call stays idempotent rather than conflicting with what it created.
-    pub create_token: Option<String>,
-    /// The `clientToken` of the update or delete that last CHANGED it, held apart from
-    /// `create_token` so a replay is only ever matched against the operation that made it.
-    pub change_token: Option<String>,
+    /// The `CreateAlertManagerDefinition` call that MINTED this definition — its
+    /// `clientToken` and the arguments it was served with
+    /// ([`crate::state::IdempotentCall`]) — so replaying that exact call stays idempotent
+    /// rather than conflicting with what it created, and the same token carrying another
+    /// document is the reuse that operation refuses.
+    pub create_call: Option<crate::state::IdempotentCall>,
+    /// The update or delete that last CHANGED it, recorded the same way and held apart
+    /// from `create_call` so a replay is only ever matched against the operation that made
+    /// it.
+    pub change_call: Option<crate::state::IdempotentCall>,
 }
 
 /// The debug rendering of a stored definition NEVER carries the document: `data` is
@@ -112,8 +116,8 @@ impl ::std::fmt::Debug for AlertManagerDefinition {
             .field("created_at", &self.created_at)
             .field("modified_at", &self.modified_at)
             .field("transition_due", &self.transition_due)
-            .field("create_token", &self.create_token)
-            .field("change_token", &self.change_token)
+            .field("create_call", &self.create_call)
+            .field("change_call", &self.change_call)
             .finish()
     }
 }

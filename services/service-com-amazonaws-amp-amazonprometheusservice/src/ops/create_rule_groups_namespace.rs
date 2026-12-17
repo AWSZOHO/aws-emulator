@@ -3,10 +3,13 @@
 //! @op CreateRuleGroupsNamespace
 //! IMPLEMENTED: persists a new rule groups namespace under its workspace and answers
 //! from the PERSISTED record. The namespace starts in `CREATING` and the clock owes its
-//! move to `ACTIVE` ([`crate::state::TRANSITION_DELAY`]); `clientToken` makes the call
-//! idempotent, a name the workspace already holds is refused with
-//! `ConflictException`, and a rules file declaring a rule group whose name exceeds the
-//! documented combined-length bound with the namespace name is refused
+//! move to `ACTIVE` ([`crate::state::TRANSITION_DELAY`]); `clientToken` names the request
+//! it was first served with, so replaying that request answers with the namespace it
+//! created and the same token carrying other arguments is refused `ConflictException`
+//! ([`crate::state::token_replay`]); a name the workspace already holds is refused with
+//! `ConflictException`, and a rules file whose PromQL does not parse
+//! ([`crate::state::rules_expressions`]) or that declares a rule group whose name exceeds
+//! the documented combined-length bound with the namespace name is refused
 //! `ValidationException`.
 //!
 //! This is the ONLY file to touch for this operation.
@@ -171,7 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -220,13 +223,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `data` IS a Prometheus rule groups file, and both rules this handler judges it by
+        // are read from it in ONE pass, off the async worker
+        // ([`crate::state::rules_expressions::read_off_thread`]): the reading is
+        // proportional to the document the caller sent, so the worker keeps serving and
+        // this `.await` is where a timeout or a cancellation lands.
+        let Some((data, verdict)) =
+            crate::state::rules_expressions::read_off_thread(&input.name, input.data).await
+        else {
+            return Err(
+                CreateRuleGroupsNamespaceErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the rules file could not be read".to_string(),
+                        retry_after_seconds: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        input.data = data;
+
         // "The combined length of a rule group namespace and a rule group name cannot
         // exceed 721 UTF-8 bytes" — the `<important>` callout this operation's own
         // documentation carries. The bound spans TWO members (the namespace `name` and
         // each rule group name the `data` blob declares), so no single member is at
         // fault: the request is refused as a whole with `ValidationException` (400),
         // before anything is stored.
-        if crate::state::rule_group_name_bound_exceeded(&input.name, &input.data) {
+        if verdict.name_bound_exceeded {
             return Err(CreateRuleGroupsNamespaceErrorModeled::ValidationException(
                 crate::state::request_validation_failed(
                     &crate::state::rule_group_name_bound_requirement(),
@@ -234,6 +257,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // Every rule such a file declares carries the PromQL its evaluation evaluates: a
+        // rule whose expression does not parse can never be evaluated, so the file is
+        // refused as a whole (`ValidationException`, 400) before anything is stored,
+        // naming the rule at fault and the reason the parser gave. The same gate stands in
+        // front of `PutRuleGroupsNamespace`, which takes the same body.
+        if let Some(message) = verdict.unparsable {
+            return Err(CreateRuleGroupsNamespaceErrorModeled::ValidationException(
+                crate::state::request_validation_failed(&message),
+            )
+            .into());
+        }
+
+        // The arguments THIS request carries, as the one value a replay of its
+        // `clientToken` is read against ([`crate::state::request_arguments`]).
+        let arguments = crate::state::request_arguments(
+            Self::NAME,
+            &[
+                input.workspace_id.as_bytes(),
+                input.name.as_bytes(),
+                &input.data,
+                &crate::state::tag_arguments(input.tags.as_ref()),
+            ],
+        );
 
         let mut store = state.lock();
         store.materialize_due(now);
@@ -255,19 +302,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // `clientToken` carries `@idempotencyToken`: replaying a token that already
-        // created a namespace in this workspace answers with THAT namespace instead of
-        // creating a second one — as long as the namespace is still the record that
-        // create left. One whose removal the clock already owes is not: `materialize_due`
-        // drops it once its due instant has passed, so answering from it would accept the
-        // call (202) and persist nothing.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(existing) = workspace.rule_groups_namespaces.values().find(|namespace| {
-                namespace.create_token.as_deref() == Some(token)
-                    && namespace.status_code != crate::state::NAMESPACE_STATUS_DELETING
-            }) {
-                return Ok(response_for(existing));
+        // `clientToken` carries `@idempotencyToken`, so it names the request this
+        // operation first served it with ([`crate::state::token_replay`]): replaying that
+        // request — the same token with the same arguments — answers with the namespace it
+        // created instead of creating a second one, and the same token carrying a
+        // DIFFERENT request is a token the caller's retry bookkeeping has reused, which is
+        // the modelled `ConflictException` (409). Only a namespace that is still the record
+        // the create left can answer a replay: one whose removal the clock already owes is
+        // not, since `materialize_due` drops it once its due instant has passed, so
+        // answering from it would accept the call (202) and persist nothing.
+        let served = workspace
+            .rule_groups_namespaces
+            .values()
+            .filter(|namespace| namespace.status_code != crate::state::NAMESPACE_STATUS_DELETING)
+            .map(|namespace| {
+                (
+                    crate::state::token_replay(
+                        namespace.create_call.as_ref(),
+                        input.client_token.as_deref(),
+                        &arguments,
+                    ),
+                    namespace,
+                )
+            })
+            .find(|(replay, _)| *replay != crate::state::TokenReplay::FirstRequest);
+        match served {
+            Some((crate::state::TokenReplay::SameArguments, existing)) => {
+                return Ok(response_for(existing))
             }
+            Some((crate::state::TokenReplay::OtherArguments, existing)) => {
+                return Err(CreateRuleGroupsNamespaceErrorModeled::ConflictException(
+                    ConflictException {
+                        message: crate::state::INCONSISTENT_ARGUMENTS_MESSAGE.to_string(),
+                        resource_id: existing.arn.clone(),
+                        resource_type: crate::state::RULE_GROUPS_NAMESPACE_RESOURCE_TYPE
+                            .to_string(),
+                    },
+                )
+                .into())
+            }
+            _ => {}
         }
 
         // `RuleGroupsNamespaceStatusCode` documents the rule the service follows: a
@@ -294,13 +368,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Use this operation only to create new rule groups namespaces. To update an
         // existing rule groups namespace, use PutRuleGroupsNamespace." — so a name the
         // workspace already holds is a conflict, never a second namespace and never a
-        // silent overwrite of the rules file it holds.
+        // silent overwrite of the rules file it holds. The sentence is the one AWS words
+        // this refusal with, naming the requested namespace.
         if let Some(existing) = workspace.rule_groups_namespaces.get(&input.name) {
             return Err(CreateRuleGroupsNamespaceErrorModeled::ConflictException(
                 ConflictException {
-                    message: "A rule groups namespace with that name already exists in \
-                              the workspace; use PutRuleGroupsNamespace to update it."
-                        .to_string(),
+                    message: crate::state::namespace_already_exists_message(&input.name),
                     resource_id: existing.arn.clone(),
                     resource_type: crate::state::RULE_GROUPS_NAMESPACE_RESOURCE_TYPE.to_string(),
                 },
@@ -355,9 +428,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             modified_at: now,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             transition_due: Some(now + crate::state::TRANSITION_DELAY),
-            create_token: input.client_token,
-            // Nothing has updated the namespace yet, so no update is in flight.
-            update_token: None,
+            create_call: crate::state::IdempotentCall::served(
+                input.client_token.as_deref(),
+                &arguments,
+            ),
+            // Nothing has updated the namespace yet, so no call stands for an update.
+            update_call: None,
             // Nothing has asked for the namespace to go away either.
             delete_token: None,
             // Nothing has evaluated a rule of this namespace yet, which is what the

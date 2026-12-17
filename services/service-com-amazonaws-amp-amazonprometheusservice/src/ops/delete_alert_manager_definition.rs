@@ -184,6 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
+        // The arguments THIS request carries, as the one value a replay of its
+        // `clientToken` is read against ([`crate::state::request_arguments`]).
+        let arguments =
+            crate::state::request_arguments(Self::NAME, &[input.workspace_id.as_bytes()]);
         let mut guard = state.lock();
         guard.materialize_due(now);
 
@@ -217,9 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `clientToken` carries `@idempotencyToken`: re-sending the very call that
         // started the pending deletion is that same call, so it is accepted again
-        // instead of conflicting with the deletion it already started.
-        let replays_pending_delete = input.client_token.is_some()
-            && definition.change_token == input.client_token
+        // instead of conflicting with the deletion it already started. A delete carries
+        // no argument beyond the definition it addresses, so the arguments a replay is
+        // read against are that workspace's ([`crate::state::request_arguments`]).
+        let replays_pending_delete = crate::state::token_replay(
+            definition.change_call.as_ref(),
+            input.client_token.as_deref(),
+            &arguments,
+        ) == crate::state::TokenReplay::SameArguments
             && definition.status_code == crate::state::DEFINITION_STATUS_DELETING;
 
         // `AlertManagerDefinitionStatusCode` states the rule on every transient entry:
@@ -246,7 +255,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !replays_pending_delete {
             definition.status_code = crate::state::DEFINITION_STATUS_DELETING.to_string();
             definition.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-            definition.change_token = input.client_token;
+            definition.change_call =
+                crate::state::IdempotentCall::served(input.client_token.as_deref(), &arguments);
             drop(guard);
 
             // The call changed stored state, so it leaves an access record naming the

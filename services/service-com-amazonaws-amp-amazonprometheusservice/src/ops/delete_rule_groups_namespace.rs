@@ -287,8 +287,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             namespace.status_reason = None;
             namespace.transition_due = Some(now + crate::state::TRANSITION_DELAY);
             namespace.delete_token = input.client_token;
-            // No update is in flight any more: the record is on its way out.
-            namespace.update_token = None;
+            // No update stands over the record any more: it is on its way out.
+            namespace.update_call = None;
             let namespace_arn = namespace.arn.clone();
             drop(guard);
 

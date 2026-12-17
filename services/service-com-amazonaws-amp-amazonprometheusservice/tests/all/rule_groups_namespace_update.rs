@@ -21,8 +21,9 @@
 use crate::rule_groups_namespace_lifecycle::{create_body, create_namespace, describe_namespace};
 use crate::workspace_lifecycle::{tags_of, text, wait_for_due_transition, Amp, Reply};
 use service_com_amazonaws_amp_amazonprometheusservice::state::{
-    NAMESPACE_STATUS_ACTIVE, NAMESPACE_STATUS_CREATING, NAMESPACE_STATUS_UPDATING,
-    RULE_GROUPS_NAMESPACE_NOT_FOUND_MESSAGE, WORKSPACE_NOT_FOUND_MESSAGE,
+    INCONSISTENT_ARGUMENTS_MESSAGE, NAMESPACE_STATUS_ACTIVE, NAMESPACE_STATUS_CREATING,
+    NAMESPACE_STATUS_UPDATING, RULE_GROUPS_NAMESPACE_NOT_FOUND_MESSAGE,
+    WORKSPACE_NOT_FOUND_MESSAGE,
 };
 use std::collections::BTreeMap;
 
@@ -60,6 +61,7 @@ pub(crate) fn blob(case: &str, value: &serde_json::Value) -> Vec<u8> {
 
 /// The stored namespace as `(data, arn, createdAt, modifiedAt, tags, statusCode)` — what
 /// an update must change exactly one part of, and a refused update none of.
+#[derive(Debug)]
 struct Stored {
     data: Vec<u8>,
     arn: String,
@@ -345,10 +347,11 @@ async fn a_put_never_changes_the_stored_tags() {
     }
 }
 
-/// `clientToken` carries `@idempotencyToken` on an `@idempotent` operation: replaying the
-/// token that started the update still in flight answers with THAT update and writes
-/// nothing. Once the update has settled the token stands for nothing, so a call reusing it
-/// is a new request and is applied.
+/// `clientToken` carries `@idempotencyToken` on an `@idempotent` operation, so it names
+/// the request it was first served with: replaying THAT request answers from the stored
+/// record and writes nothing — while the update is still in flight and once the clock has
+/// settled it alike — and the same token carrying other arguments is the reuse AWS refuses
+/// with `ConflictException`, which writes nothing either.
 #[tokio::test]
 async fn a_replayed_client_token_answers_with_the_update_it_started() {
     let amp = Amp::new();
@@ -388,12 +391,10 @@ async fn a_replayed_client_token_answers_with_the_update_it_started() {
         );
         let after_first = stored(case, &amp, region, &workspace_id, &name).await;
 
-        // The replay carries DIFFERENT data under the same token, while the update is
+        // The replay carries the SAME data under the same token, while the update is
         // still in flight: the answer is the update already started, and nothing is
         // written.
-        let mut replay_body = put_body(b"groups: [{name: replaced}]");
-        replay_body["clientToken"] = serde_json::Value::String(token.clone());
-        let replay = put_namespace(&amp, region, &workspace_id, &name, &replay_body).await;
+        let replay = put_namespace(&amp, region, &workspace_id, &name, &body).await;
         assert_eq!(
             replay.status, 202,
             "case {case:?}: replaying the token must answer 202, got {replay:?}"
@@ -421,21 +422,59 @@ async fn a_replayed_client_token_answers_with_the_update_it_started() {
             after_replay.modified_at, after_first.modified_at
         );
 
-        // Once the update has settled the token identifies nothing in flight, so the same
-        // token is a NEW request and is applied.
+        // The token names THAT request, not the window the update settled in: once the
+        // clock has landed it, the same call again is still the same call — answered from
+        // the record, which stays ACTIVE with the modifiedAt the update left.
         wait_for_due_transition();
+        let settled = stored(case, &amp, region, &workspace_id, &name).await;
+        let again = put_namespace(&amp, region, &workspace_id, &name, &body).await;
+        assert_eq!(
+            again.status, 202,
+            "case {case:?}: the same call after it settled must answer 202, got {again:?}"
+        );
+        assert_eq!(
+            text(&again.body["status"]["statusCode"]),
+            NAMESPACE_STATUS_ACTIVE,
+            "case {case:?}: the replay reports the stored status, got {again:?}"
+        );
+        let after_again = stored(case, &amp, region, &workspace_id, &name).await;
+        assert_eq!(
+            (after_again.data.clone(), after_again.modified_at),
+            (first_file.clone(), settled.modified_at),
+            "case {case:?}: the replay wrote nothing, so the rules file and modifiedAt must \
+             stand, got {after_again:?}"
+        );
+        assert_eq!(
+            after_again.status_code, NAMESPACE_STATUS_ACTIVE,
+            "case {case:?}: the replay must not drive the namespace out of ACTIVE, \
+             got {after_again:?}"
+        );
+
+        // The same token carrying DIFFERENT data is a token the caller reused for another
+        // request, which AWS refuses with its own sentence for that — and writes nothing.
         let mut reuse_body = put_body(b"groups: [{name: reused-token}]");
         reuse_body["clientToken"] = serde_json::Value::String(token.clone());
         let reuse = put_namespace(&amp, region, &workspace_id, &name, &reuse_body).await;
         assert_eq!(
-            reuse.status, 202,
-            "case {case:?}: reusing a settled token is a new request, got {reuse:?}"
+            reuse.status, 409,
+            "case {case:?}: a token reused for another request must be refused, got {reuse:?}"
+        );
+        assert_eq!(
+            reuse.error_code(),
+            "ConflictException",
+            "case {case:?}: the refusal must be the modelled ConflictException, got {reuse:?}"
+        );
+        assert_eq!(
+            text(&reuse.body["message"]),
+            INCONSISTENT_ARGUMENTS_MESSAGE,
+            "case {case:?}: unexpected message for a reused token, got {reuse:?}"
         );
         let after_reuse = stored(case, &amp, region, &workspace_id, &name).await;
         assert_eq!(
-            after_reuse.data,
-            b"groups: [{name: reused-token}]".to_vec(),
-            "case {case:?}: the new request must have replaced the stored rules file"
+            (after_reuse.data.clone(), after_reuse.modified_at),
+            (first_file.clone(), settled.modified_at),
+            "case {case:?}: the refused put must leave the stored rules file and modifiedAt \
+             alone, got {after_reuse:?}"
         );
         wait_for_due_transition();
     }

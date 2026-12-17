@@ -952,6 +952,7 @@ mod tests {
                 .iter()
                 .map(|(label, value)| ((*label).to_string(), (*value).to_string()))
                 .collect(),
+            ..rules_file::Rule::default()
         };
 
         // A vector result records one series per element, renamed and relabelled.

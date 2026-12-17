@@ -192,6 +192,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
+        // The arguments THIS request carries, as the one value a replay of its
+        // `clientToken` is read against ([`crate::state::request_arguments`]).
+        let arguments = crate::state::request_arguments(
+            Self::NAME,
+            &[input.workspace_id.as_bytes(), &input.data],
+        );
         let mut guard = state.lock();
         guard.materialize_due(now);
 
@@ -228,35 +234,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `clientToken` carries `@idempotencyToken`: re-sending the very call that
-        // applied an update — the same token AND the same document — is that same call, so
-        // it answers with the update it already applied rather than applying a second one,
-        // whether that update is still pending or the clock has landed it. It is a replay
-        // only while the record is still what that call left.
-        if input.client_token.is_some()
-            && definition.change_token == input.client_token
-            && definition.data == input.data
-            && definition.status_code != crate::state::DEFINITION_STATUS_DELETING
-            && workspace_status == crate::state::STATUS_ACTIVE
-        {
-            return Ok(response_for(definition));
-        }
-
-        // The same token carrying a DIFFERENT document is not that call: an
-        // `@idempotencyToken` identifies ONE request, so a token this definition was
-        // already changed under cannot be spent on another document — applying it would
-        // make one token two mutations. ConflictException (409).
-        if input.client_token.is_some() && definition.change_token == input.client_token {
-            return Err(PutAlertManagerDefinitionErrorModeled::ConflictException(
-                ConflictException {
-                    message: format!(
-                        "the clientToken of this request has already changed the alert manager definition of workspace {workspace_id} with another document",
-                    ),
-                    resource_id: workspace_id,
-                    resource_type: crate::state::ALERT_MANAGER_DEFINITION_RESOURCE_TYPE.to_string(),
-                },
-            )
-            .into());
+        // `clientToken` carries `@idempotencyToken`, so the token names the request this
+        // operation first served it with ([`crate::state::token_replay`]): re-sending that
+        // very call — the same token with the same document — answers with the update it
+        // already applied rather than applying a second one, whether that update is still
+        // pending or the clock has landed it, as long as the record is still what the call
+        // left. The same token carrying a DIFFERENT document is a token the caller's retry
+        // bookkeeping has reused — one token cannot be spent on two mutations — which AWS
+        // refuses with `ConflictException` (409) and its own sentence for a reused token.
+        match crate::state::token_replay(
+            definition.change_call.as_ref(),
+            input.client_token.as_deref(),
+            &arguments,
+        ) {
+            crate::state::TokenReplay::SameArguments
+                if definition.status_code != crate::state::DEFINITION_STATUS_DELETING
+                    && workspace_status == crate::state::STATUS_ACTIVE =>
+            {
+                return Ok(response_for(definition));
+            }
+            crate::state::TokenReplay::OtherArguments => {
+                return Err(PutAlertManagerDefinitionErrorModeled::ConflictException(
+                    ConflictException {
+                        message: crate::state::INCONSISTENT_ARGUMENTS_MESSAGE.to_string(),
+                        resource_id: workspace_id,
+                        resource_type: crate::state::ALERT_MANAGER_DEFINITION_RESOURCE_TYPE
+                            .to_string(),
+                    },
+                )
+                .into());
+            }
+            _ => {}
         }
 
         // `AlertManagerDefinitionStatusCode` states the rule on every transient entry:
@@ -286,7 +294,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         definition.modified_at = now;
         definition.status_code = crate::state::DEFINITION_STATUS_UPDATING.to_string();
         definition.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-        definition.change_token = input.client_token;
+        definition.change_call =
+            crate::state::IdempotentCall::served(input.client_token.as_deref(), &arguments);
         let response = response_for(definition);
         drop(guard);
 

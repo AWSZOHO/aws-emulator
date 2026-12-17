@@ -1,35 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutAnomalyDetector
-//! IMPLEMENTED: stores the specification of ONE anomaly detector addressed inside its
-//! workspace by `{workspaceId}/{anomalyDetectorId}` — the configuration, the evaluation
-//! interval, the missing-data action and the metric labels. An id the workspace ALREADY
-//! holds has its whole specification replaced and reports `UPDATING` while the clock owes
-//! its retraining; an id the workspace holds NOTHING for brings the detector into
-//! existence and reports `CREATING` while the clock owes its first training
-//! ([`crate::state::TRANSITION_DELAY`]) — the operation's own documentation below, "the
-//! operation creates a new anomaly detector if one doesn't exist, or updates an existing
-//! one". Either way the answer is read off the PERSISTED record, and `clientToken` makes a
-//! replay of the pending change the same request.
+//! IMPLEMENTED: replaces the specification of ONE anomaly detector the workspace ALREADY
+//! holds, addressed by `{workspaceId}/{anomalyDetectorId}` — the configuration, the
+//! evaluation interval, the missing-data action and the metric labels. The detector
+//! reports `UPDATING` while the clock owes its retraining
+//! ([`crate::state::TRANSITION_DELAY`]), the answer is read off the PERSISTED record, and
+//! `clientToken` makes a replay of that very request the same request.
+//!
+//! RECORDED BEHAVIOUR on an id the workspace holds NOTHING for: the shape's own
+//! documentation below words the operation as create-or-update ("the operation creates a
+//! new anomaly detector if one doesn't exist"), but a detector's id is one
+//! `CreateAnomalyDetector` MINTS, and the recorded answer for an `anomalyDetectorId` that
+//! was never created in the workspace is the service's 404 with
+//! [`crate::state::ANOMALY_DETECTOR_NOT_FOUND_MESSAGE`] — so an invented id names no
+//! resource here and nothing is created from it. A client using this operation as the
+//! update path for a stale or mistyped id gets the not-found signal it branches on rather
+//! than a second, untrained detector.
 //!
 //! This is the ONLY handler to touch for this operation; the rules it shares with the
 //! other detector operations live in [`crate::state`].
 //!
-//! WHERE `alias` COMES FROM on the create path: this request carries no `alias` member,
-//! and `alias` — "The user-friendly name of the anomaly detector" — is `@required` on both
-//! shapes that report a detector (`AnomalyDetectorDescription`,
-//! `AnomalyDetectorSummary`), so a detector created here has to report SOME name. The only
-//! name its caller gave it is the `{anomalyDetectorId}` it addressed it by, so that is the
-//! name it reports: every `AnomalyDetectorId` is a valid `AnomalyDetectorAlias`, the id's
-//! pattern (`^ad-[0-9A-Za-z][-.0-9A-Z_a-z]*$`, length 1..64) being contained in the
-//! alias's (`^[0-9A-Za-z][-.0-9A-Z_a-z]*$`, length 1..64). A caller that wants a
-//! user-friendly name distinct from the id gives one to `CreateAnomalyDetector`, the only
-//! operation that takes one — and an update through this operation leaves the stored alias
-//! alone, since the request cannot carry a new one.
-//!
-//! `ResourceNotFoundException` is still answered for a `{workspaceId}` that resolves to no
-//! workspace this account holds: a detector lives INSIDE its workspace, so the parent has
-//! to resolve before anything can be stored.
+//! `ResourceNotFoundException` is answered for a `{workspaceId}` that resolves to no
+//! workspace this account holds as well: a detector lives INSIDE its workspace, so the
+//! parent has to resolve before the detector can be addressed at all.
 //!
 //! ## Shape of an operation
 //!
@@ -144,13 +138,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-amp-amazonprometheusser
 //
 // `ResourceNotFoundException` is widened in through `extra_errors`, exactly as
 // `CreateAnomalyDetector` widens it: this operation is addressed by
-// `/workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}`, whose `workspaceId`
-// label names the parent a detector is stored inside, and the shape is one this SERVICE
-// models (`com.amazonaws.amp#ResourceNotFoundException`, @httpError 404, with @required
-// `resourceId` and `resourceType`) and every other operation on that same path lists.
-// Only this operation's own `errors` list omits it — which is consistent with the
-// `anomalyDetectorId` label never being a not-found here, since an id the workspace holds
-// nothing for is created rather than refused.
+// `/workspaces/{workspaceId}/anomalydetectors/{anomalyDetectorId}`, whose labels name the
+// parent a detector lives inside and the detector itself, and the shape is one this
+// SERVICE models (`com.amazonaws.amp#ResourceNotFoundException`, @httpError 404, with
+// @required `resourceId` and `resourceType`) and every other operation on that same path
+// lists — and the one the recorded answer for an `anomalyDetectorId` that was never
+// created carries. Only this operation's own `errors` list omits it.
 #[smithy_macros::operation_error(
     "com.amazonaws.amp#PutAnomalyDetector",
     extra_errors = ["ResourceNotFoundException"]
@@ -245,6 +238,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // The arguments THIS request carries, as the one value a replay of its
+        // `clientToken` is read against ([`crate::state::request_arguments`]): the whole
+        // specification, since this operation replaces all of it.
+        let specification = format!(
+            "{:?}|{}|{:?}",
+            input.configuration, input.evaluation_interval_in_seconds, input.missing_data_action,
+        );
+        let arguments = crate::state::request_arguments(
+            Self::NAME,
+            &[
+                input.workspace_id.as_bytes(),
+                input.anomaly_detector_id.as_bytes(),
+                specification.as_bytes(),
+                &crate::state::tag_arguments(input.labels.as_ref()),
+            ],
+        );
         let mut store = state.lock();
         store.materialize_due(now);
 
@@ -264,160 +273,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let workspace_id = workspace.workspace_id.clone();
         let workspace_status = workspace.status_code.clone();
 
-        // `anomalyDetectorId` addresses a detector INSIDE that workspace. An id the
-        // workspace already holds is the UPDATE path; an id it holds nothing for is the
-        // CREATE path below ("the operation creates a new anomaly detector if one doesn't
-        // exist, or updates an existing one").
-        if let Some(detector) = workspace
+        // `anomalyDetectorId` addresses a detector INSIDE that workspace, and a detector's
+        // id is one `CreateAnomalyDetector` MINTS: an id the workspace holds nothing for
+        // names no detector of this service, so this call has nothing to put the
+        // specification on and is refused as the missing resource it is — the same
+        // not-found every other operation addressing a detector by id answers, with this
+        // service's own sentence for a detector that is not there. Nothing is created from
+        // an id a caller invented.
+        let Some(detector) = workspace
             .anomaly_detectors
             .get_mut(&input.anomaly_detector_id)
-        {
-            // `clientToken` carries `@idempotencyToken`: re-sending the very call that
-            // started the pending change is that same call, so it is accepted again and
-            // answers from the record it already wrote, instead of applying the change
-            // twice or pushing the owed settling out. `materialize_due` forgets the token
-            // once the change settles, so a later call reusing it is a new request. The
-            // workspace the detector hangs off must still be able to take the change too:
-            // a detector inside a workspace whose removal the clock already owes goes
-            // with it, so answering from it would accept the call and leave nothing
-            // behind.
-            if input.client_token.is_some()
-                && detector.update_token == input.client_token
-                && (detector.status_code == crate::state::STATUS_UPDATING
-                    || detector.status_code == crate::state::STATUS_CREATING)
-                && workspace_status == crate::state::STATUS_ACTIVE
-            {
-                return Ok(response_for(detector));
-            }
-
-            // A detector that is not usable yet — still being created, still settling a
-            // previous retraining, or being deleted — cannot take a new specification, and
-            // neither can one inside a workspace that is not usable: that would leave
-            // state that cannot hold together, which is what `ConflictException` (409) is
-            // modelled for ("The request would cause an inconsistent state"). `ACTIVE` is
-            // the one usable status, as it is for every other resource of this service.
-            if workspace_status != crate::state::STATUS_ACTIVE {
-                return Err(conflict(
-                    format!(
-                        "The workspace is {workspace_status}; updates are allowed only when \
-                         status is {}",
-                        crate::state::STATUS_ACTIVE,
-                    ),
-                    workspace_id,
-                    crate::state::WORKSPACE_RESOURCE_TYPE,
-                ));
-            }
-            if detector.status_code != crate::state::STATUS_ACTIVE {
-                return Err(conflict(
-                    crate::state::status_forbids_call_message(
-                        "update",
-                        "anomaly detector",
-                        &detector.status_code,
-                    ),
-                    detector.anomaly_detector_id.clone(),
-                    crate::state::ANOMALY_DETECTOR_RESOURCE_TYPE,
-                ));
-            }
-
-            // The update itself. This operation "serves as the single method for creating,
-            // updating, and retraining anomaly detectors": the request carries the
-            // detector's WHOLE specification, so each stored member is replaced by what it
-            // carries — including the optional ones, which a request that omits them
-            // clears. `configuration` and `evaluationIntervalInSeconds` are modelled
-            // @required (the interval with a default of 60, applied by the request walk),
-            // so both always arrive.
-            //
-            // `alias` and `tags` are not inputs of this operation at all, so the stored
-            // ones are left alone — and the ARN and the creation instant still identify
-            // the same resource. Only `modifiedAt` moves, because this is when the
-            // detector was last changed.
-            detector.configuration = input.configuration;
-            detector.evaluation_interval_in_seconds = input.evaluation_interval_in_seconds;
-            detector.missing_data_action = input.missing_data_action;
-            detector.labels = input.labels.unwrap_or_default().into_iter().collect();
-            detector.modified_at = now;
-            // "Each call to this operation triggers a complete retraining of the detector",
-            // which is why the call is accepted (202) rather than completed: the detector
-            // reports `UPDATING` and the clock owes its move back to `ACTIVE` at
-            // `transition_due`, so a caller reading straight after this call still sees
-            // `UPDATING` and the state refusals that go with it.
-            detector.status_code = crate::state::STATUS_UPDATING.to_string();
-            detector.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-            detector.update_token = input.client_token;
-            // The call CHANGED this service's state, so it leaves the audit record every
-            // other mutating handler of this crate leaves — request metadata only (see
-            // [`crate::state::record_state_change`]).
-            let response = response_for(detector);
-            crate::state::record_state_change(Self::NAME, &response.arn, ctx.parts());
-            return Ok(response);
-        }
-
-        // The CREATE path: the addressed id names no detector this workspace holds, so
-        // this call brings it into existence. It is the same work `CreateAnomalyDetector`
-        // does, so it is bound by the same two rules that operation applies — the same
-        // request must not be refused here and accepted there: a workspace whose own
-        // deletion has started takes no new child, and the store is BOUNDED by the
-        // per-workspace quota.
-        if workspace_status == crate::state::STATUS_DELETING {
-            return Err(conflict(
-                crate::state::workspace_refuses_new_detector_message(&workspace_status),
-                workspace_id,
-                crate::state::WORKSPACE_RESOURCE_TYPE,
-            ));
-        }
-        if workspace.anomaly_detectors.len() >= crate::state::ANOMALY_DETECTORS_PER_WORKSPACE_QUOTA
-        {
+        else {
             return Err(
-                PutAnomalyDetectorErrorModeled::ServiceQuotaExceededException(
-                    ServiceQuotaExceededException {
-                        message: crate::state::anomaly_detector_quota_message(),
-                        // The bound is per workspace, so the workspace is the resource
-                        // that reached it.
-                        resource_id: workspace_id,
-                        resource_type: crate::state::WORKSPACE_RESOURCE_TYPE.to_string(),
-                        service_code: ctx.identity().signing_name().to_string(),
-                        quota_code: crate::state::ANOMALY_DETECTOR_QUOTA_CODE.to_string(),
+                PutAnomalyDetectorErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::ANOMALY_DETECTOR_NOT_FOUND_MESSAGE.to_string(),
+                        resource_id: input.anomaly_detector_id.clone(),
+                        resource_type: crate::state::ANOMALY_DETECTOR_RESOURCE_TYPE.to_string(),
                     },
                 )
                 .into(),
             );
+        };
+
+        // `clientToken` carries `@idempotencyToken`, so the token names the request this
+        // operation first served it with ([`crate::state::token_replay`]): re-sending that
+        // very call — the same token with the same specification — answers from the record
+        // it already wrote instead of applying the change twice or pushing the owed
+        // settling out, and the same token carrying a DIFFERENT specification is a token
+        // the caller's retry bookkeeping has reused, which is the modelled
+        // `ConflictException` (409). The workspace the detector hangs off must still be
+        // able to take the change for either answer: a detector inside a workspace whose
+        // removal the clock already owes goes with it, so answering from it would accept
+        // the call and leave nothing behind.
+        if workspace_status == crate::state::STATUS_ACTIVE {
+            match crate::state::token_replay(
+                detector.update_call.as_ref(),
+                input.client_token.as_deref(),
+                &arguments,
+            ) {
+                crate::state::TokenReplay::SameArguments => return Ok(response_for(detector)),
+                crate::state::TokenReplay::OtherArguments => {
+                    return Err(conflict(
+                        crate::state::INCONSISTENT_ARGUMENTS_MESSAGE.to_string(),
+                        detector.anomaly_detector_id.clone(),
+                        crate::state::ANOMALY_DETECTOR_RESOURCE_TYPE,
+                    ))
+                }
+                crate::state::TokenReplay::FirstRequest => {}
+            }
         }
 
-        // Every member of the new record comes from this request or from the service's own
-        // derivations; `alias` is the id the caller addressed the detector by, for the
-        // reason the module header states, and `tags` is empty because this operation
-        // carries none.
-        let detector = crate::state::AnomalyDetector {
-            arn: crate::state::anomaly_detector_arn(
-                &region,
-                &input.workspace_id,
-                &input.anomaly_detector_id,
-            ),
-            anomaly_detector_id: input.anomaly_detector_id.clone(),
-            workspace_id: input.workspace_id.clone(),
-            alias: input.anomaly_detector_id.clone(),
-            evaluation_interval_in_seconds: input.evaluation_interval_in_seconds,
-            missing_data_action: input.missing_data_action,
-            configuration: input.configuration,
-            labels: input.labels.unwrap_or_default().into_iter().collect(),
-            // A detector that has just been created is not evaluating yet — "Each call to
-            // this operation triggers a complete retraining of the detector", and for a
-            // new one that training is its first — so the clock owes its move to `ACTIVE`
-            // at `transition_due`, exactly as it does for `CreateAnomalyDetector`.
-            status_code: crate::state::STATUS_CREATING.to_string(),
-            created_at: now,
-            modified_at: now,
-            tags: ::std::collections::BTreeMap::new(),
-            transition_due: Some(now + crate::state::TRANSITION_DELAY),
-            // The token stands for the creation still pending on this detector, so
-            // replaying this very call answers from the record rather than starting over.
-            update_token: input.client_token,
-        };
-        let response = response_for(&detector);
-        workspace
-            .anomaly_detectors
-            .insert(input.anomaly_detector_id, detector);
-        // A create changes this service's state too, so it leaves the same audit record.
+        // A detector that is not usable yet — still being created, still settling a
+        // previous retraining, or being deleted — cannot take a new specification, and
+        // neither can one inside a workspace that is not usable: that would leave
+        // state that cannot hold together, which is what `ConflictException` (409) is
+        // modelled for ("The request would cause an inconsistent state"). `ACTIVE` is
+        // the one usable status, as it is for every other resource of this service.
+        if workspace_status != crate::state::STATUS_ACTIVE {
+            return Err(conflict(
+                format!(
+                    "The workspace is {workspace_status}; updates are allowed only when \
+                     status is {}",
+                    crate::state::STATUS_ACTIVE,
+                ),
+                workspace_id,
+                crate::state::WORKSPACE_RESOURCE_TYPE,
+            ));
+        }
+        if detector.status_code != crate::state::STATUS_ACTIVE {
+            return Err(conflict(
+                crate::state::status_forbids_call_message(
+                    "update",
+                    "anomaly detector",
+                    &detector.status_code,
+                ),
+                detector.anomaly_detector_id.clone(),
+                crate::state::ANOMALY_DETECTOR_RESOURCE_TYPE,
+            ));
+        }
+
+        // The update itself. This operation "serves as the single method for creating,
+        // updating, and retraining anomaly detectors": the request carries the
+        // detector's WHOLE specification, so each stored member is replaced by what it
+        // carries — including the optional ones, which a request that omits them
+        // clears. `configuration` and `evaluationIntervalInSeconds` are modelled
+        // @required (the interval with a default of 60, applied by the request walk),
+        // so both always arrive.
+        //
+        // `alias` and `tags` are not inputs of this operation at all, so the stored
+        // ones are left alone — and the ARN and the creation instant still identify
+        // the same resource. Only `modifiedAt` moves, because this is when the
+        // detector was last changed.
+        detector.configuration = input.configuration;
+        detector.evaluation_interval_in_seconds = input.evaluation_interval_in_seconds;
+        detector.missing_data_action = input.missing_data_action;
+        detector.labels = input.labels.unwrap_or_default().into_iter().collect();
+        detector.modified_at = now;
+        // "Each call to this operation triggers a complete retraining of the detector",
+        // which is why the call is accepted (202) rather than completed: the detector
+        // reports `UPDATING` and the clock owes its move back to `ACTIVE` at
+        // `transition_due`, so a caller reading straight after this call still sees
+        // `UPDATING` and the state refusals that go with it.
+        detector.status_code = crate::state::STATUS_UPDATING.to_string();
+        detector.transition_due = Some(now + crate::state::TRANSITION_DELAY);
+        detector.update_call =
+            crate::state::IdempotentCall::served(input.client_token.as_deref(), &arguments);
+        // The call CHANGED this service's state, so it leaves the audit record every
+        // other mutating handler of this crate leaves — request metadata only (see
+        // [`crate::state::record_state_change`]).
+        let response = response_for(detector);
         crate::state::record_state_change(Self::NAME, &response.arn, ctx.parts());
         Ok(response)
     }

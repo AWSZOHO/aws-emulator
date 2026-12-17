@@ -803,6 +803,145 @@ async fn refused_by_status(amp: &Amp, region: &str, case: &str) -> Reply {
     }
 }
 
+/// A reused idempotency token is refused with ONE sentence of its own, whichever writer the
+/// caller reused it on: the sentence is fixed in full and carries nothing of the request —
+/// not the token, not the resource, not the arguments that differed. The LITERAL below is
+/// what the wire has to carry, so re-wording the constant in `src/state` cannot keep this
+/// suite green.
+///
+/// The rows span the writers the rule covers and the kind of argument that differed: a rule
+/// groups namespace created under the token and then created again with another rules file,
+/// the same namespace updated and then updated again with another one, a workspace's
+/// rules-and-alerting logging configuration pointed at another log group, and its query
+/// logging configuration pointed at other destinations.
+#[tokio::test]
+async fn a_reused_idempotency_token_states_one_sentence() {
+    /// The sentence AWS answers a token reused for a different request with.
+    const INCONSISTENT_ARGUMENTS: &str = "Arguments on this idempotent request are \
+                                          inconsistent with arguments used in previous \
+                                          request(s).";
+
+    let region = "us-east-2";
+    let token = "reused-token";
+
+    // `CreateRuleGroupsNamespace`, then the same token with another rules file.
+    let amp = Amp::new();
+    let workspace_id = amp.active_workspace(region, "reused-create").await;
+    let mut first = create_body("rules", b"groups: [{name: first}]", &[]);
+    first["clientToken"] = json!(token);
+    let created = create_namespace(&amp, region, &workspace_id, &first).await;
+    assert_eq!(created.status, 202, "seeding the namespace: {created:?}");
+    let mut other = create_body("rules", b"groups: [{name: other}]", &[]);
+    other["clientToken"] = json!(token);
+    let create_replay = create_namespace(&amp, region, &workspace_id, &other).await;
+
+    // `PutRuleGroupsNamespace`, then the same token with another rules file.
+    wait_for_due_transition();
+    let mut put = put_body(b"groups: [{name: updated}]");
+    put["clientToken"] = json!(token);
+    let updated = put_namespace(&amp, region, &workspace_id, "rules", &put).await;
+    assert_eq!(updated.status, 202, "seeding the update: {updated:?}");
+    let mut other_put = put_body(b"groups: [{name: reused}]");
+    other_put["clientToken"] = json!(token);
+    let put_replay = put_namespace(&amp, region, &workspace_id, "rules", &other_put).await;
+
+    // `UpdateLoggingConfiguration`, then the same token with another log group.
+    let logging_workspace = amp.active_workspace(region, "reused-logging").await;
+    let created = amp
+        .call(
+            "POST",
+            &format!("/workspaces/{logging_workspace}/logging"),
+            region,
+            &json!({ "logGroupArn": log_group_arn(region) }).to_string(),
+        )
+        .await;
+    assert_eq!(created.status, 202, "seeding the logging configuration: {created:?}");
+    wait_for_due_transition();
+    let second_group = format!(
+        "arn:aws:logs:{region}:{}:log-group:/aws/prometheus/second:*",
+        engine::emulator_account_id()
+    );
+    let third_group = format!(
+        "arn:aws:logs:{region}:{}:log-group:/aws/prometheus/third:*",
+        engine::emulator_account_id()
+    );
+    let moved = amp
+        .call(
+            "PUT",
+            &format!("/workspaces/{logging_workspace}/logging"),
+            region,
+            &json!({ "logGroupArn": second_group, "clientToken": token }).to_string(),
+        )
+        .await;
+    assert_eq!(moved.status, 202, "seeding the logging update: {moved:?}");
+    let logging_replay = amp
+        .call(
+            "PUT",
+            &format!("/workspaces/{logging_workspace}/logging"),
+            region,
+            &json!({ "logGroupArn": third_group, "clientToken": token }).to_string(),
+        )
+        .await;
+
+    // `UpdateQueryLoggingConfiguration`, then the same token with other destinations.
+    let query_workspace = amp.active_workspace(region, "reused-query-logging").await;
+    let created = amp
+        .call(
+            "POST",
+            &format!("/workspaces/{query_workspace}/logging/query"),
+            region,
+            &json!({ "destinations": destinations_json(region) }).to_string(),
+        )
+        .await;
+    assert_eq!(created.status, 202, "seeding the query logging configuration: {created:?}");
+    wait_for_due_transition();
+    let updated = amp
+        .call(
+            "PUT",
+            &format!("/workspaces/{query_workspace}/logging/query"),
+            region,
+            &json!({ "destinations": destinations_json(region), "clientToken": token }).to_string(),
+        )
+        .await;
+    assert_eq!(updated.status, 202, "seeding the query logging update: {updated:?}");
+    let mut other_destinations = destinations_json(region);
+    other_destinations[0]["filters"]["qspThreshold"] = json!(7);
+    let query_replay = amp
+        .call(
+            "PUT",
+            &format!("/workspaces/{query_workspace}/logging/query"),
+            region,
+            &json!({ "destinations": other_destinations, "clientToken": token }).to_string(),
+        )
+        .await;
+
+    for (case, reply) in [
+        ("CreateRuleGroupsNamespace", create_replay),
+        ("PutRuleGroupsNamespace", put_replay),
+        ("UpdateLoggingConfiguration", logging_replay),
+        ("UpdateQueryLoggingConfiguration", query_replay),
+    ] {
+        assert_eq!(
+            reply.status, 409,
+            "case {case:?}: a token reused for another request must answer 409, got {reply:?}"
+        );
+        assert_eq!(
+            reply.error_code(),
+            "ConflictException",
+            "case {case:?}: expected the modelled ConflictException, got {reply:?}"
+        );
+        let reported = text(&reply.body["message"]);
+        assert_eq!(
+            reported, INCONSISTENT_ARGUMENTS,
+            "case {case:?}: expected {INCONSISTENT_ARGUMENTS:?}, got {reported:?}"
+        );
+        assert!(
+            !reported.contains(token),
+            "case {case:?}: the sentence must carry nothing from the request, got {reported:?}"
+        );
+    }
+}
+
 /// An active workspace holding a detector that is still `CREATING`, with the detector's
 /// status read back through `DescribeAnomalyDetector` so the row is about the status the
 /// store really holds.

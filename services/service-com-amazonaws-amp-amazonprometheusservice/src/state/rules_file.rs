@@ -75,6 +75,20 @@ pub struct RuleGroup {
     pub rules: Vec<Rule>,
 }
 
+/// WHERE the rules file states something: the line and column it is written at, both
+/// 1-based, as a reader of the document counts them.
+///
+/// A refusal of the document reports the place the refused rule's expression is written
+/// at, so the author can find it — which is why the reading keeps it rather than the text
+/// alone. `line` is 0 for something the reading never saw stated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Position {
+    /// The 1-based line of the document.
+    pub line: usize,
+    /// The 1-based column of that line.
+    pub column: usize,
+}
+
 /// One rule of a rule group: what it is called, what kind of rule it is, the PromQL it
 /// evaluates and the labels it states.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -86,6 +100,9 @@ pub struct Rule {
     pub kind: RuleKind,
     /// The rule's `expr`: the PromQL expression its evaluation evaluates.
     pub expression: String,
+    /// Where the file states that `expr` — the position of the EXPRESSION itself, which
+    /// is what a refusal of the rule reports. Default for a rule that states none.
+    pub expression_at: Position,
     /// The rule's own `labels`, which a recording rule's result series carry and an
     /// alerting rule's alerts do. Sorted, so one stated label set is read one way.
     pub labels: ::std::collections::BTreeMap<String, String>,
@@ -118,7 +135,7 @@ pub fn rule_groups(data: &[u8]) -> Vec<RuleGroup> {
 
     for _ in 0..MAX_RULES_FILE_EVENTS {
         // Not a YAML document (or no longer one): there is nothing further to read.
-        let Ok((event, _marker)) = parser.next_token() else {
+        let Ok((event, marker)) = parser.next_token() else {
             break;
         };
         match event {
@@ -130,6 +147,8 @@ pub fn rule_groups(data: &[u8]) -> Vec<RuleGroup> {
                         continue;
                     }
                 }
+                // This scalar is a VALUE, and `marker` is where the document writes it.
+                let value_at = position_of(&marker);
                 let key = take_pending_key(&mut frames);
                 let Some(key) = key else {
                     continue;
@@ -157,7 +176,10 @@ pub fn rule_groups(data: &[u8]) -> Vec<RuleGroup> {
                             rule.name = value;
                             rule.kind = RuleKind::Alerting;
                         }
-                        RULE_EXPRESSION_KEY => rule.expression = value,
+                        RULE_EXPRESSION_KEY => {
+                            rule.expression = value;
+                            rule.expression_at = value_at;
+                        }
                         _ => {}
                     }
                 } else if is_rule_labels(&frames) {
@@ -291,6 +313,16 @@ fn take_pending_key(frames: &mut [RulesFrame]) -> Option<String> {
     frames.last_mut().and_then(|frame| frame.pending_key.take())
 }
 
+/// The [`Position`] a parse event's marker reports, counted as a reader of the document
+/// counts: the parser numbers lines from one and columns from zero, so the column is the
+/// one past it.
+fn position_of(marker: &::yaml_rust2::scanner::Marker) -> Position {
+    Position {
+        line: marker.line(),
+        column: marker.col() + 1,
+    }
+}
+
 /// Whether the open collections are exactly `groups` -> one item: the mapping at the
 /// document's root, the sequence its `groups` key carries, and one mapping item of that
 /// sequence. A `name` scalar THERE is a rule group's name.
@@ -346,11 +378,21 @@ mod tests {
     use super::*;
 
     /// A rule as a row states it, so a row names only what it is about.
-    fn rule(name: &str, kind: RuleKind, expression: &str, labels: &[(&str, &str)]) -> Rule {
+    fn rule(
+        name: &str,
+        kind: RuleKind,
+        expression: &str,
+        expression_at: (usize, usize),
+        labels: &[(&str, &str)],
+    ) -> Rule {
         Rule {
             name: name.to_string(),
             kind,
             expression: expression.to_string(),
+            expression_at: Position {
+                line: expression_at.0,
+                column: expression_at.1,
+            },
             labels: labels
                 .iter()
                 .map(|(label, value)| ((*label).to_string(), (*value).to_string()))
@@ -359,8 +401,9 @@ mod tests {
     }
 
     /// RULE: a rules file declares its rule groups under `groups`, each with its name, its
-    /// own optional evaluation interval and the rules it holds — and a blob that is not such
-    /// a file declares none. The rows span what the reading generalises over: the kinds of
+    /// own optional evaluation interval and the rules it holds — each rule read together with
+    /// WHERE the file states its expression — and a blob that is not such a file declares
+    /// none. The rows span what the reading generalises over: the kinds of
     /// rule (recording and alerting), a group that states an interval and one that does not,
     /// the labels a rule states, a document carrying another top-level key beside `groups`,
     /// and three blobs that are no rules file at all.
@@ -375,8 +418,8 @@ mod tests {
                     name: "one".to_string(),
                     interval: Some(Duration::from_secs(30)),
                     rules: vec![
-                        rule("job:up", RuleKind::Recording, "up", &[]),
-                        rule("Down", RuleKind::Alerting, "up == 0", &[]),
+                        rule("job:up", RuleKind::Recording, "up", (6, 15), &[]),
+                        rule("Down", RuleKind::Alerting, "up == 0", (8, 15), &[]),
                     ],
                 }],
             ),
@@ -391,6 +434,7 @@ mod tests {
                         "pair",
                         RuleKind::Recording,
                         "vector(1)",
+                        (5, 15),
                         &[("side", "left"), ("tier", "one")],
                     )],
                 }],
@@ -403,7 +447,7 @@ mod tests {
                     RuleGroup {
                         name: "first".to_string(),
                         interval: None,
-                        rules: vec![rule("a", RuleKind::Recording, "a_metric", &[])],
+                        rules: vec![rule("a", RuleKind::Recording, "a_metric", (5, 15), &[])],
                     },
                     RuleGroup {
                         name: "second".to_string(),
@@ -419,7 +463,7 @@ mod tests {
                 vec![RuleGroup {
                     name: "only".to_string(),
                     interval: Some(Duration::from_secs(90)),
-                    rules: vec![rule("Any", RuleKind::Alerting, "vector(1)", &[])],
+                    rules: vec![rule("Any", RuleKind::Alerting, "vector(1)", (7, 15), &[])],
                 }],
             ),
             ("not YAML at all", "\u{0}\u{1}not a document", Vec::new()),

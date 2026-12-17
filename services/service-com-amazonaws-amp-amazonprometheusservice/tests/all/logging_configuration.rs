@@ -23,7 +23,8 @@
 use bytes::Bytes;
 use service_com_amazonaws_amp_amazonprometheusservice::ops::types::LOGGING_CONFIGURATION_STATUS_CODE_VALUES;
 use service_com_amazonaws_amp_amazonprometheusservice::state::{
-    LOGGING_STATUS_ACTIVE, LOGGING_STATUS_CREATING, LOGGING_STATUS_UPDATING, TRANSITION_DELAY,
+    INCONSISTENT_ARGUMENTS_MESSAGE, LOGGING_STATUS_ACTIVE, LOGGING_STATUS_CREATING,
+    LOGGING_STATUS_UPDATING, TRANSITION_DELAY,
 };
 use service_com_amazonaws_amp_amazonprometheusservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -741,17 +742,22 @@ async fn an_update_points_the_stored_configuration_at_the_named_log_group() {
 }
 
 /// `UpdateLoggingConfiguration` is `@idempotent` and its `clientToken` is an
-/// `@idempotencyToken`: re-sending the call that last updated the configuration answers
-/// from the stored record rather than applying a second change — whatever log group the
-/// replay names. A call carrying a token nothing has used is a new request.
+/// `@idempotencyToken`, so the token names the request it was first served with:
+/// re-sending THAT request answers from the stored record rather than applying a second
+/// change, while the same token naming a different log group is the reuse AWS refuses with
+/// `ConflictException` and leaves the destination where it is. A call carrying a token
+/// nothing has used is a new request.
 #[tokio::test]
 async fn replaying_an_update_answers_from_the_stored_record() {
-    /// Each row: the log group the second call names, and whether it is the same call.
+    /// Each row: the log group the second call names, and what the service makes of it.
     struct Replay {
         name: &'static str,
         token: Option<&'static str>,
         same_log_group: bool,
+        /// The same request again: answered from the record, nothing written.
         replays: bool,
+        /// The token reused for another request: refused, nothing written.
+        refused: bool,
     }
 
     let region = "us-west-2";
@@ -762,24 +768,28 @@ async fn replaying_an_update_answers_from_the_stored_record() {
             token: Some(update_token),
             same_log_group: true,
             replays: true,
+            refused: false,
         },
         Replay {
             name: "same token, another log group",
             token: Some(update_token),
             same_log_group: false,
             replays: true,
+            refused: true,
         },
         Replay {
             name: "a token nothing has used",
             token: Some("other-token"),
             same_log_group: false,
             replays: false,
+            refused: false,
         },
         Replay {
             name: "no token at all",
             token: None,
             same_log_group: false,
             replays: false,
+            refused: false,
         },
     ] {
         let amp = Amp::new();
@@ -807,11 +817,32 @@ async fn replaying_an_update_answers_from_the_stored_record() {
         let again = amp
             .update_logging(region, &workspace_id, target, row.token)
             .await;
-        assert_eq!(
-            again.status, 202,
-            "case {:?}: the second update must answer 202, got {again:?}",
-            row.name
-        );
+        if row.refused {
+            assert_eq!(
+                again.status, 409,
+                "case {:?}: a token reused for another destination must be refused, \
+                 got {again:?}",
+                row.name
+            );
+            assert_eq!(
+                again.error_code(),
+                "ConflictException",
+                "case {:?}: unexpected error code, got {again:?}",
+                row.name
+            );
+            assert_eq!(
+                text(&again.body["message"]),
+                INCONSISTENT_ARGUMENTS_MESSAGE,
+                "case {:?}: unexpected message, got {again:?}",
+                row.name
+            );
+        } else {
+            assert_eq!(
+                again.status, 202,
+                "case {:?}: the second update must answer 202, got {again:?}",
+                row.name
+            );
+        }
 
         let described = amp.describe_logging(region, &workspace_id).await;
         let metadata = &described.body["loggingConfiguration"];
@@ -819,8 +850,8 @@ async fn replaying_an_update_answers_from_the_stored_record() {
         assert_eq!(
             text(&metadata["logGroupArn"]),
             *expected_log_group,
-            "case {:?}: a replay must change nothing and a new request must apply, \
-             got {described:?}",
+            "case {:?}: a replay and a refusal must change nothing, and a new request must \
+             apply, got {described:?}",
             row.name
         );
         assert_eq!(
@@ -832,8 +863,8 @@ async fn replaying_an_update_answers_from_the_stored_record() {
         if row.replays {
             assert_eq!(
                 metadata["modifiedAt"], before.body["loggingConfiguration"]["modifiedAt"],
-                "case {:?}: a replay is not a change, so modifiedAt must stand, \
-                 got {described:?}",
+                "case {:?}: neither a replay nor a refusal is a change, so modifiedAt must \
+                 stand, got {described:?}",
                 row.name
             );
         }

@@ -173,6 +173,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
+        // The arguments THIS request carries, as the one value a replay of its
+        // `clientToken` is read against ([`crate::state::request_arguments`]).
+        let arguments = crate::state::request_arguments(
+            Self::NAME,
+            &[
+                input.workspace_id.as_bytes(),
+                input.log_group_arn.as_bytes(),
+            ],
+        );
         // The update is applied under the guard, which is then released with the groups it
         // moved the delivery BETWEEN in hand: moving the vended-log delivery's grant is an
         // await, and no lock over this service's state is held across one. A replay moves
@@ -216,21 +225,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             };
 
-            // `clientToken` carries `@idempotencyToken` and the operation is `@idempotent`:
-            // replaying the very call that last updated this configuration is that same call,
-            // so it answers from the stored record instead of applying the change twice (and
-            // restarting its span). It is a replay only while the record is still the one
-            // that update left, on a workspace that could still take an update: a record
-            // hanging off a workspace whose removal the clock already owes goes with it, so
-            // answering from it would accept the call and leave nothing behind — that call is
-            // a new request and meets the status gate below.
-            if input.client_token.is_some()
-                && logging.update_token == input.client_token
-                && workspace_status == crate::state::STATUS_ACTIVE
-            {
-                return Ok(UpdateLoggingConfigurationOutput {
-                    status: crate::state::logging_configuration_status(logging),
-                });
+            // `clientToken` carries `@idempotencyToken` and the operation is `@idempotent`,
+            // so the token names the request this operation first served it with
+            // ([`crate::state::token_replay`]): replaying that request — the same token with
+            // the same `logGroupArn` — answers from the stored record instead of applying
+            // the change twice (and restarting its span), while the same token carrying a
+            // DIFFERENT destination is a token the caller's retry bookkeeping has reused,
+            // which is the modelled `ConflictException` (409) and moves the configuration
+            // nowhere. Either answer needs a workspace that could still take an update: a
+            // record hanging off a workspace whose removal the clock already owes goes with
+            // it, so answering from it would accept the call and leave nothing behind —
+            // that call is a new request and meets the status gate below.
+            if workspace_status == crate::state::STATUS_ACTIVE {
+                match crate::state::token_replay(
+                    logging.update_call.as_ref(),
+                    input.client_token.as_deref(),
+                    &arguments,
+                ) {
+                    crate::state::TokenReplay::SameArguments => {
+                        return Ok(UpdateLoggingConfigurationOutput {
+                            status: crate::state::logging_configuration_status(logging),
+                        });
+                    }
+                    crate::state::TokenReplay::OtherArguments => {
+                        return Err(
+                            UpdateLoggingConfigurationErrorModeled::ConflictException(
+                                ConflictException {
+                                    message: crate::state::INCONSISTENT_ARGUMENTS_MESSAGE
+                                        .to_string(),
+                                    resource_id: input.workspace_id.clone(),
+                                    resource_type:
+                                        crate::state::LOGGING_CONFIGURATION_RESOURCE_TYPE
+                                            .to_string(),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                    crate::state::TokenReplay::FirstRequest => {}
+                }
             }
 
             // "Update/Deletion is disallowed until logging configuration is ACTIVE and
@@ -268,7 +301,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             logging.status_reason = None;
             logging.modified_at = now;
             logging.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-            logging.update_token = input.client_token.clone();
+            logging.update_call =
+                crate::state::IdempotentCall::served(input.client_token.as_deref(), &arguments);
 
             let response = UpdateLoggingConfigurationOutput {
                 status: crate::state::logging_configuration_status(logging),

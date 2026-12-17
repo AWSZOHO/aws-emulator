@@ -168,6 +168,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
+
+        // The log groups the configuration would publish into are CloudWatch Logs'
+        // resources, not this service's, so a destination is resolved against the service
+        // that owns them and one it holds no group for is refused with the modelled
+        // `ValidationException` (400) — otherwise the caller is answered a success for a
+        // destination no record can ever reach. It is a judgement on the request's own
+        // `destinations`, so it runs BEFORE anything is looked up in this service's store,
+        // exactly as `CreateScraper` resolves the subnets its `source` names; nothing is
+        // persisted either way, and a CloudWatch Logs that could not be asked refuses
+        // nothing.
+        if crate::state::absent_log_group_destination(ctx, &region, &input.destinations).await {
+            return Err(
+                UpdateQueryLoggingConfigurationErrorModeled::ValidationException(
+                    crate::state::request_validation_failed(
+                        crate::state::LOG_GROUP_DESTINATION_NOT_FOUND_MESSAGE,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // The arguments THIS request carries, as the one value a replay of its
+        // `clientToken` is read against ([`crate::state::request_arguments`]).
+        let arguments = crate::state::request_arguments(
+            Self::NAME,
+            &[
+                input.workspace_id.as_bytes(),
+                &destination_arguments(&input.destinations),
+            ],
+        );
         let mut store = state.lock();
         store.materialize_due(now);
 
@@ -198,16 +228,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // `clientToken` carries `@idempotencyToken`: replaying the very call that last
-        // UPDATED this configuration is that same call, so it answers from the stored
-        // record instead of applying the change twice (and restarting its span). Only
-        // this operation's own token speaks for that call — a token some other
-        // operation recorded names a request this one never carried out, so it is a new
-        // update here.
-        if input.client_token.is_some() && configuration.update_token == input.client_token {
-            return Ok(UpdateQueryLoggingConfigurationOutput {
-                status: crate::state::query_logging_status(configuration),
-            });
+        // `clientToken` carries `@idempotencyToken`, so the token names the request this
+        // operation first served it with ([`crate::state::token_replay`]): replaying that
+        // request — the same token with the same destinations — answers from the stored
+        // record instead of applying the change twice (and restarting its span), while the
+        // same token carrying DIFFERENT destinations is a token the caller's retry
+        // bookkeeping has reused, which is the modelled `ConflictException` (409) and moves
+        // the configuration nowhere. Only this operation's own call is matched — a token
+        // some other operation recorded names a request this one never carried out, so it
+        // is a new update here.
+        match crate::state::token_replay(
+            configuration.update_call.as_ref(),
+            input.client_token.as_deref(),
+            &arguments,
+        ) {
+            crate::state::TokenReplay::SameArguments => {
+                return Ok(UpdateQueryLoggingConfigurationOutput {
+                    status: crate::state::query_logging_status(configuration),
+                });
+            }
+            crate::state::TokenReplay::OtherArguments => {
+                return Err(
+                    UpdateQueryLoggingConfigurationErrorModeled::ConflictException(
+                        ConflictException {
+                            message: crate::state::INCONSISTENT_ARGUMENTS_MESSAGE.to_string(),
+                            resource_id: input.workspace_id.clone(),
+                            resource_type: crate::state::QUERY_LOGGING_RESOURCE_TYPE.to_string(),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            crate::state::TokenReplay::FirstRequest => {}
         }
 
         // A configuration whose deletion has already started is on its way out, so
@@ -238,7 +290,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         configuration.status_reason = None;
         configuration.modified_at = now;
         configuration.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-        configuration.update_token = input.client_token;
+        configuration.update_call =
+            crate::state::IdempotentCall::served(input.client_token.as_deref(), &arguments);
 
         let response = UpdateQueryLoggingConfigurationOutput {
             status: crate::state::query_logging_status(configuration),
@@ -253,4 +306,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::record_state_change(Self::NAME, &workspace_arn, ctx.parts());
         Ok(response)
     }
+}
+
+/// The `destinations` member of a request, rendered as the arguments a replay of its
+/// `clientToken` is read against: each destination's log group and its filter, in the order
+/// the request listed them, each written with its own length before it so no two different
+/// lists render alike.
+fn destination_arguments(destinations: &[LoggingDestination]) -> Vec<u8> {
+    let mut rendered: Vec<u8> = Vec::new();
+    for destination in destinations {
+        let arn = destination.cloud_watch_logs.log_group_arn.as_bytes();
+        rendered.extend_from_slice(&(arn.len() as u64).to_be_bytes());
+        rendered.extend_from_slice(arn);
+        rendered.extend_from_slice(&destination.filters.qsp_threshold.to_be_bytes());
+    }
+    rendered
 }

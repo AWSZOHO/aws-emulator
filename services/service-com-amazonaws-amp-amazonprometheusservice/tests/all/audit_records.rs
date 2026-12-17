@@ -422,10 +422,10 @@ async fn anomaly_detector_mutations_are_audited() {
     assert_status("PutAnomalyDetector replay", &replayed_update, 202);
     assert_not_audited(capture, "a replayed detector update");
 
-    // `PutAnomalyDetector` on an id the workspace holds nothing for: the CREATE path,
-    // which is the same work `CreateAnomalyDetector` does.
+    // `PutAnomalyDetector` on an id the workspace holds nothing for changes nothing: the
+    // id names no detector of this service, so the call is refused and leaves no record.
     let minted = "ad-audited-by-put";
-    let put_created = put_detector(
+    let put_refused = put_detector(
         &amp,
         region,
         &workspace_id,
@@ -433,14 +433,8 @@ async fn anomaly_detector_mutations_are_audited() {
         &Spec::new("max(node_memory_bytes)").put_body(),
     )
     .await;
-    assert_status("PutAnomalyDetector create", &put_created, 202);
-    let put_arn = text(&put_created.body["arn"]);
-    assert_audited(
-        capture,
-        "a detector created by put",
-        "PutAnomalyDetector",
-        &put_arn,
-    );
+    assert_status("PutAnomalyDetector on an unheld id", &put_refused, 404);
+    assert_not_audited(capture, "a put on an id the workspace holds nothing for");
 
     for (case, uri) in [
         (

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! `PutAnomalyDetector` UPDATING a detector the addressed workspace already holds, end to
-//! end over HTTP. (The same operation CREATING one the workspace holds nothing for is
-//! `tests/all/anomaly_detector_creation_by_put.rs`.)
+//! end over HTTP. (The same operation refusing an id the workspace holds nothing for is
+//! `tests/all/anomaly_detector_put_requires_an_existing_detector.rs`.)
 //!
 //! The rule under test: for an id the workspace holds, the operation REPLACES that
 //! detector's whole specification — the algorithm configuration, the evaluation interval,
@@ -26,9 +26,10 @@
 use crate::workspace_lifecycle::{tags_of, text, wait_for_due_transition, Amp, Reply};
 use service_com_amazonaws_amp_amazonprometheusservice::ops::types::ANOMALY_DETECTOR_STATUS_CODE_VALUES;
 use service_com_amazonaws_amp_amazonprometheusservice::state::{
-    ANOMALY_DETECTOR_RESOURCE_TYPE, RANDOM_CUT_FOREST_AGGREGATION_OPERATORS,
-    RANDOM_CUT_FOREST_QUERY_UNSUPPORTED_MESSAGE, STATUS_ACTIVE, STATUS_CREATING, STATUS_DELETING,
-    STATUS_UPDATING, WORKSPACE_NOT_FOUND_MESSAGE, WORKSPACE_RESOURCE_TYPE,
+    ANOMALY_DETECTOR_RESOURCE_TYPE, INCONSISTENT_ARGUMENTS_MESSAGE,
+    RANDOM_CUT_FOREST_AGGREGATION_OPERATORS, RANDOM_CUT_FOREST_QUERY_UNSUPPORTED_MESSAGE,
+    STATUS_ACTIVE, STATUS_CREATING, STATUS_DELETING, STATUS_UPDATING, WORKSPACE_NOT_FOUND_MESSAGE,
+    WORKSPACE_RESOURCE_TYPE,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -505,11 +506,12 @@ async fn put_replaces_the_whole_specification_and_describe_reads_it_back() {
     }
 }
 
-/// `clientToken` carries `@idempotencyToken`: re-sending the call that started the
-/// pending retraining answers from the record that call wrote instead of applying the
-/// change twice, while any other call arriving on a detector that is still `UPDATING` is
-/// refused — and once the clock has settled the detector, that same token is a new
-/// request.
+/// `clientToken` carries `@idempotencyToken`, so it names the request it was first served
+/// with: re-sending THAT request answers from the record that call wrote instead of
+/// applying the change twice — while the retraining is still owed and once the clock has
+/// settled it alike — the same token carrying another specification is the reuse AWS
+/// refuses, and any other call arriving on a detector that is still `UPDATING` is refused
+/// on its status.
 #[tokio::test]
 async fn put_is_idempotent_per_client_token() {
     let amp = Amp::new();
@@ -596,31 +598,70 @@ async fn put_is_idempotent_per_client_token() {
         assert_persisted(case, &untouched, &update, STATUS_UPDATING);
     }
 
-    // Once the retraining has settled the token stands for no pending change, so the same
-    // token carried again is a new request and is applied.
+    // The token names THAT request, not the window its retraining settled in: once the
+    // clock has landed it, the same call again is still the same call — answered from the
+    // record, which stays ACTIVE with the modifiedAt the update left.
     wait_for_due_transition();
-    let reused = put_detector(&amp, region, &workspace_id, &detector_id, &body).await;
+    let late = put_detector(&amp, region, &workspace_id, &detector_id, &body).await;
     assert_eq!(
-        reused.status, 202,
-        "case \"token reused after settling\": expected 202, got {reused:?}"
+        late.status, 202,
+        "case \"the same call once it settled\": expected 202, got {late:?}"
     );
-    let after_reuse = describe_detector(&amp, region, &workspace_id, &detector_id).await;
-    assert_persisted("token reused after settling", &after_reuse, &update, STATUS_UPDATING);
-    assert!(
+    assert_eq!(
+        text(&late.body["status"]["statusCode"]),
+        STATUS_ACTIVE,
+        "case \"the same call once it settled\": the replay reports the stored status, \
+         got {late:?}"
+    );
+    let after_late = describe_detector(&amp, region, &workspace_id, &detector_id).await;
+    assert_persisted("the same call once it settled", &after_late, &update, STATUS_ACTIVE);
+    assert_eq!(
         instant(
-            "token reused after settling",
-            &after_reuse.body["anomalyDetector"]["modifiedAt"]
-        ) > modified_at,
-        "case \"token reused after settling\": the update must be applied again, \
-         got {after_reuse:?}"
+            "the same call once it settled",
+            &after_late.body["anomalyDetector"]["modifiedAt"]
+        ),
+        modified_at,
+        "case \"the same call once it settled\": a replay must not change the record, \
+         got {after_late:?}"
+    );
+
+    // The same token carrying ANOTHER specification is a token the caller reused for a
+    // different request, which AWS refuses with its own sentence for that — and the stored
+    // specification stands.
+    let mut reused_body = Spec::new("max(rate(requests_total[5m]))").put_body();
+    reused_body
+        .as_object_mut()
+        .expect("an object body")
+        .insert("clientToken".to_string(), json!(token));
+    let reused = put_detector(&amp, region, &workspace_id, &detector_id, &reused_body).await;
+    assert_eq!(
+        reused.status, 409,
+        "case \"token reused for another specification\": expected 409, got {reused:?}"
+    );
+    assert_eq!(
+        reused.error_code(),
+        "ConflictException",
+        "case \"token reused for another specification\": unexpected error code, got {reused:?}"
+    );
+    assert_eq!(
+        text(&reused.body["message"]),
+        INCONSISTENT_ARGUMENTS_MESSAGE,
+        "case \"token reused for another specification\": unexpected message, got {reused:?}"
+    );
+    assert_persisted(
+        "token reused for another specification",
+        &describe_detector(&amp, region, &workspace_id, &detector_id).await,
+        &update,
+        STATUS_ACTIVE,
     );
 }
 
 /// A detector lives INSIDE its workspace, so the `workspaceId` label — the parent — has
 /// to resolve before anything is stored, and a refusal stores nothing.
 ///
-/// (The `anomalyDetectorId` label is NOT resolved this way: an id the workspace holds
-/// nothing for is created, which `tests/all/anomaly_detector_creation_by_put.rs` covers.)
+/// (The `anomalyDetectorId` label is resolved the same way: an id the workspace holds
+/// nothing for is the not-found
+/// `tests/all/anomaly_detector_put_requires_an_existing_detector.rs` covers.)
 /// The rows span the forms an unresolvable parent takes: an id no workspace was ever
 /// minted for, and one whose workspace the clock has already taken away.
 #[tokio::test]

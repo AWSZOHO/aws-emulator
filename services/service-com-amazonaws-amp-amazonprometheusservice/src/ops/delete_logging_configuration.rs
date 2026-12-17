@@ -277,10 +277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             logging.status_reason = None;
             logging.modified_at = now;
             logging.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-            // The stored update token stood for the update that made this record what it is;
+            // The stored update call stood for the update that made this record what it is;
             // it does not speak for a record on its way out, so a replay of that update is a
             // new request against a configuration that is being deleted.
-            logging.update_token = None;
+            logging.update_call = None;
             let log_group_arn = logging.log_group_arn.clone();
 
             // The call changed stored state, so it leaves an access record naming the

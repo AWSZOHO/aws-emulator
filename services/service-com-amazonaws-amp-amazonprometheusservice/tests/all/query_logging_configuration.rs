@@ -25,10 +25,10 @@ use service_com_amazonaws_amp_amazonprometheusservice::ops::types::{
     QUERY_LOGGING_CONFIGURATION_STATUS_CODE_VALUES, WORKSPACE_STATUS_CODE_VALUES,
 };
 use service_com_amazonaws_amp_amazonprometheusservice::state::{
-    QUERY_LOGGING_CONFIGURATION_DELETING_MESSAGE, QUERY_LOGGING_NOT_FOUND_MESSAGE,
-    QUERY_LOGGING_STATUS_ACTIVE, QUERY_LOGGING_STATUS_CREATING, QUERY_LOGGING_STATUS_DELETING,
-    QUERY_LOGGING_STATUS_UPDATING, STATUS_ACTIVE, STATUS_CREATING, STATUS_DELETING,
-    STATUS_UPDATING, WORKSPACE_DELETING_MESSAGE, WORKSPACE_NOT_FOUND_MESSAGE,
+    INCONSISTENT_ARGUMENTS_MESSAGE, QUERY_LOGGING_CONFIGURATION_DELETING_MESSAGE,
+    QUERY_LOGGING_NOT_FOUND_MESSAGE, QUERY_LOGGING_STATUS_ACTIVE, QUERY_LOGGING_STATUS_CREATING,
+    QUERY_LOGGING_STATUS_DELETING, QUERY_LOGGING_STATUS_UPDATING, STATUS_ACTIVE, STATUS_CREATING,
+    STATUS_DELETING, STATUS_UPDATING, WORKSPACE_DELETING_MESSAGE, WORKSPACE_NOT_FOUND_MESSAGE,
 };
 
 /// `CreateQueryLoggingConfiguration`: `POST /workspaces/{workspaceId}/logging/query`.
@@ -594,8 +594,12 @@ enum Expected {
     /// A request this operation has not carried out: the destinations it names become
     /// the stored ones.
     Applies,
-    /// The same update again: 202 from the stored record, which stands unchanged.
+    /// The same update again — the same token with the same destinations: 202 from the
+    /// stored record, which stands unchanged.
     Replays,
+    /// The same token carrying OTHER destinations: refused with the modelled
+    /// `ConflictException` (409) and AWS's sentence for a reused token; nothing changes.
+    Inconsistent,
     /// Refused with the modelled `ConflictException` (409); nothing changes.
     Conflicts,
 }
@@ -608,15 +612,19 @@ struct Replay {
     /// Spans the `IdempotencyToken` shape (`len 1..64`, pattern `^[!-~]+$`): a plain
     /// name, a UUID, punctuation, the 64-character bound — and no token at all.
     token: Option<&'static str>,
+    /// Whether the update under test carries the destinations the earlier call carried,
+    /// which is what makes it the SAME request rather than another one.
+    same_destinations: bool,
     expected: Expected,
 }
 
-/// `UpdateQueryLoggingConfiguration`'s `clientToken` is an `@idempotencyToken`, so a
-/// replay is recognised against the token THIS operation's own last call recorded: a
-/// token some other operation recorded names a request this one never carried out, so
-/// the update applies (or is refused on the state that other call left) rather than
-/// being answered from the stored record. One row per operation that can have recorded
-/// the token.
+/// `UpdateQueryLoggingConfiguration`'s `clientToken` is an `@idempotencyToken`, so it
+/// names the request THIS operation was first served it with: the same token with the same
+/// destinations is that request again and is answered from the stored record, the same
+/// token with other destinations is the reuse AWS refuses, and a token some other
+/// operation recorded names a request this one never carried out, so the update applies
+/// (or is refused on the state that other call left). One row per operation that can have
+/// recorded the token.
 #[tokio::test]
 async fn an_update_replays_only_the_token_its_own_last_call_recorded() {
     let rows = [
@@ -624,42 +632,56 @@ async fn an_update_replays_only_the_token_its_own_last_call_recorded() {
             name: "a token nothing has used",
             recorded: Recorded::Nobody,
             token: Some("fresh-token"),
+            same_destinations: false,
             expected: Expected::Applies,
         },
         Replay {
             name: "no token at all",
             recorded: Recorded::Nobody,
             token: None,
+            same_destinations: false,
             expected: Expected::Applies,
         },
         Replay {
             name: "the token the create carried",
             recorded: Recorded::Create,
             token: Some("7f1c9a60-2b4e-4a51-9f2f-8c7d6e5b4a30"),
+            same_destinations: false,
             expected: Expected::Applies,
         },
         Replay {
             name: "the punctuated token the create carried",
             recorded: Recorded::Create,
             token: Some("!~#$%&*+/=?^_`{|}"),
+            same_destinations: false,
             expected: Expected::Applies,
         },
         Replay {
-            name: "the token this operation's own last call carried",
+            name: "this operation's own last call, carried again unchanged",
             recorded: Recorded::Update,
             token: Some("update-token"),
+            same_destinations: true,
             expected: Expected::Replays,
         },
         Replay {
-            name: "a 64-character token this operation's own last call carried",
+            name: "a 64-character token this operation's own last call carried, unchanged",
             recorded: Recorded::Update,
             token: Some("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"),
+            same_destinations: true,
             expected: Expected::Replays,
+        },
+        Replay {
+            name: "this operation's own last call, reused for other destinations",
+            recorded: Recorded::Update,
+            token: Some("reused-token"),
+            same_destinations: false,
+            expected: Expected::Inconsistent,
         },
         Replay {
             name: "the token the delete carried",
             recorded: Recorded::Delete,
             token: Some("delete-token"),
+            same_destinations: false,
             expected: Expected::Conflicts,
         },
     ];
@@ -715,14 +737,20 @@ async fn an_update_replays_only_the_token_its_own_last_call_recorded() {
         }
 
         let before = describe_configuration(&amp, region, &workspace_id).await;
-        let mut update_body = serde_json::json!({ "destinations": destinations_json(&target, 7) });
+        // A row that stands for the SAME request carries the destinations the earlier
+        // call carried; every other row names the target the update would move to.
+        let mut update_body = if row.same_destinations {
+            serde_json::json!({ "destinations": destinations_json(&stored, 100) })
+        } else {
+            serde_json::json!({ "destinations": destinations_json(&target, 7) })
+        };
         if let Some(token) = row.token {
             update_body["clientToken"] = serde_json::json!(token);
         }
         let updated = update_configuration(&amp, region, &workspace_id, &update_body).await;
 
         match row.expected {
-            Expected::Conflicts => {
+            Expected::Conflicts | Expected::Inconsistent => {
                 assert_eq!(
                     updated.status, 409,
                     "case {:?}: the update must answer the modelled 409, got {updated:?}",
@@ -734,6 +762,15 @@ async fn an_update_replays_only_the_token_its_own_last_call_recorded() {
                     "case {:?}: unexpected error code, got {updated:?}",
                     row.name
                 );
+                if row.expected == Expected::Inconsistent {
+                    assert_eq!(
+                        text(&updated.body["message"]),
+                        INCONSISTENT_ARGUMENTS_MESSAGE,
+                        "case {:?}: a reused token must report AWS's sentence for it, \
+                         got {updated:?}",
+                        row.name
+                    );
+                }
             }
             Expected::Applies | Expected::Replays => {
                 assert_eq!(
@@ -754,7 +791,9 @@ async fn an_update_replays_only_the_token_its_own_last_call_recorded() {
         let metadata = &described.body["queryLoggingConfiguration"];
         let expected_destinations = match row.expected {
             Expected::Applies => vec![(target.clone(), 7)],
-            Expected::Replays | Expected::Conflicts => vec![(stored.clone(), 100)],
+            Expected::Replays | Expected::Inconsistent | Expected::Conflicts => {
+                vec![(stored.clone(), 100)]
+            }
         };
         assert_eq!(
             destinations_of(&metadata["destinations"]),
@@ -764,7 +803,9 @@ async fn an_update_replays_only_the_token_its_own_last_call_recorded() {
             row.name
         );
         let expected_status = match row.expected {
-            Expected::Applies | Expected::Replays => QUERY_LOGGING_STATUS_UPDATING,
+            Expected::Applies | Expected::Replays | Expected::Inconsistent => {
+                QUERY_LOGGING_STATUS_UPDATING
+            }
             Expected::Conflicts => QUERY_LOGGING_STATUS_DELETING,
         };
         assert_eq!(

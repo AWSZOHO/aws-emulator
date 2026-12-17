@@ -349,8 +349,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             modified_at: now,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             transition_due: Some(now + crate::state::TRANSITION_DELAY),
-            // Nothing is pending on a detector that has just been minted.
-            update_token: None,
+            // No `PutAnomalyDetector` call stands over a detector that has just been
+            // minted.
+            update_call: None,
         };
 
         let response = response_for(&detector);

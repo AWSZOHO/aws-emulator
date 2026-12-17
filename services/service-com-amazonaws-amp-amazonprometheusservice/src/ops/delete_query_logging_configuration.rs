@@ -224,11 +224,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             configuration.status_reason = None;
             configuration.modified_at = now;
             configuration.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-            // The stored update token stood for the update that made this record what it
+            // The stored update call stood for the update that made this record what it
             // is; it does not speak for a record on its way out, so a later call
             // carrying it is a new request against a configuration that is being
             // deleted.
-            configuration.update_token = None;
+            configuration.update_call = None;
             // This call CHANGED this service's state, so it leaves the audit record
             // every mutating handler of this crate leaves: the operation, the resource
             // it changed and the access-key id the REQUEST presented — see

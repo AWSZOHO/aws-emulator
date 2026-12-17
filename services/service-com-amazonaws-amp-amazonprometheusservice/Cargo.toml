@@ -85,6 +85,10 @@ automod = { workspace = true }
 # owner of subnets on the same engine. DEV-ONLY: this crate depends on no other
 # service's crate outside its tests.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# CloudWatch Logs, mounted beside this one for the same reason: a query logging
+# configuration's destination is resolved against the log groups that service HOLDS, so
+# the suite that drives that resolution creates the group through its owner's own wire.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 aws-sdk-ec2 = { version = "1", default-features = false, features = ["behavior-version-latest"] }
 sha2 = { workspace = true }
 hex = { workspace = true }

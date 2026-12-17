@@ -169,6 +169,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
+
+        // The log groups the configuration would publish into are CloudWatch Logs'
+        // resources, not this service's, so a destination is resolved against the service
+        // that owns them and one it holds no group for is refused with the modelled
+        // `ValidationException` (400) — otherwise the caller is answered a success for a
+        // destination no record can ever reach. It is a judgement on the request's own
+        // `destinations`, so it runs BEFORE anything is looked up in this service's store,
+        // exactly as it does in front of `UpdateQueryLoggingConfiguration`; nothing is
+        // persisted either way, and a CloudWatch Logs that could not be asked refuses
+        // nothing.
+        if crate::state::absent_log_group_destination(ctx, &region, &input.destinations).await {
+            return Err(
+                CreateQueryLoggingConfigurationErrorModeled::ValidationException(
+                    crate::state::request_validation_failed(
+                        crate::state::LOG_GROUP_DESTINATION_NOT_FOUND_MESSAGE,
+                    ),
+                )
+                .into(),
+            );
+        }
+
         let mut store = state.lock();
         store.materialize_due(now);
 
@@ -279,10 +300,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             modified_at: now,
             transition_due: Some(now + crate::state::TRANSITION_DELAY),
             create_token: input.client_token,
-            // Nothing has updated it yet, so no token stands for an update of this
+            // Nothing has updated it yet, so no call stands for an update of this
             // configuration: the create's own token is remembered in `create_token`
             // alone, where only a replayed create is matched against it.
-            update_token: None,
+            update_call: None,
         };
 
         let response = CreateQueryLoggingConfigurationOutput {
