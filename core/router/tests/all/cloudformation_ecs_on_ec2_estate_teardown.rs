@@ -21,9 +21,14 @@
 //! owns the cluster, the provider, the revision and the service, Amazon EC2 Auto Scaling owns the
 //! group the provider binds onto and Amazon EC2 the network underneath — so this leg lives here,
 //! where the whole mounted set is reachable.
+//!
+//! Every wait here is for a CONDITION the emulator's own clock makes true, looked for again until
+//! it holds and given up on after a number of LOOKS rather than past an instant ([`looking`]), so
+//! nothing in this file sleeps for a span, reads the clock or passes or fails by how fast the
+//! host runs.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -41,11 +46,20 @@ const REGION: &str = "us-east-1";
 /// `AmazonEC2ContainerServiceV20141113`), whose `sigv4Name` is `ecs`. It speaks awsJson1.1.
 const ECS_TARGET_PREFIX: &str = "AmazonEC2ContainerServiceV20141113";
 
-/// How a read waits for the clock-owed spans of a deployment or a teardown to come due: look
-/// again, under a deadline generous enough that a loaded host still reaches it. What each case
-/// asserts is the CONDITION, never how long it took.
+/// How long a wait of this suite leaves between one look and the next: short enough that the
+/// wait is the condition's own, long enough not to spin.
 const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(100);
-const SETTLE_DEADLINE: Duration = Duration::from_secs(90);
+
+/// How many times one wait of this suite LOOKS for its condition before giving up.
+///
+/// The bound is on LOOKS, not on elapsed time. Every span waited out here is one the emulator's
+/// own clock owes — a stack status that falls due, an owning service reporting a resource ready
+/// or gone — and each look sleeps [`LOOK_AGAIN_AFTER`] before the next, so a handful of looks
+/// covers those spans on any host while a slow or loaded one simply takes longer over the same
+/// number of looks instead of failing the test. Generously past what those spans need, so this
+/// bounds only a condition that cannot arrive. What each case asserts is the CONDITION, never
+/// how long it took.
+const SETTLE_LOOKS: usize = 900;
 
 /// The status Amazon ECS reports a cluster, a provider, a service and a revision it still holds
 /// LIVE in — what none of this estate's resources may be reported in once the stack is gone.
@@ -152,30 +166,59 @@ async fn ecs(router: &MultiServiceRouter, operation: &str, request: &Value) -> (
     (status, payload)
 }
 
+/// Look again until `look` answers the value the wait is for, or `looks` looks have gone by —
+/// answering what the LAST look saw when it gives up.
+///
+/// Every wait of this suite goes through here, and the bound it takes is a NUMBER OF LOOKS
+/// ([`SETTLE_LOOKS`]): nothing here reads the clock, so what is waited for is the condition the
+/// emulator's own clock makes true and a host that runs that work slowly takes longer over the
+/// same looks rather than failing. Exactly `looks` calls are made to `look`, one
+/// [`LOOK_AGAIN_AFTER`] apart.
+async fn looking<T, F, Fut>(looks: usize, mut look: F) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut last = String::new();
+    for look_number in 0..looks {
+        if look_number > 0 {
+            tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        }
+        match look().await {
+            Ok(found) => return Ok(found),
+            Err(seen) => last = seen,
+        }
+    }
+    Err(last)
+}
+
 /// Read a stack until it reports a status that is no longer in progress — answering the HTTP
 /// status and the body of that last read, so a stack that is GONE (a refusal) is an answer like
-/// any other. The deadline is only here so a failure is a failure rather than a hang.
+/// any other. The bound on the looks is only here so a failure is a failure rather than a hang.
 async fn poll_to_terminal(
     router: &MultiServiceRouter,
     case: &str,
     stack: &str,
 ) -> (u16, String) {
-    let deadline = Instant::now() + SETTLE_DEADLINE;
-    loop {
+    let answered = looking(SETTLE_LOOKS, || async {
         let (status, body) = cloudformation(router, "DescribeStacks", &[("StackName", stack)]).await;
         let settled = status != 200
             || !opt_element(&body, "StackStatus")
                 .unwrap_or_default()
                 .ends_with("_IN_PROGRESS");
-        if settled {
-            return (status, body);
+        match settled {
+            true => Ok((status, body)),
+            false => Err(format!("{status} {body}")),
         }
-        assert!(
-            Instant::now() < deadline,
-            "case {case:?}: expected {stack} to settle, last read {status} {body}; events {:?}",
+    })
+    .await;
+    match answered {
+        Ok(settled) => settled,
+        Err(last) => panic!(
+            "case {case:?}: looked {SETTLE_LOOKS} times for {stack} to settle, last read {last}; \
+             events {:?}",
             events_of(router, stack).await,
-        );
-        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        ),
     }
 }
 
@@ -549,5 +592,56 @@ async fn an_ecs_on_ec2_estates_teardown_reaches_its_end() {
             Some(ECS_INACTIVE),
             "case {case:?}: expected the revision {revision} deregistered, got {definition}"
         );
+    }
+}
+
+/// RULE: a wait of this suite ends on the CONDITION it is waiting for and gives up after a
+/// NUMBER OF LOOKS, never after a span of the wall clock — so what it waits out is the work the
+/// emulator's own clock owes, and a host that runs that work slowly takes longer over the same
+/// looks instead of failing.
+#[tokio::test]
+async fn a_wait_of_this_suite_is_bounded_by_looks_and_never_by_the_clock() {
+    // (case, the look the condition first holds on, the bound in looks). A condition that never
+    // holds is one no look of any bound finds.
+    let rows: &[(&str, usize, usize)] = &[
+        ("a condition that already holds, under a bound of one look", 1, 1),
+        ("a condition that already holds, under a wider bound", 1, 6),
+        ("a condition the clock makes true a few looks in", 3, 6),
+        ("a condition that holds on the very last look of the bound", 4, 4),
+        ("a condition that never holds", usize::MAX, 3),
+    ];
+    for (case, holds_on, bound) in rows {
+        let looked = std::cell::Cell::new(0_usize);
+        let answered = looking(*bound, || async {
+            looked.set(looked.get() + 1);
+            match looked.get() >= *holds_on {
+                true => Ok(looked.get()),
+                false => Err(format!("look {} of {bound}", looked.get())),
+            }
+        })
+        .await;
+        // The wait ends the moment the condition holds, and otherwise after exactly the looks
+        // the bound allows — the only thing that bounds it.
+        let expected_looks = (*holds_on).min(*bound);
+        assert_eq!(
+            looked.get(),
+            expected_looks,
+            "case {case:?}: expected {expected_looks} looks, got {}",
+            looked.get()
+        );
+        match holds_on <= bound {
+            true => assert_eq!(
+                answered,
+                Ok(*holds_on),
+                "case {case:?}: expected the wait to answer the condition's own look \
+                 {holds_on}, got {answered:?}"
+            ),
+            false => assert_eq!(
+                answered,
+                Err(format!("look {bound} of {bound}")),
+                "case {case:?}: expected the give-up to carry what the last look saw, got \
+                 {answered:?}"
+            ),
+        }
     }
 }
