@@ -339,6 +339,50 @@ pub fn references(expression: &Expression) -> Vec<String> {
     found
 }
 
+/// The FIRST id `expression` refers to that `defined` does not hold, or `None` when every
+/// reference of it resolves.
+///
+/// "A math expression can use the `Id` of the other metrics or queries to refer to those metrics"
+/// (`MetricDataQuery$Expression`): the ids an expression may name are the ids of the queries of the
+/// SAME array, so an id no query of that array defines resolves to nothing and the array cannot be
+/// evaluated. The ids are walked in the order the expression names them ([`references`]), so a
+/// caller reporting one reports the first.
+///
+/// THE ONE reading of that for this workspace: this service's own `PutMetricAlarm` asks it of the
+/// `Metrics` array an alarm is built on, and Amazon EC2 Auto Scaling asks it of the metric data
+/// queries a scaling policy's customized metric specification carries — one rule and, with
+/// [`id_not_found`], one sentence, so two services cannot read one expression differently.
+#[must_use]
+pub fn undefined_reference(
+    expression: &Expression,
+    defined: &::std::collections::HashSet<&str>,
+) -> Option<String> {
+    references(expression)
+        .into_iter()
+        .find(|referenced| !defined.contains(referenced.as_str()))
+}
+
+/// What a reference to an id no query of the array defines is refused with: the id the expression
+/// named, quoted, and that no such id was found.
+///
+/// The same form a call to a function this language does not compute carries, which is how this
+/// service states a name an expression refers to that does not resolve.
+#[must_use]
+pub fn id_not_found(id: &str) -> String {
+    format!("ID '{id}' not found")
+}
+
+/// The envelope a refusal OF ONE EXPRESSION is stated in: which query's expression was at fault,
+/// and the detail of what is wrong with it ([`id_not_found`], a parse error's own message).
+///
+/// A caller whose answer carries more about the call it was made over — this service's own
+/// `PutMetricAlarm` states the service, status and request id of the metrics call it relays —
+/// appends that to this.
+#[must_use]
+pub fn expression_error(query_id: &str, detail: &str) -> String {
+    format!("Error in expression '{query_id}': {detail}")
+}
+
 /// One `LAMBDA()` call of an expression: the data-source connector it names, and the arguments
 /// it passes that connector.
 ///
@@ -1236,7 +1280,7 @@ impl<'a> Evaluation<'a> {
                     .resolved
                     .get(id)
                     .cloned()
-                    .ok_or_else(|| MathError::new(format!("ID '{id}' not found")))?;
+                    .ok_or_else(|| MathError::new(id_not_found(id)))?;
                 if !self.charge(points_in(&value)) {
                     return Err(MathError::new(BUDGET_SPENT));
                 }

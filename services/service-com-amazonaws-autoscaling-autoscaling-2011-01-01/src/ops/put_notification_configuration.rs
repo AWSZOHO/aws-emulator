@@ -9,6 +9,11 @@
 //! the notification this call publishes, and the ones the group's later instance launches
 //! and terminations publish, are [`crate::state::sns_notifications`].
 //!
+//! The `TopicARN` is handed to Amazon SNS with that confirmation, so a value naming a resource
+//! of another service's namespace is a parameter Amazon SNS itself rejects: the call is refused
+//! with the refusal THAT service answered, relayed inside the SDK's own envelope, and nothing is
+//! stored ([`crate::state::notification_topic_confirmation`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -192,12 +197,72 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // topic ARN, or an event type outside this service's own catalog — is refused with
         // that member's own sentence whether or not a group answers to the name travelling
         // with it ([`crate::state::validate_notification_configuration_members`]).
-        crate::state::validate_notification_configuration_members(&topic_arn, &notification_types)
-            .map_err(|refusal| {
-                PutNotificationConfigurationError::validation_error(refusal.message())
-            })?;
+        //
+        // One value is not this service's own to judge: a well-formed ARN naming a resource of
+        // ANOTHER service's namespace is a parameter Amazon SNS itself rejects when this service
+        // hands it the confirmation, so the call is refused with what THAT service answered
+        // ([`crate::state::notification_topic_confirmation`]) rather than with a sentence worded
+        // here. The event types it carries are still held to this service's catalog.
+        let judged_by_sns = match crate::state::validate_notification_configuration_members(
+            &topic_arn,
+            &notification_types,
+        ) {
+            Ok(()) => false,
+            Err(crate::state::NotificationConfigurationRefusal::ForeignNamespaceTopicArn(_)) => {
+                crate::state::validate_notification_types(&notification_types).map_err(
+                    |refusal| {
+                        PutNotificationConfigurationError::validation_error(refusal.message())
+                    },
+                )?;
+                true
+            }
+            Err(refusal) => {
+                return Err(PutNotificationConfigurationError::validation_error(
+                    refusal.message(),
+                ))
+            }
+        };
 
         let now = ::std::time::SystemTime::now();
+        // A `TopicARN` Amazon SNS judges is asked about BEFORE anything is written, with the
+        // notification this configuration would owe its topic — rendered against the group as it
+        // stands, so the question is the call the configuration would have made. The store's lock
+        // is released before the hop, so nothing of this service's state is held while another
+        // service is called in process.
+        if judged_by_sns {
+            let confirmation = {
+                let mut state = store.lock();
+                state.materialize_due(&*self.engine, now);
+                let Some(group) = state.groups.get(&group_name) else {
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::absent_group_message_as_name(&group_name),
+                    ));
+                };
+                crate::state::sns_notifications::test_notification_document(
+                    group,
+                    &::service_common::query_error_envelope::new_request_id(),
+                    now,
+                )
+            };
+            // Nothing is stored for such a value whatever came of the call: where Amazon SNS
+            // answered, the caller is told what it answered; where nothing answered at all, the
+            // member's own form refusal stands.
+            return Err(
+                crate::state::notification_topic_confirmation::relayed_confirmation_refusal(
+                    ctx.callback(),
+                    &crate::state::request_region(ctx.parts()),
+                    &topic_arn,
+                    &confirmation,
+                )
+                .await
+                .unwrap_or_else(|| {
+                    crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::invalid_topic_arn_message(&topic_arn),
+                    )
+                }),
+            );
+        }
+
         // The whole of the write, in ONE critical section that ENDS before the publish
         // below: the store's lock is not held across an await, so nothing of this service's
         // state is held while another service is called in process.

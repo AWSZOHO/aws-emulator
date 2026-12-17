@@ -108,6 +108,9 @@ async fn a_refused_condition_answers_the_services_sentence_for_it() {
     let queue = "arn:aws:sqs:us-east-1:000000000000:sentence-queue";
     let subscription = subscribe(&sns, &topic, queue).await;
     let absent = "arn:aws:sns:us-east-1:000000000000:no-such-topic";
+    // A well-formed ARN of this service's namespace spelled in another case: it names no topic of
+    // this service, which is the same condition another service's ARN is in.
+    let miscased_topic = "arn:aws:SNS:us-east-1:000000000000:sentence-topic".to_string();
     // A topic that already HOLDS an attribute, so a re-create asking for another value
     // of it is the conflict rather than a write of an attribute the topic lacks.
     let held = sns
@@ -178,6 +181,34 @@ async fn a_refused_condition_answers_the_services_sentence_for_it() {
             code: "InvalidParameter",
             message: "Invalid parameter: TopicArn Reason: Both TopicArn and TargetArn \
                       specified. Use only one or the other.",
+        },
+        Refusal {
+            case: "Publish naming a well-formed ARN that is no topic of this service",
+            action: "Publish",
+            params: params(&[("TopicArn", queue), ("Message", "m")]),
+            status: 400,
+            code: "InvalidParameter",
+            message: "Invalid parameter: TopicArn",
+        },
+        Refusal {
+            case: "Publish naming this service's namespace in another case",
+            action: "Publish",
+            params: params(&[("TopicArn", &miscased_topic), ("Message", "m")]),
+            status: 400,
+            code: "InvalidParameter",
+            message: "Invalid parameter: TopicArn",
+        },
+        Refusal {
+            case: "PublishBatch naming a well-formed ARN that is no topic of this service",
+            action: "PublishBatch",
+            params: params(&[
+                ("TopicArn", queue),
+                ("PublishBatchRequestEntries.member.1.Id", "first"),
+                ("PublishBatchRequestEntries.member.1.Message", "m"),
+            ]),
+            status: 400,
+            code: "InvalidParameter",
+            message: "Invalid parameter: TopicArn",
         },
         Refusal {
             case: "Publish declaring the json structure over a body that is not JSON",

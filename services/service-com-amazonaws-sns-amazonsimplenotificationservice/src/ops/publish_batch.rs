@@ -429,8 +429,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
         if state::topic_name_from_arn(&input.topic_arn).is_none() {
+            // The bare parameter refusal a single `Publish` of such a destination answers,
+            // stated the one way ([`crate::ops::publish`]): a well-formed ARN that names no
+            // topic of this service is refused by the member alone, with no `Reason:` clause.
             return Err(invalid_parameter(
-                "Invalid parameter: TopicArn Reason: not an SNS topic ARN".to_string(),
+                "Invalid parameter: TopicArn".to_string(),
             ));
         }
 

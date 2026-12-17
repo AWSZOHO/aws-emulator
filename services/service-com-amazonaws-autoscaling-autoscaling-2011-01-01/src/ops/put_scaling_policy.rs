@@ -12,6 +12,11 @@
 //! alarms: putting one materialises them in the account's own CloudWatch store and the
 //! response reports the alarms that store holds for it.
 //!
+//! A metric specification stated as METRIC MATH is resolved before anything is stored: every id
+//! an `Expression` refers to has to be defined by a metric data query of the same specification,
+//! and a put whose expression names one that is not is refused with `ValidationError`
+//! ([`crate::state::metric_math_references`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -256,6 +261,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .policy_type
             .clone()
             .unwrap_or_else(|| policies::POLICY_TYPE_SIMPLE_SCALING.to_string());
+        let members = policies::policy_members_of_type(&policy_type);
+        // The METRIC MATH a policy's own metric specifications carry is a rule about the REQUEST
+        // alone, and the only per-query work this operation does, so it is checked BEFORE the
+        // store is locked: how much of it one request can ask for is bounded by the array's own
+        // ceiling ([`crate::state::metric_math_references`]), and no other caller's request waits
+        // behind it.
+        check_metric_math(&input, members)?;
         let now = ::std::time::SystemTime::now();
 
         let mut state = store.lock();
@@ -295,7 +307,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 policies::valid_policy_types_message(),
             ));
         }
-        let members = policies::policy_members_of_type(&policy_type);
         check_policy_input(&input, members)?;
         // "You can't specify a resource label unless the target group is attached to the Auto
         // Scaling group" (`PredefinedMetricSpecification$ResourceLabel`): the series the label
@@ -599,6 +610,110 @@ fn check_policy_input(
         }
     }
     Ok(())
+}
+
+/// The wire path a target-tracking policy carries its metric data queries at, as a refusal of that
+/// array names it.
+const TARGET_TRACKING_QUERIES_PATH: &str =
+    "targetTrackingConfiguration.customizedMetricSpecification.metrics";
+
+/// The wire path of each customized metric specification of a predictive policy, as a refusal of
+/// its array names it: the capacity, load and scaling metrics, in the order they are read.
+const PREDICTIVE_QUERIES_PATHS: [&str; 3] = [
+    "predictiveScalingConfiguration.metricSpecifications.customizedCapacityMetricSpecification\
+     .metricDataQueries",
+    "predictiveScalingConfiguration.metricSpecifications.customizedLoadMetricSpecification\
+     .metricDataQueries",
+    "predictiveScalingConfiguration.metricSpecifications.customizedScalingMetricSpecification\
+     .metricDataQueries",
+];
+
+/// Refuse a put whose METRIC MATH does not resolve: an array carrying more metric data queries
+/// than one specification may ([`metric_math_references::MAX_METRIC_DATA_QUERIES`]), or an
+/// expression referring to an id the array it belongs to does not define
+/// ([`crate::state::metric_math_references`]).
+///
+/// A rule about the REQUEST alone, so it is checked before this service's store is locked: the
+/// parse is per query and the bound above is what caps how many of them one request can ask for,
+/// and neither is work another caller's request should wait behind.
+fn check_metric_math(
+    input: &PutScalingPolicyInput,
+    members: crate::state::scaling_policies::PolicyMembers,
+) -> Result<(), PutScalingPolicyError> {
+    use crate::state::metric_math_references as references;
+
+    if members.target_tracking {
+        if let Some(queries) = input
+            .target_tracking_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.customized_metric_specification.as_ref())
+            .and_then(|customized| customized.metrics.as_deref())
+        {
+            check_metric_math_references(
+                queries.len(),
+                TARGET_TRACKING_QUERIES_PATH,
+                &references::of_target_tracking_queries(queries),
+            )?;
+        }
+    }
+    if members.predictive {
+        // Each customized metric specification is its own array of metric data queries, so
+        // each is resolved against its OWN ids: an expression of one specification refers to
+        // nothing in another ([`crate::state::metric_math_references`]).
+        let Some(configuration) = input.predictive_scaling_configuration.as_ref() else {
+            return Ok(());
+        };
+        for specification in &configuration.metric_specifications {
+            let arrays = [
+                specification
+                    .customized_capacity_metric_specification
+                    .as_ref()
+                    .map(|customized| customized.metric_data_queries.as_slice()),
+                specification
+                    .customized_load_metric_specification
+                    .as_ref()
+                    .map(|customized| customized.metric_data_queries.as_slice()),
+                specification
+                    .customized_scaling_metric_specification
+                    .as_ref()
+                    .map(|customized| customized.metric_data_queries.as_slice()),
+            ];
+            for (queries, member) in arrays.into_iter().zip(PREDICTIVE_QUERIES_PATHS) {
+                let Some(queries) = queries else {
+                    continue;
+                };
+                check_metric_math_references(
+                    queries.len(),
+                    member,
+                    &references::of_metric_data_queries(queries),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse ONE array of metric data queries carried at `member`: first for its SIZE, before any of
+/// it is parsed, then for a reference no query of it defines.
+///
+/// One check for every array a policy carries, so a reference is resolved the same way whichever
+/// specification wrote it.
+fn check_metric_math_references(
+    stated: usize,
+    member: &str,
+    queries: &[crate::state::metric_math_references::NamedQuery<'_>],
+) -> Result<(), PutScalingPolicyError> {
+    use crate::state::metric_math_references as references;
+
+    if stated > references::MAX_METRIC_DATA_QUERIES {
+        return Err(refuse(references::too_many_metric_data_queries_message(
+            stated, member,
+        )));
+    }
+    match references::undefined_reference(queries) {
+        Some(found) => Err(refuse(references::undefined_metric_id_message(&found))),
+        None => Ok(()),
+    }
 }
 
 /// Refuse a target-tracking configuration that cannot name one metric to track, or that

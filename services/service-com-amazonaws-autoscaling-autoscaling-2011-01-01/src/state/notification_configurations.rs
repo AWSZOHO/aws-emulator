@@ -44,6 +44,12 @@
 //! refused with that member's own sentence whether or not a group answers to the name
 //! travelling with it.
 //!
+//! One value is NOT this service's own to judge: a well-formed ARN naming a resource of another
+//! service's namespace ([`names_another_services_resource`]). That value still addresses a
+//! service and a Region, so this service hands it to Amazon SNS with the notification the
+//! configuration owes its topic, and the refusal the caller is answered with is the one Amazon
+//! SNS gave ([`super::notification_topic_confirmation`]); nothing is stored for it either way.
+//!
 //! # The delete
 //!
 //! `DeleteNotificationConfiguration` "deletes the specified notification"
@@ -97,6 +103,12 @@ pub enum NotificationConfigurationRefusal {
     /// The request's `TopicARN` names no Amazon SNS topic ([`names_an_sns_topic`]); carries
     /// the value it carried.
     MalformedTopicArn(String),
+    /// The request's `TopicARN` is a well-formed ARN naming a resource of ANOTHER service's
+    /// namespace ([`names_another_services_resource`]), so the value is one Amazon SNS itself
+    /// judges when this service hands it the notification: the writer refuses it like any other
+    /// value that names no topic, while the operation relays what that service answered
+    /// ([`super::notification_topic_confirmation`]). Carries the value the request carried.
+    ForeignNamespaceTopicArn(String),
     /// The request names an event type this service does not notify about; carries what it
     /// named.
     UnknownNotificationType(String),
@@ -114,7 +126,11 @@ impl NotificationConfigurationRefusal {
     /// configuration refuse the same request differently.
     pub fn message(&self) -> String {
         match self {
-            Self::MalformedTopicArn(topic_arn) => invalid_topic_arn_message(topic_arn),
+            // One sentence for both values that name no topic: the foreign-namespace one is what
+            // the caller is told where Amazon SNS answered nothing about it at all.
+            Self::MalformedTopicArn(topic_arn) | Self::ForeignNamespaceTopicArn(topic_arn) => {
+                invalid_topic_arn_message(topic_arn)
+            }
             Self::UnknownNotificationType(notification_type) => {
                 unknown_notification_type_message(notification_type)
             }
@@ -142,10 +158,28 @@ pub fn validate_notification_configuration_members(
     notification_types: &[String],
 ) -> Result<(), NotificationConfigurationRefusal> {
     if !names_an_sns_topic(topic_arn) {
-        return Err(NotificationConfigurationRefusal::MalformedTopicArn(
-            topic_arn.to_string(),
-        ));
+        // A value that is a well-formed ARN of another service's namespace is told apart from
+        // one that could be no topic ARN at all, because Amazon SNS is what judges the first:
+        // this service hands it the notification and relays the refusal it answers
+        // ([`super::notification_topic_confirmation`]).
+        return Err(if names_another_services_resource(topic_arn) {
+            NotificationConfigurationRefusal::ForeignNamespaceTopicArn(topic_arn.to_string())
+        } else {
+            NotificationConfigurationRefusal::MalformedTopicArn(topic_arn.to_string())
+        });
     }
+    validate_notification_types(notification_types)
+}
+
+/// Every event type of a request against the catalog this service notifies about
+/// (`DescribeAutoScalingNotificationTypes`).
+///
+/// Apart from [`validate_notification_configuration_members`] because a request whose `TopicARN`
+/// is one Amazon SNS itself judges is still held to this catalog: the two members are checked
+/// independently, so neither masks the other.
+pub fn validate_notification_types(
+    notification_types: &[String],
+) -> Result<(), NotificationConfigurationRefusal> {
     if let Some(unknown) = notification_types
         .iter()
         .find(|candidate| !super::AUTO_SCALING_NOTIFICATION_TYPES.contains(&candidate.as_str()))
@@ -237,6 +271,21 @@ impl StoredGroup {
 #[must_use]
 pub fn names_an_sns_topic(value: &str) -> bool {
     ::service_common::arn::region_of(value, SNS_ARN_VENDOR).is_some()
+}
+
+/// Whether `value` is a well-formed resource ARN naming a resource of a service OTHER than
+/// Amazon SNS — a queue, a function, a resource of this service's own namespace.
+///
+/// Such a value is still a `TopicARN` this service hands to Amazon SNS with the notification the
+/// configuration owes: it addresses a service and a Region, so there is a call to make and an
+/// answer to relay ([`super::notification_topic_confirmation`]). A value no ARN can be read out
+/// of at all addresses nothing, and a value of the Amazon SNS namespace that names no topic in a
+/// Region ([`names_an_sns_topic`]) is held to this service's own form rule — so neither is one of
+/// these. Read through the workspace's one ARN parse, so the namespace this service compares
+/// against is the ARN's own vendor field.
+#[must_use]
+pub fn names_another_services_resource(value: &str) -> bool {
+    ::service_common::arn::parse(value).is_some_and(|arn| arn.vendor != SNS_ARN_VENDOR)
 }
 
 /// The message a request whose `TopicARN` names no Amazon SNS topic is refused with: the

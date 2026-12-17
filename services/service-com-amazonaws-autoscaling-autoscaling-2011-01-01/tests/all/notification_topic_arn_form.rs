@@ -19,11 +19,18 @@
 //!
 //! The rows span what the rule generalises over: HOW a value misses the form (no ARN
 //! separators at all, a bare topic name, an endpoint URL, a truncated ARN, an ARN naming no
-//! topic, an ARN of another service's namespace, the namespace in another case, an ARN
+//! topic, an ARN
 //! naming no Region, a Region label outside the grammar and one character past its published
 //! bound, a missing partition, a first field that is not `arn`), and, for the values the
 //! rule ADMITS, what varies between two topics (the Region, the account, the partition, the
 //! topic name's own form, and a Region label at the published bound).
+//!
+//! One kind of value is NOT this service's own to refuse and is therefore not a row here: a
+//! well-formed ARN naming a resource of another service's namespace is handed to Amazon SNS with
+//! the confirmation the configuration owes, and the caller is told what that service answered
+//! (`crate::notification_topic_judged_by_amazon_sns`). The DELETE stores no destination, so it
+//! still reports every such value as the notification that does not exist, which is a row of the
+//! delete's own table below.
 //!
 //! Every refusal row reads the group's configurations back through
 //! `DescribeNotificationConfigurations`, so no row can pass on a refusal that still wrote,
@@ -97,18 +104,6 @@ fn malformed_rows() -> Vec<(String, String)> {
         (
             "an ARN naming no topic".to_string(),
             format!("arn:aws:sns:{REGION}:{account}:"),
-        ),
-        (
-            "an ARN of another service's namespace".to_string(),
-            format!("arn:aws:sqs:{REGION}:{account}:notification-queue"),
-        ),
-        (
-            "an ARN of this service's own namespace".to_string(),
-            format!("arn:aws:autoscaling:{REGION}:{account}:autoScalingGroup:g:autoScalingGroupName/g"),
-        ),
-        (
-            "the Amazon SNS namespace in another case".to_string(),
-            format!("arn:aws:SNS:{REGION}:{account}:notification-topic"),
         ),
         (
             "an ARN naming no Region".to_string(),
@@ -268,11 +263,21 @@ async fn the_delete_reports_every_topic_it_holds_no_configuration_for() {
     let expected = vec![(stored_topic.clone(), TEST_NOTIFICATION.to_string())];
 
     // A value INSIDE the form that names no stored configuration is the same refusal as one
-    // outside it: what the delete resolves is the entry, not the shape of the value.
+    // outside it: what the delete resolves is the entry, not the shape of the value — the
+    // values another service's namespace names included, which the WRITE hands to Amazon SNS
+    // (`crate::notification_topic_judged_by_amazon_sns`) and the delete reports as absent.
     let mut rows = malformed_rows();
     rows.push((
         "a well-formed topic the group holds no configuration for".to_string(),
         topic_arn("never-configured-topic"),
+    ));
+    rows.push((
+        "an ARN of another service's namespace".to_string(),
+        format!("arn:aws:sqs:{REGION}:{}:notification-queue", account()),
+    ));
+    rows.push((
+        "the Amazon SNS namespace in another case".to_string(),
+        format!("arn:aws:SNS:{REGION}:{}:notification-topic", account()),
     ));
 
     for (case, value) in rows {

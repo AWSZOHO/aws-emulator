@@ -159,6 +159,10 @@ struct SealedTarget {
 /// The key the target `target_arn` seals its messages under, as the service that OWNS that
 /// target reports it — or `None` for every target that seals nothing of this kind and for a
 /// target its own service did not answer about.
+///
+/// THE ONE read of a target's attributes ([`super::lifecycle_hook_target_attributes`]), which the
+/// gate that judges the target's own resource policy asks over too, so two gates cannot address
+/// one target differently.
 async fn sealed_target(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     target_arn: &str,
@@ -168,20 +172,20 @@ async fn sealed_target(
     // read under the Region grammar of the ARN's own field, exactly as the delivery of the
     // message reads it ([`super::lifecycle_hook_notifications::deliver_one`]).
     let region = ::service_common::arn::region_of(target_arn, namespace)?.to_string();
-    let (namespace, master_key_id) =
-        if namespace == super::lifecycle_hook_notifications::SQS_PUBLISH.0 {
-            (
-                super::lifecycle_hook_notifications::SQS_PUBLISH.0,
-                queue_master_key(callback, &region, target_arn).await?,
-            )
-        } else if namespace == super::sns_notifications::SNS_ARN_VENDOR {
-            (
-                super::sns_notifications::SNS_ARN_VENDOR,
-                topic_master_key(callback, &region, target_arn).await?,
-            )
-        } else {
-            return None;
-        };
+    let namespace = if namespace == super::lifecycle_hook_notifications::SQS_PUBLISH.0 {
+        super::lifecycle_hook_notifications::SQS_PUBLISH.0
+    } else if namespace == super::sns_notifications::SNS_ARN_VENDOR {
+        super::sns_notifications::SNS_ARN_VENDOR
+    } else {
+        return None;
+    };
+    let master_key_id = super::lifecycle_hook_target_attributes::target_attribute(
+        callback,
+        &region,
+        target_arn,
+        TOPIC_MASTER_KEY_ATTRIBUTE,
+    )
+    .await?;
     // An empty value is no key: an empty `KmsMasterKeyId` is how a caller takes a resource off
     // its key, and a target reporting none carries none, so there is nothing to judge.
     let master_key_id = master_key_id.trim().to_string();
@@ -190,86 +194,6 @@ async fn sealed_target(
         master_key_id,
         namespace,
     })
-}
-
-/// The `KmsMasterKeyId` Amazon SQS reports for the queue `queue_arn` names, or `None` when that
-/// service did not answer about the queue at all.
-///
-/// The queue is addressed through the workspace's one reading of a queue ARN into the url Amazon
-/// SQS takes ([`::service_common::sqs_client::queue_url_of_arn`]), which is also what the
-/// delivery of the message is addressed by — so the queue whose key is judged is the queue the
-/// message would be sent to.
-async fn queue_master_key(
-    callback: &::smithy_server_runtime::EmbeddedEmulator,
-    region: &str,
-    queue_arn: &str,
-) -> Option<String> {
-    let queue_url = ::service_common::sqs_client::queue_url_of_arn(queue_arn)?;
-    let answered = ::service_common::sqs_client::sqs_client_over_callback(callback, region)
-        .get_queue_attributes()
-        .queue_url(&queue_url)
-        .attribute_names(::aws_sdk_sqs::types::QueueAttributeName::KmsMasterKeyId)
-        .send()
-        .await;
-    match answered {
-        Ok(reported) => Some(
-            reported
-                .attributes()
-                .and_then(|held| held.get(&::aws_sdk_sqs::types::QueueAttributeName::KmsMasterKeyId))
-                .cloned()
-                .unwrap_or_default(),
-        ),
-        Err(error) => {
-            unjudged_target(queue_arn, &error);
-            None
-        }
-    }
-}
-
-/// The `KmsMasterKeyId` Amazon SNS reports for the topic `topic_arn` names, read for the same
-/// reason and in the same way a queue's is.
-async fn topic_master_key(
-    callback: &::smithy_server_runtime::EmbeddedEmulator,
-    region: &str,
-    topic_arn: &str,
-) -> Option<String> {
-    let answered = super::sns_notifications::sns_client(callback, region)
-        .get_topic_attributes()
-        .topic_arn(topic_arn)
-        .send()
-        .await;
-    match answered {
-        Ok(reported) => Some(
-            reported
-                .attributes()
-                .and_then(|held| held.get(TOPIC_MASTER_KEY_ATTRIBUTE))
-                .cloned()
-                .unwrap_or_default(),
-        ),
-        Err(error) => {
-            unjudged_target(topic_arn, &error);
-            None
-        }
-    }
-}
-
-/// Note that the target's own service did not state its attributes, so no key of that target is
-/// judged here and the publish itself answers for it.
-///
-/// Visible to an operator: a lookup nothing answered lets the publish through, so without this
-/// line it would be indistinguishable from a target KMS said the role may publish to. The ARN is
-/// rendered in its escaped `Debug` form, so a request naming a target that carries a newline
-/// cannot forge a log line.
-fn unjudged_target<E: ::std::error::Error + 'static, R: ::std::fmt::Debug>(
-    target_arn: &str,
-    error: &::aws_smithy_runtime_api::client::result::SdkError<E, R>,
-) {
-    ::tracing::warn!(
-        target = ?target_arn,
-        error = %::aws_smithy_types::error::display::DisplayErrorContext(error),
-        "this notification target's encryption was not judged: nothing answered for its \
-         attributes, so the publish answers for its key"
-    );
 }
 
 /// Whether the authorities in force withhold from the role `role_arn` the operations sealing one

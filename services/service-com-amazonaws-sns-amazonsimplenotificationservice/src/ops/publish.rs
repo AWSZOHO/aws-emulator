@@ -411,9 +411,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(message) = state::topic_name_refusal(&destination) {
                 return Err(invalid_parameter(message));
             }
-            return Err(invalid_parameter(format!(
-                "Invalid parameter: {member} Reason: not an SNS topic ARN"
-            )));
+            // The value is a well-formed ARN whose resource could be a topic name, but it
+            // names no topic of this service — another service's resource, or the namespace
+            // in another case. SNS states its BARE parameter refusal for it: the member whose
+            // value was not accepted, with no `Reason:` clause and nothing of the value echoed
+            // back, which is the same sentence it answers for an ARN naming another Region
+            // ([`state::foreign_region_refusal`]). It is the sentence a caller that relays this
+            // refusal reports, which is how it is recorded.
+            return Err(invalid_parameter(format!("Invalid parameter: {member}")));
         }
 
         // "You can publish messages only to topics and endpoints in the same Amazon Web

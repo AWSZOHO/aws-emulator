@@ -502,8 +502,9 @@ const NO_RETURNED_QUERY_REFUSAL: &str = "Exactly one element of the metrics list
 fn expression_refusal(query_id: &str, detail: &str) -> String {
     let request_id = ::service_common::query_error_envelope::served_request_id().unwrap_or_default();
     format!(
-        "Error in expression '{query_id}': {detail} (Service: AmazonCloudWatch; Status Code: \
-         400; Error Code: ValidationException; Request ID: {request_id}; Proxy: null)"
+        "{} (Service: AmazonCloudWatch; Status Code: 400; Error Code: ValidationException; \
+         Request ID: {request_id}; Proxy: null)",
+        crate::state::metric_math::expression_error(query_id, detail)
     )
 }
 
@@ -942,15 +943,18 @@ fn unresolvable_metrics(input: &PutMetricAlarmInput) -> Option<String> {
             Ok(parsed) => parsed,
             Err(error) => return Some(expression_refusal(&query.id, &error.message)),
         };
-        if let Some(unknown) = crate::state::metric_math::references(&parsed)
-            .into_iter()
-            .find(|referenced| !defined.contains(referenced.as_str()))
+        // Which ids an expression refers to that the array does not define is the language's own
+        // reading of it ([`crate::state::metric_math::undefined_reference`]), stated once for every
+        // caller of that language in this workspace, as is the sentence such a reference is
+        // reported with.
+        if let Some(unknown) =
+            crate::state::metric_math::undefined_reference(&parsed, &defined)
         {
             // Built from the request: the expression that could not be resolved, and the
             // id in it that names no query of this request.
             return Some(expression_refusal(
                 &query.id,
-                &format!("ID '{unknown}' not found"),
+                &crate::state::metric_math::id_not_found(&unknown),
             ));
         }
         if crate::state::metric_math::calls_function(&parsed, SEARCH_FUNCTION) {

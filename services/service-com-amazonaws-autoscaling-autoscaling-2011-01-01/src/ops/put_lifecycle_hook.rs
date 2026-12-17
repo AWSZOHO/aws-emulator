@@ -30,7 +30,9 @@
 //! before anything is written: the call publishes an `autoscaling:TEST_NOTIFICATION` message
 //! to the target the hook would stand with, under the role it would stand with, so a role IAM
 //! answers may not publish there refuses the call with `ValidationError` and stores no hook,
-//! and so does a role the target's OWN encryption key withholds that publish from — a target
+//! and so does a role the TARGET'S OWN policy denies that publish to
+//! ([`crate::state::lifecycle_hook_target_policy`]), and so does a role the target's OWN
+//! encryption key withholds that publish from — a target
 //! that seals what it receives under a customer managed key has the message encrypted under
 //! that key as it is published ([`crate::state::lifecycle_hook_target_key`]) — and so does a
 //! target that cannot RECEIVE what this service publishes: the message is HANDED
@@ -363,6 +365,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::lifecycle_hook_test_notification::unpublishable_target_error(
                         ctx,
                         &crate::state::request_region(ctx.parts()),
+                        target,
+                        role,
+                    )
+                    .await
+                {
+                    return Err(refusal);
+                }
+                // The TARGET's OWN policy is the second document over the same publish, and AWS
+                // weighs it beside the role's permissions: an explicit `Deny` on the queue or the
+                // topic refuses the publish however freely the role's own documents grant it
+                // ([`crate::state::lifecycle_hook_target_policy`]). Asked with no lock of this
+                // service's store held.
+                if let Some(refusal) =
+                    crate::state::lifecycle_hook_target_policy::unpublishable_by_target_policy_error(
+                        ctx.callback(),
                         target,
                         role,
                     )
