@@ -180,6 +180,32 @@ impl Emulator {
                 .collect(),
         }
     }
+
+    /// The attribution source every record the ITEM-interaction stream retains was
+    /// ingested with (`crate::state::StoredEvent::metric_attribution`), in ingestion
+    /// order: `None` for a record whose caller sent no `metricAttribution`.
+    ///
+    /// Only that stream has one — `ActionInteraction` carries no such member.
+    fn stored_attribution_sources(&self) -> Vec<Option<String>> {
+        let store = self.store();
+        let guard = store.lock();
+        guard
+            .event_trackers
+            .get(TRACKING_ID)
+            .map(|tracker| {
+                tracker
+                    .events
+                    .iter()
+                    .map(|event| {
+                        event
+                            .metric_attribution
+                            .as_ref()
+                            .map(|attribution| attribution.event_attribution_source.clone())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
 }
 
 /// One of the two event streams a tracker ingests, and everything that differs between
@@ -554,9 +580,9 @@ async fn a_batch_with_one_record_that_does_not_fit_the_columns_ingests_none_of_i
 
 /// The columns an event-stream record states in its OWN MEMBERS — the user, the session,
 /// the kind of event, its instant, the entity it is about, its value, the recommendation it
-/// answered and the impression it was shown in — are filled from those members, so a
-/// schema declaring them required asks a `properties` map for none of them: a record
-/// carrying no `properties` at all is ingested.
+/// answered, the impression it was shown in and the attribution source it carries — are
+/// filled from those members, so a schema declaring them required asks a `properties` map
+/// for none of them: a record carrying no `properties` at all is ingested.
 #[tokio::test]
 async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properties_map() {
     // Every column a schema can declare that one of the two records' members fills,
@@ -574,6 +600,7 @@ async fn the_columns_a_record_states_in_its_own_members_are_asked_of_no_properti
                 "EVENT_VALUE",
                 "RECOMMENDATION_ID",
                 "IMPRESSION",
+                "EVENT_ATTRIBUTION_SOURCE",
             ],
         ),
         (
@@ -639,7 +666,14 @@ fn member_columns_a_properties_map_may_write(
     stream: Stream,
 ) -> &'static [(&'static str, &'static str)] {
     match stream {
-        Stream::ItemInteractions => &[("itemId", "ITEM_ID"), ("eventValue", "EVENT_VALUE")],
+        Stream::ItemInteractions => &[
+            ("itemId", "ITEM_ID"),
+            ("eventValue", "EVENT_VALUE"),
+            // `Event` carries the metric attribution too (`metricAttribution`, whose
+            // `eventAttributionSource` is "The source of the event, such as a third
+            // party").
+            ("eventAttributionSource", "EVENT_ATTRIBUTION_SOURCE"),
+        ],
         Stream::ActionInteractions => &[("actionId", "ACTION_ID")],
     }
 }
@@ -936,5 +970,123 @@ async fn a_dataset_of_another_group_judges_no_record_of_this_groups_stream() {
             "case {case:?}: a record checked against no columns is ingested, got {:?}",
             emulator.stored_properties(stream)
         );
+    }
+}
+
+/// The attribution source an item-interaction record states, written as a value of the
+/// member the model requires of `MetricAttribution` — any printable text is one
+/// (`smithy_query(query="shape", shape="MetricAttribution")`: `eventAttributionSource`,
+/// length 0..1024, pattern `^[\x20-\x7E]*[\x21-\x7E]+[\x20-\x7E]*$`).
+const ATTRIBUTION_SOURCE: &str = "thirdPartyAdNetwork";
+
+/// Every name a schema can declare a metric-attribution column of an interaction dataset
+/// under, and whether an item-interaction record states that column in a member of its own:
+/// the attribution SOURCE is the value `Event` carries (`metricAttribution`, "Contains
+/// information about the metric attribution associated with an event", whose one member
+/// `eventAttributionSource` is "The source of the event, such as a third party" —
+/// `smithy_query(query="shape", shape="Event")` and `smithy_query(query="shape",
+/// shape="MetricAttribution")`), so a column named after it is filled from the record;
+/// a column named after the STRUCTURE carrying it is no value the record states, so it is
+/// asked of the properties map like any other column. Each name is written in the schema's
+/// own spelling and in the camel case a `properties` key would use, which are two spellings
+/// of one field name.
+const ATTRIBUTION_COLUMNS: [(&str, bool); 4] = [
+    ("EVENT_ATTRIBUTION_SOURCE", true),
+    ("eventAttributionSource", true),
+    ("METRIC_ATTRIBUTION", false),
+    ("metricAttribution", false),
+];
+
+/// An item-interaction record states the attribution SOURCE in a member of its own, so a
+/// column of its dataset named after that member is filled from the record and asked of no
+/// `properties` map, in whichever spelling the schema declares it and whether or not the
+/// record sends the attribution: such a record is answered 200 and ingested, with the
+/// attribution it sent persisted.
+///
+/// The bounds of the same rule, both refused `InvalidInputException` (400) with nothing
+/// ingested: a column named after the STRUCTURE that carries the source is a column no
+/// member of the record states a value for, and `ActionInteraction` carries no attribution
+/// at all, so neither spelling is exempt for the action-interaction stream.
+#[tokio::test]
+async fn the_metric_attribution_column_is_asked_of_no_item_interaction_properties_map() {
+    for stream in Stream::ALL {
+        for (column, states_the_column) in ATTRIBUTION_COLUMNS {
+            // Only the item-interaction record HAS the member, so only it can send one,
+            // and only its dataset's column is filled from that member.
+            let exempt = states_the_column && stream == Stream::ItemInteractions;
+            let sends_attribution: &[bool] = match stream {
+                Stream::ItemInteractions => &[false, true],
+                Stream::ActionInteractions => &[false],
+            };
+            for &sends in sends_attribution {
+                let case = format!(
+                    "{} against the required column {column}, record sending the attribution: \
+                     {sends}",
+                    stream.route()
+                );
+                let emulator = Emulator::new();
+                // Declared with a bare Avro type name, which admits no null: the column
+                // requires a value of every record unless the record states it elsewhere.
+                emulator.seed_dataset(
+                    stream.dataset_arn(),
+                    Some(&schema_of_one_column(stream, column, r#""string""#)),
+                );
+                emulator.seed_tracker(Some(GROUP));
+
+                let mut record = stream.record(None);
+                if sends {
+                    record
+                        .as_object_mut()
+                        .expect("the record is a JSON object")
+                        .insert(
+                            "metricAttribution".to_string(),
+                            json!({ "eventAttributionSource": ATTRIBUTION_SOURCE }),
+                        );
+                }
+                let reply = emulator.post(stream.route(), &stream.body(vec![record])).await;
+
+                if exempt {
+                    assert_eq!(
+                        (reply.status, reply.body.as_str()),
+                        (200, ""),
+                        "case {case:?}: expected HTTP 200 with an empty body, got {} {:?} {:?}",
+                        reply.status,
+                        reply.error_type,
+                        reply.body
+                    );
+                    let stored = emulator.stored_attribution_sources();
+                    let expected = vec![sends.then(|| ATTRIBUTION_SOURCE.to_string())];
+                    assert_eq!(
+                        stored, expected,
+                        "case {case:?}: the record is ingested with the attribution it sent, got \
+                         {stored:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        (reply.status, reply.error_type.as_str()),
+                        (400, "InvalidInputException"),
+                        "case {case:?}: expected HTTP 400 InvalidInputException, got {} {:?} {:?}",
+                        reply.status,
+                        reply.error_type,
+                        reply.body
+                    );
+                    let expected = format!(
+                        "Schema validation failed with {}: missing required attribute",
+                        crate::state::column_in_message(column)
+                    );
+                    assert_eq!(
+                        reply.message(),
+                        expected,
+                        "case {case:?}: expected the message {expected:?}, got {:?}",
+                        reply.body
+                    );
+                    let stored = emulator.stored_properties(stream);
+                    assert!(
+                        stored.is_empty(),
+                        "case {case:?}: a refused batch ingests nothing, got {stored:?}"
+                    );
+                }
+            }
+        }
     }
 }

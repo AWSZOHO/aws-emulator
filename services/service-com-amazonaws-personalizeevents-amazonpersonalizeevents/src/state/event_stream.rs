@@ -178,7 +178,9 @@ pub trait EventStreamRecord: Sized {
     /// properties map. They are the six keywords `Event$properties` /
     /// `ActionInteraction$properties` reserve ([`super::RESERVED_PROPERTY_KEYS`], reserved
     /// precisely because the record carries those fields as its own members) plus the
-    /// remaining members of the record's own shape.
+    /// remaining members of the record's own shape — where a member carries a member of
+    /// its own rather than a column value, the NESTED member is the column the record
+    /// states, since that is the value the service fills a column from.
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str];
 
     /// Whether this stream already holds a record under `event_id`, which is what makes
@@ -201,6 +203,17 @@ impl EventStreamRecord for StoredEvent {
     /// `eventValue`, "the event value that corresponds to the `EVENT_VALUE` field of the
     /// Item interactions schema", `recommendationId` and `impression`), and `PutEvents`
     /// carries the user and the session of the whole call (`userId`, `sessionId`).
+    ///
+    /// It carries the interaction's attribution source the same way, one member deeper:
+    /// `metricAttribution` ("Contains information about the metric attribution associated
+    /// with an event": `smithy_query(query="shape", shape="Event")`) is a member of the
+    /// record's own shape carrying one member, `eventAttributionSource` ("The source of
+    /// the event, such as a third party"), which `PutEvents` reads off the record and the
+    /// stream keeps ([`StoredEvent::metric_attribution`]). The COLUMN of the dataset is
+    /// that source — the nested member is the value a record states, the structure around
+    /// it is not — so `eventAttributionSource` is the name listed here and a column named
+    /// after the structure itself is filled from no member and asked of the properties map
+    /// like any other column.
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] = &[
         "userId",
         "sessionId",
@@ -210,6 +223,7 @@ impl EventStreamRecord for StoredEvent {
         "eventValue",
         "recommendationId",
         "impression",
+        "eventAttributionSource",
     ];
 
     fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool {
@@ -229,8 +243,9 @@ impl EventStreamRecord for StoredActionInteraction {
     /// `ActionInteraction` carries every one of these as a member of its own: `actionId`
     /// ("this corresponds to the `ACTION_ID` field of the Action interaction schema"),
     /// `userId` ("this corresponds to the `USER_ID` field"), `sessionId`, `eventType`,
-    /// `timestamp`, `recommendationId` and `impression`. It has no event value, so an
-    /// `EVENT_VALUE` column of its dataset could only be filled from its properties.
+    /// `timestamp`, `recommendationId` and `impression`. It has neither an event value nor
+    /// a metric attribution, so an `EVENT_VALUE` or `EVENT_ATTRIBUTION_SOURCE` column of
+    /// its dataset could only be filled from its properties.
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] = &[
         "actionId",
         "userId",
