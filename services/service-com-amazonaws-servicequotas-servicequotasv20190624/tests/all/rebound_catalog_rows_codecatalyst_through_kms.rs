@@ -25,12 +25,11 @@
 //! of the seven service codes, which states which quota a code publishes and the members it
 //! publishes under it; where it states a quota but not one of its members, the row tables in
 //! `src/state/quota_rows.rs` and `src/state/quota_rows/*.rs` name beside the row the class
-//! the member was taken from. ONE row is not a sourced binding and says so where it is
-//! pinned: `fsx/L-0CD18A5D`, a code the recording carries a row for while naming no quota for
-//! it, which therefore keeps the plane a sourced binding displaced — for that row what is
-//! asserted is that the code keeps resolving and that the plane it carries is published under
-//! exactly one code, not that AWS publishes that plane under that code. No value here is a
-//! per-run one: a published catalog row is the same for every caller.
+//! the member was taken from. Every row pinned here is a SOURCED binding: `fsx/L-0CD18A5D`,
+//! which this suite pinned as a code the recording carried a row for while naming no quota
+//! for it, is one the recording now states a quota under (the throughput capacity of the
+//! Lustre Persistent Intelligent-Tiering deployment), so it is pinned as that quota. No value
+//! here is a per-run one: a published catalog row is the same for every caller.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `codes_publishing`,
 //! `walk_pages`) is the one `quota_workflow.rs` owns.
@@ -280,18 +279,20 @@ const BOUND: &[Bound] = &[
              can create in this account.",
         ),
     ),
-    // NOT a sourced binding, and the one row of this table that is not: the recorded listing
-    // carries a row for this code but names no quota for it, so it keeps the plane the sourced
-    // `L-5B89F9CE` binding above displaced. What is pinned here is that the code keeps
-    // resolving and that the plane it carries is published under exactly one code — never that
-    // AWS publishes that plane under this code (`src/state/quota_rows.rs` marks it so too).
+    // The THROUGHPUT capacity of the Lustre Persistent Intelligent-Tiering deployment, which
+    // the recording states under this code: the plane this suite had pinned here (the Lustre
+    // total storage capacity a sourced binding displaced onto the code) is published under no
+    // row now, because no source names a code for it.
     plane(
         "fsx",
         "L-0CD18A5D",
-        "Lustre total storage capacity",
-        1_048_576.0,
+        "Lustre Persistent Intelligent-Tiering throughput capacity",
+        100_000.0,
         true,
-        Some("The maximum total storage capacity of Lustre file systems."),
+        Some(
+            "The total amount of throughput capacity (in MBps) allowed for all Amazon FSx \
+             for Lustre Intelligent-Tiering file systems in this account.",
+        ),
     ),
     plane(
         "fsx",

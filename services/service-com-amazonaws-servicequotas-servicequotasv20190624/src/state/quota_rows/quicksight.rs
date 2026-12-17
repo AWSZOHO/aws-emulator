@@ -49,6 +49,17 @@ use super::*;
 /// reports name quotas whose published name no source available here states, and a name is
 /// the one member a row cannot be published without, so those are left to the
 /// default-quota-set gap.
+///
+/// It states three further planes of this service and the SENTENCE published under two codes
+/// whose quota is already published here. The planes — the DAYS a PINNED conversation's
+/// history is retained for (`L-B84575B1`), the days an IN-FOLDER conversation's history is
+/// retained for (`L-CD5C557E`, as NOT adjustable) and the TRIGGERS one Amazon Quick Automate
+/// automation may carry (`L-BFCA054D`) — are each published below under its own code, at the
+/// limit it states, with the members it does not state taken from the form this service's own
+/// SOURCED sibling of the same shape is published in and marked where the row is built. The
+/// two sentences are the ones it states under `L-8D8B7044` and `L-9715A85D`, the second of
+/// which it also states the limit of, so those rows now carry what it states for their own
+/// codes rather than the form of a sibling.
 pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENT TOOL EXECUTIONS of the account's agents, beside the connectors it
@@ -210,26 +221,61 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
                  space.",
             ),
         // The APPROVAL POLICIES one ASSET TYPE may carry, published under the code, at the
-        // limit and with the adjustability the recorded listing states for the plane: the
-        // per-asset-type half of the pair whose per-ACCOUNT half is published under
-        // `L-D75C2D48` above. Its sentence is stated nowhere available here, so the row
-        // carries the form that sourced sibling is published in with this plane's own scope
-        // named in it, and is replaced the moment its own can be sourced.
+        // limit, with the adjustability and with the SENTENCE the recorded listing states for
+        // the plane: the per-asset-type half of the pair whose per-ACCOUNT half is published
+        // under `L-D75C2D48` above, whose sentence names an asset type by example and the
+        // single account the policies are counted in.
         quota("Maximum number of approval policies per asset type", 100.0)
             .code("L-8D8B7044")
             .describe(
-                "The maximum number of approval policies that can be created for a single \
-                 asset type.",
+                "The maximum number of approval policies per asset type (for example, \
+                 KNOWLEDGE_BASE) within a single account.",
             ),
-        // The RESOURCES one chat agent may reach, published under the code and with the
-        // adjustability the recorded listing states for the plane: the chat-agent half of
-        // the pair whose per-SPACE half is published under `L-39A09B2E` above. Its limit and
-        // its sentence are stated nowhere available here, so both are the form that sourced
-        // sibling is published in - the resources that may be linked to one of them - and
-        // the row is replaced the moment its own can be sourced.
-        quota("Maximum number of resources per chat agent", 100.0)
+        // The RESOURCES one chat agent may reach, published under the code, at the limit,
+        // with the adjustability and with the SENTENCE the recorded listing states for the
+        // plane: the chat-agent half of the pair whose per-SPACE half is published under
+        // `L-39A09B2E` above, whose sentence words the resources as ones ASSOCIATED with the
+        // agent.
+        quota("Maximum number of resources per chat agent", 20.0)
             .code("L-9715A85D")
             .fixed()
-            .describe("The maximum number of resources that can be linked to a chat agent."),
+            .describe(
+                "The maximum number of resources that can be associated with a chat agent.",
+            ),
+        // The DAYS a PINNED conversation's history and the days an IN-FOLDER conversation's
+        // history are retained for, each published under the code, under the name and at the
+        // limit the recorded listing states for the plane, beside the row published for the
+        // conversations that are BOTH (`L-197D9B71` above). That listing states the
+        // in-folder row as NOT adjustable; the adjustability of the pinned row and the
+        // sentence of both are stated nowhere available here, so each carries the form this
+        // service's SOURCED retention-in-days rows are published in (`L-7DB5CFE0` and
+        // `L-90F283DF` above) — a hard limit, worded as the number of days the thing retained
+        // is kept — and is replaced the moment the row's own can be sourced.
+        quota("Pinned conversation history retention in days", 750.0)
+            .code("L-B84575B1")
+            .fixed()
+            .describe(
+                "The number of days pinned conversation history is retained before deletion.",
+            ),
+        quota("In-folder conversation history retention in days", 750.0)
+            .code("L-CD5C557E")
+            .fixed()
+            .describe(
+                "The number of days conversation history that is in a folder is retained \
+                 before deletion.",
+            ),
+        // The TRIGGERS one Amazon Quick Automate automation may carry, published under the
+        // code, under the name and at the limit the recorded listing states for the plane:
+        // a per-automation limit beside the nesting depth of an automation (`L-12A1F6CA`
+        // above). That listing states neither its adjustability nor its sentence, so each is
+        // the form this service publishes its per-automation Quick Automate limits in — a
+        // hard limit, worded without a closing period — and the row is replaced the moment
+        // its own can be sourced.
+        quota("Amazon Quick Automate Maximum Triggers per Automation", 30.0)
+            .code("L-BFCA054D")
+            .fixed()
+            .describe(
+                "Maximum number of triggers allowed per Automation in Amazon Quick Automate",
+            ),
     ]
 }

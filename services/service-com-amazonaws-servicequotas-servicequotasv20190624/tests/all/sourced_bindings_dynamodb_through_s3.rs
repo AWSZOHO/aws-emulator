@@ -928,7 +928,7 @@ async fn a_plane_a_sourced_binding_displaced_leaves_the_code_it_moved_off() {
         ("ecr", "Filters per lifecycle policy rule"),
         ("ecr", "Rate of DescribeImages requests"),
         ("elasticache", "Shards per cluster (cluster mode enabled)"),
-        ("elasticfilesystem", "Security groups per mount target"),
+        ("elasticfilesystem", "Replication configurations per file system"),
         ("elasticfilesystem", "Rate of CreateMountTarget requests"),
         ("elasticfilesystem", "Rate of DescribeReplicationConfigurations requests"),
         ("elasticloadbalancing", "Gateway Load Balancers per Region"),

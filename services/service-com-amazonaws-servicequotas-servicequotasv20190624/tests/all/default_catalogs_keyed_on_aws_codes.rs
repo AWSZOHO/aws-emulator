@@ -251,28 +251,29 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "ebs",
         quota_code: "L-835364B2",
-        quota_name: "Rate of GetSnapshotBlock requests",
-        value: 1000.0,
+        quota_name: "concurrent snapshots per General Purpose SSD (gp2) volume",
+        value: 5.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of GetSnapshotBlock requests you can make per second \
-                      in this account in the current Region.",
-        period: Some((1, "SECOND")),
-        metric: Metric::Calls {
-            usage_service: "EBS",
-            api: "GetSnapshotBlock",
-        },
+        description: "The maximum number of concurrent snapshots per General Purpose SSD \
+                      (gp2) volume.",
+        period: None,
+        metric: Metric::None,
     },
     Row {
         service_code: "ecr",
         quota_code: "L-CFEB8E8D",
-        quota_name: "Repository policy length",
-        value: 10_240.0,
-        unit: "Bytes",
-        adjustable: false,
-        description: "The maximum length, in bytes, of one repository's policy document.",
-        period: None,
-        metric: Metric::None,
+        quota_name: "Registered repositories",
+        value: 10_000.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of repositories that you can create in this account \
+                      in the current Region.",
+        period: Some((5, "MINUTE")),
+        metric: Metric::Resources {
+            usage_service: "ECR",
+            resource: "RegisteredRepositories",
+        },
     },
     Row {
         service_code: "ecr",
@@ -286,6 +287,21 @@ const ROWS: &[Row] = &[
                       for image push operations.",
         period: None,
         metric: Metric::None,
+    },
+    Row {
+        service_code: "ecr",
+        quota_code: "L-55A41110",
+        quota_name: "Rate of GetAuthorizationToken requests",
+        value: 500.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum number of GetAuthorizationToken requests that you can make \
+                      per second in the current Region.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "ECR",
+            api: "GetAuthorizationToken",
+        },
     },
     Row {
         service_code: "eks",

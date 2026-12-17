@@ -1524,9 +1524,17 @@ const FIREHOSE_USAGE_SERVICE: &str = "Kinesis Firehose";
 /// states neither their names nor their limits or sentences, so each keeps the row it has
 /// carried rather than being paired with a quota by guesswork, which the module header is
 /// the standing rule for.
+///
+/// It states three further bindings this catalog had bound to per-API rates, and each is
+/// published below under the code it names: the ADMINS one organization may have in Firewall
+/// Manager (`L-74591874`, at the limit and with the adjustability it states), the WEB ACL
+/// CAPACITY UNITS one AWS WAF policy may use (`L-1E778CA5`, at the capacity and with the
+/// adjustability it states — both are published as HARD limits) and the SENTENCE published
+/// under `L-3DCEAE01`, which names the lists without the `custom` the quota's own name carries
+/// and leaves two spaces where that word stood. The `GetPolicy` and
+/// `AssociateThirdPartyFirewall` rates the first two displaced name no code that listing
+/// states, so both are left to the default-quota-set gap.
 pub(super) fn fms_quotas() -> Vec<QuotaRow> {
-    let rate =
-        |code: &str, api: &str, per_second: f64| request_rate(code, "Firewall Manager", api, per_second);
     vec![
         quota("Applications per application list", 50.0)
             .code("L-0745D646")
@@ -1573,7 +1581,21 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
                 "The maximum number of partner rule groups that can be applied to a single \
                  policy, limited by Web Application Firewall WebACL limits.",
             ),
-        rate("L-1E778CA5", "AssociateThirdPartyFirewall", 5.0).fixed(),
+        // The WEB ACL CAPACITY UNITS one AWS WAF policy may use, under the code the recorded
+        // listing binds that plane to, at the capacity and with the adjustability it states
+        // for it — a capacity plane published as a HARD limit, rather than the
+        // `AssociateThirdPartyFirewall` rate this catalog had served under the code, so it
+        // carries neither a window nor an API's call count. Its sentence is the one this
+        // service publishes EVERY per-policy count with (see `L-72AC804F` below), with this
+        // plane and this policy type named in it. The displaced rate names no code the listing
+        // states, so it is left to the default-quota-set gap.
+        quota("Web ACL capacity units (WCU) used in an AWS WAF policy", 5000.0)
+            .code("L-1E778CA5")
+            .fixed()
+            .describe(
+                "The maximum number of web ACL capacity units (WCUs) that you can use in a \
+                 Firewall Manager AWS WAF policy.",
+            ),
         // The Amazon VPC instances one COMMON SECURITY GROUP policy may have in scope,
         // which the recorded listing publishes under this code: a counted plane rather
         // than a request rate, so it carries neither a window nor an API's call count.
@@ -1603,21 +1625,21 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
         // TRAFFIC, under the code the recorded listing binds that plane to: a count of what
         // a policy setting may use rather than the `DeleteAppsList` rate this catalog had
         // served under the code, so it carries neither a window nor an API's call count.
-        // That listing states neither the row's limit nor its sentence, so each is the form
-        // this service publishes the CLASS in — its per-policy-setting custom-managed-list
-        // planes (`L-49265FF2` and `L-4E3D82C8` below) carry one list and this service's
-        // per-policy count sentence — and the row is replaced the moment its own can be
-        // sourced. The displaced rate names no code the listing states, so it is left to the
-        // default-quota-set gap.
+        // That listing states no limit for the row, so it is the form this service publishes
+        // the CLASS in — its per-policy-setting custom-managed-list planes (`L-49265FF2` and
+        // `L-4E3D82C8` below) carry one list — and the row is replaced the moment its own can
+        // be sourced. Its SENTENCE is the one that listing states under this code, which
+        // names the lists without the `custom` its name carries and leaves TWO SPACES where
+        // that word stood. The displaced rate names no code the listing states, so it is left
+        // to the default-quota-set gap.
         quota(
             "Custom managed application lists for rules that allow all traffic",
             1.0,
         )
         .code("L-3DCEAE01")
         .describe(
-            "The maximum number of custom managed application lists that you can use for \
-             rules that allow all traffic in a Firewall Manager content audit security \
-             group policy.",
+            "The maximum number of  managed application lists for rules that allow all \
+             traffic in a Firewall Manager content audit security group policy.",
         ),
         // A COUNT of the resources in one resource set, which the recorded listing
         // publishes under this code: a plane rather than a request rate, so it carries
@@ -1716,7 +1738,22 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
                 "The maximum number of AWS WAF Classic rule groups that you can use in a \
                  Firewall Manager AWS WAF Classic policy.",
             ),
-        rate("L-74591874", "GetPolicy", 20.0).fixed(),
+        // The ADMINS one organization may have in Firewall Manager, under the code the
+        // recorded listing binds that plane to, at the limit and with the adjustability it
+        // states for it — a count of the administrators of an organization published as a
+        // HARD limit, rather than the `GetPolicy` rate this catalog had served under the
+        // code, so it carries neither a window nor an API's call count. Its sentence is the
+        // one this service words its ORGANIZATION-wide planes with (see `L-0B28E140` above),
+        // with this plane named in it, and is replaced the moment the row's own can be
+        // sourced. The displaced rate names no code the listing states, so it is left to the
+        // default-quota-set gap.
+        quota("Admins per organization in Firewall Manager", 10.0)
+            .code("L-74591874")
+            .fixed()
+            .describe(
+                "The maximum number of Firewall Manager administrators for an organization \
+                 in AWS Organizations.",
+            ),
         // The inbound/outbound RULES one Network ACL policy may use, under the code the
         // recorded listing binds that plane to, at the limit and with the sentence it
         // states for it: a count of what one policy may use rather than a request rate.
@@ -1951,18 +1988,36 @@ pub(super) fn fms_quotas() -> Vec<QuotaRow> {
 /// The listing shows the remaining codes of this table carry quotas other than the ones
 /// served here but states neither their names nor their limits or sentences, so each
 /// keeps the row it has carried.
+///
+/// It states four further bindings this catalog had bound to a per-API rate or to another of
+/// this service's planes, and each is published below under the code it names: the THROUGHPUT
+/// capacity of the Lustre Persistent Intelligent-Tiering deployment (`L-0CD18A5D`, at the
+/// capacity it states), the SSD storage capacity of ONE OpenZFS file system (`L-7D5FDD38`, at
+/// the capacity it states), the STORAGE CAPACITY of the Lustre persistent_1 deployment
+/// (`L-C8640C82`, at the capacity it states) and the FILE-SYSTEM plane of the Lustre
+/// persistent_2 deployment (`L-FD6F2F22`, under the name it states). The Lustre
+/// total-capacity stand-in, the OpenZFS per-volume backup and snapshot planes and the
+/// `CreateFileSystem` rate those four displaced name no code that listing states, so all four
+/// are left to the default-quota-set gap.
 pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
-    let rate = |code: &str, api: &str, per_second: f64| request_rate(code, "FSx", api, per_second);
     vec![
-        // A code the recorded listing carries a row for and whose own published quota
-        // nothing available here names, so it carries the plane the sourced `L-5B89F9CE`
-        // binding displaced: the total storage capacity of the Lustre family, at the
-        // capacity and with the sentence it was published under. It is not a claim that AWS
-        // publishes that plane under this code — see the module header — and it is replaced
-        // the moment the quota this code publishes can be sourced.
-        quota("Lustre total storage capacity", 1_048_576.0)
-            .code("L-0CD18A5D")
-            .describe("The maximum total storage capacity of Lustre file systems."),
+        // The THROUGHPUT capacity of the Lustre Persistent Intelligent-Tiering deployment,
+        // under the code, under the name and at the capacity the recorded listing states for
+        // it: a plain measured quota, so its `Unit` is the catalog's `None` rather than a
+        // throughput unit, and its sentence is the one this service words a per-family
+        // throughput plane with (see `L-FD89CA8A`) with that deployment named in it as its
+        // own sourced read-cache row (`L-B7391FCE`) names it. The Lustre total storage
+        // capacity plane this code had carried as a stand-in names no code the listing
+        // states, so it is left to the default-quota-set gap.
+        quota(
+            "Lustre Persistent Intelligent-Tiering throughput capacity",
+            100_000.0,
+        )
+        .code("L-0CD18A5D")
+        .describe(
+            "The total amount of throughput capacity (in MBps) allowed for all Amazon FSx \
+             for Lustre Intelligent-Tiering file systems in this account.",
+        ),
         quota("Lustre Cache_1 storage capacity", 100_800.0)
             .code("L-15D9FE87")
             .describe(
@@ -2057,14 +2112,20 @@ pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
             "The maximum amount of HDD storage capacity (in GiB) that you can configure for \
              an Amazon FSx for Lustre persistent file system.",
         ),
-        // A code the recorded listing carries a row for and whose own published quota
-        // nothing available here names, so it carries the plane the sourced `L-CD5E0524`
-        // binding displaced: the backups of ONE OpenZFS volume, at the limit and with the
-        // sentence it was published under, and no claim about what AWS publishes under this
-        // code (see the module header).
-        quota("OpenZFS backups per volume", 500.0)
+        // The SSD storage capacity ONE OpenZFS file system may be configured with, under the
+        // code, under the name and at the capacity the recorded listing states for it: the
+        // per-file-system half of the pair whose per-FAMILY half is published under
+        // `L-88479C21` below, so its sentence is the one this service words a
+        // per-file-system capacity plane with (see `L-736F3D6F` above) with this family named
+        // in it, and is replaced the moment its own can be sourced. The OpenZFS per-volume
+        // backup plane this code had carried names no code the listing states, so it is left
+        // to the default-quota-set gap.
+        quota("OpenZFS SSD storage capacity (per file system)", 524_288.0)
             .code("L-7D5FDD38")
-            .describe("The maximum number of backups per OpenZFS volume."),
+            .describe(
+                "The maximum amount of SSD storage capacity (in GiB) that you can configure \
+                 for an Amazon FSx for OpenZFS file system.",
+            ),
         // The HDD storage capacity of the Windows File Server family, under the code, with
         // the sentence the recorded listing binds to it — a sentence this service words as
         // the capacity ALLOWED for the family. That listing reports no divergence in this
@@ -2183,9 +2244,19 @@ pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
                 "The total amount of throughput capacity (in MBps) allowed for all Amazon \
                  FSx for NetApp ONTAP file systems in this account.",
             ),
-        quota("OpenZFS snapshots per volume", 1000.0)
+        // The STORAGE CAPACITY of the Lustre persistent_1 deployment, under the code, under
+        // the name and at the capacity the recorded listing states for it: the deployment
+        // whose file-system plane is published under `L-9AFA1F09` above, worded with this
+        // service's per-deployment capacity sentence, which names the deployment in the lower
+        // case the service publishes it in. The OpenZFS per-volume snapshot plane this code
+        // had carried names no code the listing states, so it is left to the
+        // default-quota-set gap.
+        quota("Lustre Persistent_1 storage capacity", 100_800.0)
             .code("L-C8640C82")
-            .describe("The maximum number of snapshots per OpenZFS volume."),
+            .describe(
+                "The maximum amount of storage capacity (in GiB) that you can configure \
+                 for all Amazon FSx for Lustre persistent_1 file systems in this account.",
+            ),
         // The user-initiated backups of the LUSTRE family, under the code the recorded
         // listing binds that plane to, with the sentence it carries for the row: a count of
         // the backups an account may HAVE across the family, which this service words with
@@ -2236,7 +2307,21 @@ pub(super) fn fsx_quotas() -> Vec<QuotaRow> {
                 "The maximum number of user-initiated backups for all Amazon FSx for Windows \
                  File Server file systems that you can have in this account.",
             ),
-        rate("L-FD6F2F22", "CreateFileSystem", 5.0),
+        // The FILE-SYSTEM plane of the Lustre persistent_2 deployment, under the code and
+        // under the name the recorded listing states for it: the deployment whose storage
+        // capacity is published under `L-8F1B9C74` above, beside the persistent_1 half of the
+        // pair (`L-9AFA1F09`). That listing states no limit or sentence for the row, so each
+        // is the form this service publishes the CLASS in — its per-deployment file-system
+        // planes carry one hundred file systems and the sourced persistent_1 row's sentence,
+        // which this service closes without a period — and the row is replaced the moment its
+        // own can be sourced. The `CreateFileSystem` rate this catalog had served here names
+        // no code that listing states, so it is left to the default-quota-set gap.
+        quota("Lustre Persistent_2 file systems", 100.0)
+            .code("L-FD6F2F22")
+            .describe(
+                "The maximum number of Amazon FSx for Lustre persistent_2 file systems that \
+                 you can create in this account",
+            ),
         // The THROUGHPUT capacity plane of the Windows File Server family, under the code
         // the recorded listing binds it to: a plain measured quota, so its `Unit` is the
         // catalog's `None` rather than a throughput unit.

@@ -63,6 +63,17 @@ fn rds_resource_plane(code: &str, quota_name: &str, value: f64, resource: &str) 
 /// `Integrations` series and as NOT adjustable). The sentences of the last two, and the
 /// limit of the second, are stated nowhere available here, so each carries the form this
 /// service publishes the class in.
+///
+/// It states three further planes of this service and the SENTENCE published under
+/// `L-CB9BE6F8`, which words the integrations as ones ALLOWED in this account in the current
+/// AWS Region the way the rest of this service's sourced per-account planes are worded. The
+/// planes are the IAM-ROLE plane of ONE DB INSTANCE (`L-DD2301CA`, at the limit, under its
+/// `DBInstanceRoles` series and with the sentence of its per-CLUSTER sibling), the DB CLUSTER
+/// PARAMETER GROUPS of the account (`L-E4C808A8`, at the limit it states) and the per-second
+/// REQUEST plane of the Aurora Serverless v1 Data API (`L-ECDFB241`, over the one-second
+/// window it states and as not adjustable), each published below under its own code with the
+/// members that listing does not state taken from the form this service publishes the class
+/// in and marked where the row is built.
 pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
     vec![
         // The read-replica plane of ONE primary DB instance, metered like the rows
@@ -236,6 +247,50 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
         // rather than a cited fact, and is replaced the moment its own can be sourced.
         rds_resource_plane("L-CB9BE6F8", "Integrations", 100.0, "Integrations")
             .fixed()
-            .describe("The maximum number of integrations"),
+            .describe(
+                "The maximum number of integrations allowed in this account in the current \
+                 AWS Region",
+            ),
+        // The IAM-ROLE plane of ONE DB INSTANCE, published under the code, at the limit, over
+        // the one-hour window, under the `DBInstanceRoles` series and with the adjustability
+        // the recorded listing states for it: the per-INSTANCE half of the pair whose
+        // per-CLUSTER half is published under `L-E094F43D` above. Its sentence is that
+        // sibling's with this plane named in it, and is replaced the moment its own can be
+        // sourced.
+        rds_resource_plane(
+            "L-DD2301CA",
+            "IAM roles per DB instance",
+            5.0,
+            "DBInstanceRoles",
+        )
+        .describe("The maximum number of IAM roles associated with a DB instance"),
+        // The DB CLUSTER PARAMETER GROUP plane of the account, published under the code and
+        // at the limit the recorded listing states for it, metered the way every resource
+        // plane of this service is: the per-CLUSTER half of the pair whose DB INSTANCE half
+        // is published under `L-DE55804A` above, so it carries that sibling's series form and
+        // counted-plane sentence with this plane named in them, each replaced the moment its
+        // own can be sourced.
+        rds_resource_plane(
+            "L-E4C808A8",
+            "DB cluster parameter groups",
+            50.0,
+            "DBClusterParameterGroups",
+        )
+        .describe("The maximum number of DB cluster parameter groups"),
+        // The per-second REQUEST plane of the Aurora Serverless v1 Data API, published under
+        // the code, over the one-second window and as NOT adjustable as the recorded listing
+        // states for it — the rate half of the Data API planes whose concurrency halves are
+        // published above. That listing states neither the row's name nor its limit, so the
+        // name is the form this service's own sourced Data API rows are published in and the
+        // limit is the one the "Data API" quotas of the Amazon RDS User Guide publish for the
+        // plane; both are replaced the moment the row's own can be sourced.
+        quota("Data API maximum requests per second", 1000.0)
+            .code("L-ECDFB241")
+            .fixed()
+            .period(1, "SECOND")
+            .describe(
+                "The maximum number of Data API requests per second to an Aurora Serverless \
+                 v1 DB cluster.",
+            ),
     ]
 }

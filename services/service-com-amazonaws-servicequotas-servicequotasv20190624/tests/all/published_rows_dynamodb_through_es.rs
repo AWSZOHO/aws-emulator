@@ -676,11 +676,12 @@ async fn every_row_carries_its_services_published_wording() {
         let wanted_matches = match *service_code {
             "dynamodb" => 6,
             "ebs" => 10,
-            // Ten of ECR's rate rows carry the guarded form; the four further codes the
+            // Nine of ECR's rate rows carry the guarded form; the five further codes the
             // catalog had served a rate under publish quotas of their own — the
             // image-scan rate of the registry, the filters of a replication rule, the tags
-            // of an image and the size of a layer — so none answers a row of that form.
-            "ecr" => 10,
+            // of an image, the size of a layer and the repositories of the account — so none
+            // answers a row of that form.
+            "ecr" => 9,
             // Four of ElastiCache's five per-Region planes carry the guarded form: the
             // serverless-cache plane is the one AWS words as the caches that are IN the
             // Region, so the guard excludes it.

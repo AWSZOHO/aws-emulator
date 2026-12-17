@@ -64,6 +64,53 @@ fn kms_shared_data_key_pair_rate(key_spec: &str, requests_per_second: f64) -> Qu
     ))
 }
 
+/// A SHARED cryptographic-operation rate of AWS KMS: the most cryptographic operations per
+/// second KMS serves across every request that uses a key of one kind.
+///
+/// It is published as a rate like [`kms_request_rate`] — the one-second window its name's
+/// `request rate` states — but it is not the rate of ONE operation: its name parenthesises
+/// the KEY KIND the quota is shared across, and the sentence KMS publishes for a shared quota
+/// states that it applies to requests of this TYPE rather than to one operation, the form its
+/// sourced sibling ([`kms_shared_data_key_pair_rate`]) carries.
+///
+/// SOURCE: the recorded default-quota listing of `kms` for the name and the limit of the RSA
+/// row of this class, and the "Shared quotas for cryptographic operations" table of the KMS
+/// Developer Guide's "Quotas" chapter for the class itself. The usage series is the one that
+/// guide's usage-metric table publishes such a quota's call count under: the `AWS/Usage`
+/// `CallCount` of the KEY KIND's cryptographic operations rather than of one operation. The
+/// sentence is the form of the class rather than the one published under the row's own code,
+/// and is replaced the moment the row's own can be sourced.
+fn kms_shared_cryptographic_rate(key_kind: &str, requests_per_second: f64) -> QuotaRow {
+    quota(
+        format!("Cryptographic operations ({key_kind}) request rate"),
+        requests_per_second,
+    )
+    .period(1, "SECOND")
+    .metric(call_count_metric(
+        KMS_USAGE_SERVICE,
+        &format!("CryptographicOperations{}", capitalised_kind(key_kind)),
+    ))
+    .describe(&format!(
+        "Maximum cryptographic operations per second with {key_kind} KMS keys. This shared \
+         quota applies to every request that uses an {key_kind} KMS key for a cryptographic \
+         operation. When you reach this quota, {KMS_USAGE_SERVICE} rejects this type of \
+         request for the remainder of the interval."
+    ))
+}
+
+/// A key kind as the `AWS/Usage` series names it: the quota's own name states the kind in the
+/// upper case the key spec is written in, while the series joins it to the operations it
+/// covers in camel case.
+fn capitalised_kind(key_kind: &str) -> String {
+    let mut letters = key_kind.chars();
+    match letters.next() {
+        Some(first) => {
+            first.to_uppercase().collect::<String>() + &letters.as_str().to_lowercase()
+        }
+        None => String::new(),
+    }
+}
+
 /// AWS Key Management Service's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `kms` service code (what `aws
@@ -83,6 +130,12 @@ fn kms_shared_data_key_pair_rate(key_spec: &str, requests_per_second: f64) -> Qu
 /// member can be derived from, so those codes are left to the same gap: a row under them
 /// would assert a binding between a code and an operation that no source available here
 /// makes.
+///
+/// That listing states three further quotas of this service, each published below under its
+/// own code: the `DeleteAlias` rate (`L-1F75ADD1`, at the limit it states), the
+/// `ScheduleKeyDeletion` rate (`L-88313D4A`) and the SHARED cryptographic-operation rate of
+/// RSA keys (`L-2AC98190`, under the name and at the limit it states), which is a class of
+/// its own ([`kms_shared_cryptographic_rate`]).
 pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
     vec![
         // The on-demand rotations one customer managed key may be given. KMS publishes
@@ -140,5 +193,21 @@ pub(in crate::state) fn kms_quotas() -> Vec<QuotaRow> {
         // Guide's "Quotas" chapter, whose row for `UpdateCustomKeyStore` — like every
         // custom-key-store operation's — publishes 5 requests per second.
         kms_request_rate("UpdateCustomKeyStore", 5.0).code("L-275D92F3"),
+        // The `DeleteAlias` rate, published under the code, at the limit, over the window and
+        // with the usage series and the sentence the recorded listing states for it.
+        kms_request_rate("DeleteAlias", 15.0).code("L-1F75ADD1"),
+        // The `ScheduleKeyDeletion` rate, published under the code and with the throttled
+        // operation the recorded listing states for it. That listing states no limit for the
+        // row, so it carries the figure the "Request quotas for each AWS KMS API operation"
+        // table of the KMS Developer Guide's "Quotas" chapter publishes for the class this
+        // operation belongs to — the key-state management operations, whose `EnableKey`,
+        // `DisableKeyRotation` and `RotateKeyOnDemand` rows above all publish 5 requests per
+        // second — and the row is replaced the moment its own figure can be sourced.
+        kms_request_rate("ScheduleKeyDeletion", 5.0).code("L-88313D4A"),
+        // The SHARED cryptographic-operation rate of RSA KMS keys, published under the code,
+        // under the name and at the limit the recorded listing states for it: its own class
+        // ([`kms_shared_cryptographic_rate`]) rather than one of the per-operation rates
+        // above, because the quota is shared by every request that uses a key of that kind.
+        kms_shared_cryptographic_rate("RSA", 1000.0).code("L-2AC98190"),
     ]
 }

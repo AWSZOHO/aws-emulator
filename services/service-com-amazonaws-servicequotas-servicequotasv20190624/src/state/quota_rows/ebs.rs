@@ -176,6 +176,20 @@ const IOPS_COUNTED: &str = "number of IOPS";
 /// two displaced name no other code that listing states, so both are left to the
 /// default-quota-set gap. The ARCHIVED-SNAPSHOT plane of a volume (`L-E20676C1`) carries the
 /// sentence that listing states under its code.
+///
+/// It states five further bindings this catalog had bound to a per-API rate or to another of
+/// this service's codes, and each is published below under the code it names: the
+/// provisioned-storage plane of the Throughput Optimized HDD (st1) type (`L-82ACEF56`, at the
+/// limit it states for it), the IOPS-modification plane of the Provisioned IOPS SSD (io2)
+/// type (`L-35B31D98`, at the limit it states), the FAST SNAPSHOT RESTORE plane of the Region
+/// (`L-631ECBD3`, under the name and at the limit it states) and the CONCURRENT-SNAPSHOT
+/// plane of one General Purpose SSD (gp2) volume (`L-835364B2`, under the name it states,
+/// whose first word that name carries in lower case). The st1 storage plane the first binding
+/// takes to its own code is the one `L-8656991D` had carried as a stand-in, so that code now
+/// carries the `EnableFastSnapshotRestores` rate the same binding displaced; the
+/// `DeleteVolume`, `DescribeVolumesModifications` and `GetSnapshotBlock` rates the other
+/// three displaced name no other code that listing states, so all three are left to the
+/// default-quota-set gap.
 pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
     let rate =
         |code: &str, api: &str, per_second: f64| request_rate(code, EBS_USAGE_SERVICE, api, per_second);
@@ -273,7 +287,11 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         quota("Snapshots per Region", 100_000.0)
             .code("L-309BACF6")
             .describe("The maximum number of snapshots per Region."),
-        rate("L-35B31D98", "DeleteVolume", 100.0),
+        // The IOPS all Provisioned IOPS SSD (io2) volumes of the Region may be MODIFIED
+        // to, published under the code and at the limit the recorded listing states for it.
+        // The `DeleteVolume` rate this catalog had served here names no other code that
+        // listing states, so it is left to the default-quota-set gap.
+        iops_modifications("L-35B31D98", "Provisioned IOPS SSD (io2)", 100_000.0),
         // The volume-copy plane of the account: how many copies may run AT ONCE, which
         // is a concurrency and not one of the per-API rates beside it. The service words
         // this one as a maximum of its own rather than in the counted-plane voice.
@@ -303,7 +321,21 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         // the `DescribeVolumes` rate this catalog had served here names no other code that
         // listing states, so it is left to the default-quota-set gap.
         storage_modifications("L-5F80CA91", "Provisioned IOPS SSD (io1)", 500.0),
-        rate("L-631ECBD3", "DescribeVolumesModifications", 100.0),
+        // The FAST SNAPSHOT RESTORE plane of the Region, published under the code, under
+        // the name and at the limit the recorded listing states for it: the snapshots the
+        // account may have fast snapshot restore enabled for there at once. That listing
+        // states no sentence for the row, so it carries the one this service words a counted
+        // plane of the Region with — the snapshot plane of the Region (`L-309BACF6`) above
+        // carries that form — with this plane named in it, and the row is replaced the
+        // moment its own sentence can be sourced. The `DescribeVolumesModifications` rate
+        // this catalog had served here names no other code that listing states, so it is
+        // left to the default-quota-set gap.
+        quota("Fast snapshot restore", 5.0)
+            .code("L-631ECBD3")
+            .describe(
+                "The maximum number of snapshots with fast snapshot restore enabled per \
+                 Region.",
+            ),
         // The storage-modification plane of the Cold HDD (sc1) type, published under the
         // code and at the limit the recorded listing states for it; the `DetachVolume` rate
         // this catalog had served here names no other code that listing states, so it is
@@ -311,18 +343,35 @@ pub(in crate::state) fn ebs_quotas() -> Vec<QuotaRow> {
         storage_modifications("L-651D1834", "Cold HDD (sc1)", 500.0),
         rate("L-750405C3", "DisableFastSnapshotRestores", 10.0).fixed(),
         storage("L-7A658B76", "General Purpose SSD (gp3)", 50.0),
-        rate("L-82ACEF56", "EnableFastSnapshotRestores", 10.0),
-        // The EBS direct APIs: the block-level read and write rates of a snapshot,
-        // which AWS publishes far above its control-plane rates.
-        rate("L-835364B2", "GetSnapshotBlock", 1000.0).fixed(),
+        // The provisioned-storage plane of the Throughput Optimized HDD (st1) type,
+        // published under the code and at the limit the recorded listing states for it. The
+        // `EnableFastSnapshotRestores` rate this binding displaced is carried by
+        // `L-8656991D` below, a code whose own quota no source available here names.
+        storage("L-82ACEF56", "Throughput Optimized HDD (st1)", 50.0),
+        // The CONCURRENT-SNAPSHOT plane of one General Purpose SSD (gp2) volume, published
+        // under the code and with the name the recorded listing states for it — a name that
+        // service publishes with its first word in lower case — and with the adjustability
+        // it reports for this code. That listing states neither the row's limit nor its
+        // sentence, so the limit is the figure the "Amazon EBS quotas" page of the Amazon EBS
+        // User Guide publishes for the concurrent-snapshot plane of a volume and the sentence
+        // is this service's counted-plane form with the plane named in it; both are replaced
+        // the moment the row's own can be sourced. The `GetSnapshotBlock` rate this catalog
+        // had served here names no other code that listing states, so it is left to the
+        // default-quota-set gap.
+        quota("concurrent snapshots per General Purpose SSD (gp2) volume", 5.0)
+            .code("L-835364B2")
+            .fixed()
+            .describe(
+                "The maximum number of concurrent snapshots per General Purpose SSD (gp2) \
+                 volume.",
+            ),
         // A code whose own published quota no source available here states, carrying the
-        // plane the sourced `L-17AF77E8` binding above displaced: the provisioned-storage
-        // plane of the Throughput Optimized HDD (st1) type, at the limit it carried that
-        // plane at and with the adjustability the recorded listing reports for THIS code. It
-        // is not a claim that AWS publishes that plane under this code — see the module
-        // header — and it is replaced the moment the quota this code publishes can be
-        // sourced.
-        storage("L-8656991D", "Throughput Optimized HDD (st1)", 50.0).fixed(),
+        // plane the sourced `L-82ACEF56` binding above displaced: the
+        // `EnableFastSnapshotRestores` request rate, at the rate it was published at and with
+        // the adjustability the recorded listing reports for THIS code. It is not a claim
+        // that AWS publishes that plane under this code — see the module header — and it is
+        // replaced the moment the quota this code publishes can be sourced.
+        rate("L-8656991D", "EnableFastSnapshotRestores", 10.0).fixed(),
         // The storage-modification plane of the Throughput Optimized HDD type, which the
         // recorded listing publishes under this code; the `ListChangedBlocks` rate this
         // catalog had served here names no other code that listing states, so it is left to

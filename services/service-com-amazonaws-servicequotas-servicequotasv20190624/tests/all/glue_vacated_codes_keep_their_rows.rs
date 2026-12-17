@@ -11,11 +11,14 @@
 //! nonexistent; and a plane left with no code of its own is published under no row rather
 //! than under a code minted for it.
 //!
-//! The codes pinned here are `fsx`'s: the `glue` catalog this suite was first written for
-//! has none left, because the quota its last such code publishes is now sourced
-//! (`L-2E9FB93F`, the concurrent observations generation runs of an account), so the
-//! whole-catalog half of the rule is still asserted over `glue` below while the per-row half
-//! is asserted on the codes that still carry a displaced plane.
+//! The codes pinned here are `elasticloadbalancing`'s and `workspaces`': the `glue` catalog
+//! this suite was first written for has none left, because the quota its last such code
+//! publishes is now sourced (`L-2E9FB93F`, the concurrent observations generation runs of an
+//! account), so the whole-catalog half of the rule is still asserted over `glue` below while
+//! the per-row half is asserted on codes that still carry a displaced plane. The two `fsx`
+//! codes it pinned before are sourced bindings now (`L-0CD18A5D` and `L-7D5FDD38` publish the
+//! Lustre Persistent Intelligent-Tiering throughput capacity and the per-file-system OpenZFS
+//! SSD capacity), so the per-row half moved to codes whose own quota is still unsourced.
 //!
 //! The converse half — a quota whose own code no source states is published under NO code —
 //! is asserted by `glue_default_rows_under_their_published_codes.rs` and
@@ -23,10 +26,10 @@
 //! half above, so each invariant lives in one place.
 //!
 //! The table spans what the rule generalises over rather than repeating one row: two codes
-//! of one service, carrying a MEASURED capacity plane and a COUNTED per-volume plane that
-//! two different sourced bindings displaced, read through BOTH listings and BOTH code-keyed
-//! single reads and driven through the increase path, because the code is what a client acts
-//! on.
+//! of two different services, carrying a METERED per-target-group plane and a COUNTED
+//! account-wide plane that two different sourced bindings displaced, read through BOTH
+//! listings and BOTH code-keyed single reads and driven through the increase path, because
+//! the code is what a client acts on.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `walk_pages`) is the one
 //! `quota_workflow.rs` owns.
@@ -53,36 +56,41 @@ struct Vacated {
 
 /// The codes this suite pins.
 ///
-/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of `fsx` carries a row for
-/// each code below while naming no quota for it, and states the quota published under
-/// `L-5B89F9CE` (the file systems of the Windows File Server family) and `L-CD5E0524` (the
-/// user-initiated backups of the Lustre family); each row below is the plane one of those
-/// bindings displaced, at the limit and with the sentence this catalog has carried it under.
-/// So the row is not a claim that AWS publishes that plane under that code — what is
-/// asserted here is that the code keeps resolving, and that the plane it carries is
+/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` responses of `elasticloadbalancing` and
+/// of `workspaces` carry a row for each code below while naming no quota for it, and state
+/// the quota published under `L-0BB7B635` (the reserved capacity of one Application Load
+/// Balancer) and `L-254B485B` (the account's GraphicsPro WorkSpaces); each row below is the
+/// plane one of those bindings displaced, at the limit and with the sentence this catalog has
+/// carried it under. So the row is not a claim that AWS publishes that plane under that code
+/// — what is asserted here is that the code keeps resolving, and that the plane it carries is
 /// published under exactly one code.
 const VACATED: &[Vacated] = &[
-    // A MEASURED capacity plane carrying its own sentence, under a code whose own quota no
-    // source states, carrying the plane the sourced `L-5B89F9CE` binding displaced.
+    // A METERED plane counted inside one target group, under a code whose own quota no
+    // source states, carrying the plane the sourced `L-0BB7B635` binding displaced.
     Vacated {
-        service_code: "fsx",
-        quota_code: "L-0CD18A5D",
-        quota_name: "Lustre total storage capacity",
-        value: 1_048_576.0,
-        description: Some("The maximum total storage capacity of Lustre file systems."),
-        took_by: "L-5B89F9CE",
-        took_by_quota_name: "Windows file systems",
+        service_code: "elasticloadbalancing",
+        quota_code: "L-CE3125E5",
+        quota_name: "Targets per target group per Network Load Balancer",
+        value: 1000.0,
+        description: Some(
+            "The maximum number of targets per target group per Network Load Balancer",
+        ),
+        took_by: "L-0BB7B635",
+        took_by_quota_name: "Reserved Application Load Balancer Capacity Units (LCU) per \
+                             Application Load Balancer",
     },
-    // A COUNTED per-volume plane, the other direction of the same fault: the plane the
-    // sourced `L-CD5E0524` binding displaced.
+    // A COUNTED account-wide plane of another service, the other direction of the same
+    // fault: the plane the sourced `L-254B485B` binding displaced.
     Vacated {
-        service_code: "fsx",
-        quota_code: "L-7D5FDD38",
-        quota_name: "OpenZFS backups per volume",
-        value: 500.0,
-        description: Some("The maximum number of backups per OpenZFS volume."),
-        took_by: "L-CD5E0524",
-        took_by_quota_name: "Lustre backups",
+        service_code: "workspaces",
+        quota_code: "L-07C6D3A5",
+        quota_name: "Images",
+        value: 5.0,
+        description: Some(
+            "The maximum number of WorkSpaces images in this account in the current Region.",
+        ),
+        took_by: "L-254B485B",
+        took_by_quota_name: "GraphicsPro WorkSpaces",
     },
 ];
 

@@ -2111,9 +2111,12 @@ const ROWS: &[Row] = &[
     },
     // quicksight — three further planes the recording states: the SIZE one artifact stored
     // in a personal space may reach, the APPROVAL POLICIES one asset type may carry and the
-    // RESOURCES one chat agent may reach. The sentences of the last two, and the limit of
-    // the third, are stated nowhere available here, so each carries the form of this
-    // service's own sourced sibling of the same shape.
+    // RESOURCES one chat agent may reach, the last two with the sentence the recording
+    // states under their codes and the limit it states for the third. Beside them the three
+    // planes it states codes for that this catalog had published no row for: the days a
+    // PINNED and an IN-FOLDER conversation's history are retained for and the TRIGGERS one
+    // Amazon Quick Automate automation may carry, each with the members the recording does
+    // not state taken from the form of this service's own sourced sibling of the same shape.
     Row {
         service_code: "quicksight",
         service_name: "Amazon QuickSight",
@@ -2136,8 +2139,8 @@ const ROWS: &[Row] = &[
         value: 100.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of approval policies that can be created for a \
-                      single asset type.",
+        description: "The maximum number of approval policies per asset type (for example, \
+                      KNOWLEDGE_BASE) within a single account.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -2147,10 +2150,53 @@ const ROWS: &[Row] = &[
         service_name: "Amazon QuickSight",
         quota_code: "L-9715A85D",
         quota_name: "Maximum number of resources per chat agent",
-        value: 100.0,
+        value: 20.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of resources that can be linked to a chat agent.",
+        description: "The maximum number of resources that can be associated with a chat \
+                      agent.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-B84575B1",
+        quota_name: "Pinned conversation history retention in days",
+        value: 750.0,
+        unit: "None",
+        adjustable: false,
+        description: "The number of days pinned conversation history is retained before \
+                      deletion.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-CD5C557E",
+        quota_name: "In-folder conversation history retention in days",
+        value: 750.0,
+        unit: "None",
+        adjustable: false,
+        description: "The number of days conversation history that is in a folder is \
+                      retained before deletion.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-BFCA054D",
+        quota_name: "Amazon Quick Automate Maximum Triggers per Automation",
+        value: 30.0,
+        unit: "None",
+        adjustable: false,
+        description: "Maximum number of triggers allowed per Automation in Amazon Quick \
+                      Automate",
         period: None,
         metric: Metric::None,
         context: None,

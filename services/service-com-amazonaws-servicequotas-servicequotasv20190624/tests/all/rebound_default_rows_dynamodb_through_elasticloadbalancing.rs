@@ -152,20 +152,24 @@ const ROWS: &[Row] = &[
     },
     // The storage plane that binding displaced, now published under `L-9CF3C2EB`, the code
     // the recorded listing states for it; the Throughput Optimized HDD (st1) storage plane
-    // the sourced `L-17AF77E8` binding displaced is what `L-8656991D` carries, a code whose
-    // own quota no source names — at the adjustability that listing reports for ITS code,
-    // which is the member of the row the code's own listing states.
+    // the sourced `L-17AF77E8` binding displaced is published under `L-82ACEF56`, the code
+    // that listing states for it, so `L-8656991D` — a code whose own quota no source names —
+    // carries the `EnableFastSnapshotRestores` rate that binding displaced in turn, at the
+    // adjustability that listing reports for ITS code.
     Row {
         service_code: "ebs",
         quota_code: "L-8656991D",
-        quota_name: "Storage for Throughput Optimized HDD (st1) volumes, in TiB",
-        value: 50.0,
+        quota_name: "Rate of EnableFastSnapshotRestores requests",
+        value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum aggregated amount of storage, in TiB, that can be provisioned \
-                      across Throughput Optimized HDD (st1) volumes in this Region.",
-        period: None,
-        metric: Metric::None,
+        description: "The maximum number of EnableFastSnapshotRestores requests you can make \
+                      per second in this account in the current Region.",
+        period: Some((1, "SECOND")),
+        metric: Metric::Calls {
+            usage_service: "EBS",
+            api: "EnableFastSnapshotRestores",
+        },
     },
     Row {
         service_code: "ebs",
@@ -424,21 +428,21 @@ const ROWS: &[Row] = &[
             resource: "ReservedApplicationLoadBalancerCapacityUnitsPerRegion",
         },
     },
-    // The Gateway Load Balancer listener plane the certificate binding displaced, on a code
-    // that binding vacated, beside the Region's reserved NETWORK Load Balancer capacity the
-    // recorded listing publishes under its own code.
+    // The per-Region NETWORK Load Balancer plane the recorded listing publishes under
+    // `L-69A177A2`, under the resource count it states for it, beside the Region's reserved
+    // NETWORK Load Balancer capacity that listing publishes under its own code.
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-69A177A2",
-        quota_name: "Listeners per Gateway Load Balancer",
-        value: 1.0,
+        quota_name: "Network Load Balancers per Region",
+        value: 50.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of listeners per Gateway Load Balancer",
+        description: "The maximum number of Network Load Balancers per Region",
         period: None,
         metric: Metric::Resources {
             usage_service: "Elastic Load Balancing",
-            resource: "ListenersPerGatewayLoadBalancer",
+            resource: "NetworkLoadBalancersPerRegion",
         },
     },
     Row {
@@ -788,7 +792,7 @@ async fn a_rows_family_carries_its_services_wording_on_every_row() {
     for (family, wanted) in [
         ("ebs capacity", 7),
         ("ebs modifications", 3),
-        ("ecr rates", 10),
+        ("ecr rates", 9),
         ("efs planes", 10),
         ("eks specified-at", 2),
         ("elb planes", 25),
@@ -816,13 +820,16 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-9CF3C2EB"),
         ("ecr", "Rate of GetDownloadUrlForLayer requests", "L-AD52DFB2"),
         ("ecr", "Rate of BatchGetImage requests", "L-95B28F8D"),
-        ("ecr", "Repository policy length", "L-241DEEBA"),
+        ("ecr", "Layer parts per image layer", "L-24725E9A"),
         ("elasticache", "Nodes per cluster (Memcached)", "L-3F15A733"),
         ("elasticfilesystem", "File systems per account", "L-03A6A61D"),
         ("elasticfilesystem", "VPCs per file system", "L-207AE8E0"),
-        ("elasticloadbalancing", "Listeners per Gateway Load Balancer", "L-52964454"),
+        (
+            "elasticloadbalancing",
+            "Targets per target group per Network Load Balancer",
+            "L-0BB7B635",
+        ),
         ("elasticloadbalancing", "Target Groups per Region", "L-A8F7060B"),
-        ("elasticloadbalancing", "Load balancers per target group", "L-B22855CB"),
     ];
     // The planes this catalog can cite no code for at all: published under NO row, rather
     // than under a neighbour's code.
@@ -855,10 +862,12 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("elasticfilesystem", "Rate of DescribeAccessPoints requests"),
         ("elasticfilesystem", "Rate of CreateMountTarget requests"),
         ("elasticfilesystem", "Rate of DeleteAccessPoint requests"),
-        ("elasticfilesystem", "Security groups per mount target"),
+        ("elasticfilesystem", "Replication configurations per file system"),
         ("elasticfilesystem", "Rate of DescribeReplicationConfigurations requests"),
         ("elasticloadbalancing", "Gateway Load Balancers per Region"),
-        ("elasticloadbalancing", "Network Load Balancers per Region"),
+        ("elasticloadbalancing", "Listeners per Gateway Load Balancer"),
+        ("elasticloadbalancing", "Load balancers per target group"),
+        ("elasticloadbalancing", "Security groups per load balancer"),
         ("elasticloadbalancing", "Tags per load balancer"),
         ("elasticloadbalancing", "Subnets per Availability Zone per load balancer"),
         ("elasticloadbalancing", "Target groups per Region"),

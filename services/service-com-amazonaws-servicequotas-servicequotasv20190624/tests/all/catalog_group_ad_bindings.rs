@@ -79,7 +79,9 @@ const ROWS: &[PublishedRow] = &[
     // scoped name and the direct APIs' own `AWS/Usage` display name; the account's
     // block-write rate at its published limit; and the archived snapshots of one volume,
     // with the sentence published under its code. The st1 capacity plane the first binding
-    // displaced is carried by `L-8656991D`, a code whose own quota no source names.
+    // displaced is published under `L-82ACEF56`, the code the recording states for it, so
+    // `L-8656991D` — a code whose own quota no source names — carries the
+    // `EnableFastSnapshotRestores` rate that binding displaced in turn.
     published_row(
         "ebs",
         "L-17AF77E8",
@@ -93,13 +95,15 @@ const ROWS: &[PublishedRow] = &[
     published_row(
         "ebs",
         "L-8656991D",
-        "Storage for Throughput Optimized HDD (st1) volumes, in TiB",
-        50.0,
+        "Rate of EnableFastSnapshotRestores requests",
+        10.0,
     )
     .fixed()
+    .period(1, "SECOND")
+    .metered(call_count("EBS", "EnableFastSnapshotRestores"))
     .describe(
-        "The maximum aggregated amount of storage, in TiB, that can be provisioned across \
-         Throughput Optimized HDD (st1) volumes in this Region.",
+        "The maximum number of EnableFastSnapshotRestores requests you can make per second \
+         in this account in the current Region.",
     ),
     published_row("ebs", "L-AFEBDF7A", "StartSnapshot requests per account", 10.0)
         .fixed()
@@ -233,7 +237,7 @@ const ROWS: &[PublishedRow] = &[
         45_000.0,
     )
     .describe(
-        "The maximum number of Reserved Gateway Load Balancer Capacity Units (LCU) per \
+        "The maximum number of Reserved Gateway Load Balancer Capacity Units (LCUs) per \
          Gateway Load Balancer, per availability zone",
     ),
     published_row(
@@ -421,7 +425,10 @@ const ROWS: &[PublishedRow] = &[
         .fixed()
         .period(1, "HOUR")
         .metered(resource_count(RDS_USAGE_SERVICE, "Integrations"))
-        .describe("The maximum number of integrations"),
+        .describe(
+            "The maximum number of integrations allowed in this account in the current AWS \
+             Region",
+        ),
 ];
 
 /// The planes a sourced binding above DISPLACED, and for which no source available here
@@ -439,7 +446,6 @@ const UNCITED: &[(&str, &str)] = &[
     ("elasticfilesystem", "Provisioned throughput per file system"),
     ("elasticfilesystem", "Rate of CreateReplicationConfiguration requests"),
     ("elasticfilesystem", "Rate of PutBackupPolicy requests"),
-    ("elasticloadbalancing", "Network Load Balancers per Region"),
     ("elasticloadbalancing", "Registered instances per Classic Load Balancer"),
     (
         "elasticloadbalancing",

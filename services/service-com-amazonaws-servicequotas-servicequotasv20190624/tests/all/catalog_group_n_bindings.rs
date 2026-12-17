@@ -451,8 +451,27 @@ fn rows() -> Vec<Row> {
         Row {
             service_code: "ecr",
             quota_code: "L-CFEB8E8D",
-            quota_name: "Repository policy length",
-            value: 10_240.0,
+            quota_name: "Registered repositories",
+            value: 10_000.0,
+            unit: "None",
+            adjustable: true,
+            sentence: Sentence::Published(
+                "The maximum number of repositories that you can create in this account in \
+                 the current Region.",
+            ),
+            period: Some((5, "MINUTE")),
+            metric: Some(resource_count("ECR", "RegisteredRepositories")),
+            context: None,
+        },
+        // elasticfilesystem — the VPC and TAG planes of a file system, the NAME length a
+        // file system may run to in the BYTES it is measured in, beside the provisioned
+        // throughput its connected clients share, in megabytes over the one-second window a
+        // throughput is counted in.
+        Row {
+            service_code: "elasticfilesystem",
+            quota_code: "L-207AE8E0",
+            quota_name: "File system name length",
+            value: 255.0,
             unit: "Bytes",
             adjustable: false,
             sentence: Sentence::Unsourced,
@@ -460,9 +479,6 @@ fn rows() -> Vec<Row> {
             metric: None,
             context: None,
         },
-        // elasticfilesystem — the VPC and TAG planes of a file system, beside the
-        // provisioned throughput its connected clients share, in megabytes over the
-        // one-second window a throughput is counted in.
         Row {
             service_code: "elasticfilesystem",
             quota_code: "L-03A6A61D",
@@ -737,8 +753,8 @@ async fn a_displaced_plane_leaves_the_code_it_moved_off() {
         ),
         (
             "elasticfilesystem",
-            "L-29770CF9",
-            "Security groups per mount target",
+            "L-3D348029",
+            "Replication configurations per file system",
         ),
         (
             "elasticloadbalancing",
@@ -773,10 +789,10 @@ async fn a_displaced_plane_leaves_the_code_it_moved_off() {
     const REBOUND: &[(&str, &str, &str)] = &[
         ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-17AF77E8"),
         ("ebs", "Storage for Magnetic (standard) volumes, in TiB", "L-9CF3C2EB"),
-        ("ecr", "Repository policy length", "L-CFEB8E8D"),
+        ("ecr", "Registered repositories", "L-CFEB8E8D"),
         (
             "elasticloadbalancing",
-            "Load balancers per target group",
+            "Trust stores per account",
             "L-A8F7060B",
         ),
         ("elasticloadbalancing", "Target Groups per Region", "L-B22855CB"),

@@ -71,7 +71,7 @@ pub(crate) struct PublishedRow {
 /// `pub(crate)` so the suite that asserts the same class over the served listing
 /// (`default_quota_published_codes.rs`) pins the same set instead of keeping a copy.
 pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] =
-    &[1.0, 4.0, 5.0, 100.0, 500.0, 1000.0, 2000.0];
+    &[1.0, 4.0, 5.0, 15.0, 100.0, 500.0, 1000.0, 2000.0];
 
 /// The same, for the rows of the PER-OPERATION rate class alone: the set above without the
 /// rate KMS publishes as a quota SHARED by two operations for one key spec
@@ -80,18 +80,19 @@ pub(crate) const PUBLISHED_RATES_PER_SECOND: &[f64] =
 /// `pub(crate)` so the suite that asserts the per-operation class over the served listing
 /// (`default_quota_published_codes.rs`) pins this set exactly instead of keeping a copy.
 pub(crate) const PUBLISHED_PER_OPERATION_RATES_PER_SECOND: &[f64] =
-    &[1.0, 5.0, 100.0, 500.0, 1000.0, 2000.0];
+    &[1.0, 5.0, 15.0, 100.0, 500.0, 1000.0, 2000.0];
 
-/// The codes of the rate rows KMS publishes as a quota SHARED by two operations for one key
-/// spec, rather than as a throttle on one operation.
+/// The codes of the rate rows KMS publishes as a quota SHARED across requests rather than as
+/// a throttle on one operation: a rate shared by two operations for one key spec, and a rate
+/// shared by every request that uses one KIND of key for a cryptographic operation.
 ///
 /// Such a row carries the one-second window and the `AWS/Usage` call count of the
-/// per-operation class, but its name, its usage series and its sentence name the KEY SPEC,
-/// each in its own form, so the per-operation class checks do not hold over it.
+/// per-operation class, but its name, its usage series and its sentence name the key spec or
+/// the key kind, each in its own form, so the per-operation class checks do not hold over it.
 ///
 /// `pub(crate)` so the suite that asserts the per-operation class over the served listing
 /// (`default_quota_published_codes.rs`) reads the one list rather than keeping a copy.
-pub(crate) const SHARED_KEY_SPEC_RATE_CODES: &[&str] = &["L-AE57B391"];
+pub(crate) const SHARED_KEY_SPEC_RATE_CODES: &[&str] = &["L-AE57B391", "L-2AC98190"];
 
 /// The quotas this catalog publishes for [`KMS`], each under the `QuotaCode` AWS
 /// publishes it as.
@@ -245,6 +246,42 @@ pub(crate) const KMS_ROWS: &[PublishedRow] = &[
                       pairs. When you reach this quota, KMS rejects this type of request for \
                       the remainder of the interval.",
     },
+    // The rate SHARED by every request that uses an RSA KMS key for a cryptographic
+    // operation: its name parenthesises the KEY KIND rather than one operation, and the
+    // series its call count is published under names that kind's cryptographic operations
+    // rather than an API, so the per-operation class checks do not hold over it.
+    PublishedRow {
+        quota_code: "L-2AC98190",
+        quota_name: "Cryptographic operations (RSA) request rate",
+        value: 1000.0,
+        adjustable: true,
+        throttled_api: Some("CryptographicOperationsRsa"),
+        description: "Maximum cryptographic operations per second with RSA KMS keys. This \
+                      shared quota applies to every request that uses an RSA KMS key for a \
+                      cryptographic operation. When you reach this quota, KMS rejects this \
+                      type of request for the remainder of the interval.",
+    },
+    // The `DeleteAlias` and `ScheduleKeyDeletion` rates, published under the codes the
+    // recorded listing states for them.
+    PublishedRow {
+        quota_code: "L-1F75ADD1",
+        quota_name: "DeleteAlias request rate",
+        value: 15.0,
+        adjustable: true,
+        throttled_api: Some("DeleteAlias"),
+        description: "Maximum DeleteAlias requests per second. When you reach this quota, KMS \
+                      rejects requests for this operation for the remainder of the interval.",
+    },
+    PublishedRow {
+        quota_code: "L-88313D4A",
+        quota_name: "ScheduleKeyDeletion request rate",
+        value: 5.0,
+        adjustable: true,
+        throttled_api: Some("ScheduleKeyDeletion"),
+        description: "Maximum ScheduleKeyDeletion requests per second. When you reach this \
+                      quota, KMS rejects requests for this operation for the remainder of the \
+                      interval.",
+    },
 ];
 
 /// The whole `ServiceQuota` record the row is published as at `region`, as the default
@@ -264,8 +301,13 @@ fn expected_record(row: &PublishedRow, region: &str) -> Value {
         "GlobalQuota": false,
         "Description": row.description,
     });
-    if let Some(api) = row.throttled_api {
+    // Every quota KMS publishes as a per-second RATE carries the one-second window its own
+    // name states; the ones a single operation's call count meters carry that series too,
+    // while a rate SHARED across the requests that use one kind of key publishes no series.
+    if row.quota_name.ends_with("request rate") {
         record["Period"] = json!({"PeriodValue": 1, "PeriodUnit": "SECOND"});
+    }
+    if let Some(api) = row.throttled_api {
         record["UsageMetric"] = json!({
             "MetricNamespace": "AWS/Usage",
             "MetricName": "CallCount",

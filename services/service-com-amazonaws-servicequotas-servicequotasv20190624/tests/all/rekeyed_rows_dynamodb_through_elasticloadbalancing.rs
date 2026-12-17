@@ -397,20 +397,18 @@ const ROWS: &[Row] = &[
     },
     // The per-Region planes the trust-store, Classic-listener and condition-value bindings
     // displaced, each on a code whose own quota no source available here names and with that
-    // code's published adjustability.
+    // code's published adjustability; and the TRUST-STORE plane of the account, which the
+    // recorded listing publishes under `L-A8F7060B` with no resource count of its own.
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-A8F7060B",
-        quota_name: "Load balancers per target group",
-        value: 1.0,
+        quota_name: "Trust stores per account",
+        value: 20.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of load balancers one target group can be used by",
+        description: "The maximum number of Trust stores per account",
         period: None,
-        metric: Metric::Resources {
-            usage_service: "Elastic Load Balancing",
-            resource: "LoadBalancersPerTargetGroup",
-        },
+        metric: Metric::None,
     },
     Row {
         service_code: "elasticloadbalancing",
@@ -694,7 +692,7 @@ async fn a_plane_a_rekey_displaced_never_answers_the_code_it_left() {
         ("elasticache", "Shards per cluster (cluster mode enabled)"),
         ("elasticfilesystem", "Rate of DeleteAccessPoint requests"),
         ("elasticloadbalancing", "Condition wildcards per rule"),
-        ("elasticloadbalancing", "Network Load Balancers per Region"),
+        ("elasticloadbalancing", "Listeners per Gateway Load Balancer"),
         ("elasticloadbalancing", "Target groups per Region"),
     ];
 
