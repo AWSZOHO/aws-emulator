@@ -7,9 +7,9 @@
 //! collected client data carries, and a response that verifies registers one passkey
 //! credential to the STORED user — its credential id, the transports and attachment the
 //! authenticator reported, and the relying party the registration was started under.
-//! The challenge stays answerable until the clock takes it past the window the creation
-//! options advertised, so each credential a provider presents against a live registration
-//! is registered.
+//! The challenge a registration was started with is answered ONCE: the response that
+//! registers a credential consumes it, and a later response resolving that same
+//! challenge is refused as the challenge that no longer exists.
 //!
 //! ## Shape of an operation
 //!
@@ -326,14 +326,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // Completing the registration does NOT retire the challenge: the
-        // registration stays answerable for the rest of the window its creation
-        // options advertised, because the CLOCK is what makes a challenge
-        // unanswerable — `WebAuthnChallengeNotFoundException` "is thrown when the
-        // challenge from StartWebAuthn registration has expired" (this service's
-        // model) — so every credential a provider presents against a live
-        // challenge is registered, and a refused response leaves it answerable
-        // just the same.
         let credential = crate::state::WebAuthnCredential {
             // `FriendlyCredentialName` is "an automatically-generated friendly
             // name for the passkey credential" (this service's model): a label
@@ -347,6 +339,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             relying_party_id: registration.relying_party_id,
             authenticator_attachment: presented.authenticator_attachment,
             authenticator_transports: presented.transports,
+            // The PUBLIC half of the passkey, which the authenticator attested
+            // in the authenticator data it signed: a credential is registered
+            // with the key it was minted with, because that key is what an
+            // assertion presenting the credential is later verified against
+            // ([`crate::state::attested_credential_public_key`]).
+            credential_public_key: presented
+                .authenticator_data
+                .as_deref()
+                .and_then(crate::state::attested_credential_public_key),
             created_at: now,
         };
         guard
@@ -355,14 +356,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(internal_error)?
             .register_web_authn_credential(credential);
 
+        // A WebAuthn challenge answers ONE ceremony, so the registration this
+        // response completed is CONSUMED by it: the authenticator signed over
+        // the challenge this registration was started with, and now that a
+        // response carrying that challenge has REGISTERED a credential the
+        // challenge names no registration a later response can answer — which is
+        // what `WebAuthnChallengeNotFoundException` then reports for it, exactly
+        // as for one the clock has taken past its window
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::consume_web_authn_registration`]).
+        // Consumed AFTER the credential is stored, and under the same lock hold,
+        // so a response that registered nothing consumes nothing: a refused one
+        // leaves the registration answerable while its window lasts.
+        guard.consume_web_authn_registration(&presented.challenge);
+
         Ok(CompleteWebAuthnRegistrationOutput {})
     }
 }
 
-/// The only `PublicKeyCredentialType` the Web Authentication API defines, which
-/// a registration response reports as its `type` (W3C Web Authentication Level 2
-/// §5.10.3, `PublicKeyCredentialType`: "public-key").
-const PUBLIC_KEY_CREDENTIAL_TYPE: &str = "public-key";
+// The only `PublicKeyCredentialType` the Web Authentication API defines, which
+// a registration response reports as its `type` (W3C Web Authentication Level 2
+// §5.10.3, `PublicKeyCredentialType`: "public-key"), as every other passkey
+// ceremony of this service reads it.
+use crate::state::PUBLIC_KEY_CREDENTIAL_TYPE;
 
 /// The `CollectedClientData.type` of a REGISTRATION ceremony: the string
 /// `webauthn.create`, which client data carries "when creating new credentials"
@@ -452,23 +467,16 @@ impl PresentedCredential {
     /// the flags, the signature counter and whatever the authenticator appended
     /// (W3C Web Authentication Level 2 §6.1), so the first [`SHA_256_DIGEST`]
     /// bytes are the hash and anything shorter carries none.
-    fn reported_relying_party_id_hash(&self) -> Option<[u8; SHA_256_DIGEST]> {
+    fn reported_relying_party_id_hash(&self) -> Option<[u8; crate::state::SHA_256_DIGEST]> {
         let data = self.authenticator_data.as_deref()?;
-        data.get(..SHA_256_DIGEST)?.try_into().ok()
+        data.get(..crate::state::SHA_256_DIGEST)?.try_into().ok()
     }
 }
 
-/// The length of a SHA-256 digest, which is what a relying party id hashes to
-/// (FIPS 180-4).
-const SHA_256_DIGEST: usize = 32;
-
-/// The SHA-256 of `relying_party_id`, which is what a registration's
-/// authenticator data carries as its `rpIdHash` (W3C Web Authentication Level 2
-/// §6.1).
-fn relying_party_id_hash(relying_party_id: &str) -> [u8; SHA_256_DIGEST] {
-    use ::sha2::Digest as _;
-    ::sha2::Sha256::digest(relying_party_id.as_bytes()).into()
-}
+// The SHA-256 of a relying party id, which is what a registration's
+// authenticator data carries as its `rpIdHash` (W3C Web Authentication Level 2
+// §6.1), read the way every passkey ceremony of this service reads one.
+use crate::state::relying_party_id_hash;
 
 impl PresentedCredential {
     /// Read `credential` as a registration response, refusing one this service
@@ -647,44 +655,9 @@ fn string_list(document: Option<&::aws_smithy_types::Document>) -> Vec<String> {
     }
 }
 
-/// Whether a registration `origin` belongs to the relying party
-/// `relying_party_id`: its host is that id or a subdomain of it, as a relying
-/// party id "must be a registrable domain suffix of, or be equal to, the
-/// caller's origin's effective domain" (W3C Web Authentication Level 2 §5.1.3).
-///
-/// The scheme, the port and anything after the host are not part of the
-/// comparison: an origin is serialized `scheme://host[:port]` (RFC 6454 §6.2),
-/// and a relying party id is a DOMAIN (§5.1.3), so only the origin's host can
-/// be compared with one. A host that is no domain at all — an address literal —
-/// is a registrable domain suffix of nothing, so it matches no relying party.
-fn origin_matches_relying_party(origin: &str, relying_party_id: &str) -> bool {
-    let host = origin_host(origin);
-    host == relying_party_id || host.ends_with(&format!(".{relying_party_id}"))
-}
-
-/// The host of the serialized `origin`: what is left once its scheme, its port
-/// and any path are dropped.
-fn origin_host(origin: &str) -> &str {
-    let without_scheme = origin
-        .split_once("://")
-        .map_or(origin, |(_, remainder)| remainder);
-    let host = without_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or(without_scheme);
-    // An IPv6 host is bracketed (`[::1]`, RFC 3986 §3.2.2), so the colons of the
-    // address itself are inside the brackets: what is dropped here is a PORT,
-    // which is a run of digits, and a colon followed by anything else is part of
-    // the host.
-    match host.rsplit_once(':') {
-        Some((before_port, port))
-            if !port.is_empty() && port.chars().all(|digit| digit.is_ascii_digit()) =>
-        {
-            before_port
-        }
-        _ => host,
-    }
-}
+// Whether a registration origin belongs to the pool's relying party, read the
+// way every passkey ceremony of this service reads one.
+use crate::state::origin_matches_relying_party;
 
 /// The message a token this emulator cannot resolve to a signed-in user is
 /// refused with.

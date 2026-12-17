@@ -121,6 +121,10 @@ mod user_srp_auth;
 /// Choice-based sign-in: which first authentication factor a `USER_AUTH` flow
 /// presents, and what the response that answers its challenge proves.
 mod choice_auth;
+// The passkey ceremonies both WebAuthn halves of this service share: the relying
+// party a credential belongs to, the public key a registration attested, and the
+// assertion a choice-based sign-in is answered with.
+mod web_authn;
 /// The CUSTOM authentication flow: the order the pool's own challenge functions
 /// run in, and what each answer moves.
 pub mod custom_auth;
@@ -180,6 +184,7 @@ pub use attributes::*;
 pub use branding_validation::*;
 pub use challenge_dispatch::*;
 pub use choice_auth::*;
+pub use web_authn::*;
 pub use custom_auth::*;
 pub use client_preconditions::*;
 pub use new_password_challenge::*;
@@ -1860,6 +1865,14 @@ pub struct ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceS
     /// The passkey registrations in flight, keyed by the challenge value the
     /// credential creation options carried to the caller.
     pub web_authn_registrations: HashMap<String, WebAuthnRegistration>,
+    /// The passkey AUTHENTICATIONS in flight, keyed by the challenge value the
+    /// credential request options carried to the caller
+    /// ([`WebAuthnAuthentication`]).
+    ///
+    /// BOUNDED, like every store a caller can grow:
+    /// [`Self::start_web_authn_authentication`] sweeps the ones the clock has
+    /// expired and evicts the oldest past its ceiling.
+    pub web_authn_authentications: HashMap<String, WebAuthnAuthentication>,
     /// The provisioned request rate this account has set per API category, in
     /// requests per second, keyed by the category name. A category no
     /// adjustment has moved holds no entry and is enforced at the rate its
@@ -2195,14 +2208,9 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     }
 
     /// The passkey registration `challenge` resolves as of `now`, or `None` when
-    /// this emulator handed out no such challenge or the clock has already taken
-    /// it past [`WebAuthnRegistration::expires_at`].
-    ///
-    /// The CLOCK is the only thing that makes a challenge unanswerable:
-    /// `WebAuthnChallengeNotFoundException` "is thrown when the challenge from
-    /// StartWebAuthn registration has expired" (this service's model), so a
-    /// registration a completing call already answered stays answerable for the
-    /// rest of the window its creation options advertised.
+    /// this emulator handed out no such challenge, a completion has already
+    /// CONSUMED it ([`Self::consume_web_authn_registration`]), or the clock has
+    /// taken it past [`WebAuthnRegistration::expires_at`].
     ///
     /// A PURE read: an expired registration is refused where it stands rather
     /// than swept, so asking changes nothing a later caller sees.
@@ -2214,6 +2222,19 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.web_authn_registrations
             .get(challenge)
             .filter(|registration| registration.expires_at > now)
+    }
+
+    /// Retire the passkey registration `challenge` names: a completion that
+    /// registered a credential has CONSUMED it.
+    ///
+    /// A WebAuthn challenge answers one ceremony: the authenticator signs over
+    /// the challenge the relying party minted for that one registration, so once
+    /// a response carrying it has registered a credential the challenge names no
+    /// registration any later response can answer — which is what
+    /// `WebAuthnChallengeNotFoundException` then reports for it, as it does for
+    /// one the clock has taken past its window.
+    pub fn consume_web_authn_registration(&mut self, challenge: &str) {
+        self.web_authn_registrations.remove(challenge);
     }
 
     /// The token record for `token`, or `None` when this emulator never issued it.
@@ -2373,6 +2394,8 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     pub fn forget_user_sign_in_state(&mut self, user_pool_id: &str, username: &str) {
         self.web_authn_registrations
             .retain(|_, r| !(r.user_pool_id == user_pool_id && r.username == username));
+        self.web_authn_authentications
+            .retain(|_, r| !(r.user_pool_id == user_pool_id && r.username == username));
     }
 
     /// Revoke every token this emulator issued to `username` in `user_pool_id`.
@@ -2430,6 +2453,8 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         self.auth_sessions
             .retain(|_, s| s.user_pool_id != user_pool_id);
         self.web_authn_registrations
+            .retain(|_, r| r.user_pool_id != user_pool_id);
+        self.web_authn_authentications
             .retain(|_, r| r.user_pool_id != user_pool_id);
     }
 
@@ -2800,6 +2825,16 @@ pub struct WebAuthnCredential {
     /// Bluetooth Low Energy"
     /// (`WebAuthnCredentialDescription.AuthenticatorTransports`).
     pub authenticator_transports: Vec<String>,
+    /// The COSE_Key (RFC 8152 §7) the registration's attested credential data
+    /// carried: the PUBLIC key the authenticator minted for this credential,
+    /// which is what an assertion presenting the credential is verified against
+    /// ([`web_authn_assertion_proves`]). `None` for a registration response that
+    /// attested no credential data, so nothing of that credential's key is
+    /// known and no assertion it presents can be verified.
+    ///
+    /// Nothing publishes it: `WebAuthnCredentialDescription` models no member
+    /// for a credential's key.
+    pub credential_public_key: Option<Vec<u8>>,
     pub created_at: SystemTime,
 }
 

@@ -1641,11 +1641,38 @@ fn choice_sign_in(
         )
     };
 
+    // When every challenge this flow serves stops being answerable: the app
+    // client's own `AuthSessionValidity`, "the duration, in minutes, of that
+    // session token" (`CreateUserPoolClient.AuthSessionValidity` in this
+    // service's model), counted from this call. CHECKED, because the duration is
+    // the app client's to configure: an instant this clock cannot represent
+    // leaves the challenge answerable from this instant rather than unwinding the
+    // handler.
+    let session_expires_at = now.checked_add(session_validity).unwrap_or(now);
+
     // "If you don't provide a value for `PREFERRED_CHALLENGE`, Amazon Cognito responds
     // with the `AvailableChallenges` parameter that specifies the available sign-in
     // methods" (`InitiateAuth.AuthParameters`): the caller chooses, which is the
     // `SELECT_CHALLENGE` the response to it names.
     if preferred.is_empty() {
+        // A choice that OFFERS the passkey factor is answerable by presenting an
+        // assertion in the response that names it — "complete authentication in the
+        // `SELECT_CHALLENGE` response for `PASSWORD`, `PASSWORD_SRP`, and
+        // `WEB_AUTHN`", `"ANSWER": "WEB_AUTHN", "CREDENTIAL":
+        // "[AuthenticationResponseJSON]"` (`ChallengeResponses` in this service's
+        // model) — and an assertion is collected for a challenge the relying party
+        // minted, so the choice carries the credential request options that challenge
+        // travels in. A choice between factors that include no passkey has nothing
+        // outstanding ABOUT the choice itself: what the caller may choose between is
+        // the response's own `AvailableChallenges` member below.
+        let challenge_parameters = available
+            .iter()
+            .any(|challenge| challenge == crate::state::WEB_AUTHN_CHALLENGE)
+            .then(|| {
+                state.start_web_authn_challenge(&user_pool_id, client_id, &stored_username, now)
+            })
+            .flatten()
+            .unwrap_or_else(crate::state::completed_challenge_parameters);
         let session = state.start_session(
             now,
             crate::state::AuthSession {
@@ -1653,7 +1680,7 @@ fn choice_sign_in(
                 client_id: client_id.to_string(),
                 username: stored_username,
                 challenge_name: crate::state::SELECT_CHALLENGE.to_string(),
-                expires_at: now + session_validity,
+                expires_at: session_expires_at,
                 // The choice is answered by naming a challenge, not with a code
                 // anything delivered.
                 code: None,
@@ -1667,9 +1694,7 @@ fn choice_sign_in(
             answer: Box::new(InitiateAuthOutput {
                 challenge_name: Some(crate::state::SELECT_CHALLENGE.to_string()),
                 session: Some(session),
-                // Nothing is outstanding ABOUT the choice itself: what the caller
-                // may choose between is the response's own member below.
-                challenge_parameters: Some(crate::state::completed_challenge_parameters()),
+                challenge_parameters: Some(challenge_parameters),
                 authentication_result: None,
                 available_challenges: Some(available),
             }),
@@ -1716,7 +1741,7 @@ fn choice_sign_in(
                     user,
                     client_id,
                     presented_public_value,
-                    now + session_validity,
+                    session_expires_at,
                 )
                 .ok_or_else(|| {
                     invalid_parameter(crate::state::INVALID_SRP_A_MESSAGE.to_string())
@@ -1737,7 +1762,7 @@ fn choice_sign_in(
                     client_id: client_id.to_string(),
                     username: stored_username,
                     challenge_name: crate::state::PASSWORD_VERIFIER_CHALLENGE.to_string(),
-                    expires_at: now + session_validity,
+                    expires_at: session_expires_at,
                     code: None,
                     spent: false,
                     issued_by: crate::state::SessionIssuer::SignIn,
@@ -1812,7 +1837,7 @@ fn choice_sign_in(
                     client_id: client_id.to_string(),
                     username: stored_username,
                     challenge_name: EMAIL_OTP.to_string(),
-                    expires_at: now + session_validity,
+                    expires_at: session_expires_at,
                     code: Some(code),
                     spent: false,
                     issued_by: crate::state::SessionIssuer::SignIn,
@@ -1827,6 +1852,53 @@ fn choice_sign_in(
                     available_challenges: None,
                 }),
                 issued: Some(issued),
+            })
+        }
+        // "`WEB_AUTHN`: Respond to the challenge with the results of a successful
+        // authentication with a passkey" (`ChallengeResponses` in this service's
+        // model): the credential a passkey provider produces is collected for a
+        // CHALLENGE the relying party minted, so this sign-in mints one, holds it
+        // against the user and the app client it was minted for, and serves it in
+        // the credential request options the `WEB_AUTHN` challenge carries
+        // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::start_web_authn_challenge`]).
+        // The assertion itself is checked by `RespondToAuthChallenge` against the
+        // key the presented passkey was REGISTERED with.
+        crate::state::WEB_AUTHN_CHALLENGE => {
+            let challenge_parameters = state
+                .start_web_authn_challenge(&user_pool_id, client_id, &stored_username, now)
+                // A pool that names no relying party has no passkey of this user
+                // registered under one, so there is no passkey challenge of this
+                // sign-in to serve — the same refusal a factor this user cannot
+                // present here earns.
+                .ok_or_else(|| {
+                    invalid_parameter(
+                        crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),
+                    )
+                })?;
+            let session = state.start_session(
+                now,
+                crate::state::AuthSession {
+                    user_pool_id,
+                    client_id: client_id.to_string(),
+                    username: stored_username,
+                    challenge_name: crate::state::WEB_AUTHN_CHALLENGE.to_string(),
+                    expires_at: session_expires_at,
+                    // This challenge is answered with an assertion the caller's
+                    // authenticator signs, not with a code anything delivered.
+                    code: None,
+                    spent: false,
+                    issued_by: crate::state::SessionIssuer::SignIn,
+                },
+            );
+            Ok(ChoiceServed::Challenge {
+                answer: Box::new(InitiateAuthOutput {
+                    challenge_name: Some(crate::state::WEB_AUTHN_CHALLENGE.to_string()),
+                    session: Some(session),
+                    challenge_parameters: Some(challenge_parameters),
+                    authentication_result: None,
+                    available_challenges: None,
+                }),
+                issued: None,
             })
         }
         // A factor this emulator does not present yet says so rather than answering a

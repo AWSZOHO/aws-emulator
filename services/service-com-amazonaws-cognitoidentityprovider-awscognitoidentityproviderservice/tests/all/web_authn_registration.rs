@@ -386,6 +386,9 @@ fn plant_credentials(
                 .iter()
                 .map(|transport| transport.to_string())
                 .collect(),
+            // Planted directly on the stored user, so no registration attested a
+            // key for it.
+            credential_public_key: None,
             created_at: SystemTime::now(),
         });
     }
@@ -797,6 +800,9 @@ async fn a_user_holding_every_passkey_it_may_hold_is_refused() {
                     relying_party_id: "limit.example.com".to_string(),
                     authenticator_attachment: None,
                     authenticator_transports: vec!["internal".to_string()],
+                    // Planted directly on the stored user, so no registration
+                    // attested a key for it.
+                    credential_public_key: None,
                     created_at: SystemTime::now(),
                 });
             }

@@ -1188,6 +1188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                 crate::state::SELECT_CHALLENGE
                     | crate::state::PASSWORD_CHALLENGE
                     | crate::state::PASSWORD_SRP_CHALLENGE
+                    | crate::state::WEB_AUTHN_CHALLENGE
             ) {
                 // The user the session names may have been disabled, reset or
                 // deleted since the challenge was started, so the sign-in is
@@ -1214,10 +1215,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                         now + client.auth_session_validity()
                     });
                 match answered {
-                    // The password is proved, so what stands between this sign-in
-                    // and its tokens is what every other proved password leaves
-                    // outstanding.
-                    crate::state::AnsweredChoice::Password(owed) => match owed {
+                    // The first factor the challenge presented is proved, so what
+                    // stands between this sign-in and its tokens is what every other
+                    // proved first factor leaves outstanding.
+                    crate::state::AnsweredChoice::FirstFactorProved(owed) => match owed {
                         // The pool requires a second factor it offers no method
                         // for, so no challenge would complete this sign-in.
                         crate::state::PasswordVerified::Unsatisfiable => {
@@ -1234,7 +1235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
                                 // trigger source.
                                 generation:
                                     crate::state::lambda_triggers::TokenGeneration::Authentication,
-                                // The password was presented by the user, not by a
+                                // The factor was presented by the user, not by a
                                 // device.
                                 device_key: None,
                             };
@@ -1706,6 +1707,15 @@ fn choice_refused(refusal: crate::state::ChoiceRefusal) -> RespondToAuthChalleng
         crate::state::ChoiceRefusal::MissingResponse(entry) => missing_parameter(entry),
         crate::state::ChoiceRefusal::IncorrectCredentials => {
             not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
+        }
+        // An assertion that proves no registered passkey is refused as the
+        // credential it is: `NotAuthorizedException` "is thrown when a user isn't
+        // authorized" (this service's model), carrying the fixed sentence of that
+        // class ([`crate::state::INVALID_CREDENTIAL_MESSAGE`]) — which names
+        // neither the credential the response presented, the passkeys the user
+        // holds, nor which step of the ceremony the assertion failed.
+        crate::state::ChoiceRefusal::CredentialNotProved => {
+            not_authorized(crate::state::INVALID_CREDENTIAL_MESSAGE)
         }
         crate::state::ChoiceRefusal::NotAnAvailableChallenge => invalid_parameter(
             crate::state::SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE.to_string(),

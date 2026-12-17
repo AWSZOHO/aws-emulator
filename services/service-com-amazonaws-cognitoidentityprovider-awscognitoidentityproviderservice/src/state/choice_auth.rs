@@ -60,6 +60,19 @@ pub const WEB_AUTHN_CHALLENGE: &str = "WEB_AUTHN";
 /// The `ChallengeResponses` entry the password challenge is answered with.
 pub const PASSWORD_RESPONSE: &str = "PASSWORD";
 
+/// The `ChallengeResponses` entry the passkey challenge is answered with:
+/// `"ChallengeName": "WEB_AUTHN", "ChallengeResponses": {"USERNAME":
+/// "[username]", "CREDENTIAL": "[AuthenticationResponseJSON]"}`
+/// (`ChallengeResponses` in this service's model).
+pub const CREDENTIAL_RESPONSE: &str = "CREDENTIAL";
+
+/// The `ChallengeParameters` entry a served passkey challenge carries the
+/// credential request options in, as the JSON text of a
+/// `PublicKeyCredentialRequestOptions` ([`CredentialRequest::options`]): what
+/// the caller hands its passkey provider to produce the assertion that answers
+/// the challenge.
+pub const CREDENTIAL_REQUEST_OPTIONS_PARAMETER: &str = "CREDENTIAL_REQUEST_OPTIONS";
+
 /// The `AuthParameters` entry a `USER_AUTH` request names the challenge it wants
 /// in: "`PREFERRED_CHALLENGE`. If you don't provide a value for
 /// `PREFERRED_CHALLENGE`, Amazon Cognito responds with the `AvailableChallenges`
@@ -144,10 +157,13 @@ impl UserPool {
 /// What a response to a challenge of the choice-based sign-in ANSWERED.
 #[derive(Debug, Clone)]
 pub enum AnsweredChoice {
-    /// The user's PASSWORD is proved, and this is what the sign-in still owes
-    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_in_after_password`]),
+    /// The first factor the challenge presented is PROVED — the user's password,
+    /// or a passkey registered to it — and this is what the sign-in still owes
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_in_after_password`]
+    /// and
+    /// [`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::sign_in_after_passkey`]),
     /// exactly as a sign-in that sent the password directly owes it.
-    Password(PasswordVerified),
+    FirstFactorProved(PasswordVerified),
     /// The secure-remote-password exchange is served: the
     /// `ChallengeParameters` of the `PASSWORD_VERIFIER` challenge that asks for
     /// the claim, whose continuation is already held
@@ -185,6 +201,10 @@ pub enum ChoiceRefusal {
     /// The credential the response presented is not the one stored for the user
     /// the challenge was served for.
     IncorrectCredentials,
+    /// The assertion the response presented proves no passkey registered to the
+    /// user the challenge was served for
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_web_authn_challenge`]).
+    CredentialNotProved,
     /// The response names a challenge that is none of the choice-based sign-in's
     /// own, or one this user and pool do not offer as a first factor
     /// ([`SELECTED_CHALLENGE_UNAVAILABLE_MESSAGE`]).
@@ -225,6 +245,7 @@ impl ChoiceRefusal {
         match self {
             Self::MissingResponse(entry) => *entry != ANSWER_RESPONSE,
             Self::IncorrectCredentials
+            | Self::CredentialNotProved
             | Self::NotAnAvailableChallenge
             | Self::InvalidPublicValue
             | Self::NoVerifiedDestination(_)
@@ -310,7 +331,25 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
                         now,
                     )
                     .ok_or(ChoiceRefusal::IncorrectCredentials)?;
-                Ok(AnsweredChoice::Password(owed))
+                Ok(AnsweredChoice::FirstFactorProved(owed))
+            }
+            // "`WEB_AUTHN`: Respond to the challenge with the results of a
+            // successful authentication with a passkey" — `"ChallengeResponses":
+            // {"USERNAME": "[username]", "CREDENTIAL":
+            // "[AuthenticationResponseJSON]"}` (`ChallengeResponses` in this
+            // service's model): the assertion the user's passkey provider
+            // produced, checked against the key the passkey was REGISTERED with
+            // ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::answer_web_authn_challenge`]),
+            // so what completes this leg is a signature by a registered passkey
+            // and nothing else.
+            WEB_AUTHN_CHALLENGE => {
+                let presented = presented_entry(responses, CREDENTIAL_RESPONSE)?.to_string();
+                self.answer_web_authn_challenge(session, &presented, now)
+                    .ok_or(ChoiceRefusal::CredentialNotProved)?;
+                let owed = self
+                    .sign_in_after_passkey(&session.user_pool_id, &session.username, now)
+                    .ok_or(ChoiceRefusal::CredentialNotProved)?;
+                Ok(AnsweredChoice::FirstFactorProved(owed))
             }
             // "`PASSWORD_SRP`: Respond with the initial SRP secret as `SRP_A`"
             // (`ChallengeResponses`): the exchange this service serves for the
@@ -320,9 +359,13 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             PASSWORD_SRP_CHALLENGE => {
                 let client_public = presented_entry(responses, SRP_A_RESPONSE)?.to_string();
                 let client_id = session.client_id.clone();
-                let expires_at = session_validity.map_or(session.expires_at, |validity| {
-                    now + validity
-                });
+                // Checked: the window comes from the app client's own
+                // `AuthSessionValidity`, so an instant this clock cannot
+                // represent leaves the exchange on the window the session it
+                // continues already carries rather than unwinding the handler.
+                let expires_at = session_validity
+                    .and_then(|validity| now.checked_add(validity))
+                    .unwrap_or(session.expires_at);
                 let served = {
                     let pool = self
                         .pool(&session.user_pool_id)
@@ -363,6 +406,100 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             // nothing checked.
             other => Err(ChoiceRefusal::Unserved(other.to_string())),
         }
+    }
+
+    /// What the sign-in of `username` in the pool `user_pool_id` still owes now
+    /// that a registered PASSKEY is proved, as of `now`.
+    ///
+    /// A passkey "with user verification satisfies MFA requirements" on a pool
+    /// whose `WebAuthnConfigurationType.FactorConfiguration` is
+    /// `MULTI_FACTOR_WITH_USER_VERIFICATION`, and is "a single authentication
+    /// factor" on one that sets `SINGLE_FACTOR` or sets none (this service's
+    /// model, [`UserPool::passkeys_satisfy_mfa`]). So on a pool where the
+    /// passkey counts for two factors nothing stands between this sign-in and
+    /// its tokens, and on every other pool the sign-in owes exactly what a
+    /// proved PASSWORD leaves outstanding there
+    /// ([`Self::sign_in_after_password`]) — the second factor that pool and this
+    /// user's own activated factors decide.
+    ///
+    /// `None` when the names given are of a pool or user this service no longer
+    /// holds.
+    pub fn sign_in_after_passkey(
+        &self,
+        user_pool_id: &str,
+        username: &str,
+        now: SystemTime,
+    ) -> Option<PasswordVerified> {
+        if self.pool(user_pool_id)?.passkeys_satisfy_mfa() {
+            return Some(PasswordVerified::Complete);
+        }
+        // A passkey is presented by the user rather than by a remembered device,
+        // so this leg presents no device key.
+        self.sign_in_after_password(user_pool_id, username, None, now)
+    }
+
+    /// Mint the passkey challenge of a choice-based sign-in of `username` in
+    /// `user_pool_id`, started through the app client `client_id`, and answer the
+    /// `ChallengeParameters` the `WEB_AUTHN` challenge carrying it is served
+    /// with: the credential request options a passkey provider is given
+    /// ([`CredentialRequest::options`]).
+    ///
+    /// The challenge is the sign-in's own, held for the window those options
+    /// advertise ([`WEB_AUTHN_AUTHENTICATION_TIMEOUT`]) and answered by the
+    /// assertion collected for it alone
+    /// ([`Self::answer_web_authn_challenge`]), so two sign-ins of one user never
+    /// share one.
+    ///
+    /// `None` for a pool or user this service does not hold, and for a pool that
+    /// names no relying party a passkey could belong to
+    /// ([`UserPool::relying_party_id`]) — a user of such a pool holds no
+    /// registered passkey either, so no sign-in of it presents one.
+    pub fn start_web_authn_challenge(
+        &mut self,
+        user_pool_id: &str,
+        client_id: &str,
+        username: &str,
+        now: SystemTime,
+    ) -> Option<HashMap<String, String>> {
+        let (authentication, request) = {
+            let pool = self.pool(user_pool_id)?;
+            let user = pool.user(username)?;
+            let relying_party_id = pool.relying_party_id()?;
+            let request = CredentialRequest {
+                relying_party_id: relying_party_id.clone(),
+                user_verification: pool.web_authn_user_verification(),
+                // `allowCredentials` lists the credentials "acceptable to the
+                // Relying Party" (W3C Web Authentication Level 2 §5.5), which is
+                // the passkeys this user has registered, read from the store in
+                // registration order.
+                registered: user
+                    .web_authn_credentials
+                    .iter()
+                    .map(|credential| {
+                        (
+                            credential.credential_id.clone(),
+                            credential.authenticator_transports.clone(),
+                        )
+                    })
+                    .collect(),
+            };
+            let authentication = WebAuthnAuthentication {
+                user_pool_id: pool.id.clone(),
+                client_id: client_id.to_string(),
+                username: user.username.clone(),
+                relying_party_id,
+                created_at: now,
+                expires_at: now.checked_add(WEB_AUTHN_AUTHENTICATION_TIMEOUT)?,
+            };
+            (authentication, request)
+        };
+        let challenge = self.start_web_authn_authentication(now, authentication);
+        let mut challenge_parameters = HashMap::new();
+        challenge_parameters.insert(
+            CREDENTIAL_REQUEST_OPTIONS_PARAMETER.to_string(),
+            request.options(&challenge).to_string(),
+        );
+        Some(challenge_parameters)
     }
 }
 

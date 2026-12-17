@@ -458,6 +458,9 @@ fn plant_credentials(
             relying_party_id: RELYING_PARTY.to_string(),
             authenticator_attachment: None,
             authenticator_transports: vec!["internal".to_string()],
+            // Planted directly on the stored user, so no registration attested a
+            // key for it.
+            credential_public_key: None,
             created_at: SystemTime::now(),
         });
     }

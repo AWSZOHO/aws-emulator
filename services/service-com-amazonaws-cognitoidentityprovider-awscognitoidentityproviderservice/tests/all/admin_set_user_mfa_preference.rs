@@ -274,6 +274,9 @@ fn register_passkey(instance: &Emulator, user_pool_id: &str, username: &str) {
         relying_party_id: "auth.example.com".to_string(),
         authenticator_attachment: None,
         authenticator_transports: vec!["internal".to_string()],
+        // Planted directly on the stored user, so no registration attested a key
+        // for it.
+        credential_public_key: None,
         created_at: SystemTime::now(),
     });
 }

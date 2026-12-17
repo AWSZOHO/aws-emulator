@@ -12,10 +12,12 @@
 //! the registration was started under — after which the credential is read back
 //! through the operations that report it (`StartWebAuthnRegistration`'s
 //! `excludeCredentials` and `GetUserAuthFactors`' `WEB_AUTHN` factor).
-//! A registration stays answerable until the clock takes it past the window its
-//! creation options advertised, so every credential presented against a live
-//! challenge is registered and a credential id the user already holds is
-//! re-registered rather than added twice; a refused response registers none and
+//! A registration challenge answers ONE ceremony: the completion that registers a
+//! credential consumes it, so a later response resolving that same challenge is
+//! refused as the challenge that no longer exists and registers nothing, while a
+//! credential id the user already holds is re-registered against a challenge of its
+//! own rather than added twice;
+//! a refused response registers none and
 //! leaves the registration answerable. A challenge this emulator did not hand out is refused
 //! with 400 `WebAuthnChallengeNotFoundException`, a token of another app client
 //! with 400 `WebAuthnClientMismatchException`, a pool that no longer offers
@@ -434,6 +436,9 @@ fn plant_credentials(
             relying_party_id: RELYING_PARTY.to_string(),
             authenticator_attachment: None,
             authenticator_transports: vec!["internal".to_string()],
+            // Planted directly on the stored user, so no registration attested a
+            // key for it.
+            credential_public_key: None,
             created_at: SystemTime::now(),
         });
     }
@@ -492,11 +497,12 @@ async fn completing_a_registration_registers_the_passkey_it_answers() {
         )
         .await;
 
-        // The challenge stays answerable: the clock is what retires it.
+        // The challenge is CONSUMED by the completion that registered the
+        // passkey: one ceremony, one challenge.
         assert!(
-            holds_registration(&engine, &challenge),
-            "case {case:?}: the completed registration must stay answerable, the store no \
-             longer holds its challenge"
+            !holds_registration(&engine, &challenge),
+            "case {case:?}: the completed registration must be consumed, the store still \
+             holds its challenge"
         );
 
         let stored = stored_credentials(&engine, &signed_in.user_pool_id, &signed_in.username);
@@ -583,13 +589,47 @@ async fn completing_a_registration_registers_the_passkey_it_answers() {
     );
 }
 
-/// A live registration registers EVERY credential a provider presents against it:
-/// the challenge is retired by the clock alone (`WebAuthnChallengeNotFoundException`
-/// "is thrown when the challenge from StartWebAuthn registration has expired",
-/// `smithy_query(query="operation",operation="CompleteWebAuthnRegistration")`), and
-/// a credential id the user already holds is RE-REGISTERED rather than held twice.
+/// The one sentence a challenge that names no answerable registration is refused
+/// with, whether this emulator never handed it out, the clock has retired it, or
+/// a completed registration has CONSUMED it.
+const CHALLENGE_NOT_FOUND_MESSAGE: &str = "The challenge does not exist or has expired";
+
+/// Each row is one response REPLAYING a challenge a completed registration has
+/// already consumed, differing along what the replaying provider reports:
+/// another credential id, the SAME credential id as the completion, and a
+/// different class of authenticator at a different origin of the relying party.
+const REPLAYED: [PasskeyResponse; 3] = [
+    PasskeyResponse {
+        case: "a second, distinct credential id against the consumed challenge",
+        credential_id: "YS1zZWNvbmQtY3JlZGVudGlhbC1pZA",
+        origin: "https://passkeys.example.com",
+        authenticator_attachment: Some("platform"),
+        transports: &["internal"],
+    },
+    PasskeyResponse {
+        case: "the very credential the completion registered, presented again",
+        credential_id: "Y3JlZGVudGlhbC1vbmU",
+        origin: "https://passkeys.example.com",
+        authenticator_attachment: Some("platform"),
+        transports: &["internal"],
+    },
+    PasskeyResponse {
+        case: "another class of authenticator, at a subdomain origin",
+        credential_id: "YW5vdGhlci1hdXRoZW50aWNhdG9yLWNyZWRlbnRpYWw",
+        origin: "https://app.passkeys.example.com",
+        authenticator_attachment: Some("cross-platform"),
+        transports: &["usb"],
+    },
+];
+
+/// A registration challenge answers ONE ceremony: the completion that registers
+/// a credential CONSUMES it, so every later response resolving that same
+/// challenge is refused as the challenge that no longer exists and registers
+/// nothing — while a registration started afresh enrols the next passkey, and a
+/// credential id the user already holds is RE-REGISTERED against a challenge of
+/// its own rather than held twice.
 #[tokio::test]
-async fn a_live_challenge_registers_every_credential_presented_against_it() {
+async fn a_consumed_registration_challenge_answers_nothing_and_registers_nothing() {
     let Emulator { engine, router } = emulator();
     let signed_in = signed_in(&router, "answered-again").await;
     let row = REGISTERED[0];
@@ -602,18 +642,45 @@ async fn a_live_challenge_registers_every_credential_presented_against_it() {
         row.case,
     )
     .await;
+    let registered = vec![row.credential_id.to_string()];
 
-    // A SECOND credential, answering the same live challenge, is registered beside
-    // the first.
-    let second = PasskeyResponse {
-        case: "a second credential answering the same live challenge",
-        credential_id: "YS1zZWNvbmQtY3JlZGVudGlhbC1pZA",
-        ..row
-    };
+    for replay in REPLAYED {
+        let case = replay.case;
+        let (status, payload) = complete(
+            &router,
+            &signed_in.access_token,
+            &replay.document(&challenge),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&payload), error_message(&payload)),
+            (
+                400,
+                "WebAuthnChallengeNotFoundException",
+                CHALLENGE_NOT_FOUND_MESSAGE
+            ),
+            "case {case:?}: the consumed challenge answers nothing, got {status} with {payload}"
+        );
+        let stored = stored_credentials(&engine, &signed_in.user_pool_id, &signed_in.username);
+        assert_eq!(
+            stored
+                .iter()
+                .map(|credential| credential.credential_id.clone())
+                .collect::<Vec<_>>(),
+            registered,
+            "case {case:?}: the user still holds exactly the passkey the completion \
+             registered, got {stored:?}"
+        );
+    }
+
+    // A registration STARTED AFRESH carries a challenge of its own, which enrols
+    // the next passkey.
+    let second = REPLAYED[0];
+    let next = start_challenge(&router, &signed_in.access_token, second.case).await;
     complete_ok(
         &router,
         &signed_in.access_token,
-        &second.document(&challenge),
+        &second.document(&next),
         second.case,
     )
     .await;
@@ -624,17 +691,19 @@ async fn a_live_challenge_registers_every_credential_presented_against_it() {
             .map(|credential| credential.credential_id.as_str())
             .collect::<Vec<_>>(),
         vec![row.credential_id, second.credential_id],
-        "case {:?}: both credentials are registered, in registration order, got {stored:?}",
+        "case {:?}: a fresh registration registers the next passkey, in registration order, \
+         got {stored:?}",
         second.case
     );
 
-    // And the FIRST credential presented again is the same passkey, so the user
-    // still holds one entry under that id.
-    let case = "a credential the user already holds, presented again";
+    // And the FIRST credential presented against a fresh challenge is the same
+    // passkey, so the user still holds one entry under that id.
+    let case = "a credential the user already holds, presented against a fresh challenge";
+    let again = start_challenge(&router, &signed_in.access_token, case).await;
     complete_ok(
         &router,
         &signed_in.access_token,
-        &row.document(&challenge),
+        &row.document(&again),
         case,
     )
     .await;
