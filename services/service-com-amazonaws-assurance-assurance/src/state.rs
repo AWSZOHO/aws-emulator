@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ops::types::{Environment, ProjectSummary};
+use crate::ops::types::{Environment, Framework, ProjectSummary};
 
 /// The region an ARN is minted in when the request carries no SigV4 credential scope to
 /// read one from.
@@ -31,6 +31,27 @@ pub const STATUS_CREATED: &str = "CREATED";
 /// `CreateEnvironmentInput$environmentScope`: "If you omit the scope, AWS Assurance uses
 /// SINGLE_ACCOUNT."
 pub const DEFAULT_ENVIRONMENT_SCOPE: &str = "SINGLE_ACCOUNT";
+
+/// The type of a framework this service minted for a caller.
+///
+/// `CreateFramework` "creates a CUSTOM framework" and `Framework$environment` is "present
+/// for CUSTOM frameworks" (`smithy_query(query="shape",shape="Framework")`), so every
+/// framework created under a governance environment carries this one of the two values
+/// `FrameworkType` declares; `MANAGED` is AWS's own catalogue, which no create mints.
+pub const FRAMEWORK_TYPE_CUSTOM: &str = "CUSTOM";
+
+/// The release status a framework is created in.
+///
+/// `CreateFramework`: "New frameworks are created in PENDING status. Use PublishFramework
+/// to make them ACTIVE."
+pub const STATUS_PENDING: &str = "PENDING";
+
+/// The framework-name prefix AWS keeps for its own managed frameworks.
+///
+/// `CreateFramework`: "The framework name must not start with AWS:", and
+/// `Framework$frameworkName`: "Names that begin with AWS: are reserved for AWS managed
+/// frameworks."
+pub const RESERVED_FRAMEWORK_NAME_PREFIX: &str = "AWS:";
 
 /// The scope whose evaluation covers an organization's member accounts, and the only one
 /// an environment may be scoped to organizational units under.
@@ -58,6 +79,14 @@ pub const MAX_ENVIRONMENTS: usize = 100;
 /// Also an emulator-chosen bound. It is no larger than what a listing can report about
 /// one environment at all: `ProjectSummaryList` is modelled `length ..1000`.
 pub const MAX_PROJECTS_PER_ENVIRONMENT: usize = 100;
+
+/// How many frameworks one environment holds at once, past which `CreateFramework`
+/// refuses rather than growing this process's memory for as long as a caller keeps asking.
+///
+/// Also an emulator-chosen bound rather than an AWS-published quota. It is no larger than
+/// what a listing can report about one environment at all: `FrameworkSummaryList` is
+/// modelled `length ..1000`.
+pub const MAX_FRAMEWORKS_PER_ENVIRONMENT: usize = 100;
 
 /// A project of one governance environment: its name, the resource filters that decide
 /// which resources are in its scope, and when it was created.
@@ -88,6 +117,14 @@ pub struct StoredEnvironment {
     /// The environment's projects, keyed by name — so a project lookup is scoped to its
     /// owning environment and `ListProjects` has a stable order to page through.
     pub projects: BTreeMap<String, Project>,
+    /// The environment's custom frameworks, keyed by name AND version.
+    ///
+    /// Every framework operation names a framework by `framework` together with
+    /// `frameworkVersion` (`smithy_query(query="operation",operation="GetFramework")`:
+    /// both are `@required`), so two versions of one name are two resources and the pair
+    /// is the identity. The record IS the modelled `Framework` shape, so a read reports
+    /// what the create stored rather than a second projection of it.
+    pub frameworks: BTreeMap<(String, String), Framework>,
 }
 
 impl StoredEnvironment {
@@ -95,6 +132,18 @@ impl StoredEnvironment {
     /// from.
     pub fn id(&self) -> &str {
         &self.environment.environment_id
+    }
+
+    /// The framework this environment holds under `name` at `version`.
+    pub fn framework(&self, name: &str, version: &str) -> Option<&Framework> {
+        self.frameworks
+            .get(&(name.to_string(), version.to_string()))
+    }
+
+    /// Whether this environment already holds as many frameworks as it may
+    /// ([`MAX_FRAMEWORKS_PER_ENVIRONMENT`]), past which a create is refused.
+    pub fn frameworks_are_full(&self) -> bool {
+        self.frameworks.len() >= MAX_FRAMEWORKS_PER_ENVIRONMENT
     }
 }
 
@@ -203,6 +252,7 @@ impl ComAmazonawsAssuranceAssuranceState {
             StoredEnvironment {
                 environment,
                 projects: BTreeMap::new(),
+                frameworks: BTreeMap::new(),
             },
         );
     }
@@ -311,6 +361,44 @@ pub fn environment_not_found_message(reference: &str) -> String {
 /// environment it named.
 pub fn project_not_found_message(environment_id: &str, project: &str) -> String {
     format!("Project {project} not found in environment {environment_id}.")
+}
+
+/// How this service states that the environment holds no framework of that name and
+/// version.
+pub fn framework_not_found_message(environment_id: &str, framework: &str, version: &str) -> String {
+    format!(
+        "Framework {framework} version {version} not found in environment {environment_id}."
+    )
+}
+
+/// How this service states that the environment already holds that framework version.
+pub fn framework_conflict_message(environment_id: &str, framework: &str, version: &str) -> String {
+    format!(
+        "A framework named {framework} version {version} already exists in environment \
+         {environment_id}."
+    )
+}
+
+/// How this service states that an environment holds as many frameworks as it may.
+pub fn framework_quota_message(environment_id: &str) -> String {
+    format!(
+        "The request would exceed the quota of {MAX_FRAMEWORKS_PER_ENVIRONMENT} frameworks \
+         for environment {environment_id}. Review your quota and request an increase if \
+         needed."
+    )
+}
+
+/// How this service states that a framework name is one AWS keeps for itself.
+///
+/// `CreateFramework`: "The framework name must not start with AWS:", because
+/// (`Framework$frameworkName`) "Names that begin with AWS: are reserved for AWS managed
+/// frameworks."
+pub fn reserved_framework_name_message(framework: &str) -> String {
+    format!(
+        "The framework name {framework} must not start with \
+         {RESERVED_FRAMEWORK_NAME_PREFIX} because that prefix is reserved for AWS managed \
+         frameworks."
+    )
 }
 
 /// How this service states that another environment already carries the name a create

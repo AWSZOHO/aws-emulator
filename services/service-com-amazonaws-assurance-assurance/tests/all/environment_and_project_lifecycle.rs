@@ -57,8 +57,11 @@ const CBOR_CONTENT_TYPE: &str = "application/cbor";
 const CBOR_PROTOCOL: &str = "rpc-v2-cbor";
 
 /// What one dispatched request answered.
-struct Answer {
-    status: u16,
+///
+/// `pub(crate)` because the whole wire harness in this file is shared with this crate's
+/// other suites: one request path, driven the same way by every case.
+pub(crate) struct Answer {
+    pub(crate) status: u16,
     content_type: String,
     smithy_protocol: String,
     body: Vec<u8>,
@@ -66,7 +69,7 @@ struct Answer {
 
 impl Answer {
     /// The answer's body, read back through the generated deserializer for `O`.
-    fn decode<O: DeserializableStruct>(&self, case: &str) -> O {
+    pub(crate) fn decode<O: DeserializableStruct>(&self, case: &str) -> O {
         let codec = CborCodec::default();
         let mut deserializer = codec.create_deserializer(&self.body);
         O::deserialize(&mut deserializer).unwrap_or_else(|error| {
@@ -80,13 +83,13 @@ impl Answer {
     /// Whether the body carries `needle` as text. CBOR writes a text string as its own
     /// bytes, so this is enough to name the error class and the message a refusal reports
     /// — whose envelope is the protocol's rather than an operation output shape.
-    fn mentions(&self, needle: &str) -> bool {
+    pub(crate) fn mentions(&self, needle: &str) -> bool {
         self.body
             .windows(needle.len())
             .any(|window| window == needle.as_bytes())
     }
 
-    fn render(&self) -> String {
+    pub(crate) fn render(&self) -> String {
         String::from_utf8_lossy(&self.body)
             .escape_debug()
             .to_string()
@@ -104,12 +107,12 @@ fn cbor_body<I: SerializableStruct>(schema: &Schema, input: &I) -> Vec<u8> {
 }
 
 /// The emulator under test: this service on its own shared engine.
-struct Assurance {
+pub(crate) struct Assurance {
     router: MultiServiceRouter,
 }
 
 impl Assurance {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(EmulatedService::new(Arc::new(
@@ -120,7 +123,7 @@ impl Assurance {
 
     /// Dispatch one `rpcv2Cbor` request for `operation`, with `input` serialized against
     /// `schema`.
-    async fn call<I: SerializableStruct>(
+    pub(crate) async fn call<I: SerializableStruct>(
         &self,
         operation: &str,
         schema: &Schema,
@@ -238,7 +241,7 @@ impl Assurance {
 
     /// Create one environment and answer its ARN — the starting point of every case about
     /// projects.
-    async fn environment(&self, name: &str) -> String {
+    pub(crate) async fn environment(&self, name: &str) -> String {
         let created = self
             .create_environment(&CreateEnvironmentInput {
                 environment_name: name.to_string(),
@@ -259,7 +262,7 @@ impl Assurance {
 }
 
 /// Assert `answer` came back in this protocol's own envelope.
-fn assert_envelope(case: &str, answer: &Answer) {
+pub(crate) fn assert_envelope(case: &str, answer: &Answer) {
     assert_eq!(
         (
             answer.content_type.as_str(),
@@ -275,7 +278,7 @@ fn assert_envelope(case: &str, answer: &Answer) {
 }
 
 /// Assert `answer` is the modelled failure `code` at `status`, carrying `message`.
-fn assert_failure(case: &str, answer: &Answer, status: u16, code: &str, message: &str) {
+pub(crate) fn assert_failure(case: &str, answer: &Answer, status: u16, code: &str, message: &str) {
     assert_eq!(
         answer.status,
         status,

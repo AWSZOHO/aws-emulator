@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateFramework
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateFramework`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateFramework::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: mints a CUSTOM framework under the governance environment the request
+//! names, in `PENDING` status, and stores it in [`crate::state`] keyed by name and
+//! version so `GetFramework` reports the very record this create wrote. A name AWS
+//! reserves for its managed frameworks and an environment already holding as many
+//! frameworks as it may are each refused; an environment no create minted is the modelled
+//! `ResourceNotFoundException`, and a name-and-version pair the environment already holds
+//! is the modelled `ConflictException`. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -154,20 +153,104 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateFramework` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateFrameworkErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateFramework"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateFrameworkErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        // The reserved-prefix rule is about the NAME alone, so it is judged before any
+        // state is read: a reserved name is refused whether or not the environment exists.
+        // `FrameworkName`'s pattern admits the colon, so this rule is the service's rather
+        // than the boundary validator's.
+        if input
+            .framework
+            .starts_with(crate::state::RESERVED_FRAMEWORK_NAME_PREFIX)
+        {
+            return Err(CreateFrameworkErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::reserved_framework_name_message(&input.framework),
+                },
+            )
+            .into());
+        }
+
+        let created = crate::state::now();
+        let mut store = state.lock();
+
+        // A custom framework exists only under an environment, so the environment the
+        // request names is resolved first: there is nothing to insert the framework into
+        // otherwise.
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                CreateFrameworkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::environment_not_found_message(&input.environment_arn),
+                })
+            })?;
+        // Read before the map is borrowed for the insert below: the id is what the stored
+        // record and any refusal name the environment by, and the fullness is whether this
+        // environment may hold another framework at all.
+        let environment_id = environment.id().to_string();
+        let full = environment.frameworks_are_full();
+
+        // One lookup decides both questions. The pair (name, version) is a framework's
+        // identity — every framework operation names both — so a second create of the same
+        // pair is a conflict rather than a silent overwrite of the title and description
+        // the first one stored.
+        let stored = match environment
+            .frameworks
+            .entry((input.framework.clone(), input.framework_version.clone()))
+        {
+            ::std::collections::btree_map::Entry::Occupied(taken) => {
+                let (name, version) = taken.key();
+                return Err(CreateFrameworkErrorModeled::ConflictException(ConflictException {
+                    message: crate::state::framework_conflict_message(
+                        &environment_id,
+                        name,
+                        version,
+                    ),
+                })
+                .into());
+            }
+            ::std::collections::btree_map::Entry::Vacant(free) => {
+                // The environment's framework list is bounded, so a caller looping on
+                // create meets a refusal rather than this process's memory limit. Only a
+                // create that would GROW the environment is held to it, and it is judged
+                // before the insert, so a refused create stores nothing.
+                if full {
+                    return Err(CreateFrameworkErrorModeled::ValidationException(
+                        ValidationException {
+                            message: crate::state::framework_quota_message(&environment_id),
+                        },
+                    )
+                    .into());
+                }
+                free.insert(Framework {
+                    r#type: crate::state::FRAMEWORK_TYPE_CUSTOM.to_string(),
+                    framework_name: Some(input.framework),
+                    environment: Some(environment_id),
+                    framework_version: Some(input.framework_version),
+                    title: input.title,
+                    description: input.description,
+                    // Created PENDING: only `PublishFramework` moves a framework to
+                    // ACTIVE, so nothing here reports one as released that nobody
+                    // published.
+                    status: Some(crate::state::STATUS_PENDING.to_string()),
+                    created_at: Some(created),
+                    // A framework nobody has updated was last changed when it was created,
+                    // so both timestamps are that one instant.
+                    updated_at: Some(created),
+                })
+            }
+        };
+
+        // Reported from the record that was just stored, which is the same record
+        // `GetFramework` reads.
+        Ok(CreateFrameworkOutput {
+            framework: stored.clone(),
+        })
     }
 }
