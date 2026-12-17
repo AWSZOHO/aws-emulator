@@ -5,11 +5,13 @@
 //!
 //! RULE: `diff` "compares the log events in the time range with the events in the previous time
 //! range of the same length" — so a pipeline that clustered its events with `pattern` reports,
-//! for every cluster, the count the queried window gives it, the count the SAME clustering gives
-//! the window immediately before it (of the same length), and the change between the two; a
-//! cluster only the preceding window held is reported with no count for the queried one. A
-//! pipeline whose stages produced no such clusters has nothing for the comparison to compare, so
-//! the comparison does not compile and `StartQuery` refuses the query.
+//! for every shape EITHER period holds, the clustering each of the two periods holds for it
+//! (`@timelinePattern` for the queried window, `@baselinePattern` for the window of the same
+//! length immediately before it, each carrying that shape's abstracted text and that period's
+//! count of it, and absent where the period holds the shape not at all), which of the two hold
+//! it (`@findingType`: NEW, MISSING or CHANGE_IN_COUNT) and the change in its count
+//! (`@diffCount`). A pipeline whose stages produced no such clusters has nothing for the
+//! comparison to compare, so the comparison does not compile and `StartQuery` refuses the query.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so a response a
@@ -30,11 +32,18 @@ const START: &str = "StartQuery";
 const RESULTS: &str = "GetQueryResults";
 
 /// The columns a compared clustering reports: the shape, how many events of the queried window
-/// carry it, how many of the window before it did, and the change.
+/// carry it, and — per period — the clustering that period holds for the shape, which of the two
+/// periods hold it, and the change in its count.
 const PATTERN: &str = "@pattern";
 const SAMPLE_COUNT: &str = "@sampleCount";
-const PREVIOUS_SAMPLE_COUNT: &str = "@previousSampleCount";
-const SAMPLE_COUNT_DIFF: &str = "@sampleCountDiff";
+const TIMELINE_PATTERN: &str = "@timelinePattern";
+const BASELINE_PATTERN: &str = "@baselinePattern";
+const FINDING_TYPE: &str = "@findingType";
+const DIFF_COUNT: &str = "@diffCount";
+
+/// The members one period's clustering object carries.
+const CLUSTERING_PATTERN: &str = "pattern";
+const CLUSTERING_SAMPLE_COUNT: &str = "sampleCount";
 
 /// How long a case waits, in all, for a started query to reach a terminal status: a deadline
 /// generous enough for a loaded host, reached by POLLING the query rather than by sleeping for a
@@ -140,8 +149,39 @@ async fn finished(
     }
 }
 
-/// The counts a compared clustering reports, keyed by the shape each row carries.
-fn compared(case: &str, answer: &Value) -> BTreeMap<String, (String, String, String)> {
+/// What one period's clustering object states: the shape's abstracted text and that period's
+/// count of it, or `None` for a period the row carries no clustering of — a period that holds
+/// the shape not at all.
+fn clustering(
+    case: &str,
+    row: &BTreeMap<String, String>,
+    column: &str,
+) -> Option<(String, String)> {
+    let raw = row.get(column)?;
+    let parsed: Value = serde_json::from_str(raw).unwrap_or_else(|failure| {
+        panic!("case {case:?}: {column} carries a JSON object, got {raw:?} ({failure})")
+    });
+    let pattern = parsed[CLUSTERING_PATTERN]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {column} carries the shape's text, got {parsed}")
+        })
+        .to_string();
+    let sample_count = parsed[CLUSTERING_SAMPLE_COUNT]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {column} carries that period's sampleCount, got {parsed}")
+        })
+        .to_string();
+    Some((pattern, sample_count))
+}
+
+/// What a compared clustering reports per shape: which of the two periods hold it, the change in
+/// its count, and each period's own count of it — `None` where the period holds none.
+type Comparison = (String, String, Option<String>, Option<String>);
+
+/// The comparison each row states, keyed by the shape the row carries.
+fn compared(case: &str, answer: &Value) -> BTreeMap<String, Comparison> {
     answer["results"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: results is a list, got {answer}"))
@@ -167,12 +207,35 @@ fn compared(case: &str, answer: &Value) -> BTreeMap<String, (String, String, Str
                 })
                 .collect();
             let read = |column: &str| fields.get(column).cloned().unwrap_or_default();
+            let timeline = clustering(case, &fields, TIMELINE_PATTERN);
+            let baseline = clustering(case, &fields, BASELINE_PATTERN);
+            let shape = read(PATTERN);
+            // Whichever period holds the shape names it, under the very text the row's
+            // `@pattern` column carries, and the queried period's clustering states the count
+            // that period's own column carries.
+            for (column, stated) in [(TIMELINE_PATTERN, &timeline), (BASELINE_PATTERN, &baseline)] {
+                if let Some((named, _)) = stated {
+                    assert_eq!(
+                        named, &shape,
+                        "case {case:?}: {column} names the row's own shape, got {named:?}"
+                    );
+                }
+            }
+            if let Some((_, count)) = &timeline {
+                assert_eq!(
+                    &read(SAMPLE_COUNT),
+                    count,
+                    "case {case:?}: {TIMELINE_PATTERN} states the queried period's own count, \
+                     got {count}"
+                );
+            }
             (
-                read(PATTERN),
+                shape,
                 (
-                    read(SAMPLE_COUNT),
-                    read(PREVIOUS_SAMPLE_COUNT),
-                    read(SAMPLE_COUNT_DIFF),
+                    read(FINDING_TYPE),
+                    read(DIFF_COUNT),
+                    timeline.map(|(_, count)| count),
+                    baseline.map(|(_, count)| count),
                 ),
             )
         })
@@ -209,17 +272,23 @@ async fn a_compared_clustering_states_both_periods_and_the_change() {
         "case {case:?}: the comparison completes, got {answered}"
     );
     let reported = compared(case, &answered);
-    let wanted: BTreeMap<String, (String, String, String)> = [
-        // (the shape, (this window's count, the previous window's, the change))
-        (GROWN, ("3", "1", "2")),
-        (NEW_IN_WINDOW, ("1", "0", "1")),
-        (GONE_FROM_WINDOW, ("0", "2", "-2")),
+    let wanted: BTreeMap<String, Comparison> = [
+        // (the shape, (which periods hold it, the change, this window's count, the previous
+        // window's))
+        (GROWN, ("CHANGE_IN_COUNT", "2", Some("3"), Some("1"))),
+        (NEW_IN_WINDOW, ("NEW", "1", Some("1"), None)),
+        (GONE_FROM_WINDOW, ("MISSING", "-2", None, Some("2"))),
     ]
     .into_iter()
-    .map(|(pattern, (now, before, change))| {
+    .map(|(pattern, (finding, change, timeline, baseline))| {
         (
             pattern.to_string(),
-            (now.to_string(), before.to_string(), change.to_string()),
+            (
+                finding.to_string(),
+                change.to_string(),
+                timeline.map(str::to_string),
+                baseline.map(str::to_string),
+            ),
         )
     })
     .collect();
@@ -252,9 +321,14 @@ async fn a_preceding_window_with_no_events_compares_against_nothing() {
         "case {case:?}: the comparison completes, got {answered}"
     );
     let reported = compared(case, &answered);
-    let wanted: BTreeMap<String, (String, String, String)> = [(
+    let wanted: BTreeMap<String, Comparison> = [(
         GROWN.to_string(),
-        ("2".to_string(), "0".to_string(), "2".to_string()),
+        (
+            "NEW".to_string(),
+            "2".to_string(),
+            Some("2".to_string()),
+            None,
+        ),
     )]
     .into_iter()
     .collect();
@@ -317,15 +391,20 @@ async fn a_shape_only_the_preceding_window_held_is_reported_with_its_loss() {
         "case {case:?}: the comparison completes, got {answered}"
     );
     let reported = compared(case, &answered);
-    let wanted: BTreeMap<String, (String, String, String)> = [
-        (NEW_IN_WINDOW, ("1", "0", "1")),
-        (GONE_FROM_WINDOW, ("0", "1", "-1")),
+    let wanted: BTreeMap<String, Comparison> = [
+        (NEW_IN_WINDOW, ("NEW", "1", Some("1"), None)),
+        (GONE_FROM_WINDOW, ("MISSING", "-1", None, Some("1"))),
     ]
     .into_iter()
-    .map(|(pattern, (now, before, change))| {
+    .map(|(pattern, (finding, change, timeline, baseline))| {
         (
             pattern.to_string(),
-            (now.to_string(), before.to_string(), change.to_string()),
+            (
+                finding.to_string(),
+                change.to_string(),
+                timeline.map(str::to_string),
+                baseline.map(str::to_string),
+            ),
         )
     })
     .collect();

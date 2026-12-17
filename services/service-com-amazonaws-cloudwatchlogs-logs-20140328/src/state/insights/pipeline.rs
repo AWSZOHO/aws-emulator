@@ -1140,25 +1140,114 @@ const PATTERN_PLACEHOLDER: &str = "<*>";
 /// The command that compares the queried window with the one before it.
 const DIFF: &str = "diff";
 
-/// How many records of the group carried that shape in the PRECEDING period.
-const FIELD_PREVIOUS_SAMPLE_COUNT: &str = "@previousSampleCount";
+/// The clustering the QUERIED period holds for a shape, as the comparison reports it: a JSON
+/// object carrying that shape's abstracted text and how many records of the period carry it.
+/// Absent from a row for a shape that period does not hold at all.
+const FIELD_TIMELINE_PATTERN: &str = "@timelinePattern";
 
-/// How the group's count CHANGED between the two periods: the queried window's count less the
+/// The same clustering for the period the comparison stands AGAINST — the one immediately
+/// before the queried window — absent from a row for a shape that period did not hold.
+const FIELD_BASELINE_PATTERN: &str = "@baselinePattern";
+
+/// WHICH of the two periods hold the shape: [`FINDING_NEW`], [`FINDING_MISSING`] or
+/// [`FINDING_CHANGE_IN_COUNT`].
+const FIELD_FINDING_TYPE: &str = "@findingType";
+
+/// How the shape's count CHANGED between the two periods: the queried window's count less the
 /// preceding one's, so a shape seen more often than before carries a positive number and one
 /// seen less often a negative one.
-const FIELD_SAMPLE_COUNT_DIFF: &str = "@sampleCountDiff";
+const FIELD_DIFF_COUNT: &str = "@diffCount";
+
+/// A shape only the QUERIED period holds.
+const FINDING_NEW: &str = "NEW";
+
+/// A shape only the PRECEDING period held.
+const FINDING_MISSING: &str = "MISSING";
+
+/// A shape BOTH periods hold, which the comparison is then a change in count of.
+const FINDING_CHANGE_IN_COUNT: &str = "CHANGE_IN_COUNT";
+
+/// The member a period's clustering object carries the shape's abstracted text in.
+const CLUSTERING_PATTERN_MEMBER: &str = "pattern";
+
+/// The member it carries that period's count of the shape in.
+const CLUSTERING_SAMPLE_COUNT_MEMBER: &str = "sampleCount";
+
+/// ONE period's clustering of one shape, as the JSON object a comparison reports it in
+/// ([`FIELD_TIMELINE_PATTERN`], [`FIELD_BASELINE_PATTERN`]): the abstracted text of the shape
+/// and the number of that period's records carrying it.
+fn period_clustering(pattern: &str, sample_count: usize) -> String {
+    let mut clustering = ::serde_json::Map::new();
+    clustering.insert(
+        CLUSTERING_PATTERN_MEMBER.to_string(),
+        ::serde_json::Value::String(pattern.to_string()),
+    );
+    clustering.insert(
+        CLUSTERING_SAMPLE_COUNT_MEMBER.to_string(),
+        // Every value a query result carries is text, the clustering's members included, so the
+        // count is stated the way the row's own `@sampleCount` column states it.
+        ::serde_json::Value::String(sample_count.to_string()),
+    );
+    ::serde_json::Value::Object(clustering).to_string()
+}
+
+/// Record on `record` how the two periods compare for the shape `pattern`: the clustering each
+/// period holds for it — a period holding none of it carries no object at all — which of the two
+/// hold it, and the change in its count.
+///
+/// `timeline` and `baseline` are each period's count of the shape, `None` for a period that
+/// does not hold it; a period holding no record of a shape does not hold the shape.
+fn compare(
+    record: &mut Record,
+    pattern: &str,
+    timeline: Option<usize>,
+    baseline: Option<usize>,
+    budget: &Budget,
+) {
+    if let Some(count) = timeline {
+        store(
+            record,
+            FIELD_TIMELINE_PATTERN,
+            period_clustering(pattern, count),
+            budget,
+        );
+    }
+    if let Some(count) = baseline {
+        store(
+            record,
+            FIELD_BASELINE_PATTERN,
+            period_clustering(pattern, count),
+            budget,
+        );
+    }
+    let finding = match (timeline, baseline) {
+        (Some(_), None) => FINDING_NEW,
+        (None, Some(_)) => FINDING_MISSING,
+        _ => FINDING_CHANGE_IN_COUNT,
+    };
+    store(record, FIELD_FINDING_TYPE, finding.to_string(), budget);
+    store(
+        record,
+        FIELD_DIFF_COUNT,
+        change(timeline.unwrap_or_default(), baseline.unwrap_or_default()),
+        budget,
+    );
+}
 
 /// `diff`: compare what the stages before it produced over the queried window with what the
 /// same stages produce over the window IMMEDIATELY BEFORE it.
 ///
 /// "diff — Compares the log events in the time range with the events in the previous time
-/// range of the same length", and it compares the CLUSTERS a `pattern` stage found: each row
-/// in hand keeps the count it carries for the queried window and gains the preceding window's
-/// count for the same shape and the difference between the two, and a shape the preceding
-/// window held and this one does not is reported as a row of its own, with no count for the
-/// queried window. A pipeline whose stages produced no such clusters has nothing to compare
-/// between the periods, so the query produces nothing rather than rows a comparison did not
-/// make.
+/// range of the same length", and it compares the CLUSTERS a `pattern` stage found. Every
+/// shape EITHER period holds is one row of the comparison, stating what each period holds for
+/// it: the clustering of the queried period ([`FIELD_TIMELINE_PATTERN`]) and the clustering of
+/// the period before it ([`FIELD_BASELINE_PATTERN`]) — each the shape's abstracted text and
+/// that period's count of it, and absent where the period holds the shape not at all — beside
+/// which of the two hold it ([`FIELD_FINDING_TYPE`]) and the change in its count
+/// ([`FIELD_DIFF_COUNT`]). So a shape only the queried period holds is a row with no baseline
+/// clustering, and a shape only the preceding period held is a row of its own with no timeline
+/// clustering. A pipeline whose stages produced no such clusters has nothing to compare between
+/// the periods, so the query produces nothing rather than rows a comparison did not make.
 ///
 /// `earlier` are the stages that produced the rows in hand, applied here to the preceding
 /// window's records so that BOTH periods are read the same way; the records themselves were
@@ -1207,58 +1296,53 @@ fn diff(
         *counts.entry(pattern).or_default() += count;
     }
 
-    // Each row of the queried window, with the preceding window's count for the same shape and
-    // the change between them.
+    // Each row of the queried window, stating what each period holds for its shape.
     for record in &mut rows.records {
         if !budget.tick() {
             break;
         }
-        let pattern = record.get(FIELD_PATTERN).map(ToString::to_string);
-        let before = pattern
-            .as_deref()
-            .and_then(|pattern| counts.remove(pattern))
+        let pattern = record
+            .get(FIELD_PATTERN)
+            .map(ToString::to_string)
             .unwrap_or_default();
+        // A period holding no record of a shape does not hold the shape at all, which is what
+        // leaves its clustering out of the row.
+        let before = counts.remove(pattern.as_str()).filter(|count| *count > 0);
         let now = record
             .get(FIELD_SAMPLE_COUNT)
             .and_then(|count| count.parse::<usize>().ok())
-            .unwrap_or_default();
-        store(
-            record,
-            FIELD_PREVIOUS_SAMPLE_COUNT,
-            before.to_string(),
-            budget,
-        );
-        store(
-            record,
-            FIELD_SAMPLE_COUNT_DIFF,
-            change(now, before),
-            budget,
-        );
+            .filter(|count| *count > 0);
+        compare(record, &pattern, now, before, budget);
     }
     // A shape the preceding period held and this one does not is part of the comparison too:
-    // it is reported with the count it had then and the change that losing it is.
+    // it is reported with what that period held and the change that losing it is.
     for (pattern, before) in counts {
         if !budget.tick() {
             break;
         }
         let mut record = Record::default();
-        store(&mut record, FIELD_PATTERN, pattern, budget);
+        store(&mut record, FIELD_PATTERN, pattern.clone(), budget);
         store(&mut record, FIELD_SAMPLE_COUNT, NO_SAMPLES.to_string(), budget);
         store(&mut record, FIELD_RATIO, NO_SAMPLES.to_string(), budget);
-        store(
+        compare(
             &mut record,
-            FIELD_PREVIOUS_SAMPLE_COUNT,
-            before.to_string(),
+            &pattern,
+            None,
+            (before > 0).then_some(before),
             budget,
         );
-        store(&mut record, FIELD_SAMPLE_COUNT_DIFF, change(0, before), budget);
         rows.records.push(record);
     }
     declare_fields(
         rows,
-        [FIELD_PREVIOUS_SAMPLE_COUNT, FIELD_SAMPLE_COUNT_DIFF]
-            .iter()
-            .map(|column| (*column).to_string()),
+        [
+            FIELD_TIMELINE_PATTERN,
+            FIELD_BASELINE_PATTERN,
+            FIELD_FINDING_TYPE,
+            FIELD_DIFF_COUNT,
+        ]
+        .iter()
+        .map(|column| (*column).to_string()),
     );
     Ok(())
 }
