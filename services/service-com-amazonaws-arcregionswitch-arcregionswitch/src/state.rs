@@ -1080,12 +1080,13 @@ fn regional_resources(config: &ExecutionBlockConfiguration) -> Vec<RegionalResou
 }
 
 /// Every step `steps` holds, in document order, descending into the steps a `Parallel`
-/// block nests — each nested step is a step of the workflow and is evaluated as one.
+/// block nests — each nested step is a step of the workflow, evaluated as one and, in an
+/// execution of that workflow, run as one ([`PlannedStep`]).
 ///
 /// The walk keeps its own stack rather than recursing: how deeply `parallelConfig` nests
 /// is chosen by whoever created the plan, so recursion would let one request grow the
 /// call stack.
-fn flattened_steps(steps: &[Step]) -> Vec<&Step> {
+pub fn flattened_steps(steps: &[Step]) -> Vec<&Step> {
     let mut flattened = Vec::new();
     let mut pending: Vec<&Step> = steps.iter().rev().collect();
     while let Some(step) = pending.pop() {
@@ -1179,6 +1180,12 @@ pub enum PlannedBlock {
         action: custom_action_lambda::LambdaCustomAction,
         timeout: Duration,
     },
+    /// A `Parallel` block: it configures no work of its own, only the steps it nests, and
+    /// each of those is a step of the workflow performed by the kind of block IT configures
+    /// (they are walked into the execution's step list by [`flattened_steps`]). So the
+    /// clock passes THROUGH this step: there is nothing to perform and nothing to wait for,
+    /// and the steps it nests carry the outcomes of the work the block groups.
+    NestedStepsOnly,
     /// Every other block type: it drives another service's resources, which this emulator
     /// does not run, so it is a step nothing performs.
     Unperformable,
@@ -1198,6 +1205,10 @@ impl PlannedStep {
                     timeout: block_timeout(config.timeout_minutes),
                 }
             }
+            // A parallel block drives no resource of its own ([`regional_resources`]): what
+            // it configures is the steps it nests, which are steps of this execution in
+            // their own right.
+            ExecutionBlockConfiguration::parallelConfig(_) => PlannedBlock::NestedStepsOnly,
             _ => PlannedBlock::Unperformable,
         };
         Self {
@@ -1378,6 +1389,10 @@ enum Advance {
         action: custom_action_lambda::LambdaCustomAction,
         timeout: Duration,
     },
+    /// The step at this position configures no work of its own — a `Parallel` block, which
+    /// holds only the steps it nests — so there is nothing to perform and nothing to wait
+    /// for: it is done the instant the clock reaches it, and the steps it nests follow it.
+    PassThrough(usize),
     /// The step at this position is an execution block this emulator cannot perform.
     UnsupportedStep(usize),
     /// The step at this position was being performed and its block's timeout has closed
@@ -1802,6 +1817,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// * the next step not reached yet, when it is a `CustomActionLambda` block →
     ///   [`IN_PROGRESS`] with the step [`STEP_RUNNING`], and its functions queued for
     ///   [`settle_due`] to invoke;
+    /// * the next step not reached yet, when it is a `Parallel` block → that step
+    ///   [`STEP_COMPLETED`] at once and the first step it nests reached in the same pass,
+    ///   because the block configures no work of its own, only the steps it nests;
     /// * the next step not reached yet, when it is any other block → [`FAILED`], because
     ///   that block drives another service's resources and nothing performed it;
     /// * no step left to reach → [`COMPLETED`], or [`COMPLETED_WITH_EXCEPTIONS`] when a
@@ -1839,6 +1857,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                         timeout: *timeout,
                     }
                 }
+                Some(PlannedBlock::NestedStepsOnly) => Advance::PassThrough(index),
                 Some(PlannedBlock::Unperformable) | None => Advance::UnsupportedStep(index),
             }
         } else {
@@ -1914,6 +1933,24 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                     at,
                 );
                 self.finish_execution(key);
+            }
+            Advance::PassThrough(index) => {
+                // The block holds nothing of its own but the steps it nests, which are
+                // steps of this execution in their own right: there is no work to perform
+                // and no answer to wait for, so the step is done the instant the clock
+                // reaches it. The next transition is owed at this same instant — nothing is
+                // being waited for — so the first step the block nests is reached in this
+                // same settle pass rather than a span later. That re-entry is bounded: it
+                // leaves one more step of this execution finished, and an execution's step
+                // list is fixed when it starts, so the pass gets through at most as many
+                // of them as the workflow has.
+                let name = self.mark_step(key, index, STEP_COMPLETED, at, true);
+                if let Some(execution) = self.executions.get_mut(key) {
+                    execution.execution_state = IN_PROGRESS.to_string();
+                    execution.updated_at = at;
+                }
+                self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, name, None, None, at);
+                self.schedule(key, Some(due));
             }
             Advance::UnsupportedStep(index) => {
                 self.mark_step(key, index, STEP_FAILED, at, true);

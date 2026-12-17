@@ -9,7 +9,9 @@
 //! 1. **Step progression.** The clock, not a read, moves an execution off `pending`, and
 //!    the state it moves to is decided by the next step of the workflow the requested
 //!    action runs: a manual-approval block stops the execution at `pendingManualApproval`
-//!    with that step `pendingApproval`; any other block drives another service's
+//!    with that step `pendingApproval`; a parallel block configures no work of its own,
+//!    only the steps it nests, which are steps of the execution in their own right (see
+//!    [`crate::parallel_block_steps`]); any other block drives another service's
 //!    resources, which this emulator does not run, so the step and the execution fail;
 //!    a workflow with no block left to reach completes.
 //! 2. **Deciding an approval.** Approving the step the execution is waiting on completes
@@ -176,7 +178,8 @@ fn routing_control_step(name: &str) -> Value {
     })
 }
 
-/// One step carrying a parallel execution block, which runs the steps it nests.
+/// One step carrying a parallel execution block: it configures no work of its own, only
+/// the steps it nests, each of which is a step of the execution in its own right.
 fn parallel_step(name: &str, nested: Vec<Value>) -> Value {
     json!({
         "name": name,
@@ -313,11 +316,16 @@ async fn the_clock_moves_an_execution_to_the_state_its_next_step_decides() {
             events: &["executionPending", "executionStarted", "executionFailed"],
         },
         Progression {
-            case: "a parallel block, whose nested steps this emulator cannot run",
+            case: "a parallel block, whose nested approval the execution reaches",
             steps: || vec![parallel_step("Both", vec![approval_step("Approve", 60)])],
-            state: "failed",
-            step_statuses: &["failed"],
-            events: &["executionPending", "executionStarted", "executionFailed"],
+            state: "pendingManualApproval",
+            step_statuses: &["completed", "pendingApproval"],
+            events: &[
+                "executionPending",
+                "executionStarted",
+                "stepSucceeded",
+                "stepPendingApproval",
+            ],
         },
         Progression {
             case: "an approval behind a block this emulator cannot run",

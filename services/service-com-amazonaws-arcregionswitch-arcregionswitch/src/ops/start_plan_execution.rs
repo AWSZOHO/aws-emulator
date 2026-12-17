@@ -24,11 +24,16 @@
 //!
 //! The execution is stored `pending`, with every step of the workflow the requested
 //! action runs recorded `notStarted`, and the clock owes it its first step transition
-//! after [`crate::state::EXECUTION_START_SPAN`]. From there the workflow progresses one
+//! after [`crate::state::EXECUTION_START_SPAN`]. Every step means the steps a `Parallel`
+//! block nests as well: that block configures no work of its own, only those steps, and
+//! each of them is a step of the workflow performed by the kind of block it configures —
+//! the same walk every other read of a workflow's steps takes
+//! ([`crate::state::flattened_steps`]). From there the workflow progresses one
 //! step at a time in the service state's settle path
 //! ([`crate::state::ComAmazonawsArcregionswitchArcregionswitchState::settle`]): a
 //! manual-approval step stops the execution at `pendingManualApproval` with that step
-//! `pendingApproval`, waiting for `ApprovePlanExecutionStep`, while any other execution
+//! `pendingApproval`, waiting for `ApprovePlanExecutionStep`, a `Parallel` step is passed
+//! straight through to the steps it nests, while any other execution
 //! block drives other services' resources, which this emulator does not run — so the
 //! step fails with [`crate::state::UNSUPPORTED_EXECUTION_REASON`] on an
 //! `executionFailed` event and the execution reaches the modelled FAILURE state
@@ -425,14 +430,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
             // The steps of the workflow this action runs, in order and none of them
-            // reached yet: the clock, not this call, is what starts the first one.
+            // reached yet: the clock, not this call, is what starts the first one. The
+            // steps a `Parallel` block nests are steps of the workflow too, so the walk
+            // descends into them — the same walk every other read of a workflow's steps
+            // takes (`crate::state::flattened_steps`).
             // `step_states` is the modelled projection the API reports; `planned_steps` is
             // what the clock needs to decide each transition, captured now so a later edit
             // of the plan cannot change what this execution does.
             let steps: Vec<&Step> = workflows
                 .iter()
                 .filter(|workflow| workflow.workflow_target_action == input.action)
-                .flat_map(|workflow| workflow.steps.iter().flatten())
+                .flat_map(|workflow| {
+                    crate::state::flattened_steps(workflow.steps.as_deref().unwrap_or_default())
+                })
                 .collect();
             let mut step_states: Vec<StepState> = Vec::with_capacity(steps.len());
             let mut planned_steps: Vec<crate::state::PlannedStep> =
