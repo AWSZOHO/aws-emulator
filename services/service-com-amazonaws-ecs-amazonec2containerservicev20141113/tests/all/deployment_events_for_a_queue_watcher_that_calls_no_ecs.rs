@@ -52,19 +52,22 @@ use crate::task_state_change_events::{drain, given_queue, given_rule, grant_deli
 
 /// What the envelopes say about themselves, spelled out here rather than imported from the
 /// crate under test, so a wrong constant in the implementation cannot make this suite pass.
-const EVENT_SOURCE: &str = "aws.ecs";
-const DEPLOYMENT_STATE_CHANGE: &str = "ECS Deployment State Change";
-const IN_PROGRESS_EVENT: &str = "SERVICE_DEPLOYMENT_IN_PROGRESS";
-const COMPLETED_EVENT: &str = "SERVICE_DEPLOYMENT_COMPLETED";
-const FAILED_EVENT: &str = "SERVICE_DEPLOYMENT_FAILED";
-const INFO: &str = "INFO";
-const ERROR: &str = "ERROR";
+/// Shared with the suite that reads the same queue with a SHORT poll
+/// ([`crate::deployment_events_reach_a_long_polling_consumer`]), so the two cannot disagree
+/// about what they are asserting.
+pub(crate) const EVENT_SOURCE: &str = "aws.ecs";
+pub(crate) const DEPLOYMENT_STATE_CHANGE: &str = "ECS Deployment State Change";
+pub(crate) const IN_PROGRESS_EVENT: &str = "SERVICE_DEPLOYMENT_IN_PROGRESS";
+pub(crate) const COMPLETED_EVENT: &str = "SERVICE_DEPLOYMENT_COMPLETED";
+pub(crate) const FAILED_EVENT: &str = "SERVICE_DEPLOYMENT_FAILED";
+pub(crate) const INFO: &str = "INFO";
+pub(crate) const ERROR: &str = "ERROR";
 
 /// A reference the public gallery this emulator serves publishes a release of, and one into the
 /// same repository naming a tag it publishes none under — so the revision the update releases
 /// is one whose launches Amazon ECS can never make.
-const RELEASED_IMAGE: &str = "busybox:latest";
-const UNRELEASED_IMAGE: &str = "busybox:no-such-release";
+pub(crate) const RELEASED_IMAGE: &str = "busybox:latest";
+pub(crate) const UNRELEASED_IMAGE: &str = "busybox:no-such-release";
 
 /// How often a poll looks again, and how long it keeps looking: generous, since every wait is
 /// on a CONDITION and stops the instant it holds.
@@ -146,14 +149,14 @@ async fn create_service(
 }
 
 /// The envelopes of `held` whose `detail.eventName` is `event_name`.
-fn named<'held>(held: &'held [Value], event_name: &str) -> Vec<&'held Value> {
+pub(crate) fn named<'held>(held: &'held [Value], event_name: &str) -> Vec<&'held Value> {
     held.iter()
         .filter(|envelope| envelope["detail"]["eventName"] == json!(event_name))
         .collect()
 }
 
 /// The `detail.deploymentId` an envelope names.
-fn deployment_id(case: &str, envelope: &Value) -> String {
+pub(crate) fn deployment_id(case: &str, envelope: &Value) -> String {
     envelope["detail"]["deploymentId"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no detail.deploymentId in {envelope}"))
@@ -186,7 +189,7 @@ async fn collect_until(
 
 /// Assert the envelope's own identity: the source and detail type it was published under, the
 /// one resource it is about, and the severity its transition carries.
-fn assert_envelope(case: &str, envelope: &Value, service_arn: &str, event_type: &str) {
+pub(crate) fn assert_envelope(case: &str, envelope: &Value, service_arn: &str, event_type: &str) {
     assert_eq!(
         envelope["source"],
         json!(EVENT_SOURCE),

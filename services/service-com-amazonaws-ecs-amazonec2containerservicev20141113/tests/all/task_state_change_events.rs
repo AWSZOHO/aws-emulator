@@ -277,10 +277,28 @@ pub(crate) async fn given_rule(
 
 /// Every message waiting on the queue at `url` right now, as parsed event envelopes.
 pub(crate) async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
+    drain_waiting(router, case, url, 0).await
+}
+
+/// The same, for ONE receive that WAITS for a message to arrive: `ReceiveMessageRequest$
+/// WaitTimeSeconds` is "the duration (in seconds) for which the call waits for a message to
+/// arrive in the queue before returning. If a message is available, the call returns sooner
+/// than `WaitTimeSeconds`" — so a consumer that long-polls spends its time inside this one
+/// call rather than between two of them.
+pub(crate) async fn drain_waiting(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    wait_time_seconds: i64,
+) -> Vec<Value> {
     let (status, body) = sqs(
         router,
         "ReceiveMessage",
-        json!({ "QueueUrl": url, "MaxNumberOfMessages": 10 }),
+        json!({
+            "QueueUrl": url,
+            "MaxNumberOfMessages": 10,
+            "WaitTimeSeconds": wait_time_seconds,
+        }),
     )
     .await;
     assert_eq!(
