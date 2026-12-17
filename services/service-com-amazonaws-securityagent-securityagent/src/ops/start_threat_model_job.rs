@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartThreatModelJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartThreatModelJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartThreatModelJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts a threat model job for a stored threat model: mints the job's identity, snapshots
+//! the threat model's title and the inputs it analyses onto a job record that is running,
+//! and answers from that stored record, so a later read of the store reports exactly what
+//! the caller was told.
 //!
 //! ## Shape of an operation
 //!
@@ -82,12 +78,28 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `StartThreatModelJobError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#StartThreatModelJob")]
+// here — hence the `StartThreatModelJobError` alias below.
+//
+// `StartThreatModelJob` lists no errors of its own, so the four service-wide shapes this
+// handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400),
+// `ResourceNotFoundException` (HTTP 404) for an `agentSpaceId` or a `threatModelId` that
+// resolves to nothing, `ServiceQuotaExceededException` (HTTP 402) past the threat model's
+// job quota, and `InternalServerException` (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#StartThreatModelJob",
+    extra_errors = [
+        "InternalServerException",
+        "ResourceNotFoundException",
+        "ServiceQuotaExceededException",
+        "ValidationException"
+    ]
+)]
 #[derive(Debug)]
 pub enum StartThreatModelJobErrorModeled {
+    InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -141,18 +153,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartThreatModelJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartThreatModelJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartThreatModelJob"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartThreatModelJobErrorModeled::InternalServerException(InternalServerException {
+                message: "the threat model store is unavailable".to_string(),
+            })
+        })?;
+
+        // Both ids are `@required` but carry no `@length` in the model, so an empty one
+        // reaches the handler. It names no resource and never could, so it is a bad
+        // request rather than a missing resource — the same split every operation of this
+        // service that looks an id up applies.
+        if input.agent_space_id.is_empty() {
+            return Err(refused("agentSpaceId", "member must not be empty"));
+        }
+        if input.threat_model_id.is_empty() {
+            return Err(refused("threatModelId", "member must not be empty"));
+        }
+
+        let mut state = state.lock();
+
+        // A job runs a threat model OF an agent space, so both have to resolve: the
+        // service's `ResourceNotFoundException` (HTTP 404) with the sentence each class
+        // states, and nothing written to the store.
+        if !state.agent_spaces.contains_key(&input.agent_space_id) {
+            return Err(StartThreatModelJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::AGENT_SPACE_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        }
+        let Some(threat_model) = state
+            .threat_model_in(&input.agent_space_id, &input.threat_model_id)
+            .cloned()
+        else {
+            return Err(StartThreatModelJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::THREAT_MODEL_NOT_FOUND.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // Every job is a stored record carrying the configuration snapshot it runs under,
+        // and a start never removes one, so how many ONE threat model can accumulate is
+        // bounded: past the quota this operation answers the service's own
+        // `ServiceQuotaExceededException` (HTTP 402) instead of growing the store without
+        // end.
+        if state.threat_model_job_count(&input.threat_model_id)
+            >= crate::state::MAX_THREAT_MODEL_JOBS_PER_THREAT_MODEL
+        {
+            return Err(
+                StartThreatModelJobErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "The request would exceed the maximum number of threat model \
+                             jobs ({}) for this threat model",
+                            crate::state::MAX_THREAT_MODEL_JOBS_PER_THREAT_MODEL
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A fresh identity per call, taken while the store is locked, so two starts of one
+        // threat model are two distinct jobs and neither overwrites the other.
+        let now = ::std::time::SystemTime::now();
+        let record = crate::state::ThreatModelJobRecord::started(
+            state.mint_threat_model_job_id(),
+            &threat_model,
+            now,
+        );
+
+        // The response reports the record that was just persisted — the same fields
+        // `BatchGetThreatModelJobs` projects — so what the caller is told is what a later
+        // read of the store reports.
+        let output = StartThreatModelJobOutput {
+            title: Some(record.title.clone()),
+            status: Some(record.status.clone()),
+            created_at: Some(crate::state::timestamp(record.created_at)),
+            updated_at: Some(crate::state::timestamp(record.updated_at)),
+            threat_model_id: Some(record.threat_model_id.clone()),
+            threat_model_job_id: record.threat_model_job_id.clone(),
+            agent_space_id: Some(record.agent_space_id.clone()),
+        };
+        state
+            .threat_model_jobs
+            .insert(record.threat_model_job_id.clone(), record);
+
+        Ok(output)
     }
+}
+
+/// The operation's `ValidationException` (HTTP 400) for a member whose value the service
+/// cannot accept, naming the member and the constraint it failed — the form every
+/// client-input refusal of this service takes.
+fn refused(path: &str, violation: &str) -> StartThreatModelJobError {
+    StartThreatModelJobErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "1 validation error detected: value for '{path}' failed to satisfy \
+             constraint: {violation}"
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: path.to_string(),
+            message: violation.to_string(),
+        }]),
+    })
+    .into()
 }

@@ -18,14 +18,49 @@ pub struct BatchGetThreatModelJobsInput {
     pub agent_space_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#BatchGetThreatModelJobsOutput")]
+/// `BatchGetThreatModelJobsOutput`, with its schema and serializer written out instead of
+/// derived, for the two reasons
+/// [`BatchGetPentestJobsOutput`](super::BatchGetPentestJobsOutput) states:
+///
+/// 1. BOTH PARTITION LISTS, ALWAYS. A batch read answers every requested id in exactly one
+///    of `threatModelJobs` and `notFound`, so a caller iterates both unconditionally and a
+///    strict deserializer faults on an absent one. The two fields are therefore plain
+///    `Vec`s, not `Option`s: there is no state of this response in which a list is absent,
+///    so none can be omitted.
+/// 2. THE ELEMENT'S WIRE FORM. A `ThreatModelJob` carries `@timestampFormat("date-time")`
+///    members, so it is written against the hand-written [`ThreatModelJob::SCHEMA`] below
+///    rather than through the derive, which would render them as epoch numbers.
 #[derive(Debug, Clone, Default)]
 pub struct BatchGetThreatModelJobsOutput {
-    pub threat_model_jobs: Option<Vec<ThreatModelJob>>,
-    pub not_found: Option<Vec<String>>,
+    pub threat_model_jobs: Vec<ThreatModelJob>,
+    pub not_found: Vec<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#ThreatModelJob")]
+sa_schema_and_codec!(
+    BatchGetThreatModelJobsOutput,
+    BATCH_GET_THREAT_MODEL_JOBS_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#BatchGetThreatModelJobsOutput",
+    "com.amazonaws.securityagent",
+    "BatchGetThreatModelJobsOutput",
+    modelled: [
+        (
+            M_THREAT_MODEL_JOBS,
+            threat_model_jobs,
+            "threatModelJobs",
+            0,
+            req,
+            list_of_struct(ThreatModelJob)
+        ),
+        (M_NOT_FOUND, not_found, "notFound", 1, req, list_of_string),
+    ],
+    recorded: [],
+);
+
+/// `ThreatModelJob`, with its schema and serializer written out instead of derived, for the
+/// reason [`PentestJob`](super::PentestJob) carries: its instants are
+/// `@timestampFormat("date-time")` members the derive would render as epoch numbers
+/// (`smithy_query(query="shape",shape="ThreatModelJob",
+/// model_path="services/service-com-amazonaws-securityagent-securityagent/smithy-model/com-amazonaws-securityagent-securityagent.json")`).
 #[derive(Debug, Clone, Default)]
 pub struct ThreatModelJob {
     pub threat_model_job_id: Option<String>,
@@ -45,4 +80,73 @@ pub struct ThreatModelJob {
     pub system_overview: Option<String>,
     pub report_destination: Option<ReportDestination>,
 }
+
+sa_schema_and_codec!(
+    ThreatModelJob,
+    THREAT_MODEL_JOB_SCHEMA,
+    "com.amazonaws.securityagent#ThreatModelJob",
+    "com.amazonaws.securityagent",
+    "ThreatModelJob",
+    modelled: [
+        (M_THREAT_MODEL_JOB_ID, threat_model_job_id, "threatModelJobId", 0, opt, string),
+        (M_THREAT_MODEL_ID, threat_model_id, "threatModelId", 1, opt, string),
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 2, opt, string),
+        (M_TITLE, title, "title", 3, opt, string),
+        (M_STATUS, status, "status", 4, opt, string),
+        (M_CREATED_AT, created_at, "createdAt", 5, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 6, opt, date_time),
+        (
+            M_EXECUTION_START_TIME,
+            execution_start_time,
+            "executionStartTime",
+            7,
+            opt,
+            date_time
+        ),
+        (
+            M_EXECUTION_END_TIME,
+            execution_end_time,
+            "executionEndTime",
+            8,
+            opt,
+            date_time
+        ),
+        (
+            M_SOURCE_CODE,
+            source_code,
+            "sourceCode",
+            9,
+            opt,
+            list_of_struct(SourceCodeRepository)
+        ),
+        (
+            M_INTEGRATED_REPOSITORIES,
+            integrated_repositories,
+            "integratedRepositories",
+            10,
+            opt,
+            list_of_struct(IntegratedRepository)
+        ),
+        (M_DOCUMENTS, documents, "documents", 11, opt, list_of_struct(DocumentInfo)),
+        (M_SCOPE_DOCS, scope_docs, "scopeDocs", 12, opt, list_of_struct(DocumentInfo)),
+        (
+            M_ERROR_INFORMATION,
+            error_information,
+            "errorInformation",
+            13,
+            opt,
+            struct_of(ErrorInformation)
+        ),
+        (M_SYSTEM_OVERVIEW, system_overview, "systemOverview", 14, opt, string),
+        (
+            M_REPORT_DESTINATION,
+            report_destination,
+            "reportDestination",
+            15,
+            opt,
+            struct_of(ReportDestination)
+        ),
+    ],
+    recorded: [],
+);
 

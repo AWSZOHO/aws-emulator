@@ -18,7 +18,11 @@ pub struct StartThreatModelJobInput {
     pub threat_model_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityagent#StartThreatModelJobOutput")]
+/// `StartThreatModelJobOutput`, with its schema and serializer written out instead of
+/// derived, for the reason
+/// [`StartPentestJobOutput`](super::StartPentestJobOutput) carries:
+/// `createdAt`/`updatedAt` are `@timestampFormat("date-time")` members the derive would
+/// render as epoch numbers. The machinery lives in `super::wire_shape`.
 #[derive(Debug, Clone, Default)]
 pub struct StartThreatModelJobOutput {
     pub title: Option<String>,
@@ -29,4 +33,22 @@ pub struct StartThreatModelJobOutput {
     pub threat_model_job_id: String,
     pub agent_space_id: Option<String>,
 }
+
+sa_schema_and_codec!(
+    StartThreatModelJobOutput,
+    START_THREAT_MODEL_JOB_OUTPUT_SCHEMA,
+    "com.amazonaws.securityagent#StartThreatModelJobOutput",
+    "com.amazonaws.securityagent",
+    "StartThreatModelJobOutput",
+    modelled: [
+        (M_TITLE, title, "title", 0, opt, string),
+        (M_STATUS, status, "status", 1, opt, string),
+        (M_CREATED_AT, created_at, "createdAt", 2, opt, date_time),
+        (M_UPDATED_AT, updated_at, "updatedAt", 3, opt, date_time),
+        (M_THREAT_MODEL_ID, threat_model_id, "threatModelId", 4, opt, string),
+        (M_THREAT_MODEL_JOB_ID, threat_model_job_id, "threatModelJobId", 5, req, string),
+        (M_AGENT_SPACE_ID, agent_space_id, "agentSpaceId", 6, opt, string),
+    ],
+    recorded: [],
+);
 
