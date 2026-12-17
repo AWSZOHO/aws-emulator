@@ -1,0 +1,76 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: geo-maps-glyphs-fontstack-unicode-ranges
+Issue-Step: task#1
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: geo-maps-glyphs-fontstack-unicode-ranges geo-maps-sprites-style-color-variants
+Issue-Shape-Id: com.amazonaws.geomaps#MapsService
+Issue-Key: maps.geo|GetGlyphs|2xx->2xx|$headers.content-type
+Issue-Key: maps.geo|GetSprites|2xx->2xx|$headers.content-type
+Issue-Related: 20261208T094500Z-maps-geo-getsprites-sprite-index-the-plates-after-the-blue-pentagon-and-the-offsets-that-follow-them.md
+Issue-Finder-Service: com.amazonaws.geomaps#MapsService
+Issue-Trace-Services: com.amazonaws.geomaps#MapsService
+Issue-Commit: f95d25387c5d03292e6ac86f816213a36ca71235
+
+# geo-maps: GetGlyphs/GetSprites asset responses carry binary/octet-stream and wrong sprite index geometry
+
+> _Note: this issue was identified against the code base at commit `f95d25387c5d03292e6ac86f816213a36ca71235`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetGlyphs, GetSprites
+
+## Description
+Three distinct net-new root causes in the geo-maps (maps.geo) emulator, all observed on calls the emulator ANSWERS with HTTP 200, so these are fidelity defects rather than bootstrap gaps. The wire replay reports 3 unowned divergence clusters for this service (every other maps.geo cluster in the same replay is marked owned_by an open issue and is deliberately not restated here). The one open geo-maps issue, '20261030T093746Z-geo-maps-four-fidelity-divergences-in-gettile-getstaticmap.md', is a BEHAVIORAL issue about GetTile/GetStaticMap/GetGlyphs refusal wording and the GetTile Content-Type; it carries no wire replay keys and covers none of the three causes below (its GetGlyphs cause is about a 404-vs-ValidationException refusal, and its Content-Type cause is about GetTile's vector tileset, not GetGlyphs or GetSprites). A fixer must close all THREE causes below before submitting.
+
+=== Cause 1 of 3: GetGlyphs serves the glyph protobuf with Content-Type binary/octet-stream instead of the protobuf media type ===
+AWS: Smithy (services/service-com-amazonaws-geomaps-mapsservice/smithy-model/com-amazonaws-geomaps-mapsservice.json) binds GetGlyphsResponse$ContentType to the HTTP header Content-Type (@httpHeader "Content-Type") alongside Blob (@httpPayload), and constrains GetGlyphsRequest$FontUnicodeRange with @pattern ^[0-9]+-[0-9]+\.pbf$ — the payload this operation returns is a glyph-range protobuf. GetGlyphs models no errors; a successful call is HTTP 200. Recorded behavior: 200 with Content-Type "application/protobuf". That value is fixed text for this operation — it is not derived from the request; the request-derived parts of the response are the body, the ETag and Cache-Control.
+Emulator: answers 200 but sets Content-Type "binary/octet-stream" for every glyph range, for every font stack and every unicode range in the fixture (3 steps in the cluster).
+Why: a map client (MapLibre and anything built on it), a CDN and an SDK-level consumer all pick the glyph decoder and the caching treatment from the response media type. Told the body is an opaque octet stream, a client either refuses to parse it as a glyph PBF or stores/forwards it as a generic binary blob, so text rendering fails on a call that returned 200.
+Fix: the GetGlyphs handler's ContentType source — services/service-com-amazonaws-geomaps-mapsservice/src/ops/get_glyphs.rs takes the response media type from the catalog's single bucket-wide asset-delivery record (catalog.asset_delivery.content_type) instead of the media type of the glyph asset itself. The glyph response's ContentType must be the protobuf media type regardless of what one shared asset-bucket record says.
+Traces: geo-maps-glyphs-fontstack-unicode-ranges#task#1 (representative; the cluster also covers geo-maps-glyphs-fontstack-unicode-ranges#task#2 and #task#3).
+
+=== Cause 2 of 3: GetSprites serves both sprite files with Content-Type binary/octet-stream instead of the per-file media type ===
+AWS: Smithy binds GetSpritesResponse$ContentType to the Content-Type header and documents GetSpritesResponse$Blob as "The body of the sprite sheet or JSON offset file (image/png or application/json, depending on input)"; GetSpritesRequest$FileName is constrained with @pattern ^sprites(@2x)?\.(png|json)$, so the requested file name is exactly what selects between the two media types. Recorded behavior: the .png sheet comes back 200 with Content-Type "image/png"; the .json index step likewise diverges on $headers.content-type, i.e. the JSON index is delivered with the JSON media type rather than an octet stream. The media type is a function of the FileName extension only — no other request value and no state value enters it.
+Emulator: answers 200 but sets Content-Type "binary/octet-stream" for the .png sheet (2 steps) and also has $headers.content-type among the mismatched keys for the .json index step, so BOTH files of the sheet are delivered with the same generic octet-stream type.
+Why: a client that fetches sprites.png and sprites.json as a pair selects an image decoder for one and a JSON parser for the other from the media type. With both announced as octet streams, the sheet is not treated as an image and the index is not treated as JSON, so sprite-based symbology does not load; caches and proxies also mis-handle an image announced as a generic binary.
+Fix: the GetSprites handler's ContentType source — services/service-com-amazonaws-geomaps-mapsservice/src/ops/get_sprites.rs clones the catalog's single bucket-wide catalog.asset_delivery.content_type for whichever of the two files was asked for, rather than deriving the media type from the resolved sprite file kind (sheet vs index) that the FileName pattern already distinguishes. Same shared asset-delivery record as Cause 1, but a separate per-operation fix: GetSprites must choose between two media types where GetGlyphs has exactly one.
+Traces: geo-maps-sprites-style-color-variants#task#1 (cluster also covers #task#2) for the PNG sheet; geo-maps-sprites-style-color-variants#task#3 for the JSON index.
+
+=== Cause 3 of 3: the GetSprites JSON index publishes uniform placeholder icon rectangles instead of each icon's real geometry ===
+AWS: recorded behavior only (the Smithy model types Blob as an opaque blob and only documents it as the "JSON offset file"). The recording shows the MapLibre sprite-index contract: one object per icon name, each carrying width, height, x, y (and pixelRatio) describing the rectangle that icon occupies in the paired PNG sheet. In the recording those rectangles DIFFER per icon — icons are not all the same size — and each icon's x offset is the accumulation of the widths of the icons packed before it, so the index and the sheet agree pixel-for-pixel.
+Emulator: answers 200 but emits one placeholder box per icon FAMILY: every shield-hgv-* entry is reported as a square of one size and the kite/square-kite shields as a square of another, so width and height are wrong for most icons, and because x is packed from those widths every subsequent x offset drifts away from the recorded layout as well. Concretely the divergence reports width/height/x wrong across ~200 keys of the index document in one response (e.g. shield-hgv-axle_number_restriction reported 24x24 where the recording has 30x38, and its x offset shifted accordingly).
+Why: a client does not read the PNG's contents to find an icon — it blits the sub-rectangle the index names. Wrong width/height crops or pads every affected icon and wrong x reads the neighbouring icon's pixels, so the rendered map shows truncated or wrong symbols even though the HTTP call succeeded and the sheet itself was served. Anything that measures icon extents for label placement is also wrong.
+Fix: the sprite-sheet records' per-icon geometry in this service's state (services/service-com-amazonaws-geomaps-mapsservice/src/state.rs — the SpriteSheetRecord/IconShape icon definitions the catalog seeds) together with the packing that turns them into the index, in services/service-com-amazonaws-geomaps-mapsservice/src/state/assets.rs (layout_sprites, consumed by sprite_index_json and render_sprite_sheet). Each icon needs its own width/height so the packer produces the per-icon rectangles and accumulated x offsets the index is supposed to publish; the PNG renderer must be re-derived from the same layout so the two files stay paired.
+Traces: geo-maps-sprites-style-color-variants#task#3.
+
+## Evidence
+Wire replay of trace set simparity-wire-aws-v1: emulator_up=true, bootstrap_signal=false, 12 steps replayed, 12 mismatched, 0 passed, 9 divergence clusters. 3 clusters carry empty stub_path and empty owned_by (filed here); the other 6 clusters are marked owned_by an open issue and are skipped.
+
+Cause 1 — fixture geo-maps-glyphs-fontstack-unicode-ranges, step task#1 (service maps.geo, operation GetGlyphs, verdict mismatch, expected_status 200 -> actual_status 200):
+  detail: "$headers.content-type: value_mismatch (expected 'application/protobuf', got 'binary/octet-stream')"
+  divergence_key: service=maps.geo|GetGlyphs|status=200->200|keys=$headers.content-type
+  affected (3): geo-maps-glyphs-fontstack-unicode-ranges#task#1, #task#2, #task#3
+  So: every glyph range in the fixture, across font stacks and ranges, answers 200 with the same wrong media type — the status, the body and the other headers are not what diverges.
+
+Cause 2 — fixture geo-maps-sprites-style-color-variants, step task#1 (service maps.geo, operation GetSprites, verdict mismatch, expected_status 200 -> actual_status 200):
+  detail: "$headers.content-type: value_mismatch (expected 'image/png', got 'binary/octet-stream')"
+  divergence_key: service=maps.geo|GetSprites|status=200->200|keys=$headers.content-type
+  affected (2): geo-maps-sprites-style-color-variants#task#1, #task#2
+  The .json index step (#task#3) additionally lists $headers.content-type among its mismatched keys (see its divergence_key below), so the octet-stream type is served for the JSON file too.
+  Code: services/service-com-amazonaws-geomaps-mapsservice/src/ops/get_sprites.rs reads `catalog.asset_delivery.content_type` once and returns it as `content_type` for either file kind; get_glyphs.rs does the same for glyph ranges. The in-file comments state the intent explicitly ("the media type they are delivered with comes from that record rather than from what is inside the object"), which is the defect: one bucket-wide media type for assets whose modeled media types differ.
+  Model: GetSpritesResponse$ContentType @httpHeader "Content-Type"; GetSpritesResponse$Blob documented as "image/png or application/json, depending on input"; GetSpritesRequest$FileName @pattern ^sprites(@2x)?\.(png|json)$. GetGlyphsResponse$ContentType @httpHeader "Content-Type"; GetGlyphsRequest$FontUnicodeRange @pattern ^[0-9]+-[0-9]+\.pbf$.
+
+Cause 3 — fixture geo-maps-sprites-style-color-variants, step task#3 (service maps.geo, operation GetSprites, verdict mismatch, expected_status 200 -> actual_status 200):
+  divergence_key: service=maps.geo|GetSprites|status=200->200|keys=$.shield-blue-red-kite.height,$.shield-green-red-kite.height,$.shield-green-red-kite.width,$.shield-green-square-kite.height,$.shield-green-square-kite.width,$.shield-green-square-kite.x,$.shield-hgv-axle_number_restriction.height,... (~200 width/height/x/y keys spanning the shield-*, shield-hgv-*, shield-rectangle-*, shield-kite-*, stadium, shopping, ski, swimming, taxi, theater, toll-booth, train, truck-* icon entries), plus $headers.content-type
+  detail (head): "$.shield-blue-red-kite.height: value_mismatch (expected 23, got 20)\n$.shield-green-red-kite.width: value_mismatch (expected 23, got 20)\n$.shield-green-red-kite.height: value_mismatch (expected 26, got 20)\n$.shield-green-square-kite.width: value_mismatch (expected 23, got 20)\n$.shield-green-square-kite.height: value_mismatch (expected 23, got 20)\n$.shield-green-square-kite.x: value_mismatch (expected 945, got 942)\n$.shield-hgv-axle_number_restriction.width: value_mismatch (expected 30, got 24)\n$.shield-hgv-axle_number_restriction.height: value_mismatch (expected 38, got 24)\n$.shield-hgv-axle_number_restriction.x: value_mismatch (expected 968, got 962)\n$.shield-hgv-axle_number_restriction_usa.width: value_mismatch (expected 34, got 24)\n$.shield-hgv-axle_number_restriction_usa.height: value_mismatch (expected 40, got 24)\n$.shield-hgv-axle_number_restriction_usa.x: value_mismatch (expected 998, got 986)\n..."
+  Pattern: the emulator reports one constant size per icon family (20 for the kite shields, 24 for the shield-hgv-* family) where the recording has a distinct width and height per icon, and every x offset after the first wrong width is shifted by the accumulated error. The individual numbers above are this recording's sheet, not a requirement — the requirement is that each icon's rectangle be that icon's own, and that x/y be the packing of those rectangles, so index and PNG describe the same sheet.
+
+Not filed from this replay (correctly excluded): the 6 maps.geo clusters the replay marks owned_by an open issue, and no step was blocked by an unimplemented operation (steps_blocked=0, not_implemented=0).
+
+## Steps to Reproduce
+1. git_clone the repo; replay_wire_corpus() builds and boots the emulator from that checkout and replays trace set simparity-wire-aws-v1.
+2. Cause 1: replay fixture geo-maps-glyphs-fontstack-unicode-ranges step task#1 (also task#2, task#3) — GET /v2/glyphs/{FontStack}/{FontUnicodeRange} for an aligned 256-codepoint range such as 0-255.pbf. Read the response's Content-Type header: it is 'binary/octet-stream' instead of 'application/protobuf'. Status 200 and the body itself are not what diverges.
+3. Cause 2: replay fixture geo-maps-sprites-style-color-variants step task#1 (also task#2) — GET /v2/styles/{Style}/{ColorScheme}/{Variant}/sprites/sprites.png (and the @2x form). Read Content-Type: 'binary/octet-stream' instead of 'image/png'. Then replay step task#3 — the same route with FileName sprites.json — and read Content-Type: it is likewise the generic octet-stream type rather than the JSON media type.
+4. Cause 3: from the same step task#3 response, parse the body as the MapLibre sprite index and compare each entry's width/height/x/y against the recorded index. Every shield-hgv-* entry comes back as one constant square (24x24) and the kite shields as another (20x20), where the recording gives each icon its own width and height (e.g. shield-hgv-axle_number_restriction 30x38, shield-hgv-axle_number_restriction_usa 34x40, shield-green-red-kite 23x26); because x is packed from the widths, the x offsets drift too (e.g. shield-hgv-axle_number_restriction.x 962 vs 968). Confirm the paired sprites.png is re-rendered from the same corrected layout so index and sheet still describe the same sheet.
+5. Re-replay geo-maps-glyphs-fontstack-unicode-ranges#task#1 and geo-maps-sprites-style-color-variants#task#1 and #task#3 (the bindings in Issue-Trace/Issue-Step and Issue-Trace-Ids) to confirm all three causes are closed.
