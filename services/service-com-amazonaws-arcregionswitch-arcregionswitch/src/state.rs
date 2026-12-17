@@ -1736,6 +1736,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             Ok(()) => {
                 let name = self.mark_step(key, pending.index, STEP_COMPLETED, at, true);
                 if let Some(execution) = self.executions.get_mut(key) {
+                    // The outcome is written onto the record now, pause or no pause, so
+                    // this is the instant the execution was last updated at.
+                    execution.updated_at = at;
                     if paused {
                         // The step the pause interrupted is finished, so the resume puts
                         // the execution between steps rather than back into the wait for
@@ -1744,7 +1747,6 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                         execution.owed_on_resume = Some(EXECUTION_START_SPAN);
                     } else {
                         execution.execution_state = IN_PROGRESS.to_string();
-                        execution.updated_at = at;
                     }
                 }
                 self.push_detailed_event(key, EVENT_STEP_SUCCEEDED, name, None, None, at);
