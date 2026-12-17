@@ -27,3 +27,23 @@ Expected: `GET http://<DNSName>:<listener port>/serve` is served while the targe
 1. Launch an EC2 instance target serving HTTP, create a target group and register it; CreateLoadBalancer + CreateListener.
 2. Read DNSName from DescribeLoadBalancers and `GET http://<DNSName>/serve`.
 3. The published host `...elb.localhost:<port>` is not one the emulator serves, so the baseline request (and therefore the post-revocation differential) cannot be made.
+
+## Resolution
+
+* Cause 1 (FIXED) — `DNSName` now carries the address this emulator SERVES the load balancer
+  at: the `host:port` of the socket the core opened for it, which a client dials exactly as it
+  stands (`src/state/load_balancer_minting.rs`, from
+  `LoadBalancerEndpoint::authority()`). The host name Elastic Load Balancing's own form gives
+  the load balancer is kept beside it as the name this emulator's resolvers, its Route 53 alias
+  targets and its host-style data-plane addressing answer with. The whole recorded
+  differential is now driven over a real connection to that published value, with an instance
+  target and the inbound rule admitting the load balancer revoked and authorized again, by
+  `tests/all/published_address_serves_the_target_firewall_differential.rs` in the ELBv2 crate.
+* What AWS does that this emulator still cannot: AWS publishes that member as a PORT-LESS host
+  name, with the client appending the listener's own port. A load balancer here cannot answer
+  on the port its listeners declare, because the core owns the socket, the interface and the
+  port — `vendor/server/src/listeners.rs`'s `tcp_plaintext` takes no requested port and
+  `bind_tokio` takes it from `EMULATOR_LISTENER_PORT_RANGE` — and `vendor/` cannot be changed
+  from a service crate. A port-less name would therefore be an address no client of this
+  emulator can reach, which is the symptom this issue reports, so the dialable `host:port`
+  stands until that core API exists.
