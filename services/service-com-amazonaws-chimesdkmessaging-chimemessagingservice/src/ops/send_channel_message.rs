@@ -11,6 +11,12 @@
 //!
 //! Sending is a member's action, and a member the channel banned cannot send.
 //!
+//! `Target` addresses the message at MEMBERS of THIS channel — the model states a target
+//! "Must be a member of the channel" — so its `MemberArn` passes the crate's input-ARN
+//! admission for a member that names an app instance identity, and a target the channel holds
+//! no membership for is refused with the modelled `BadRequestException` before anything is
+//! stored (`crate::state::ChannelRecord::message_target_refusal`).
+//!
 //! A channel an `AssociateChannelFlow` gave a channel flow sends every message to it
 //! through that flow's processors, so a message this operation appends to such a channel is
 //! accepted in `PENDING` and stays there until a processor answers for it with a
@@ -325,13 +331,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
-        // a value is an ARN, so one that names no channel — or an `x-amz-chime-bearer`
-        // that names no app instance identity — is refused on the INPUT rather than
-        // decided as access to a resource it never named.
-        if let Some(refusal) = crate::state::input_arn_refusal(&[
+        // a value is an ARN, so one that names no channel — a `Target` that names no app
+        // instance identity, or an `x-amz-chime-bearer` that names none — is refused on the
+        // INPUT rather than decided as access to a resource it never named. A `Target`'s
+        // `MemberArn` is documented as "the ARN of the target channel member", so it passes
+        // the same identity admission as every other member that names one.
+        let mut arn_members = vec![
             crate::state::ArnMember::Channel(&input.channel_arn),
             crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
-        ]) {
+        ];
+        arn_members.extend(
+            input
+                .target
+                .iter()
+                .flatten()
+                .filter_map(|target| target.member_arn.as_deref())
+                .map(crate::state::ArnMember::Identity),
+        );
+        if let Some(refusal) = crate::state::input_arn_refusal(&arn_members) {
             return Err(input_arn_refused(refusal));
         }
 
@@ -369,6 +386,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // banned identity is named the ban here exactly as an edit or a redaction names it.
         if let Some(refusal) = channel.message_write_refusal(&input.chime_bearer) {
             return Err(forbidden(refusal));
+        }
+
+        // `Target` addresses the message at MEMBERS of this channel — the model states a
+        // target must be a member of the channel — and only its targets and its sender ever
+        // see such a message, so an addressee the channel holds no membership for is a defect
+        // in the request and nothing is appended for it
+        // ([`crate::state::ChannelRecord::message_target_refusal`]).
+        if let Some(refusal) = channel.message_target_refusal(input.target.as_deref()) {
+            return Err(bad_request(refusal.to_string()));
         }
 
         // A replayed @idempotencyToken answers with the message the first send appended,

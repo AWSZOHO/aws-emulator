@@ -780,6 +780,20 @@ async fn a_send_channel_message_token_carrying_a_different_message_conflicts() {
     let channel = emulator
         .channel("send-token-rule", "send-chan", "UNRESTRICTED", "PUBLIC")
         .await;
+    // The identities the `Target` rows address belong to the channel, because a target "must
+    // be a member of the channel" (`smithy_query(query="doc",
+    // shape="SendChannelMessageRequest", member="Target")`) — what each row is about is the
+    // token, so every send it makes has to be one the channel would accept.
+    for member in [MEMBER, BOT] {
+        let added = emulator
+            .add_member(CREATOR, &channel, member, "DEFAULT")
+            .await;
+        assert_eq!(
+            added.status, 201,
+            "seeding member {member} must answer 201, got {} {:?}",
+            added.status, added.body
+        );
+    }
     let messages_uri = format!("/channels/{}/messages", encode(&channel));
     for (index, case) in cases.iter().enumerate() {
         let base = json!({

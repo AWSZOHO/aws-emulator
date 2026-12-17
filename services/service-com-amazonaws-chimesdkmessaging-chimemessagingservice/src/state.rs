@@ -2013,6 +2013,34 @@ impl ChannelRecord {
         !self.is_banned(caller) && self.is_moderator(caller)
     }
 
+    /// The `Message` a send whose `Target` this channel cannot address is refused with, or
+    /// `None` when the channel holds a membership for every identity it names.
+    ///
+    /// The model states the restriction on the member itself: a message's target "Must be a
+    /// member of the channel, such as another user, a bot, or the sender"
+    /// (`smithy_query(query="doc",shape="SendChannelMessageRequest",member="Target")`). So the
+    /// set a target is drawn from is this channel's MEMBERSHIPS ([`Self::is_member`]) — the
+    /// same set its readers report, and one a BAN takes the banned identity out of
+    /// ([`Self::ban_out`]) — and an addressee outside it is a defect in the REQUEST, the
+    /// modelled `BadRequestException`, rather than a message addressed at nobody: only the
+    /// target and the sender view a targeted message ([`ChannelMessageRecord::visible_to`]), so
+    /// a target outside the channel could never read the message it was addressed at while
+    /// every later reader of the channel would report a target the channel does not hold. A
+    /// target entry that names no identity at all names no member either, so it is refused with
+    /// the same sentence.
+    pub fn message_target_refusal(&self, target: Option<&[Target]>) -> Option<&'static str> {
+        let addressees = target?;
+        addressees
+            .iter()
+            .any(|addressee| {
+                addressee
+                    .member_arn
+                    .as_deref()
+                    .is_none_or(|member_arn| !self.is_member(member_arn))
+            })
+            .then_some(TARGET_NOT_A_MEMBER_MESSAGE)
+    }
+
     /// The `Message` a WRITE to this channel's MESSAGES by `caller` is refused with, or
     /// `None` when the caller may write them.
     ///
@@ -2422,6 +2450,18 @@ pub const NOT_BANNED_MESSAGE: &str = "App instance user is not banned from the s
 /// names neither the user nor the channel, so it is the same sentence for every caller.
 pub const NOT_A_MODERATOR_MESSAGE: &str =
     "App instance user is not a moderator of the specified Channel.";
+
+/// The `Message` a send whose `Target` names an identity the channel does not hold is refused
+/// with, beside the modelled `BadRequestException` (HTTP 400, `Code` `BadRequest`) — the error
+/// the model documents as "The input parameters don't match the service's restrictions".
+///
+/// The restriction is the one the model states on the member: a message's target "Must be a
+/// member of the channel, such as another user, a bot, or the sender"
+/// (`smithy_query(query="doc",shape="SendChannelMessageRequest",member="Target")`). The
+/// sentence names the MEMBER and the restriction it broke and carries no value from the
+/// request, the way this service words every refusal of an input parameter
+/// ([`INVALID_CHANNEL_ARN_MESSAGE`]).
+pub const TARGET_NOT_A_MEMBER_MESSAGE: &str = "Target must be a member of the channel.";
 
 /// The `Message` a read of a MEMBERSHIP the resolved channel does not hold is refused with:
 /// this service's one access refusal ([`INSUFFICIENT_ACCESS_MESSAGE`]), on the modelled

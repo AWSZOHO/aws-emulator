@@ -183,6 +183,18 @@ async fn an_edit_is_measured_against_the_footprint_the_edited_message_keeps() {
     let channel = emulator
         .channel("edit-footprint", "edit-footprint-chan", "UNRESTRICTED", "PUBLIC")
         .await;
+    // The identity the targeted rows address belongs to the channel, because a target "must be
+    // a member of the channel" (`smithy_query(query="doc", shape="SendChannelMessageRequest",
+    // member="Target")`) — what these rows are about is the footprint the message keeps, so
+    // every send they make has to be one the channel would accept.
+    let added = emulator
+        .add_member(CREATOR, &channel, MEMBER, "DEFAULT")
+        .await;
+    assert_eq!(
+        added.status, 201,
+        "seeding member {MEMBER} must answer 201, got {} {:?}",
+        added.status, added.body
+    );
 
     let crowding = crowding_values();
     let cases = [
