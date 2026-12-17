@@ -319,6 +319,24 @@ impl MountedFiles {
     fn file(&self, path: &str) -> Option<&MountedFile> {
         self.held.get(path)
     }
+
+    /// Whether these mounts hold an entry at `path` at all, asked WITHOUT reading it.
+    ///
+    /// What a caller deciding whether the environment HAS the program a child named asks
+    /// ([`super::guest_aws_cli`]): a layer that ships an executable is an entry of the mounts
+    /// at that path, and a path they hold nothing at is no program of this environment.
+    pub(super) fn holds(&self, path: &str) -> bool {
+        self.held.contains_key(path)
+    }
+
+    /// Whether these mounts hold a file called `name` ANYWHERE: the same question for a caller
+    /// that has to decide whether this environment ships a program at all before it knows which
+    /// directory a command search will find it in.
+    pub(super) fn holds_a_file_named(&self, name: &str) -> bool {
+        self.held
+            .keys()
+            .any(|path| path.rsplit('/').next() == Some(name))
+    }
 }
 
 /// Every native module this interpreter registers, out of the engine's own two pools.
@@ -568,8 +586,10 @@ pub fn run_against_rooted(request: &Run<'_>, clock: &Clock, storage_root: &str) 
 ///
 /// Every caller running a FUNCTION passes `None` ([`run_against_rooted`] is that call): a managed
 /// runtime's environment has the sandbox's own utilities and the executables of its layers, and
-/// nothing else is installed in it. A caller running the program of a MACHINE hands over that
-/// machine's catalog, so a program of the guest is one program whichever form reached it.
+/// nothing else is installed in it — the programs such an environment provides are read off its
+/// own MOUNTS instead ([`super::guest_aws_cli`]). A caller running the program of a MACHINE
+/// hands over that machine's catalog, so a program of the guest is one program whichever form
+/// reached it.
 #[must_use]
 pub fn run_against_rooted_in(
     request: &Run<'_>,
@@ -592,8 +612,8 @@ pub fn run_against_rooted_in(
 /// Every caller running a FUNCTION passes an environment with none of them
 /// ([`run_against_rooted_in`] is that call): a managed runtime's invocation is read off the
 /// answer it is settled into, sends its requests to the endpoints this emulator publishes, and
-/// has the sandbox's own utilities and nothing else. A caller running the program of a MACHINE
-/// or a CONTAINER of its own hands over that machine's.
+/// has the sandbox's own utilities and the executables of its own layers. A caller running the
+/// program of a MACHINE or a CONTAINER of its own hands over that machine's.
 #[must_use]
 pub fn run_against_rooted_within(
     request: &Run<'_>,
@@ -618,9 +638,9 @@ pub fn run_against_rooted_within(
 ///
 /// An invocation of a FUNCTION has none of these: what it wrote is read off its answer, its
 /// requests go to the endpoints this emulator publishes, and the programs it may start are the
-/// sandbox's own. A caller that runs the program of a MACHINE or a CONTAINER it holds supplies
-/// that machine's own instead — which is what makes such a program's output, network and child
-/// processes the machine's rather than a function's.
+/// sandbox's own and the ones its own layers ship. A caller that runs the program of a MACHINE
+/// or a CONTAINER it holds supplies that machine's own instead — which is what makes such a
+/// program's output, network and child processes the machine's rather than a function's.
 #[derive(Default, Clone)]
 pub struct GuestEnvironment {
     /// The PROGRAMS a child this run starts is resolved against
@@ -1260,8 +1280,8 @@ pub(super) struct Session {
     ///
     /// It belongs to the ENVIRONMENT — a machine's programs are the machine's, not one
     /// invocation's — so it is set when the environment is built and stands until it is torn
-    /// down. `None` for every managed runtime's environment, whose programs are the sandbox's
-    /// own alone.
+    /// down. `None` for every managed runtime's environment, whose own catalog is read off its
+    /// MOUNTS instead ([`Self::programs`]): the programs a function's layers ship.
     programs: Option<Arc<dyn EnvironmentPrograms>>,
     /// The NETWORK the requests the runs of this environment send travel on
     /// ([`GuestNetwork`]), for a caller whose run is a workload of its own network.
@@ -1399,8 +1419,19 @@ impl Session {
 
     /// The programs the environment provides, which a child this run starts is resolved
     /// against — `None` for an environment that provides none of its own.
-    fn programs(&self) -> Option<&Arc<dyn EnvironmentPrograms>> {
-        self.programs.as_ref()
+    ///
+    /// A caller that stood the environment up with a catalog of its own (the owner of a
+    /// MACHINE) is answered that catalog. For a FUNCTION's own environment it is the programs
+    /// the function's LAYERS ship: the AWS CLI a layer carries, performed against this
+    /// emulator's own object store ([`super::guest_aws_cli`]) — provided only where the
+    /// environment's mounts really hold such a program, and only for an invocation that was
+    /// given a seam to make its calls on.
+    fn programs(&self) -> Option<Arc<dyn EnvironmentPrograms>> {
+        if let Some(programs) = self.programs.as_ref() {
+            return Some(Arc::clone(programs));
+        }
+        let mounts = Arc::clone(&self.mounts.lock().unwrap_or_else(PoisonError::into_inner));
+        super::guest_aws_cli::sandbox_programs(&self.aws()?, &mounts, &self.bounds())
     }
 
     /// The NETWORK the requests of the run being served travel on, for a caller whose run is a
@@ -3305,11 +3336,12 @@ fn host_module(vm: &VirtualMachine, session: &Arc<Session>) -> PyResult<PyRef<Py
             {
                 return Ok(vm.ctx.new_str(answered?).into());
             }
+            let programs = starting.programs();
             Ok(vm
                 .ctx
                 .new_str(super::guest_child_process::answered_in(
                     &document,
-                    starting.programs(),
+                    programs.as_ref(),
                     // ... over the filesystems this environment has MOUNTED, which are the
                     // child's own too: a program a child runs reads and writes the file system
                     // through the same mount point the program that started it does.

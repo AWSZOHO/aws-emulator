@@ -35,6 +35,13 @@
 //! * a directory of the sandbox's own utilities ([`SYSTEM_DIRECTORIES`]) provides the programs
 //!   that session performs itself ([`is_system_program`]), which is what the sandbox has
 //!   installed in `/bin` and `/usr/bin`;
+//! * a program the ENVIRONMENT ITSELF provides
+//!   ([`::service_common::posix_shell_session::EnvironmentPrograms`]) is performed by that
+//!   environment, under the name or the path it provides it at — asked FIRST, which is the
+//!   order the environment's own shell asks in, so one command line reaches one program
+//!   whether it was written as a child or inside a line of that session. For a managed
+//!   runtime's environment that catalog is the programs its own LAYERS ship
+//!   ([`super::guest_aws_cli`]), whose real bytes are a foreign interpreter's;
 //! * the environment's SHELL is that session itself, so a child started as `sh -c …` (which is
 //!   what a `shell=True` call and `os.popen` start) performs its command line here;
 //! * a name nothing resolves is where the search ends with nothing, reported as the
@@ -57,7 +64,9 @@
 //! capability this emulator does not have, and it is reported as that rather than as work that
 //! was done ([`Failure::UNSUPPORTED`]): no exit status, no output and no process id is invented
 //! for a program nothing performed. A text file with no interpreter line is run by the shell,
-//! which is what a shell does with a file it could not execute itself.
+//! which is what a shell does with a file it could not execute itself. The exception is a path
+//! the ENVIRONMENT provides a program at: that program is the environment's own, performed by
+//! the catalog that provides it, whatever the file at the path holds.
 //!
 //! The environment's OWN interpreter is the exception, and not a program this emulator is
 //! missing: a `python3.x` runtime's environment has that interpreter — the handler itself is
@@ -222,7 +231,7 @@ pub const MAX_CHILD_OUTPUT_BYTES: usize = MAX_CHILD_OUTPUT_LINES * MAX_CHILD_OUT
 
 /// How many files the tree one child runs over holds, and how many bytes they come to: the
 /// mounts and the ephemeral storage the guest hands over, and whatever the program writes.
-const MAX_CHILD_FILES: usize = 1_024;
+pub(super) const MAX_CHILD_FILES: usize = 1_024;
 
 /// See [`MAX_CHILD_FILES`].
 ///
@@ -233,7 +242,7 @@ const MAX_CHILD_FILES: usize = 1_024;
 /// not a bound any machine has. Still the EMULATOR's own number — the tree is this process's
 /// memory, and the bytes cross the seam per child — and still far below what the run itself may
 /// hold on the storage it writes.
-const MAX_CHILD_TREE_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_CHILD_TREE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The stack the thread one child's program is performed on is given: far above what a program
 /// nesting [`MAX_CHILD_PROGRAM_NESTING`] groups costs the grammar's recursive descent and the
@@ -391,15 +400,16 @@ pub fn answered(document: &str) -> String {
 
 /// [`answered`] for an environment that PROVIDES PROGRAMS of its own beyond the sandbox's
 /// utilities — the programs the owner of a MACHINE installed in its guest (its AWS CLI, its
-/// resolver clients, its interpreter), which a program running in that guest starts as a child
-/// exactly as the guest's own shell runs them.
+/// resolver clients, its interpreter), and the programs a FUNCTION's own layers ship
+/// ([`super::guest_aws_cli`]), which a program running in that environment starts as a child
+/// exactly as its own shell runs them.
 ///
 /// A child is a program of the environment the caller runs in, so the catalog that environment
 /// provides is part of the command search: a name it provides resolves to that program (and is
 /// performed by the session the catalog is installed in, which is what makes the program's own
 /// state the one state behind both forms), and a name nothing provides is still the search
-/// ending with nothing. `None` is an environment whose programs are the sandbox's own alone,
-/// which is every managed runtime's ([`answered`]).
+/// ending with nothing. `None` is an environment that provides no program of its own, whose
+/// children are the sandbox's utilities and the scripts of its mounts alone ([`answered`]).
 ///
 /// `mounts` are the filesystems the environment has MOUNTED, each as the tree it is
 /// ([`::service_common::posix_shell_volume::MountedTree`]): a child is a process of the same
@@ -676,6 +686,9 @@ fn resolve(
     // "A command name containing a slash is the file at that path": there is no search for one.
     if named.contains('/') {
         let path = at(&request.cwd, &named);
+        if let Some(line) = environment_program_line(programs, &path, operands) {
+            return Resolved::Line(line);
+        }
         if let Some(text) = file_text(volume, &path) {
             return script(&named, text, &request.argv);
         }
@@ -689,6 +702,9 @@ fn resolve(
     }
     for directory in search_path(&request.environment) {
         let path = format!("{}/{base}", directory.trim_end_matches('/'));
+        if let Some(line) = environment_program_line(programs, &path, operands) {
+            return Resolved::Line(line);
+        }
         if let Some(text) = file_text(volume, &path) {
             return script(&named, text, &request.argv);
         }
@@ -711,6 +727,13 @@ fn resolve(
 /// goes on being the search ending with nothing. Such a program is reached by its NAME wherever
 /// it is installed, exactly as the environment's own shell reaches it, so no directory of the
 /// search path has to hold a file for it.
+///
+/// The catalog is asked BEFORE the file at a path, which is the order the environment's own
+/// shell asks in ([`::service_common::posix_shell_session`]'s `run_environment_program`): a
+/// program the environment provides at that path is performed by the environment whatever the
+/// file there holds — a layer that SHIPS such a program carries its real bytes, which are a
+/// foreign interpreter's and no interpreter of this emulator runs — so one command line reaches
+/// the same program whether it was written as a child or inside a line of that session.
 fn environment_program_line(
     programs: Option<&Arc<dyn EnvironmentPrograms>>,
     named: &str,

@@ -2362,6 +2362,25 @@ impl AwsAccess {
         &self.region
     }
 
+    /// The in-process callback every call of this seam is dispatched through, for a caller that
+    /// builds a CLIENT of its own on it — the AWS CLI a layer of this function ships
+    /// ([`super::guest_aws_cli`]), whose transfers go to the same emulator the handler's own
+    /// SDK calls do.
+    #[must_use]
+    pub(super) fn callback(&self) -> &EmbeddedEmulator {
+        &self.callback
+    }
+
+    /// What decides whether a call of this seam LEAVES the network the run happens in, for the
+    /// same caller: a program of the environment is held to the control the handler's own calls
+    /// are held to. `None` for a run with no such control in force on it.
+    #[must_use]
+    pub(super) fn egress(
+        &self,
+    ) -> Option<&::std::sync::Arc<dyn ::service_common::vpc_endpoint_calls::CallEgress>> {
+        self.egress.as_ref()
+    }
+
     /// Make ONE call: `operation` of `service`, carrying `body` as its input document.
     ///
     /// `region` is the Region the SDK client the guest built names, which is honoured when

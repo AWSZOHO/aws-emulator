@@ -231,6 +231,11 @@ pub mod guest_child_process;
 /// naming that interpreter was handed, run in this interpreter under the run's own bounds.
 mod guest_interpreter_child;
 
+/// The AWS CLI a LAYER of a function ships, as a program of that environment: the `aws s3`
+/// transfers a child process asks for, performed against this emulator's own object store as
+/// the function's execution role.
+pub mod guest_aws_cli;
+
 /// The THREADS an invocation's own code starts, run on the invocation's own thread inside a
 /// slice of its own budget.
 mod guest_thread;

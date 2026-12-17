@@ -25457,6 +25457,7 @@ dependencies = [
  "fancy-regex 0.16.2",
  "flate2",
  "getrandom 0.3.4",
+ "globset",
  "hex",
  "http",
  "http-body-util",

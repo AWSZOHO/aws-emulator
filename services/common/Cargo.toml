@@ -373,6 +373,10 @@ cron = "0.15"
 # `unapplied_patterns`: the same engine the framework's boundary validator compiles a
 # `@pattern` with, asked whether it compiles one at all.
 regex = "1.13"
+# `aws_s3_sync_cli`: the UNIX-style wildcards the AWS CLI's `--exclude` and `--include` filters
+# are written in, matched by the maintained glob implementation rather than by a translation
+# written here. It compiles a pattern over text in this process and reads no path of the host.
+globset = { version = "0.4", default-features = false }
 # `posix_shell_awk`: the AWK LANGUAGE a shell session's `awk` utility runs its program in, from a
 # maintained POSIX awk implementation rather than a pattern-action evaluator written here.
 #
