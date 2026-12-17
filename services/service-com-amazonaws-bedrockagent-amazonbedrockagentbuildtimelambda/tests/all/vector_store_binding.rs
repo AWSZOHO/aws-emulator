@@ -9,9 +9,12 @@
 //! and configure a supported vector store"). Two rules follow, and this suite
 //! pins each over a TABLE rather than one example:
 //!
-//! * the `embeddingModelArn` must name a model whose published output is an
-//!   embedding — the rows span the published output modalities, both ARN forms
-//!   the modelled pattern admits, and a model nothing publishes;
+//! * the `embeddingModelArn` must name one of the embedding models a knowledge
+//!   base supports — the rows span the published output modalities, the
+//!   embedding models knowledge bases do and do not support (a text embedding
+//!   model against an image, a multimodal and a reranking one), both ARN forms
+//!   the modelled pattern admits, a model nothing publishes, and the member a
+//!   MANAGED knowledge base names its own model in;
 //! * the index named in `storageConfiguration` must be an index of the named
 //!   vector bucket whose dimension the model's vectors fit — the rows span a
 //!   missing index, a missing bucket, both forms `S3VectorsConfiguration`
@@ -294,42 +297,69 @@ struct ModelRow {
     case: &'static str,
     /// The `embeddingModelArn` the request carries.
     embedding_model: String,
+    /// The index the row binds to: the one whose dimension this row's model
+    /// fits, so a row that must be served is not refused on its vector store
+    /// instead of its model.
+    index: &'static str,
     /// `true` when the create must be served.
     accepted: bool,
 }
 
-/// `CreateKnowledgeBase` refuses an `embeddingModelArn` whose published output
-/// is not an embedding, and serves one whose is.
+/// `CreateKnowledgeBase` refuses an `embeddingModelArn` that names a published
+/// model a knowledge base cannot create its vectors with, and serves one that
+/// names an embedding model knowledge bases support.
 ///
 /// The rows span the published output modalities of the foundation-model
-/// catalog — embedding, text and image — both forms the modelled
-/// `BedrockEmbeddingModelArn` pattern admits (a full ARN and a bare model id),
-/// and an ARN of a model nothing publishes, which says nothing about what it
-/// produces and so is not refused on it.
+/// catalog — embedding, text and image — the published EMBEDDING models a
+/// knowledge base does and does not support (the text embedding models of both
+/// providers against an image, a multimodal and a reranking one), both forms the
+/// modelled `BedrockEmbeddingModelArn` pattern admits (a full ARN and a bare
+/// model id), and an ARN of a model nothing publishes, which says nothing about
+/// what it produces and so is not refused on it.
 #[tokio::test]
-async fn an_embedding_model_that_produces_no_embedding_is_refused() {
+async fn an_embedding_model_a_knowledge_base_does_not_support_is_refused() {
     let emulator = Emulator::new();
     let rows = [
         ModelRow {
             case: "the published embedding model the suite creates with",
             embedding_model: EMBEDDING_MODEL.to_string(),
+            index: INDEX,
             accepted: true,
         },
         ModelRow {
             case: "another provider's published embedding model",
             embedding_model:
                 "arn:aws:bedrock:eu-west-1::foundation-model/cohere.embed-english-v3".to_string(),
+            index: INDEX,
+            accepted: true,
+        },
+        ModelRow {
+            case: "that provider's multilingual text embedding model",
+            embedding_model:
+                "arn:aws:bedrock:eu-west-1::foundation-model/cohere.embed-multilingual-v3"
+                    .to_string(),
+            index: INDEX,
+            accepted: true,
+        },
+        ModelRow {
+            case: "the first-generation text embedding model",
+            embedding_model:
+                "arn:aws:bedrock:eu-west-1::foundation-model/amazon.titan-embed-g1-text-02"
+                    .to_string(),
+            index: WIDE_INDEX,
             accepted: true,
         },
         ModelRow {
             case: "an embedding model named by its bare model id",
             embedding_model: "amazon.titan-embed-text-v2:0".to_string(),
+            index: INDEX,
             accepted: true,
         },
         ModelRow {
             case: "a text-generation model",
             embedding_model: "arn:aws:bedrock:eu-west-1::foundation-model/amazon.nova-lite-v1:0"
                 .to_string(),
+            index: INDEX,
             accepted: false,
         },
         ModelRow {
@@ -337,6 +367,7 @@ async fn an_embedding_model_that_produces_no_embedding_is_refused() {
             embedding_model:
                 "arn:aws:bedrock:eu-west-1::foundation-model/anthropic.claude-sonnet-4-20250514-v1:0"
                     .to_string(),
+            index: INDEX,
             accepted: false,
         },
         ModelRow {
@@ -344,11 +375,41 @@ async fn an_embedding_model_that_produces_no_embedding_is_refused() {
             embedding_model:
                 "arn:aws:bedrock:eu-west-1::foundation-model/stability.stable-diffusion-xl-v1"
                     .to_string(),
+            index: INDEX,
             accepted: false,
         },
         ModelRow {
             case: "a text-generation model named by its bare model id",
             embedding_model: "amazon.nova-lite-v1:0".to_string(),
+            index: INDEX,
+            accepted: false,
+        },
+        ModelRow {
+            case: "an image embedding model",
+            embedding_model:
+                "arn:aws:bedrock:eu-west-1::foundation-model/amazon.titan-embed-image-v1"
+                    .to_string(),
+            index: INDEX,
+            accepted: false,
+        },
+        ModelRow {
+            case: "the same image embedding model under its version-qualified bare id",
+            embedding_model: "amazon.titan-embed-image-v1:0".to_string(),
+            index: INDEX,
+            accepted: false,
+        },
+        ModelRow {
+            case: "another provider's multimodal embedding model",
+            embedding_model: "arn:aws:bedrock:eu-west-1::foundation-model/cohere.embed-v4:0"
+                .to_string(),
+            index: INDEX,
+            accepted: false,
+        },
+        ModelRow {
+            case: "a reranking model",
+            embedding_model: "arn:aws:bedrock:eu-west-1::foundation-model/amazon.rerank-v1:0"
+                .to_string(),
+            index: INDEX,
             accepted: false,
         },
         ModelRow {
@@ -356,6 +417,7 @@ async fn an_embedding_model_that_produces_no_embedding_is_refused() {
             embedding_model:
                 "arn:aws:sagemaker:eu-west-1:000000000000:endpoint/an-embedding-endpoint"
                     .to_string(),
+            index: INDEX,
             accepted: true,
         },
     ];
@@ -367,7 +429,7 @@ async fn an_embedding_model_that_produces_no_embedding_is_refused() {
                 &format!("binding-model-kb-{position}"),
                 &row.embedding_model,
                 None,
-                by_name(VECTOR_BUCKET, INDEX),
+                by_name(VECTOR_BUCKET, row.index),
             ))
             .await;
 
@@ -412,6 +474,118 @@ async fn an_embedding_model_that_produces_no_embedding_is_refused() {
             format!(
                 "The specified embedding model {} is not supported.",
                 row.embedding_model
+            ),
+            "case {}: expected AWS's unsupported-model sentence, got {message:?}",
+            row.case
+        );
+        assert_eq!(
+            emulator.stored_knowledge_bases(),
+            before,
+            "case {}: a refused create must leave no knowledge base behind",
+            row.case
+        );
+        let (listed, _) = emulator.list_knowledge_bases(None, None).await;
+        assert_eq!(
+            listed.len(),
+            before,
+            "case {}: a refused create appears in no listing, got {listed:?}",
+            row.case
+        );
+    }
+}
+
+/// One row of the managed-knowledge-base table.
+struct ManagedRow {
+    case: &'static str,
+    /// The `embeddingModelType` the request carries.
+    embedding_model_type: &'static str,
+    /// The `embeddingModelArn` the request carries, where it names one of its
+    /// own.
+    embedding_model: Option<&'static str>,
+    /// `true` when the create must be served.
+    accepted: bool,
+}
+
+/// The same rule decides the model a MANAGED knowledge base names: a managed
+/// knowledge base told to use "your own Bedrock embedding model ARN" is refused
+/// unless that ARN names an embedding model knowledge bases support, and one
+/// that names no model of its own uses the service-managed embedding model and
+/// so has nothing to resolve.
+#[tokio::test]
+async fn a_managed_knowledge_base_resolves_the_embedding_model_it_names() {
+    let emulator = Emulator::new();
+    let rows = [
+        ManagedRow {
+            case: "the service-managed embedding model",
+            embedding_model_type: "MANAGED",
+            embedding_model: None,
+            accepted: true,
+        },
+        ManagedRow {
+            case: "a supported embedding model of the caller's own",
+            embedding_model_type: "CUSTOM",
+            embedding_model: Some(EMBEDDING_MODEL),
+            accepted: true,
+        },
+        ManagedRow {
+            case: "an image embedding model of the caller's own",
+            embedding_model_type: "CUSTOM",
+            embedding_model: Some(
+                "arn:aws:bedrock:eu-west-1::foundation-model/amazon.titan-embed-image-v1",
+            ),
+            accepted: false,
+        },
+        ManagedRow {
+            case: "a reranking model of the caller's own",
+            embedding_model_type: "CUSTOM",
+            embedding_model: Some(
+                "arn:aws:bedrock:eu-west-1::foundation-model/amazon.rerank-v1:0",
+            ),
+            accepted: false,
+        },
+    ];
+
+    for (position, row) in rows.iter().enumerate() {
+        let before = emulator.stored_knowledge_bases();
+        let mut managed = json!({ "embeddingModelType": row.embedding_model_type });
+        if let Some(embedding_model) = row.embedding_model {
+            managed["embeddingModelArn"] = json!(embedding_model);
+        }
+        // A managed knowledge base needs no vector store of the caller's:
+        // Amazon Bedrock manages it ("No vector store configuration is required
+        // for managed knowledge bases").
+        let answer = emulator
+            .create_knowledge_base(json!({
+                "name": format!("binding-managed-kb-{position}"),
+                "roleArn": KB_ROLE,
+                "knowledgeBaseConfiguration": {
+                    "type": "MANAGED",
+                    "managedKnowledgeBaseConfiguration": managed,
+                },
+            }))
+            .await;
+
+        if row.accepted {
+            assert_eq!(
+                answer.status, 202,
+                "case {}: expected the create to be served, got {answer:?}",
+                row.case
+            );
+            assert_eq!(
+                emulator.stored_knowledge_bases(),
+                before + 1,
+                "case {}: a served create stores exactly one knowledge base",
+                row.case
+            );
+            continue;
+        }
+
+        let message = validation_message(row.case, &answer);
+        assert_eq!(
+            message,
+            format!(
+                "The specified embedding model {} is not supported.",
+                row.embedding_model.unwrap_or_default()
             ),
             "case {}: expected AWS's unsupported-model sentence, got {message:?}",
             row.case

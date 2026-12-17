@@ -26,8 +26,11 @@
 //! The embedding model is checked against the published foundation-model
 //! catalog: `vectorKnowledgeBaseConfiguration.embeddingModelArn` is "the model
 //! used to create vector embeddings"
-//! (`smithy_query(query="shape",shape="VectorKnowledgeBaseConfiguration")`), so
-//! a published model whose output is not an embedding cannot be it.
+//! (`smithy_query(query="shape",shape="VectorKnowledgeBaseConfiguration")`), and
+//! a knowledge base creates them with one of the embedding models Amazon Bedrock
+//! supports for a knowledge base ([`KNOWLEDGE_BASE_EMBEDDING_MODELS`]) — so a
+//! published model that is not one of those cannot be it, however the catalog
+//! publishes it.
 //!
 //! LOCK ORDER: every function here that reaches another service's store takes
 //! that store's lock and holds no other while it does, and hands back an owned
@@ -43,10 +46,6 @@ use crate::ops::types::{S3VectorsConfiguration, VectorKnowledgeBaseConfiguration
 /// Amazon S3 Vectors: the one kind this module resolves
 /// (`smithy_query(query="shape",shape="KnowledgeBaseStorageType")`).
 pub const S3_VECTORS_STORAGE_TYPE: &str = "S3_VECTORS";
-
-/// The published output modality of a model that produces vector embeddings, as
-/// the foundation-model catalog names it.
-const EMBEDDING_OUTPUT_MODALITY: &str = "EMBEDDING";
 
 /// The `foundation-model` resource prefix an `embeddingModelArn` carries when it
 /// names one of the models the catalog publishes, as the modelled
@@ -125,32 +124,97 @@ pub fn embedding_model_id(arn: &str) -> Option<&str> {
     Some(arn)
 }
 
-/// Whether `configuration` names an embedding model that the published catalog
-/// says is NOT one, answering the ARN the request carried when it does.
+/// The ids of the embedding models a knowledge base can be created with, as the
+/// catalog publishes each of them.
 ///
-/// The catalog is the service's own published data, so the rule is read off it
-/// rather than from a list kept here: a model the catalog publishes whose output
-/// modality is not an embedding cannot create the knowledge base's vectors. A
-/// model the catalog does not publish is not judged — nothing published says
-/// what it produces — so it is not refused here.
+/// Source: the embedding models Amazon Bedrock publishes as the supported ones
+/// for a knowledge base — the Titan TEXT embedding models and Cohere's Embed
+/// English and Embed Multilingual — listed under every id the foundation-model
+/// catalog publishes each of them under
+/// (`::service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::offered_model`,
+/// which is also where the version-and-context-qualified ids come from). A model
+/// the catalog publishes that is not one of these — a model that answers text, an
+/// image or a relevance score rather than an embedding, and an embedding model
+/// that takes modalities beside text — is not one a knowledge base can use.
+pub const KNOWLEDGE_BASE_EMBEDDING_MODELS: [&str; 10] = [
+    "amazon.titan-embed-g1-text-02",
+    "amazon.titan-embed-text-v1",
+    "amazon.titan-embed-text-v1:2:8k",
+    "amazon.titan-embed-text-v2:0",
+    "cohere.embed-english-v3",
+    "cohere.embed-english-v3:0",
+    "cohere.embed-english-v3:0:512",
+    "cohere.embed-multilingual-v3",
+    "cohere.embed-multilingual-v3:0",
+    "cohere.embed-multilingual-v3:0:512",
+];
+
+/// Whether `embedding_model_arn` names a published model a knowledge base cannot
+/// create its vectors with.
+///
+/// The published catalog is what says which model is which, so what the ARN names
+/// is resolved there first: a model it publishes is one a knowledge base can use
+/// only while it is one of the embedding models knowledge bases support
+/// ([`KNOWLEDGE_BASE_EMBEDDING_MODELS`]). A model the catalog does NOT publish is
+/// not judged — nothing published says what it produces — so it is not refused
+/// here.
+pub fn unsupported_embedding_model_arn(embedding_model_arn: &str) -> bool {
+    let Some(model_id) = embedding_model_id(embedding_model_arn) else {
+        return false;
+    };
+    if ::service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::offered_model(
+        model_id,
+    )
+    .is_none()
+    {
+        return false;
+    }
+    !KNOWLEDGE_BASE_EMBEDDING_MODELS.contains(&model_id)
+}
+
+/// Whether `configuration` names an embedding model a knowledge base cannot use,
+/// answering the ARN the request carried when it does.
+///
+/// The model named for a SELF-MANAGED vector knowledge base
+/// ([`unsupported_embedding_model_arn`] decides it).
 pub fn unsupported_embedding_model(
     configuration: &VectorKnowledgeBaseConfiguration,
 ) -> Option<&str> {
     let arn = configuration.embedding_model_arn.as_str();
-    let model_id = embedding_model_id(arn)?;
-    let model =
-        ::service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::offered_model(
-            model_id,
-        )?;
-    (!model
-        .output_modalities
-        .contains(&EMBEDDING_OUTPUT_MODALITY))
-    .then_some(arn)
+    unsupported_embedding_model_arn(arn).then_some(arn)
+}
+
+/// The `embeddingModelArn` of `configuration` that names an embedding model a
+/// knowledge base cannot use, whichever of its members carries it; `None` when
+/// every model it names is one a knowledge base supports.
+///
+/// A knowledge base names its own embedding model in TWO places —
+/// `vectorKnowledgeBaseConfiguration.embeddingModelArn` for a self-managed vector
+/// knowledge base, and `managedKnowledgeBaseConfiguration.embeddingModelArn`
+/// where a managed one is told to use "your own Bedrock embedding model ARN"
+/// (`smithy_query(query="shape",shape="KnowledgeBaseConfiguration,ManagedKnowledgeBaseConfiguration")`)
+/// — and the same rule decides both, so both are read here. A managed knowledge
+/// base that names no model of its own uses the service-managed embedding model
+/// and so has nothing to resolve.
+pub fn unsupported_knowledge_base_embedding_model(
+    configuration: &KnowledgeBaseConfiguration,
+) -> Option<&str> {
+    configuration
+        .vector_knowledge_base_configuration
+        .as_ref()
+        .and_then(unsupported_embedding_model)
+        .or_else(|| {
+            configuration
+                .managed_knowledge_base_configuration
+                .as_ref()
+                .and_then(|managed| managed.embedding_model_arn.as_deref())
+                .filter(|arn| unsupported_embedding_model_arn(arn))
+        })
 }
 
 /// The `ValidationException` message a knowledge-base operation answers when the
-/// `embeddingModelArn` it was given is not an embedding model: the ARN the
-/// request carried fills the one variable part.
+/// `embeddingModelArn` it was given is not an embedding model a knowledge base
+/// supports: the ARN the request carried fills the one variable part.
 pub fn unsupported_embedding_model_message(embedding_model_arn: &str) -> String {
     format!("The specified embedding model {embedding_model_arn} is not supported.")
 }
@@ -387,4 +451,46 @@ pub fn s3_vectors_chunk_fields<Eng: Send + Sync + 'static>(
     let store = state.lock();
     let index = store.index(&binding.vector_bucket, &binding.index).ok()?;
     Some(index.vectors.get(key)?.metadata.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The published output modality of a model that answers vector embeddings,
+    /// as the foundation-model catalog names it.
+    const EMBEDDING_OUTPUT_MODALITY: &str = "EMBEDDING";
+
+    /// Every model a knowledge base may be created with is a model the catalog
+    /// publishes as one that answers an embedding of TEXT alone, so the
+    /// supported list and the catalog cannot drift apart: a supported id the
+    /// catalog stops publishing, or publishes as something else, fails here
+    /// rather than silently serving a create AWS refuses.
+    #[test]
+    fn every_supported_embedding_model_is_a_published_text_embedding_model() {
+        for model_id in KNOWLEDGE_BASE_EMBEDDING_MODELS {
+            let model =
+                ::service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::offered_model(
+                    model_id,
+                )
+                .unwrap_or_else(|| panic!("case {model_id:?}: expected the catalog to publish it"));
+            assert!(
+                model.output_modalities.contains(&EMBEDDING_OUTPUT_MODALITY),
+                "case {model_id:?}: expected a published embedding model, got output modalities \
+                 {:?}",
+                model.output_modalities
+            );
+            assert_eq!(
+                model.input_modalities,
+                &["TEXT"],
+                "case {model_id:?}: expected a text-only embedding model, got input modalities \
+                 {:?}",
+                model.input_modalities
+            );
+            assert!(
+                !unsupported_embedding_model_arn(model_id),
+                "case {model_id:?}: expected a supported model to be accepted"
+            );
+        }
+    }
 }

@@ -237,15 +237,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The embedding model is what creates the knowledge base's vectors, so
-        // a model that produces something else cannot be it — the same gate
-        // `CreateKnowledgeBase` applies to the same member, since this
+        // The embedding model is what creates the knowledge base's vectors, so a
+        // model knowledge bases do not support cannot be it — the same gate
+        // `CreateKnowledgeBase` applies to the same members, since this
         // operation re-sends the whole configuration.
-        if let Some(embedding_model_arn) = input
-            .knowledge_base_configuration
-            .vector_knowledge_base_configuration
-            .as_ref()
-            .and_then(crate::state::unsupported_embedding_model)
+        if let Some(embedding_model_arn) =
+            crate::state::unsupported_knowledge_base_embedding_model(
+                &input.knowledge_base_configuration,
+            )
         {
             return Err(UpdateKnowledgeBaseErrorModeled::ValidationException(
                 ValidationException {

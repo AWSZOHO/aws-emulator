@@ -8,8 +8,8 @@
 //!
 //! What the request binds the knowledge base to is resolved BEFORE anything is
 //! written: the `roleArn` has to name a role Amazon Bedrock can assume, the
-//! `embeddingModelArn` has to name a model whose published output is an
-//! embedding, and the index its `storageConfiguration` names has to be a vector
+//! `embeddingModelArn` has to name one of the embedding models a knowledge base
+//! supports, and the index its `storageConfiguration` names has to be a vector
 //! store the knowledge base can reach — an index of the named vector bucket
 //! whose dimension that model's vectors fit, or an OpenSearch Serverless index
 //! the role is granted access to. Each refusal leaves no knowledge base behind
@@ -245,14 +245,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The embedding model is what creates the knowledge base's vectors, so
-        // a model that produces something else cannot be it: the published
-        // catalog is what says which does. Checked before anything is written,
-        // so a mis-pasted model ARN leaves no knowledge base behind.
-        if let Some(embedding_model_arn) = input
-            .knowledge_base_configuration
-            .vector_knowledge_base_configuration
-            .as_ref()
-            .and_then(crate::state::unsupported_embedding_model)
+        // a model knowledge bases do not support cannot be it: the published
+        // catalog is what says which model the request named. Checked before
+        // anything is written, so a mis-pasted model ARN leaves no knowledge
+        // base behind.
+        if let Some(embedding_model_arn) =
+            crate::state::unsupported_knowledge_base_embedding_model(
+                &input.knowledge_base_configuration,
+            )
         {
             return Err(CreateKnowledgeBaseErrorModeled::ValidationException(
                 ValidationException {
