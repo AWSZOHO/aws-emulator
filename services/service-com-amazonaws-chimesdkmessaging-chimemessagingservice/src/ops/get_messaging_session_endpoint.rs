@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetMessagingSessionEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetMessagingSessionEndpoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetMessagingSessionEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Publishes the address a client opens its MESSAGING SESSION on: "the websocket endpoint
+//! used to connect to Amazon Chime SDK messaging", whose `Url` is "the endpoint to which you
+//! establish a websocket connection" (`smithy_query(query="shape",
+//! shape="MessagingSessionEndpoint")`). A client DIALS that value, so it is composed on the
+//! one endpoint THIS emulator answers on, under the scheme that session speaks
+//! ([`crate::state::messaging_session_endpoint_url`]) — never on a host AWS publishes its own
+//! endpoints at, where a client holding this emulator's credentials would find nothing that
+//! knows this deployment's channels.
+//!
+//! A DISCOVERY operation, so it reports and writes nothing: the address is not a property of
+//! any resource and is composed per request from the base this emulator is served at, which
+//! makes two callers — and one caller twice — see one address, and leaves every later reader
+//! of this service's store seeing exactly what it saw.
+//!
+//! `NetworkType` asks for "the type of network for the messaging session endpoint. Either
+//! IPv4 only or dual-stack (IPv4 and IPv6)" (`smithy_query(query="doc",
+//! shape="GetMessagingSessionEndpointRequest", member="NetworkType")`), which selects among
+//! the addresses a DEPLOYMENT answers on. This process answers on exactly ONE address, so
+//! every network type — and a request naming none — is told that address: which families it
+//! is reachable over is a property of the host this emulator is served on, and an address of
+//! a family this process does not answer on is one no client could open a session on.
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +158,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetMessagingSessionEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetMessagingSessionEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetMessagingSessionEndpoint"))
+        // The endpoint published is the one THIS deployment's messaging sessions are opened
+        // on, so it is published only while this deployment's channel store is reachable at
+        // all: a process holding no store serves no messaging, and an address for it would
+        // name a session plane with nothing behind it. Reaching the store is also what
+        // materialises the deletions the clock already owed
+        // ([`crate::state::service_state`]); this call writes nothing of its own.
+        if crate::state::service_state(&*self.engine).is_none() {
+            return Err(
+                GetMessagingSessionEndpointErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        code: Some("ServiceFailure".to_string()),
+                        message: Some("the channel store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Every network type is told the one address this process answers on, for the reason
+        // the header states; the member is read here so that reason is visible where the
+        // answer is composed.
+        let _requested_network_type = input.network_type;
+
+        Ok(GetMessagingSessionEndpointOutput {
+            endpoint: Some(MessagingSessionEndpoint {
+                url: Some(crate::state::messaging_session_endpoint_url(ctx)),
+            }),
+        })
     }
 }

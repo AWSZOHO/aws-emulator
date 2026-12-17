@@ -2669,6 +2669,11 @@ pub use channel_expiry::{
     delete_expired_channels, CREATED_TIMESTAMP_CRITERION, MILLIS_PER_EXPIRATION_DAY,
 };
 
+/// The ADDRESS a messaging session is opened on, which `GetMessagingSessionEndpoint`
+/// publishes — see [`messaging_session_endpoint`].
+mod messaging_session_endpoint;
+pub use messaging_session_endpoint::{messaging_session_endpoint_url, MESSAGING_SESSION_PATH};
+
 /// Why a request's `SubChannelId` is not admitted on the channel it addresses —
 /// [`ChannelRecord::sub_channel_admission`]'s verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
