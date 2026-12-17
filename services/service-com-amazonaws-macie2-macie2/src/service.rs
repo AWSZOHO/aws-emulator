@@ -45,6 +45,18 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The ORDER this service lists an enumerated type's admissible values in when it
+/// refuses a value outside that set, which is not the order the model declares
+/// them in. Asked by [`Service::override_refusal`] below.
+mod enum_value_sets;
+
+/// This service's request-DESERIALIZATION layer: a body value whose JSON class
+/// the modelled member it is bound to cannot be read from never becomes a value
+/// at all, so it is refused in the protocol's own class — not as the modelled
+/// `ValidationException` a value that WAS read and then broke a rule earns.
+/// Asked by [`Service::override_operation`] below.
+mod request_layer;
+
 /// The in-process emulator every unit test of this crate drives, so no two of
 /// them mount this service differently.
 #[cfg(test)]
@@ -231,7 +243,7 @@ fn absent_required_query_parameter(
 /// The wire error code of the modelled error this service refuses invalid client
 /// input with (`com.amazonaws.macie2#ValidationException`, `@httpError(400)`),
 /// which is the code its handlers answer the same failure with.
-const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
+pub(crate) const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 
 /// What separates the segments of the member path a violation is reported at.
 const VIOLATION_PATH_SEPARATOR: char = '.';
@@ -282,7 +294,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
+        //
+        // ONE class of request is served here: a body carrying a value the modelled
+        // member it is bound to cannot be READ from. Such a value never became a
+        // value, so the request is refused by the protocol's own deserialization
+        // layer ([`request_layer`]) before any handler runs — and before the refusal
+        // seam below, which reports on members that WERE read and then broke a rule
+        // the model declares. Asked of every modelled operation, because the rule
+        // belongs to the wire protocol rather than to any one of them; WHICH value
+        // that is comes from the model, off the input schema of the operation the
+        // protocol's own routing key names.
+        if request_layer::refuses(self.definition(), req) {
+            return Some(&request_layer::UNREADABLE_BODY as &dyn ErasedOperation);
+        }
         None
     }
 
@@ -292,14 +316,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service reword it. Returning `None` keeps the framework's default
         // wording.
         //
-        // ONE class is reworded: a request whose BODY does not carry a property the
-        // modelled input requires. The REST front door ahead of this service validates
-        // that body against the operation's input schema and states what its
-        // body-schema validator found, in brackets — the properties the request left
-        // out, named as the schema spells them — rather than the per-member constraint
-        // sentence the framework's own walk writes. The code stays the modelled
-        // `ValidationException` the framework answers such a refusal with, which is what
-        // a client of this service branches on; only the words are the door's.
+        // TWO classes are restated, and nothing else:
+        //
+        // 1. a request whose BODY does not carry a property the modelled input requires.
+        //    The REST front door ahead of this service validates that body against the
+        //    operation's input schema and states what its body-schema validator found, in
+        //    brackets — the properties the request left out, named as the schema spells
+        //    them — rather than the per-member constraint sentence the framework's own
+        //    walk writes;
+        // 2. a value outside an enumerated type's value set, which keeps the framework's
+        //    whole clause except for the ORDER that type's admissible values are listed
+        //    in ([`enum_value_sets`]).
+        //
+        // The code stays the modelled `ValidationException` the framework answers such a
+        // refusal with, which is what a client of this service branches on; only the words
+        // are the door's.
         //
         // Every other class keeps the framework's wording: this is the door's reading of
         // a BODY, and nothing else about a refused request is reworded here. A
@@ -328,15 +359,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                 absent.push(property);
             }
         }
-        if absent.is_empty() {
-            return None;
+        if !absent.is_empty() {
+            return Some(Refused {
+                code: VALIDATION_EXCEPTION_CODE.to_string(),
+                message: ::service_common::validation_message::bracketed_findings(&[
+                    ::service_common::validation_message::missing_required_properties(&absent),
+                ]),
+            });
         }
-        Some(Refused {
-            code: VALIDATION_EXCEPTION_CODE.to_string(),
-            message: ::service_common::validation_message::bracketed_findings(&[
-                ::service_common::validation_message::missing_required_properties(&absent),
-            ]),
-        })
+        // A value that IS present and outside an enumerated type's value set keeps the
+        // framework's own clause, with one rendering restated: the front door lists that
+        // type's admissible values in the order it walks its own table of them rather
+        // than in the order the model declares them ([`enum_value_sets`]). Every other
+        // class — a bound, a pattern, a length — keeps the framework's wording entirely.
+        enum_value_sets::in_front_door_order(refusal)
     }
 
     fn override_routing_error(

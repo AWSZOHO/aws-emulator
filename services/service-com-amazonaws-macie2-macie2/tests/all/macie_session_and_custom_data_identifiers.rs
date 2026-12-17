@@ -90,10 +90,31 @@ pub(crate) async fn call_in(
     uri: &str,
     body: &str,
 ) -> (u16, serde_json::Value) {
+    let (status, _error_type, parsed) = call_reporting_error_type(router, region, method, uri, body).await;
+    (status, parsed)
+}
+
+/// The same call, with the `x-amzn-errortype` header read back too: the header a
+/// restJson1 client resolves a failure's error SHAPE from, which a suite asserting
+/// which LAYER refused a request needs beside the body.
+///
+/// `None` is "the answer named no shape in that header", which is what a success
+/// carries.
+pub(crate) async fn call_reporting_error_type(
+    router: &MultiServiceRouter,
+    region: &str,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> (u16, Option<String>, serde_json::Value) {
     let response = router
         .dispatch(request(region, method, uri, body))
         .await;
     let status = response.status().as_u16();
+    let error_type = response
+        .headers()
+        .get("x-amzn-errortype")
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
     let parsed = if response.body().is_empty() {
         serde_json::Value::Null
     } else {
@@ -104,7 +125,7 @@ pub(crate) async fn call_in(
             )
         })
     };
-    (status, parsed)
+    (status, error_type, parsed)
 }
 
 /// The same call, signed for [`REGION`].

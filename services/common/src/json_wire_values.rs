@@ -149,6 +149,59 @@ pub fn unconverted_message(class: &str, target: &str) -> String {
     format!("{class} cannot be converted to {target}")
 }
 
+/// The OTHER sentence a failed coercion states, for a layer that names the JSON FORM the
+/// member is read from rather than the value's own class: the form, and that the member may
+/// be `null` instead.
+///
+/// RECORDED, per class and per service: a front door that answers
+/// [`coercion_message`] for a scalar it could not read answers THIS for an aggregate one,
+/// because the two are refused by different halves of its codec — the framing of a list, a
+/// map or an object on one side and the coercion of a scalar on the other. The form is the
+/// only part of it that varies and it is read off the MEMBER's own modelled type
+/// ([`json_form_read_from`]) rather than off anything the caller sent, so a caller is never
+/// told back what it submitted.
+///
+/// Here beside [`coercion_message`] so the two halves of one refusal are worded in one place,
+/// whichever of them a service's recordings show.
+#[must_use]
+pub fn expected_form_message(form: &str) -> String {
+    format!("Expected {form} or null")
+}
+
+/// The JSON form a member whose modelled type is `target` is read from, as
+/// [`expected_form_message`] names it.
+///
+/// `None` for a `document`, the one modelled type every JSON value reads into: there is no
+/// form it expects, so no value bound to it is unreadable.
+///
+/// THE HOME for this naming: `service-com-amazonaws-codebuild-codebuild-20161006`'s
+/// `src/service/unreadable_body.rs` carries the same table privately, written before this
+/// module had one, and is to be migrated onto this function rather than copied again.
+#[must_use]
+pub fn json_form_read_from(target: ShapeType) -> Option<&'static str> {
+    Some(match target {
+        ShapeType::Document => return None,
+        ShapeType::List => "list",
+        ShapeType::Map => "map",
+        ShapeType::Structure | ShapeType::Union => "structure",
+        ShapeType::Boolean => "boolean",
+        ShapeType::Blob => "blob",
+        ShapeType::Timestamp => "timestamp",
+        ShapeType::Byte
+        | ShapeType::Short
+        | ShapeType::Integer
+        | ShapeType::Long
+        | ShapeType::Float
+        | ShapeType::Double
+        | ShapeType::BigInteger
+        | ShapeType::BigDecimal => "number",
+        // Every other modelled type a member can carry is a string on the wire — an
+        // enumerated type among them, which codegen types as a string member and the
+        // constraint walk, not the codec, holds to its value set.
+        _ => "string",
+    })
+}
+
 /// The indefinite article that goes in front of a type's name.
 fn article_for(named: &str) -> &'static str {
     if named.starts_with(['A', 'E', 'I', 'O', 'U']) {
@@ -363,6 +416,49 @@ mod tests {
             "STRING_VALUE cannot be converted to Integer",
             "the contracted form states the type bare, with no article"
         );
+    }
+
+    /// RULE: a member is read from the one JSON form its modelled type takes on the wire, and
+    /// the sentence that names a form states that form and that `null` is admitted.
+    ///
+    /// The rows span every modelled kind a member can be — both collections, the two shapes an
+    /// object reads into, both scalar families and the catch-all string — and the `document`,
+    /// which has no expected form because every value reads into it.
+    #[test]
+    fn every_modelled_kind_is_read_from_one_json_form() {
+        // (the modelled type of the member, the form a refusal names it read from)
+        let cases: [(ShapeType, Option<&str>); 11] = [
+            (ShapeType::List, Some("list")),
+            (ShapeType::Map, Some("map")),
+            (ShapeType::Structure, Some("structure")),
+            (ShapeType::Union, Some("structure")),
+            (ShapeType::Boolean, Some("boolean")),
+            (ShapeType::Blob, Some("blob")),
+            (ShapeType::Integer, Some("number")),
+            (ShapeType::Double, Some("number")),
+            (ShapeType::Timestamp, Some("timestamp")),
+            (ShapeType::String, Some("string")),
+            (ShapeType::Document, None),
+        ];
+        for (target, form) in cases {
+            let named = json_form_read_from(target);
+            assert_eq!(
+                named, form,
+                "case {target:?}: expected the form {form:?}, got {named:?}"
+            );
+        }
+        for (form, expected) in [
+            ("list", "Expected list or null"),
+            ("map", "Expected map or null"),
+            ("structure", "Expected structure or null"),
+            ("number", "Expected number or null"),
+        ] {
+            let stated = expected_form_message(form);
+            assert_eq!(
+                stated, expected,
+                "case {form:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
     }
 
     /// A value a member carries as TEXT keeps a string as it is and renders every other
