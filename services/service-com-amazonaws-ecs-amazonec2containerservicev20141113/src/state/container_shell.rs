@@ -405,10 +405,9 @@ pub fn published_period_wait_ceiling(stated: Duration) -> Duration {
     )
 }
 
-/// The reading both ceilings share: one span of this emulator's clock for every
-/// [`WAIT_DIVISOR`] the wait named, never below the window a watching client samples the hold
-/// over ([`wait_floor`], itself never above `cap`), never above `cap`, and never above the wait
-/// itself.
+/// The reading both ceilings share: one part in [`WAIT_DIVISOR`] of the seconds the wait named,
+/// never below the window a watching client samples the hold over ([`wait_floor`], itself never
+/// above `cap`), never above `cap`, and never above the wait itself.
 fn wait_ceiling_capped(stated: Duration, cap: Duration) -> Duration {
     stated.min((stated / WAIT_DIVISOR).clamp(wait_floor().min(cap), cap))
 }
@@ -420,10 +419,10 @@ fn wait_ceiling_capped(stated: Duration, cap: Duration) -> Duration {
 /// client reads is the hold itself — the quantity of a consumable resource in use, the vCPUs a
 /// compute environment has left, the slot its own turn is behind — and it judges the hold from
 /// SEVERAL reads at its own cadence rather than from one, because one read cannot tell a hold
-/// from a coincidence. So the shortest window it can reach a verdict over is that handful of
-/// reads ([`WAIT_FLOOR_WORK_SPANS`] of [`CONTAINER_WORK_SPAN`]), and a wait that ran out inside
-/// it would report the container gone — and everything it held free — while the client was
-/// still watching it hold them.
+/// from a coincidence. So the shortest window it can reach a verdict over is the span those reads
+/// take ([`WAIT_FLOOR_WORK_SPANS`] of [`CONTAINER_WORK_SPAN`], the span a standalone task's own
+/// work takes), and a wait that ran out inside it would report the container gone — and
+/// everything it held free — while the client was still watching it hold them.
 ///
 /// It is a FLOOR under the ordered reading and never a stretch of the wait itself: a wait that
 /// names less than this costs exactly what it names ([`wait_ceiling_capped`] takes the lesser
@@ -432,32 +431,40 @@ fn wait_floor() -> Duration {
     CONTAINER_WORK_SPAN.saturating_mul(WAIT_FLOOR_WORK_SPANS)
 }
 
-/// How many seconds a wait must name for this emulator to spend one of its own on it
-/// ([`wait_ceiling`]).
-const WAIT_DIVISOR: u32 = 3;
+/// What part of the seconds a wait names this emulator spends on it, before the floor and the
+/// cap below bound that reading ([`wait_ceiling`]).
+///
+/// FOUR, so the reading is ORDERED by the seconds named — a program written to be there for longer
+/// is there for longer — while every wait past the floor is spent strictly SHORT of what it named.
+/// What holds it here is the chain arithmetic under [`WAIT_FLOOR_WORK_SPANS`]: the links of one
+/// client's chain have to fit inside that client's own budget together with the control plane of
+/// every link and the calls the client makes to read the results.
+const WAIT_DIVISOR: u32 = 4;
 
 /// How many spans of a standalone task's work the window a watching client samples a hold over
 /// is ([`wait_floor`]).
 ///
-/// SIX: that window is what a client watching a hold really spends on it — such a client reads
-/// the hold AGAIN every couple of seconds (the described job, the other claimant of the quantity,
-/// and the quantity in use, a call apiece) and judges it from half a dozen of those reads,
-/// because one read cannot tell a hold from a coincidence. So the span the hold has to outlast is
-/// a quarter of a minute, which six spans clear with room over, and not the handful of seconds a
-/// client polling once a second would settle for: a hold that ran out inside the window reports
-/// an idle resource, and every claimant of it admitted, to a client that was still watching one
-/// of them hold the single unit.
+/// ONE: a wait is at least as long as a standalone task's own work takes, because a client that
+/// can read such a task working at all can read it waiting — the described job, the other claimant
+/// of the quantity and the quantity in use, a call apiece, all inside one span. A hold that ran out
+/// inside that span would report an idle resource, and every claimant of it admitted, to a client
+/// that was still watching one of them hold the single unit.
 ///
-/// It is not widened past that, because every span above the window is wall clock paid by the
-/// OTHER client the same reading serves: the one whose work is SERIALISED behind a chain of such
-/// containers — one per turn of a queue that admits one at a time, one per unit of a scarce
-/// resource — which pays the span once per link and has to reach the whole chain's verdict inside
-/// one budget of its own, which is the minute such a client allows a scenario of a couple of
-/// links. It is never a stretch of the wait itself either ([`wait_ceiling_capped`] answers the
-/// wait whenever the floor stands above it), so a program of brief waits is not held up by it,
-/// and it is held under the cap ([`WAIT_CEILING_WORK_SPANS`]), which bounds the other end of the
-/// same reading.
-const WAIT_FLOOR_WORK_SPANS: u32 = 6;
+/// It is not widened past that, because every span above it is wall clock paid by the OTHER client
+/// the same reading serves: the one whose work is SERIALISED behind a chain of such containers —
+/// one per index of an array ordered by a dependency, one per turn of a queue that admits one at a
+/// time, one per unit of a scarce resource — which pays the span once per link and has to reach the
+/// WHOLE chain's verdict inside one budget of its own. That budget is the minute a client allows the
+/// workload it submitted and then polls, and it covers the chain's control plane and the client's
+/// own calls as well as the waits: a floor of several spans spent that whole budget on the waits of
+/// three links alone, which is the chain the API itself defines — the children of an array ordered
+/// by a `SEQUENTIAL` dependency.
+///
+/// It is never a stretch of the wait itself either ([`wait_ceiling_capped`] answers the wait
+/// whenever the floor stands above it), so a program of brief waits is not held up by it, and it
+/// is held under the cap ([`WAIT_CEILING_WORK_SPANS`]), which bounds the other end of the same
+/// reading.
+const WAIT_FLOOR_WORK_SPANS: u32 = 1;
 
 /// How many spans of a standalone task's work the longest wait may spend ([`wait_ceiling`]).
 const WAIT_CEILING_WORK_SPANS: u32 = 10;

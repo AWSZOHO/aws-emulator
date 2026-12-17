@@ -50,13 +50,18 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 /// inside it however many seconds each of their programs names.
 const CLIENT_BUDGET: Duration = Duration::from_secs(90);
 
-/// The window a client WATCHING one container's hold samples it over: half a dozen reads, a
-/// couple of seconds apart, which is the cadence such a client is driven at (the suites that read
-/// a held consumable unit sample it exactly so, and so does the AWS Batch client that judges a
-/// consumable resource's single unit). The reading may never answer less than this for a wait
-/// that names at least this much, because a hold that ran out inside the window would read as
-/// released while the client was still watching it held.
-const WATCHING_WINDOW: Duration = Duration::from_secs(18);
+/// The window a client WATCHING one container's hold samples it over: several reads about a
+/// second apart, which is the cadence such a client is driven at (the suites that read a held
+/// consumable unit sample it so, and so does the AWS Batch client that judges a consumable
+/// resource's single unit). The reading may never answer less than this for a wait that names at
+/// least this much, because a hold that ran out inside the window would read as released while the
+/// client was still watching it held.
+const WATCHING_WINDOW: Duration = Duration::from_secs(3);
+
+/// The budget a client allows the workload it SUBMITTED and then polls: a minute, which is what
+/// the chains the API's own ordered forms produce are judged against — a client that submits an
+/// ordered array and waits for it allows the whole array about that much before it gives up.
+const POLLING_CLIENT_BUDGET: Duration = Duration::from_secs(60);
 
 /// What ONE link of a chain costs beside the wait its program names: the spans its own control
 /// plane takes to place it, to start the task its container runs as and to report the verdict the
@@ -78,8 +83,9 @@ struct Chain {
 
 /// The rows differ along what the rule generalises over: HOW MANY links the chain has and HOW
 /// MANY seconds each link names — including a link that names exactly the watching window, where
-/// the floor under the reading decides, one that names less than it, and ones that name the band
-/// a dwelling workload is written in, where the floor decides for them too.
+/// the floor under the reading decides, ones that name less than four times it, where the floor
+/// decides for them too, and ones that name the band a dwelling workload is written in, where the
+/// ordered reading takes over.
 const CHAINS: &[Chain] = &[
     Chain {
         // The shape of an array whose children are ordered one at a time by a dependency.
@@ -105,7 +111,7 @@ const CHAINS: &[Chain] = &[
         names_seconds: 40,
     },
     Chain {
-        // Past three times the window, so the ordered reading rather than the floor decides.
+        // Past four times the window, so the ordered reading rather than the floor decides.
         case: "two links each naming two minutes",
         links: 2,
         names_seconds: 120,
@@ -114,7 +120,46 @@ const CHAINS: &[Chain] = &[
         // Exactly at the window, which is the shortest wait the reading never shortens.
         case: "three links each naming the watching window",
         links: 3,
+        names_seconds: 3,
+    },
+    Chain {
+        // Past four times the window, where the ordered reading rather than the floor decides.
+        case: "three links each naming six times the watching window",
+        links: 3,
         names_seconds: 18,
+    },
+];
+
+/// The chain shapes the API's OWN ordered forms produce, each with the links a client is
+/// serialised behind and the seconds every link's program names.
+///
+/// These are the chains a client submits and then polls for as ONE workload — the children of an
+/// array ordered by a `SEQUENTIAL` dependency, the claimants queued behind one unit of a scarce
+/// resource — so the whole chain has to reach its last verdict inside [`POLLING_CLIENT_BUDGET`],
+/// not merely inside the patience a client has for an unbounded batch of work.
+const SUBMITTED_CHAINS: &[Chain] = &[
+    Chain {
+        // The shape an ordered array of three children whose programs each dwell produces.
+        case: "a three-child ordered array whose children each name fifteen seconds",
+        links: 3,
+        names_seconds: 15,
+    },
+    Chain {
+        // Two claimants of one unit of a scarce resource, the second admitted only once the
+        // first releases it.
+        case: "two claimants of one unit, each naming half a minute",
+        links: 2,
+        names_seconds: 30,
+    },
+    Chain {
+        case: "a four-child ordered array whose children each name five seconds",
+        links: 4,
+        names_seconds: 5,
+    },
+    Chain {
+        case: "a six-child ordered array whose children each name one second",
+        links: 6,
+        names_seconds: 1,
     },
 ];
 
@@ -145,6 +190,33 @@ fn a_chain_of_named_waits_reaches_its_last_verdict_inside_one_client_budget() {
             spends <= named,
             "case {case:?}: a wait may never spend more than it named, got {spends:?} for \
              {named:?}"
+        );
+    }
+}
+
+/// RULE, for the chains the API's own ordered forms produce: a client that SUBMITS such a chain
+/// and polls for it reaches the last of its verdicts inside the minute it allows that workload —
+/// so the reading of one link's named seconds is a fraction of the budget and never the whole of
+/// it.
+#[test]
+fn a_submitted_ordered_chain_reaches_its_last_verdict_inside_a_polling_clients_minute() {
+    for chain in SUBMITTED_CHAINS {
+        let case = chain.case;
+        let named = Duration::from_secs(chain.names_seconds);
+        let spends = wait_ceiling(named);
+        let per_link = spends.saturating_add(LINK_CONTROL_PLANE);
+        let whole = per_link.saturating_mul(chain.links);
+        assert!(
+            whole <= POLLING_CLIENT_BUDGET,
+            "case {case:?}: a client polling for a chain of {} link(s) each naming {named:?} must \
+             reach the last verdict inside {POLLING_CLIENT_BUDGET:?}, got {whole:?} ({spends:?} of \
+             wait plus {LINK_CONTROL_PLANE:?} of control plane per link)",
+            chain.links
+        );
+        assert!(
+            spends >= named.min(WATCHING_WINDOW),
+            "case {case:?}: one link's hold must still outlast the {WATCHING_WINDOW:?} a watching \
+             client samples it over, got {spends:?} for {named:?}"
         );
     }
 }

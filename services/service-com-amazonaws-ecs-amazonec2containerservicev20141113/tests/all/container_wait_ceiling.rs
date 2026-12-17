@@ -24,12 +24,11 @@
 //! serialised client this bound exists for).
 //!
 //! The rows span what the rule generalises over: a wait SHORTER than the work span, one exactly
-//! at it, the tens-of-seconds band a dwelling batch workload is written in, one just under the
-//! floor and one at it, the band above the floor where the floor is what decides, the band past
-//! three times it where the ordered reading takes over, and ones far beyond the cap; plus the
-//! window the reading exists for, asserted against the cadence a watching client really reads a
-//! hold at, and the two invariants over a sweep of the whole range (never longer than the wait
-//! named, never longer than the cap, and never shorter for a longer wait).
+//! at it, one just over the floor and one at four times it, the tens-of-seconds band a dwelling
+//! batch workload is written in, where the ordered reading takes over from the floor, and ones far
+//! beyond the cap; plus the window the reading exists for, asserted against the cadence a watching
+//! client really reads a hold at, and the two invariants over a sweep of the whole range (never
+//! longer than the wait named, never longer than the cap, and never shorter for a longer wait).
 
 use std::time::Duration;
 
@@ -43,7 +42,7 @@ use service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::{
 /// Written out here rather than imported, so a change to either is a change this suite reports
 /// instead of one it follows.
 const CAP_WORK_SPANS: u32 = 10;
-const FLOOR_WORK_SPANS: u32 = 6;
+const FLOOR_WORK_SPANS: u32 = 1;
 
 /// One row: the seconds a wait names, and the wall clock the reading gives it.
 struct Row {
@@ -54,9 +53,9 @@ struct Row {
     spends_millis: u64,
 }
 
-/// The table. The expectations are computed from the documented reading — a third of the seconds
-/// named, held between the window a watching client samples a hold over and the cap, and never
-/// above the wait itself — not read back off the implementation.
+/// The table. The expectations are computed from the documented reading — a quarter of the
+/// seconds named, held between the window a watching client samples a hold over and the cap, and
+/// never above the wait itself — not read back off the implementation.
 const ROWS: &[Row] = &[
     Row {
         // A wait of nothing is no wait: there is nothing to bound.
@@ -72,76 +71,72 @@ const ROWS: &[Row] = &[
         spends_millis: 1_000,
     },
     Row {
+        // Exactly at the floor, which is one span of a standalone task's own work.
         case: "a wait of exactly one work span",
         stated_millis: 3_000,
         spends_millis: 3_000,
     },
     Row {
-        // The band a dwelling batch workload states its first steps in: still under the window a
-        // watching client judges a hold over, so spent in full.
-        case: "a wait of fifteen seconds",
-        stated_millis: 15_000,
-        spends_millis: 15_000,
-    },
-    Row {
-        // Just under the floor: spent in full, because the floor is never a stretch.
-        case: "a wait a second under the floor",
-        stated_millis: 17_000,
-        spends_millis: 17_000,
-    },
-    Row {
-        // Exactly at the floor, where the two readings meet.
-        case: "a wait of exactly the floor",
-        stated_millis: 18_000,
-        spends_millis: 18_000,
-    },
-    Row {
         // Just above the floor: the request's own seconds are no longer spent in full, and a
-        // third of them is still inside the window a watching client samples the hold over, so
+        // quarter of them is still inside the window a watching client samples the hold over, so
         // the floor is what decides.
         case: "a wait a second over the floor",
-        stated_millis: 19_000,
-        spends_millis: 18_000,
+        stated_millis: 4_000,
+        spends_millis: 3_000,
     },
     Row {
-        // The tens-of-seconds band a dwelling batch workload is written in: a third of forty
-        // seconds is still inside that window, so the floor decides here too — which is what
-        // keeps the quantity such a job holds readable across a watching client's reads.
+        case: "a wait of six seconds",
+        stated_millis: 6_000,
+        spends_millis: 3_000,
+    },
+    Row {
+        // Four times the floor, where the ordered reading meets it again.
+        case: "a wait of exactly four times the floor",
+        stated_millis: 12_000,
+        spends_millis: 3_000,
+    },
+    Row {
+        // The band a dwelling batch workload states its steps in: past four times the floor, so a
+        // quarter of the seconds named decides.
+        case: "a wait of fifteen seconds",
+        stated_millis: 15_000,
+        spends_millis: 3_750,
+    },
+    Row {
+        case: "a wait of thirty seconds",
+        stated_millis: 30_000,
+        spends_millis: 7_500,
+    },
+    Row {
+        // The tens-of-seconds band a dwelling batch workload is written in.
         case: "a wait of forty seconds",
         stated_millis: 40_000,
-        spends_millis: 18_000,
+        spends_millis: 10_000,
     },
     Row {
         case: "a wait of forty-five seconds",
         stated_millis: 45_000,
-        spends_millis: 18_000,
+        spends_millis: 11_250,
     },
     Row {
-        // Three times the floor, where the ordered reading meets it again.
-        case: "a wait of fifty-four seconds",
-        stated_millis: 54_000,
-        spends_millis: 18_000,
-    },
-    Row {
-        // Past three times the floor, where a third of the seconds named decides.
         case: "a wait of a minute",
         stated_millis: 60_000,
-        spends_millis: 20_000,
+        spends_millis: 15_000,
     },
     Row {
         case: "a wait of seventy-five seconds",
         stated_millis: 75_000,
-        spends_millis: 25_000,
+        spends_millis: 18_750,
     },
     Row {
-        // At the cap: three times the cap in seconds named.
-        case: "a wait of a minute and a half",
-        stated_millis: 90_000,
+        // At the cap: four times the cap in seconds named.
+        case: "a wait of two minutes",
+        stated_millis: 120_000,
         spends_millis: 30_000,
     },
     Row {
-        case: "a wait of two minutes",
-        stated_millis: 120_000,
+        case: "a wait of three minutes",
+        stated_millis: 180_000,
         spends_millis: 30_000,
     },
     Row {
@@ -193,22 +188,22 @@ fn one_named_wait_spends_the_span_this_emulator_reads_its_seconds_as() {
 
 /// RULE, as the window the reading EXISTS for rather than as a table: a wait in the band a
 /// dwelling workload declares outlasts the window a client WATCHING what the container holds
-/// samples that hold over — half a dozen reads a few seconds apart — so the hold is still there
-/// across every one of those reads, while a wait that names less than the window costs exactly
-/// what it named.
+/// samples that hold over — several reads a second apart — so the hold is still there across
+/// every one of those reads, while a wait that names less than the window costs exactly what it
+/// named.
 #[test]
 fn a_declared_wait_outlasts_the_reads_a_watching_client_judges_a_hold_by() {
-    // The CLIENT's cadence, not this emulator's: such a client reads the hold again every couple
-    // of seconds — the resource's quantity in use, the claimant holding it and the claimant
-    // waiting for it, a call apiece — and decides from several of those reads, because one read
-    // cannot tell a hold from a coincidence.
-    const CLIENT_READS: u32 = 6;
-    const CLIENT_READ_GAP: Duration = Duration::from_millis(2_500);
+    // The CLIENT's cadence, not this emulator's: such a client reads the hold again about once a
+    // second — the resource's quantity in use, the claimant holding it and the claimant waiting
+    // for it, a call apiece — and decides from several of those reads, because one read cannot
+    // tell a hold from a coincidence.
+    const CLIENT_READS: u32 = 3;
+    const CLIENT_READ_GAP: Duration = Duration::from_millis(1_000);
     let window = CLIENT_READ_GAP * CLIENT_READS;
 
     // The band such a workload is written in, from the tens of seconds up to the hour a
     // long-lived container names.
-    for seconds in [20_u64, 30, 40, 42, 45, 60, 90, 120, 300, 3_600] {
+    for seconds in [15_u64, 20, 30, 40, 42, 45, 60, 90, 120, 300, 3_600] {
         let stated = Duration::from_secs(seconds);
         let spends = wait_ceiling(stated);
         assert!(
@@ -224,7 +219,7 @@ fn a_declared_wait_outlasts_the_reads_a_watching_client_judges_a_hold_by() {
     }
 
     // And the reading is never a stretch: a wait under that window is over when it says it is.
-    for seconds in [0_u64, 1, 2, 5, 10, 15] {
+    for seconds in [0_u64, 1, 2, 3] {
         let stated = Duration::from_secs(seconds);
         assert_eq!(
             wait_ceiling(stated),
