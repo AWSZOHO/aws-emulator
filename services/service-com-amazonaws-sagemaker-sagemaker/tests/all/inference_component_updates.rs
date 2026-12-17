@@ -45,7 +45,7 @@ const ALREADY_DUE: Duration = Duration::from_secs(1);
 /// Both of a component's transitions — the `Creating` -> `InService` one of the create and
 /// the `Updating` -> `InService` one of a deployment — are owed at that one instant, so a
 /// case about a component part-way through either seeds it instead of racing the clock.
-fn owe_component_at(emulator: &Emulator, component: &str, due_at: SystemTime) {
+pub(crate) fn owe_component_at(emulator: &Emulator, component: &str, due_at: SystemTime) {
     let state = sm::service_state(&*emulator.engine)
         .expect("the SageMaker store is on the shared engine");
     let mut store = state.lock();
@@ -58,19 +58,19 @@ fn owe_component_at(emulator: &Emulator, component: &str, due_at: SystemTime) {
 
 /// Make `component`'s pending transition due, as the clock does once the span since the
 /// call that started it has passed.
-fn settle_component(emulator: &Emulator, component: &str) {
+pub(crate) fn settle_component(emulator: &Emulator, component: &str) {
     owe_component_at(emulator, component, SystemTime::now() - ALREADY_DUE);
 }
 
 /// Keep `component` in the transient state it is in now, so a reader cannot settle it.
-fn hold_component(emulator: &Emulator, component: &str) {
+pub(crate) fn hold_component(emulator: &Emulator, component: &str) {
     owe_component_at(emulator, component, SystemTime::now() + FAR_FROM_DUE);
 }
 
 /// `model -> endpoint config -> endpoint` named after `prefix`, with the endpoint's
 /// clock-owed `Creating` -> `InService` transition already DUE, which is what a component
 /// deployed onto it requires of it. Answers `(endpoint, model)`.
-async fn in_service_endpoint(emulator: &Emulator, prefix: &str) -> (String, String) {
+pub(crate) async fn in_service_endpoint(emulator: &Emulator, prefix: &str) -> (String, String) {
     let model = format!("{prefix}-model");
     let config = format!("{prefix}-cfg");
     let endpoint = format!("{prefix}-ep");
@@ -103,7 +103,12 @@ async fn in_service_endpoint(emulator: &Emulator, prefix: &str) -> (String, Stri
 
 /// Create `name` on `endpoint` from `created`, then make its placement due so the component
 /// is `InService` with every requested copy placed — the state an update deploys over.
-async fn placed_component(emulator: &Emulator, endpoint: &str, name: &str, created: &Value) {
+pub(crate) async fn placed_component(
+    emulator: &Emulator,
+    endpoint: &str,
+    name: &str,
+    created: &Value,
+) {
     let mut body = json!({ "InferenceComponentName": name, "EndpointName": endpoint });
     for (member, value) in created.as_object().expect("the row is an object") {
         body[member] = value.clone();
@@ -112,7 +117,7 @@ async fn placed_component(emulator: &Emulator, endpoint: &str, name: &str, creat
     settle_component(emulator, name);
 }
 
-async fn describe(emulator: &Emulator, name: &str) -> Value {
+pub(crate) async fn describe(emulator: &Emulator, name: &str) -> Value {
     emulator
         .ok(
             "DescribeInferenceComponent",

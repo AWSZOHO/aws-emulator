@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateInferenceComponentRuntimeConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateInferenceComponentRuntimeConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateInferenceComponentRuntimeConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: deploys the runtime settings the request asks for onto a stored inference
+//! component — the copies of the model container it is to run — leaving everything else the
+//! component deploys as it found it, and runs the `Updating` -> `InService` transition the
+//! clock owes that deployment. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +135,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateInferenceComponentRuntimeConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateInferenceComponentRuntimeConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateInferenceComponentRuntimeConfig"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The component this call addresses is the request's own top-level member, so a
+        // component the account does not hold is what the request is refused for. The
+        // sentence quotes the ARN that name resolves to in the Region the caller signed for,
+        // as every other refusal of an absent component does.
+        let requested_arn = crate::state::resource_arn(
+            &crate::state::request_region(ctx),
+            "inference-component",
+            &input.inference_component_name,
+        );
+        let component_missing = || {
+            crate::scaffolded::Scaffolded::validation(crate::state::could_not_find(
+                crate::state::INFERENCE_COMPONENT_KIND_LABEL,
+                &requested_arn,
+            ))
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        let component = store
+            .inference_components
+            .get_mut(&input.inference_component_name)
+            .ok_or_else(component_missing)?;
+        // A transition the clock already owed this component is materialised here — it was
+        // due at its stored instant whether or not anybody called — so a caller that waited
+        // for its placement or for its last deployment is not refused for one that has
+        // finished.
+        component.settle_status(now);
+        let arn = component.arn.clone();
+
+        // A component that is not serving is part-way through a change of its own, and a
+        // deployment cannot be started over that one: the same refusal, worded the same way,
+        // as the deployment `UpdateInferenceComponent` starts over the same resource.
+        if component.status != crate::state::STATUS_IN_SERVICE {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "Cannot update in-progress inference component \"{arn}\"."
+            )));
+        }
+
+        // The runtime settings this call desires replace the ones the component holds. What
+        // it DEPLOYS — its specifications, the images they resolved to and the deployment
+        // settings its last deployment assigned — is not addressed by this request and is
+        // left exactly as it was found, so this call changes only how many copies of the
+        // model container the component runs. The copies already placed keep serving until
+        // the new placement is owed complete, which is the clock `begin_update` starts.
+        component.runtime_config = Some(input.desired_runtime_config);
+        component.begin_update(now);
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(UpdateInferenceComponentRuntimeConfigOutput {
+            inference_component_arn: arn,
+        })
     }
 }
