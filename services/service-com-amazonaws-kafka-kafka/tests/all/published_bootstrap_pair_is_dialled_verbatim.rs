@@ -30,10 +30,10 @@
 //! Serverless), which publishes the one endpoint it stands behind.
 //!
 //! Amazon MSK gives every broker node a host of its own and shares one port per access method
-//! across them, and so does this emulator: what the pairs of a string number is the cluster's
-//! broker nodes, each under that node's own name, and every one of those names is answered by
-//! the platform's resolver with the interface the method's socket is bound on — which is what
-//! makes the pair dialable by a client that was taught nothing.
+//! across them. This emulator keeps each node's own name as that node's IDENTITY — reported by
+//! `ListNodes` and answered as that node where it answers names — and publishes, in every pair
+//! a client dials, the interface the method's socket is bound on, which is what makes the pair
+//! dialable by a client that was taught nothing.
 
 use std::collections::BTreeSet;
 
@@ -41,10 +41,11 @@ use ::tokio::net::TcpStream;
 
 use crate::bootstrap_broker_cardinality::{published, split};
 // The one reading this crate keeps of what the PLATFORM's own resolver answers a published host
-// with: the suites that ask it share it rather than each keeping a copy.
-use crate::bootstrap_hosts_are_per_broker_dns_names::assert_the_name_resolves_here;
+// with: the suites that ask it share it rather than each keeping a copy
+// (`published_broker_pairs_name_an_own_host`).
 use crate::broker_data_plane::Client;
 use crate::kafka_harness::{ClusterRequest, Emulator};
+use crate::published_broker_pairs_name_an_own_host::assert_the_name_resolves_here;
 
 /// Assert the HOST of a published pair is one a client that holds nothing of this emulator's
 /// own naming can use, as such a client reads it.
@@ -57,7 +58,7 @@ use crate::kafka_harness::{ClusterRequest, Emulator};
 /// [`accepts_a_connection_as_published`] then dials.
 fn assert_the_host_is_one_a_foreign_client_can_use(host: &str, case: &str) {
     assert!(
-        ::service_common::data_plane_addressing::names_the_loopback_interface(host),
+        ::service_common::data_plane_addressing::host_names_the_bound_interface(host),
         "case {case:?}: expected a host this emulator is reached at, got {host:?}"
     );
     assert!(

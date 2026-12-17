@@ -6,14 +6,15 @@
 //!
 //! RULE under test: every pair of every `bootstrapBrokerString*` member names one BROKER NODE
 //! of the cluster at a host THIS
-//! emulator answers that access method's Apache Kafka connections at — the node's own name,
-//! which leads back to the interface the core bound the method's socket on — and never a host
+//! emulator answers that access method's Apache Kafka connections at — the interface the core
+//! bound the method's socket on — and never a host
 //! of AWS's own
-//! naming. A
+//! naming, and never a name minted under the zone this emulator announces its own names in,
+//! which a client's own resolver answers nothing for. A
 //! client of this emulator reads a bootstrap string wherever it runs and hands the pair to its
 //! resolver and then to its socket, so the host has to lead back to this process. The
-//! PORT is the ACCESS METHOD's, shared by every pair of the string, while the HOST is the
-//! node's: one pair per broker node the cluster holds.
+//! PORT is the ACCESS METHOD's, shared by every pair of the string: one pair per broker node
+//! the cluster holds.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
 //! `bootstrap_broker_ports` pins the per-method port, `bootstrap_endpoints_are_served_here` dials
@@ -39,15 +40,20 @@ use crate::bootstrap_endpoints_are_served_here::encrypted;
 use crate::broker_data_plane::Client;
 use crate::kafka_harness::{ClusterRequest, Emulator};
 
-/// Assert the HOST of a published pair is one this emulator answers at: a name under the zone
-/// it answers its own names in, or the interface the core binds its listeners on.
+/// Assert the HOST of a published pair is one this emulator answers at: the interface the core
+/// binds its listeners on.
 fn assert_the_host_is_an_own_address(host: &str, case: &str) {
     // The workspace's own reading of the question, asked as every other publisher of a data
-    // plane asks it: the address of that interface, or a name under the zone RFC 6761
-    // reserves for it.
+    // plane asks it: the address of that interface, which is where this process accepts
+    // connections — and not a name minted under the zone it announces its own names in, which
+    // a resolver answers only for the single label that zone reserves.
+    assert!(
+        ::service_common::data_plane_addressing::host_names_the_bound_interface(host),
+        "case {case:?}: expected a host this emulator is reached at, got {host:?}"
+    );
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(host),
-        "case {case:?}: expected a host this emulator is reached at, got {host:?}"
+        "case {case:?}: expected a host of this emulator's own interface, got {host:?}"
     );
     // And a name of AWS's own is never published: such a name resolves nowhere near this
     // process or, worse, to genuine infrastructure.
@@ -218,9 +224,9 @@ async fn every_published_pair_is_an_address_this_emulator_accepts_connections_at
                 ports.insert(port);
                 hosts.insert(host.to_ascii_lowercase());
             }
-            // The METHOD's one port, in every pair of its string, and one HOST PER BROKER
-            // NODE: a port names the access method, and the host names the node a client that
-            // took that pair really reaches.
+            // The METHOD's one port, in every pair of its string, and the ONE HOST this
+            // emulator accepts the method's connections at: a port names the access method,
+            // and the host is where a client that took that pair really connects.
             assert_eq!(
                 ports.len(),
                 1,
@@ -252,9 +258,9 @@ async fn every_published_pair_is_an_address_this_emulator_accepts_connections_at
         }
         assert_eq!(
             hosts.len(),
-            row.brokers,
-            "case {case:?}: expected one host per broker node, the same under every access \
-             method, got {hosts:?}"
+            1,
+            "case {case:?}: expected the one interface this emulator accepts on, the same under \
+             every access method, got {hosts:?}"
         );
     }
     assert!(

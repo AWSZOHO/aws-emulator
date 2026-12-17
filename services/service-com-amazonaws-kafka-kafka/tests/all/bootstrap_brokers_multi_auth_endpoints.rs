@@ -214,15 +214,16 @@ async fn one_port_per_access_method_shared_by_its_broker_nodes() {
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
                 assert!(
-                    ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-                    "case {probe:?}: every published host must name an address this \
-                     emulator answers on, got {pair:?}"
+                    ::service_common::data_plane_addressing::authority_names_a_bound_socket(pair),
+                    "case {probe:?}: every published pair must name an address this \
+                     emulator accepts connections at, got {pair:?}"
                 );
                 ports.insert(port);
                 hosts.insert(host.to_ascii_lowercase());
             }
             // THE INVARIANT: ONE port for the whole method, which is what a client reads the
-            // method off, and one HOST PER BROKER NODE, which is what it reads the node off.
+            // method off, and ONE HOST, the interface this emulator accepts that method's
+            // connections on, which is where a client that took any entry connects.
             assert_eq!(
                 ports.len(),
                 1,
@@ -231,9 +232,9 @@ async fn one_port_per_access_method_shared_by_its_broker_nodes() {
             );
             assert_eq!(
                 hosts.len(),
-                pairs.len(),
-                "case {probe:?}: expected every entry to name a broker node of its own, got \
-                 {hosts:?} in {pairs:?}"
+                1,
+                "case {probe:?}: expected every entry to name the one interface this emulator \
+                 accepts on, got {hosts:?} in {pairs:?}"
             );
             let method = method_of(member, &probe);
             // Two members of ONE method publish one string: an `Ipv6` member is that
@@ -326,8 +327,8 @@ async fn every_published_pair_answers_and_reports_every_broker_node() {
             .map(|(_, pairs)| pairs)
             .unwrap_or_else(|| panic!("case {case:?}: the cluster published no plaintext string"));
         // Every pair carries the METHOD in its port — shared by every entry of the string —
-        // and, in its host, the broker node it addresses, by that node's own name: so what a
-        // client reads off a pair it took is an address it can dial as given.
+        // and, in its host, the interface this emulator accepts that method's connections on:
+        // so what a client reads off a pair it took is an address it can dial as given.
         let split = |pair: &str, case: &str| crate::bootstrap_broker_cardinality::split(pair, case);
         let ports: BTreeSet<u16> = pairs.iter().map(|pair| split(pair, case).1).collect();
         let hosts: BTreeSet<String> = pairs.iter().map(|pair| split(pair, case).0).collect();
@@ -344,20 +345,20 @@ async fn every_published_pair_answers_and_reports_every_broker_node() {
         );
         assert_eq!(
             hosts.len(),
-            pairs.len(),
-            "case {case:?}: expected every entry to name a broker node of its own, got \
-             {hosts:?} in {pairs:?}"
+            1,
+            "case {case:?}: expected every entry to name the one interface this emulator \
+             accepts on, got {hosts:?} in {pairs:?}"
         );
         assert!(
             pairs.contains(&dialled),
             "case {case:?}: the address awaited must be one of the pairs published, got \
              {dialled:?} beside {pairs:?}"
         );
-        for host in &hosts {
+        for pair in &pairs {
             assert!(
-                ::service_common::data_plane_addressing::names_the_loopback_interface(host),
-                "case {case:?}: expected an address of this emulator's own interface, got \
-                 {host:?}"
+                ::service_common::data_plane_addressing::authority_names_a_bound_socket(pair),
+                "case {case:?}: expected an address this emulator accepts connections at, got \
+                 {pair:?}"
             );
         }
 

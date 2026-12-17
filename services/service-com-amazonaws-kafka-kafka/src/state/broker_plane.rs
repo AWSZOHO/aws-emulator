@@ -14,11 +14,14 @@
 //! answers from.
 //!
 //! ONE socket per ACCESS METHOD a cluster enables, shared by every broker node of the cluster:
-//! Amazon MSK publishes one PORT per method and tells its nodes apart by the HOST each of them
-//! carries, and so does this plane. That per-node name is the cluster's own — its `b-<id>` label
-//! on the one cluster DNS name every node shares ([`addressing`]), which is what `ListNodes`
-//! reports, what the DNS of the cluster's client VPC answers and what every pair of a bootstrap
-//! string and of a `Metadata` answer carries, since that is the address a client dials. A
+//! Amazon MSK publishes one PORT per method, and this plane publishes the core's port for it.
+//! Each node also carries a NAME of the cluster's own — its `b-<id>` label on the one cluster DNS
+//! name every node shares ([`addressing`]) — which is what `ListNodes` reports and what the DNS of
+//! the cluster's client VPC answers for that node. What a bootstrap string and a `Metadata` answer
+//! carry is the address the method is ANSWERED at, because those values are DIALLED by whatever
+//! client read them and a resolver answers the zone those names sit under for its single reserved
+//! label alone, never for labels prepended to it
+//! ([`::service_common::data_plane_addressing::announced_dns_host`]). A
 //! Kafka request frame begins with its length, so its first byte is never the `0x16` a TLS
 //! record opens with: the connection's first byte says whether the client dialled the
 //! encrypted half or the plaintext one ([`::service_common::in_band_tls`]), which is how
@@ -609,12 +612,13 @@ pub fn max_message_bytes(configuration: &BTreeMap<String, String>) -> usize {
 /// which is what every security-group rule, endpoint policy and firewall template written
 /// per port depends on, and a sibling endpoint derived by swapping one method's port for
 /// another's is an address the cluster really answers at. Published the same way here: one
-/// socket per method, shared by every broker node of the cluster, and the pair published
-/// for a node carries that node's OWN name
-/// ([`addressing::broker_endpoint_host`]) — the name `ListNodes` reports and the DNS of the
-/// cluster's client VPC answers with that node's interface address, composed under a zone
-/// this emulator answers in, so the pair resolves to the interface the core bound its socket
-/// on. What a method requires of
+/// socket per method, shared by every broker node of the cluster, and every pair published
+/// for the method carries the address that socket ACCEPTS connections at
+/// ([`addressing::published_broker_host`]), because a published pair is dialled by whatever
+/// client read it. A node's own name ([`addressing::broker_endpoint_host`]) stays that node's
+/// IDENTITY — what `ListNodes` reports and what the DNS of the cluster's client VPC answers
+/// with that node's interface address — rather than the host of a pair handed to a client
+/// whose resolver answers no name minted under that zone. What a method requires of
 /// a client is its scheme's: the plaintext one encrypts nothing, the TLS one encrypts
 /// and authenticates no client, and each SASL one requires the exchange its mechanism
 /// defines before anything else is served. The PORT a client dials is the core's, not
@@ -672,18 +676,20 @@ impl AccessPath {
 /// ONE socket per ACCESS METHOD, shared by every broker node of the cluster: a PORT is a
 /// property of the METHOD, not of a node — which is what every security-group rule,
 /// listener-to-mechanism mapping and client configuration written per port depends on.
-/// Every pair published for the method carries the NODE'S OWN NAME
-/// ([`addressing::broker_endpoint_host`]), which is how Amazon MSK tells one node of a method
-/// from another: the names are composed under a zone this emulator answers in, so a client
-/// that resolves one is led to the interface the core bound that socket on.
+/// Every pair published for the method carries the ADDRESS THAT SOCKET ACCEPTS CONNECTIONS AT
+/// ([`addressing::published_broker_host`]): a published pair is handed to a client that dials
+/// it as given with no resolver but its own, and the only host every such client reaches this
+/// process at is the one the core bound.
 ///
-/// A node's `b-<id>` label on the cluster's shared DNS name is therefore both the node's
-/// IDENTITY — what `ListNodes` reports, what the DNS of the cluster's client VPC answers with
-/// that node's own interface address ([`crate::state::vpc_broker_names`]) and what the
-/// register of the planes this emulator serves in process holds a record for
-/// ([`broker_of_node`]) — and the host of the pair published for it. The socket answers as the
-/// cluster's LEADING node, because a connection to a port carries no name to tell one node of
-/// the method from another by.
+/// A node's `b-<id>` label on the cluster's shared DNS name is the node's IDENTITY — what
+/// `ListNodes` reports, what the DNS of the cluster's client VPC answers with that node's own
+/// interface address ([`crate::state::vpc_broker_names`]) and what the register of the planes
+/// this emulator serves in process holds a record for ([`broker_of_node`]) — and not the host
+/// of the pair published for it: a stock resolver answers the single label the zone those
+/// names sit under reserves, never a label prepended to it
+/// ([`::service_common::data_plane_addressing::announced_dns_host`]). The socket answers as
+/// the cluster's LEADING node, because a connection to a port carries no name to tell one node
+/// of the method from another by.
 ///
 /// The store OWNS the listener: dropping it closes its port and severs every
 /// connection on it, so it must outlive every bootstrap string handed out — which is
@@ -712,10 +718,11 @@ struct ServedNode {
     /// The broker node's id — the id it reports itself under in `Metadata`.
     id: i32,
     /// The node's OWN name — its `b-<id>` label on the one cluster DNS name every node of the
-    /// cluster shares ([`crate::state::BrokerNode::endpoint_host`]) — which is the host every
-    /// pair published for this node carries. Empty for a cluster that holds no broker node of
-    /// its own (MSK Serverless provisions them itself), whose one endpoint has no per-node
-    /// name and is published at the address it is answered at.
+    /// cluster shares ([`crate::state::BrokerNode::endpoint_host`]) — which is the name this
+    /// node is ANSWERED under where this emulator answers names: in the DNS of the cluster's
+    /// client VPC and in the register of the planes it serves in process. Empty for a cluster
+    /// that holds no broker node of its own (MSK Serverless provisions them itself), which has
+    /// no per-node name at all.
     host: String,
     /// The address of the interface Amazon EC2 created for the node, where that interface
     /// was placed when the records below were made, and `None` while the node held none.
@@ -751,15 +758,13 @@ impl ClusterEndpoint {
         1
     }
 
-    /// The `host:port` this endpoint is PUBLISHED at for a node with no name of its own: the
-    /// address this emulator ACCEPTS the method's connections at, on the one port the method
-    /// is answered on.
+    /// The `host:port` this endpoint is PUBLISHED at: the address this emulator ACCEPTS the
+    /// method's connections at, on the one port the method is answered on.
     ///
-    /// The pair a cluster that holds no broker node of its own (MSK Serverless provisions them
-    /// itself) stands behind, since it has no per-node name to publish. A node that HAS one is
-    /// published under that name ([`ClusterEndpoint::node_authority`]), which the DNS of the
-    /// cluster's client VPC and the register of the planes this emulator serves in process
-    /// both answer as that node, and which resolves to this very interface.
+    /// The pair EVERY node of the cluster is published at ([`ClusterEndpoint::node_authority`])
+    /// and the one a cluster that holds no broker node of its own (MSK Serverless provisions
+    /// them itself) stands behind: a published pair is dialled as given by whatever client read
+    /// it, so its host is the one the core bound this socket on.
     #[must_use]
     pub fn published_authority(&self) -> String {
         ::service_common::data_plane_addressing::host_port_authority(&self.host, self.port)
@@ -767,35 +772,32 @@ impl ClusterEndpoint {
 
     /// The `host:port` the broker node `id` answers this access method on, or `None` for a
     /// node this endpoint publishes nothing for.
+    ///
+    /// Every node of the method is published at the one address this emulator ACCEPTS that
+    /// method's connections at ([`Self::published_authority`]): a published pair is handed to a
+    /// client that dials it as given with no resolver but its own, and a resolver answers the
+    /// single label the zone a node's own name sits under reserves rather than a label
+    /// prepended to it ([`::service_common::data_plane_addressing::announced_dns_host`]) — so a
+    /// pair carrying that name would be no address at all outside this process. Where the name
+    /// IS answered as the node — the DNS of the cluster's client VPC, and the register of the
+    /// planes this emulator serves in process — it is recorded by [`node_authorities`].
     #[must_use]
     pub fn authority_of(&self, id: i32) -> Option<String> {
         self.nodes
             .iter()
-            .find(|node| node.id == id)
-            .map(|node| self.node_authority(node))
-    }
-
-    /// The `host:port` ONE node of this endpoint is published at: the node's OWN name on the
-    /// method's one port, and — for a node that has no name of its own — the address the
-    /// method is answered at.
-    fn node_authority(&self, node: &ServedNode) -> String {
-        match node.host.is_empty() {
-            true => self.published_authority(),
-            false => ::service_common::data_plane_addressing::host_port_authority(
-                &node.host, self.port,
-            ),
-        }
+            .any(|node| node.id == id)
+            .then(|| self.published_authority())
     }
 
     /// Every `host:port` this endpoint publishes, by the node each of them stands for, in
-    /// node-id order: one per broker node, each of them that node's OWN name on the method's
-    /// one port.
+    /// node-id order: one per broker node, each of them the address this emulator answers the
+    /// method at, on the method's one port.
     #[must_use]
     pub fn authorities(&self) -> Vec<(i32, String)> {
         let mut published: Vec<(i32, String)> = self
             .nodes
             .iter()
-            .map(|node| (node.id, self.node_authority(node)))
+            .map(|node| (node.id, self.published_authority()))
             .collect();
         published.sort_by_key(|(id, _)| *id);
         published
@@ -824,8 +826,8 @@ impl ClusterEndpoint {
 }
 
 /// The `host:port` pairs the cluster `cluster_arn` names answers `path` connections on:
-/// ONE PAIR PER BROKER NODE of the cluster, each of them that node's own per-broker DNS name
-/// on the one port the access method is answered on.
+/// ONE PAIR PER BROKER NODE of the cluster, each of them the address this emulator answers that
+/// access method at, on the one port the method is answered on.
 ///
 /// A bootstrap string "contains one or more hostname:port pairs" and "doesn't necessarily
 /// include all of the brokers in the cluster" (`GetBootstrapBrokers`) — what a client
@@ -833,12 +835,12 @@ impl ClusterEndpoint {
 /// emulator really answers the Apache Kafka wire protocol as, and there are as many entries as
 /// the cluster holds broker nodes, which is what a client that sizes its connection pool, pins
 /// a replication factor or fans out per broker counts. The PORT is the ACCESS METHOD's, shared
-/// by every entry, and the HOST is the node's own name
-/// ([`ComAmazonawsKafkaKafkaState::broker_authorities`]): the names are composed under a zone
-/// this emulator answers in, resolve in the DNS of the cluster's client VPC to that node's
-/// interface address and in the register of the planes served in process to that node's own
-/// broker, and lead a stock resolver back to the interface the core bound the method's socket
-/// on.
+/// by every entry, and the HOST is the one this emulator ACCEPTS that method's connections at
+/// ([`ComAmazonawsKafkaKafkaState::broker_authorities`]) — the address the core bound, which is
+/// what a client that hands the pair to its own resolver and then to its socket can reach. A
+/// node's own per-broker name is its IDENTITY, reported by `ListNodes`, answered in the DNS of
+/// the cluster's client VPC with that node's interface address and held as that node's own
+/// broker in the register of the planes served in process.
 ///
 /// The method's socket is opened on the first read of the cluster's endpoints and kept, so
 /// every later read answers the address a client was already given — and a cluster that GREW
@@ -1327,19 +1329,22 @@ impl ComAmazonawsKafkaKafkaState {
     }
 
     /// The `host:port` the brokers of the cluster `cluster_arn` are published at for
-    /// `path`: ONE pair per broker node the cluster holds, in node-id order, each of them that
-    /// node's own per-broker DNS name on the ONE port the method is answered on.
+    /// `path`: ONE pair per broker node the cluster holds, in node-id order, each of them the
+    /// address this emulator ACCEPTS that method's connections at, on the ONE port the method
+    /// is answered on.
     ///
-    /// Amazon MSK publishes a cluster's nodes by NAME — each node's own `b-<id>` label on the
+    /// Amazon MSK names a cluster's nodes NODE BY NODE — each node's own `b-<id>` label on the
     /// one cluster DNS name every node shares ([`crate::state::BrokerNode::endpoint_host`]),
-    /// which is what `ListNodes` reports and what the DNS of the cluster's client VPC answers
+    /// which `ListNodes` reports and the DNS of the cluster's client VPC answers
     /// ([`crate::state::vpc_broker_names`]) — and shares one port per method across them. This
-    /// emulator publishes those same names: each is composed under a zone this emulator answers
-    /// in, so a client that resolves one reaches this process — in the VPC at the node's own
-    /// interface address, in process through the register of the planes served here, and
-    /// through a stock resolver at the interface the core bound the method's socket on. A port
-    /// still names the ACCESS METHOD, which is what a security-group rule or a client
-    /// configuration written per port reads off it.
+    /// emulator keeps those names as the nodes' identities and publishes them nowhere a client
+    /// DIALS: a published pair goes to a client's own resolver and then to its socket, and a
+    /// resolver answers the single label the zone those names sit under reserves rather than a
+    /// label prepended to it
+    /// ([`::service_common::data_plane_addressing::announced_dns_host`]) — so every pair
+    /// carries the address the core bound the method's socket on. A port still names the
+    /// ACCESS METHOD, which is what a security-group rule or a client configuration written
+    /// per port reads off it.
     ///
     /// A cluster that holds no broker node of its OWN — MSK Serverless provisions them itself —
     /// stands behind one endpoint with no per-node name, published at the address the core
@@ -1367,8 +1372,8 @@ impl ComAmazonawsKafkaKafkaState {
         let Some(endpoint) = self.cluster_endpoints.get(&(cluster_arn.to_string(), path)) else {
             return Some(Vec::new());
         };
-        // One pair per broker node the cluster holds, in node-id order: the node's own name,
-        // on the method's one port.
+        // One pair per broker node the cluster holds, in node-id order: the address this
+        // emulator answers the method at, on the method's one port.
         let mut published: Vec<(i32, String)> = cluster
             .brokers
             .iter()
@@ -1389,7 +1394,7 @@ impl ComAmazonawsKafkaKafkaState {
     }
 
     /// The `host:port` the broker node `node_id` of the cluster `cluster_arn` is published at
-    /// for `path` — that node's own name on the method's port
+    /// for `path` — the address this emulator answers that method at, on the method's port
     /// ([`Self::broker_authorities`]), which is what a client that is sent to THAT node dials;
     /// the node it reaches there is the one the connection is answered as.
     ///

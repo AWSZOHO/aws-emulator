@@ -5,15 +5,18 @@
 //! `tests/all/kafka_harness.rs`).
 //!
 //! RULE under test: in a bootstrap string, the PORT is a property of the ACCESS METHOD and the
-//! HOST is the BROKER NODE the entry addresses. So every entry of one
+//! HOST is the interface this emulator accepts that method's connections on. So every entry of
+//! one
 //! `bootstrapBrokerString*` member carries the SAME port — and two methods of one cluster never
 //! share one, which is what lets a client, a security-group rule or a listener mapping read the
-//! method off a port — and a host of its own. The identity of a BROKER NODE is a DNS NAME of the
+//! method off a port — and the same host, the one the core bound. The identity of a BROKER NODE
+//! is a DNS NAME of the
 //! form
 //! `b-<broker-index>.<cluster DNS name>`, reported by `ListNodes`: the leading
 //! label is that node's broker index and everything behind the first dot is the ONE cluster DNS
-//! name every node of the cluster shares — the name this emulator answers that node under
-//! wherever it answers names, and the host every pair published for that node carries.
+//! name every node of the cluster shares — the name this emulator answers that node under where
+//! it answers names, and not the host of a pair a client dials, since a client's own resolver
+//! answers nothing for a name minted under that zone.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_ports` and
 //! `bootstrap_brokers_multi_auth_endpoints` assert the per-method port and
@@ -197,12 +200,13 @@ async fn one_port_per_access_method_and_a_broker_index_name_per_node() {
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
                 let host = host.to_ascii_lowercase();
-                // THE HOST IS A NAME THIS EMULATOR ANSWERS: a client dials the entry as
-                // given, so a host it cannot resolve is no address at all.
+                // THE PAIR IS A SOCKET THIS EMULATOR BOUND: a client dials the entry as
+                // given, with no resolver but its own, so a host only this process resolves
+                // is no address at all.
                 assert!(
-                    ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-                    "case {probe:?}: expected a name leading back to the interface this \
-                     emulator answers the method at, got {pair:?}"
+                    ::service_common::data_plane_addressing::authority_names_a_bound_socket(pair),
+                    "case {probe:?}: expected the address this emulator accepts the method's \
+                     connections at, got {pair:?}"
                 );
                 ports.insert(port);
                 hosts.insert(host);
@@ -215,15 +219,14 @@ async fn one_port_per_access_method_and_a_broker_index_name_per_node() {
                 "case {probe:?}: expected every entry to carry the method's one port, got \
                  {ports:?} in {pairs:?}"
             );
-            // AND THE HOSTS NAME THE NODES: the very names `ListNodes` reports, one per broker
-            // node, so a client reads a node's index off the entry it took.
+            // AND THE HOST IS THE ONE THIS EMULATOR ACCEPTS ON: every entry carries it, so a
+            // client that took any entry connects where this process is listening, while the
+            // per-node names above stay the nodes' identities.
             assert_eq!(
-                hosts,
-                held.values()
-                    .map(|name| name.to_ascii_lowercase())
-                    .collect::<BTreeSet<String>>(),
-                "case {probe:?}: expected every entry to carry a broker node's own name, got \
-                 {hosts:?} in {pairs:?}"
+                hosts.len(),
+                1,
+                "case {probe:?}: expected every entry to carry the one interface this emulator \
+                 accepts on, got {hosts:?} in {pairs:?}"
             );
             let method = method_of(member, &probe);
             let port = ports.iter().copied().next().unwrap_or_default();

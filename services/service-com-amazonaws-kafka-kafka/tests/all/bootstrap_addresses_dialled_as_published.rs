@@ -205,9 +205,8 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
             );
         }
         // No two access METHODS are published on one port: a port says which method a client
-        // reached, and the host says WHICH BROKER NODE of that method the pair names. So what
-        // is counted here is the distinct PORTS against the methods published, and every pair
-        // of one method against the nodes it publishes.
+        // reached, and every pair of one method names the socket that method is answered on.
+        // So what is counted here is the distinct PORTS against the methods published.
         let every_port: BTreeSet<u16> = members
             .iter()
             .flat_map(|(_, pairs)| pairs)
@@ -229,9 +228,9 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
             let distinct: BTreeSet<&String> = pairs.iter().collect();
             assert_eq!(
                 distinct.len(),
-                pairs.len(),
-                "case {case:?}: every pair of {member} must name a broker node of its own, got \
-                 {pairs:?}"
+                1,
+                "case {case:?}: every pair of {member} must name the one socket that method is \
+                 answered on, got {pairs:?}"
             );
         }
     }

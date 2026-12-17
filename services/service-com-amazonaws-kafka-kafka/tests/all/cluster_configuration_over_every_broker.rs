@@ -203,9 +203,9 @@ async fn every_published_broker_serves_the_clusters_configuration() {
         let distinct: BTreeSet<&String> = pairs.iter().collect();
         assert_eq!(
             distinct.len(),
-            pairs.len(),
-            "case {case:?}: every pair of one string names a broker node of its own, got \
-             {pairs:?}"
+            1,
+            "case {case:?}: every pair of one string names the one socket the method is \
+             answered on, got {pairs:?}"
         );
 
         // EVERY published pair is dialled: each answers the protocol, reports the whole
@@ -391,15 +391,15 @@ async fn every_published_broker_serves_the_clusters_configuration() {
         }
 
         // Each published pair carries the port the core assigned the method's socket, shared
-        // by every node, and the name of the broker node it stands for.
+        // by every node, and the address that socket accepts connections at.
         let mut ports: BTreeSet<u16> = BTreeSet::new();
         let mut hosts: BTreeSet<String> = BTreeSet::new();
         for pair in &pairs {
             let (host, port) = split(pair, case);
             assert!(
-                ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-                "case {case:?}: every published host must name this emulator's own \
-                 interface, got {pair:?}"
+                ::service_common::data_plane_addressing::authority_names_a_bound_socket(pair),
+                "case {case:?}: every published pair must name a socket this emulator bound, \
+                 got {pair:?}"
             );
             ports.insert(port);
             hosts.insert(host.to_ascii_lowercase());
@@ -412,9 +412,9 @@ async fn every_published_broker_serves_the_clusters_configuration() {
         );
         assert_eq!(
             hosts.len(),
-            pairs.len(),
-            "case {case:?}: every entry of the method names a broker node of its own, got \
-             {hosts:?} in {pairs:?}"
+            1,
+            "case {case:?}: every entry of the method names the one interface this emulator \
+             accepts on, got {hosts:?} in {pairs:?}"
         );
     }
 }

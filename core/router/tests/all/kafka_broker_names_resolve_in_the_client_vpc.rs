@@ -14,10 +14,11 @@
 //! records at all, because the zone is the cluster's own and there is nothing to recurse for.
 //!
 //! What the cluster PUBLISHES as an address to dial is the other half, asserted here too: every
-//! pair of a bootstrap string carries one broker node's own name — the same name `ListNodes`
-//! reports — on the ONE port the access method is published at, one pair per node, and those
-//! names are composed under a zone this emulator answers in, so a client that resolves one is
-//! led back to the interface the core bound that socket on.
+//! pair of a bootstrap string carries the interface the core bound that access method's socket
+//! on, one pair per broker node and all on the ONE port the method is published at — because a
+//! published pair goes to the reading client's OWN resolver, which answers the single label the
+//! loopback zone reserves and not a node name composed under it. The per-node names are the
+//! nodes' IDENTITIES, reported by `ListNodes` and answered by this VPC's DNS.
 //!
 //! This suite lives beside the router because every half of that rule belongs to a different
 //! service on ONE shared engine, exactly as the production router mounts them: the VPC, the
@@ -190,6 +191,18 @@ const ROWS: &[Row] = &[
         member: "bootstrapBrokerStringSaslIam",
     },
 ];
+
+/// Whether `host` is an OWN host of this emulator — one a client that holds nothing of its
+/// naming reaches it at: the loopback interface by an address literal, or the single reserved
+/// `localhost` label. A name composed UNDER that zone is not one: a resolver answers the
+/// reserved label and not labels prepended to it, so such a name is answered only inside this
+/// process.
+///
+/// The core's own reading of that question, which this test target already calls elsewhere
+/// (`emulator_server::is_loopback_host`), so the predicate is not written a third time here.
+fn names_an_own_host(host: &str) -> bool {
+    ::emulator_server::is_loopback_host(host.trim_end_matches('.'))
+}
 
 /// The network one row runs over: its VPC and the client subnets, minted by EC2 itself.
 struct Network {
@@ -387,11 +400,10 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
             .to_string();
         active_cluster(&router, &cluster_arn, case).await;
 
-        // WHAT THE CLUSTER PUBLISHES: one pair per broker node, each of them that node's own
-        // per-broker DNS name on the one port the method is published at. The names are
-        // composed under the zone this emulator announces its own names in, so a client that
-        // resolves one is led to the interface the core binds its listeners on — which is the
-        // loopback one unless an operator names another, the configuration this suite runs.
+        // WHAT THE CLUSTER PUBLISHES: one pair per broker node, each of them the interface the
+        // core bound this method's socket on, on the one port the method is published at — the
+        // address a client that holds nothing of this emulator's naming can dial, since its own
+        // resolver answers no name composed under the zone this emulator announces its names in.
         let pairs = published_member(&router, &cluster_arn, row.member, case).await;
         assert_eq!(
             pairs.len(),
@@ -402,18 +414,10 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
         let mut published_hosts: BTreeSet<String> = BTreeSet::new();
         for pair in &pairs {
             let (host, port) = split(pair, case);
-            let (label, suffix) = host.split_once('.').unwrap_or_else(|| {
-                panic!("case {case:?}: expected a per-broker DNS name, got {host:?}")
-            });
             assert!(
-                label.starts_with("b-") && !suffix.is_empty(),
-                "case {case:?}: expected a broker index label on the cluster's own DNS name, \
-                 got {host:?}"
-            );
-            assert!(
-                host.trim_matches(['[', ']']).parse::<IpAddr>().is_err(),
-                "case {case:?}: expected a per-broker name rather than an address literal, got \
-                 {host:?}"
+                names_an_own_host(&host) && port > 0,
+                "case {case:?}: expected a host:port this emulator accepts connections at, got \
+                 {pair:?}"
             );
             ports.insert(port);
             published_hosts.insert(host.to_ascii_lowercase());
@@ -425,9 +429,9 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
         );
         assert_eq!(
             published_hosts.len(),
-            usize::try_from(row.brokers).unwrap_or_default(),
-            "case {case:?}: expected a host of its own for every broker node, got \
-             {published_hosts:?}"
+            1,
+            "case {case:?}: expected the one interface this emulator accepts on in every pair, \
+             got {published_hosts:?}"
         );
 
         // WHERE THOSE NODES SIT: one elastic network interface per broker node, in the service
@@ -542,17 +546,18 @@ async fn a_clusters_broker_names_resolve_to_its_interfaces_inside_the_client_vpc
             1,
             "case {case:?}: every broker name must share ONE cluster DNS name, got {shared:?}"
         );
-        // And the names the cluster REPORTS are the very hosts it published: a client that
-        // reads the bootstrap string addresses a node by the name `ListNodes` reports for it,
-        // and this VPC resolves that name below.
-        assert_eq!(
-            published_hosts,
-            node_names
-                .iter()
-                .map(|name| name.to_ascii_lowercase())
-                .collect::<BTreeSet<String>>(),
-            "case {case:?}: expected the published pairs {pairs:?} to carry the node names \
-             {node_names:?}"
+        // And the names the cluster REPORTS are its nodes' identities rather than the host of a
+        // pair: a client inside this VPC resolves them below, while the pairs above carry the
+        // address this emulator accepts connections at.
+        assert!(
+            published_hosts.is_disjoint(
+                &node_names
+                    .iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect::<BTreeSet<String>>()
+            ),
+            "case {case:?}: expected the published pairs {pairs:?} to carry no node name, got \
+             {published_hosts:?} beside {node_names:?}"
         );
         let cluster_dns_name = shared
             .iter()

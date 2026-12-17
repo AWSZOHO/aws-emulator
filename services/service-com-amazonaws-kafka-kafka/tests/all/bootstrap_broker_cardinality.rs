@@ -193,16 +193,15 @@ async fn every_bootstrap_string_names_one_pair_per_broker_node() {
                 "case {probe:?}: expected one hostname:port pair per broker node, got \
                  {pairs:?}"
             );
-            // Each address is one this emulator serves: every entry carries ONE broker node's
-            // own name, which leads back to the interface the method's socket is bound on, so
-            // a client that took any pair of the string and dialled it verbatim reaches a
-            // broker of this cluster.
+            // Each address is one this emulator serves: every entry carries the address the
+            // core bound the method's socket at, so a client that took any pair of the string
+            // and dialled it verbatim reaches a broker of this cluster.
             let mut ports: BTreeSet<u16> = BTreeSet::new();
             let mut hosts: BTreeSet<String> = BTreeSet::new();
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
                 assert!(
-                    ::service_common::data_plane_addressing::names_the_loopback_interface(&host)
+                    ::service_common::data_plane_addressing::authority_names_a_bound_socket(pair)
                         && port > 0,
                     "case {probe:?}: {pair:?} must name an address this emulator serves"
                 );
@@ -217,9 +216,9 @@ async fn every_bootstrap_string_names_one_pair_per_broker_node() {
             );
             assert_eq!(
                 hosts.len(),
-                pairs.len(),
-                "case {probe:?}: every entry must name a broker node of its own, got {hosts:?} \
-                 in {pairs:?}"
+                1,
+                "case {probe:?}: every entry must name the one interface this emulator accepts \
+                 the method's connections on, got {hosts:?} in {pairs:?}"
             );
         }
     }

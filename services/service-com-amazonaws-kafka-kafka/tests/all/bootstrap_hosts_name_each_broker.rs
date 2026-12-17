@@ -7,14 +7,13 @@
 //! RULE under test: a bootstrap string is DIALLED, so every pair of it is an address THIS
 //! emulator accepts connections at, and the string carries one pair per broker node of the
 //! cluster.
-//! Amazon MSK publishes its nodes by NAME — each node's own `b-<index>` label on the one
+//! Amazon MSK names its nodes NODE BY NODE — each node's own `b-<index>` label on the one
 //! cluster DNS name every node shares, the name `ListNodes` reports — and shares one PORT per
-//! access method across them. This emulator publishes those same names: a client reads broker
-//! identity off `ListNodes`, off the broker metadata and off the bootstrap string alike, and
-//! resolves a node's name wherever this emulator answers names — in the DNS of the cluster's
-//! client VPC, in the register of the planes it serves in process, and through a stock
-//! resolver, which answers the zone those names are composed under with the interface the core
-//! bound its sockets on. The boundary
+//! access method across them. This emulator reports those same names and ANSWERS each of them as
+//! that node where a name reaches it: in the DNS of the cluster's client VPC and in the register
+//! of the planes it serves in process. What a published PAIR carries is the address the core
+//! bound the method's socket on, because a client hands that pair to its own resolver and then
+//! to its socket. The boundary
 //! is the cluster
 //! kind that holds no broker node of its OWN (MSK Serverless provisions them itself): it has
 //! one endpoint and no per-node name, so it publishes one pair, at the address that endpoint
@@ -243,10 +242,11 @@ async fn every_published_pair_is_an_address_this_emulator_answers_a_broker_at() 
             let mut hosts: BTreeSet<String> = BTreeSet::new();
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
-                // The pair leads back to this emulator, and to no zone of AWS's own.
+                // The pair is a socket this emulator bound, and leads to no zone of AWS's own.
                 assert!(
-                    ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-                    "case {probe:?}: expected an address this emulator answers, got {pair:?}"
+                    ::service_common::data_plane_addressing::authority_names_a_bound_socket(pair),
+                    "case {probe:?}: expected a host:port this emulator accepts connections at, \
+                     got {pair:?}"
                 );
                 assert!(
                     !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&host),
@@ -275,22 +275,20 @@ async fn every_published_pair_is_an_address_this_emulator_answers_a_broker_at() 
                 ports.insert(port);
                 hosts.insert(host.to_ascii_lowercase());
             }
-            // ONE PORT, the method's, and one HOST PER BROKER NODE, each of them that node's
-            // own name: a port names the access method, and the host names the node.
+            // ONE PORT, the method's, and ONE HOST, the interface this emulator accepts that
+            // method's connections on: a port names the access method, and the host is where a
+            // client that took the pair really connects.
             assert_eq!(
                 ports.len(),
                 1,
                 "case {probe:?}: expected every entry to carry the method's one port, got \
                  {ports:?} in {pairs:?}"
             );
-            let named: BTreeSet<String> = held
-                .values()
-                .map(|name| name.to_ascii_lowercase())
-                .collect();
             assert_eq!(
-                hosts, named,
-                "case {probe:?}: expected every entry to carry a node's own name, got \
-                 {hosts:?} in {pairs:?}"
+                hosts.len(),
+                1,
+                "case {probe:?}: expected every entry to carry the one host this emulator \
+                 accepts on, got {hosts:?} in {pairs:?}"
             );
             // And every NODE of the cluster is reachable under its OWN name at that method's
             // port, in the register of the planes this emulator serves in process: that is
