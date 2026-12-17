@@ -661,6 +661,22 @@ impl MetadataKind {
         }
     }
 
+    /// The member a record of this kind carries its `properties` in, as a refusal of that
+    /// member names it — `Item.properties`, `User.properties`, `Action.properties`
+    /// (`smithy_query(query="shape", shape="Item,User,Action")`: each of those structures
+    /// carries `properties` beside its own identifier member).
+    ///
+    /// Derived from the kind rather than passed in by each handler, so the batch the
+    /// operation submits and the member a refusal of it names cannot disagree
+    /// ([`parse_properties`] states the refusal against this name).
+    pub fn properties_member(self) -> &'static str {
+        match self {
+            MetadataKind::Items => "Item.properties",
+            MetadataKind::Users => "User.properties",
+            MetadataKind::Actions => "Action.properties",
+        }
+    }
+
     /// How the operation carrying these records words the refusal of a `datasetArn` that
     /// RESOLVES but names a dataset whose type is not [`MetadataKind::dataset_type`].
     ///
@@ -721,19 +737,36 @@ impl Dataset {
     }
 }
 
-/// Why a `Put{Items,Users,Actions}` batch was not ingested. Each handler renders it as
-/// the modelled error of its own operation, which is the same triple for all three.
+/// What a metadata put answers for a `datasetArn` that resolves to a dataset of the type
+/// the put serves while that dataset is marked in use: the sentence naming the submitted
+/// ARN, which is the whole of the modelled `ResourceInUseException` (409) body.
+///
+/// ONE rendering for all three puts, because it is one fault of one kind of resource: the
+/// three operations write into three collections of the same dataset, so the sentence
+/// states the dataset, not the records that were being put into it.
+pub fn dataset_in_use_message(dataset_arn: &str) -> String {
+    format!("The dataset with the ARN {dataset_arn} is in use.")
+}
+
+/// Why a `Put{Items,Users,Actions}` batch was not ingested, with its message already
+/// rendered — the same pair of faults, the same wording and the same statuses for all
+/// three, so each handler is left only the lift of a rendered failure into the modelled
+/// error of its own operation.
 #[derive(Debug, Clone)]
 pub enum MetadataPutError {
-    /// The dataset is marked in use — `ResourceInUseException` (409).
-    InUse,
-    /// A record in the batch is not usable, or would take the collection past
-    /// [`MAX_RECORDS_PER_DATASET_COLLECTION`] — `InvalidInputException` (400).
+    /// The dataset is marked in use — `ResourceInUseException` (409), worded by
+    /// [`dataset_in_use_message`].
+    InUse(String),
+    /// A record in the batch is not usable, the store cannot be reached, or the batch
+    /// would take the collection past [`MAX_RECORDS_PER_DATASET_COLLECTION`] —
+    /// `InvalidInputException` (400).
     InvalidInput(String),
 }
 
-/// Upsert one batch of metadata records (`id`, raw `properties`) into the `kind`
-/// collection of the dataset `dataset_arn`.
+/// Upsert one batch of `submitted` metadata records into the `kind` collection of the
+/// dataset `dataset_arn`, in this service's store in `engine` ([`service_state`] — a store
+/// that cannot be reached is the [`STORE_UNAVAILABLE`] input fault, as it is for every
+/// other operation of this service).
 ///
 /// This is the whole behaviour of `PutItems`, `PutUsers` and `PutActions`, which differ
 /// only in the collection they write and the member they name: a repeated id REPLACES
@@ -771,14 +804,42 @@ pub enum MetadataPutError {
 /// the record's own identifier member names ([`MetadataKind::record_id_member`]), and only
 /// the required-value rule spares it. A dataset registered without a schema is checked
 /// against no columns.
-pub fn put_metadata_records(
+///
+/// `record_members` reads the two members the pass needs off one submitted record — its
+/// own identifier and its raw `properties` — so each handler states only what its own
+/// record type calls them, and the assembly of the batch, the store lookup and the whole
+/// rendering of either failure are stated here once for the three operations.
+pub fn put_metadata_records<Eng, Record>(
+    engine: &Eng,
+    dataset_arn: &str,
+    kind: MetadataKind,
+    submitted: &[Record],
+    record_members: impl for<'a> Fn(&'a Record) -> (&'a str, Option<&'a str>),
+) -> Result<(), MetadataPutError>
+where
+    Eng: Send + Sync + 'static,
+{
+    let state = service_state(engine)
+        .ok_or_else(|| MetadataPutError::InvalidInput(STORE_UNAVAILABLE.to_string()))?;
+    let mut records: Vec<(&str, Option<&str>)> = Vec::with_capacity(submitted.len());
+    for record in submitted {
+        records.push(record_members(record));
+    }
+    let mut store = state.lock();
+    ingest_metadata_records(&mut store, dataset_arn, kind, &records)
+}
+
+/// The pass itself, over a batch already read off the submitted records: one copy of the
+/// rules whatever record type carried them, so the generic entry point above adds no more
+/// than the assembly of the batch.
+fn ingest_metadata_records(
     state: &mut ComAmazonawsPersonalizeeventsAmazonpersonalizeeventsState,
     dataset_arn: &str,
     kind: MetadataKind,
-    member: &str,
     records: &[(&str, Option<&str>)],
 ) -> Result<(), MetadataPutError> {
     let records_type = kind.dataset_type();
+    let member = kind.properties_member();
 
     let dataset = state.dataset_mut(dataset_arn).ok_or_else(|| {
         MetadataPutError::InvalidInput(INVALID_DATASET_ARN_MESSAGE.to_string())
@@ -798,7 +859,7 @@ pub fn put_metadata_records(
     }
 
     if dataset.in_use {
-        return Err(MetadataPutError::InUse);
+        return Err(MetadataPutError::InUse(dataset_in_use_message(dataset_arn)));
     }
 
     let mut parsed = Vec::with_capacity(records.len());
@@ -978,6 +1039,12 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 #[cfg(test)]
 #[path = "state/metadata_put_target_refusal_order.rs"]
 mod metadata_put_target_refusal_order;
+
+/// How the one pass behind the three metadata puts renders either of its failures, driven
+/// through the router.
+#[cfg(test)]
+#[path = "state/metadata_put_failure_rendering.rs"]
+mod metadata_put_failure_rendering;
 
 /// Which tracking ids an action-interaction stream can be ingested through, driven through
 /// the router.

@@ -181,32 +181,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `ctx` carries request metadata only; this operation needs none of it.
         let _ = ctx;
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            PutItemsErrorModeled::InvalidInputException(InvalidInputException {
-                message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
-            })
-        })?;
-
-        let records: Vec<(&str, Option<&str>)> = input
-            .items
-            .iter()
-            .map(|item| (item.item_id.as_str(), item.properties.as_deref()))
-            .collect();
-
+        // The whole ingestion pass — the store lookup, the batch, the target's faults and
+        // the wording of either failure — is `crate::state::put_metadata_records`, shared
+        // with `PutUsers` and `PutActions`; this operation states only which records it
+        // carries and lifts a shared failure into its own modelled error.
         crate::state::put_metadata_records(
-            &mut state.lock(),
+            &*self.engine,
             &input.dataset_arn,
             crate::state::MetadataKind::Items,
-            "Item.properties",
-            &records,
+            &input.items,
+            |item| (item.item_id.as_str(), item.properties.as_deref()),
         )
         .map_err(|failure| match failure {
-            crate::state::MetadataPutError::InUse => {
+            crate::state::MetadataPutError::InUse(message) => {
                 PutItemsErrorModeled::ResourceInUseException(ResourceInUseException {
-                    message: Some(format!(
-                        "The dataset with the ARN {} is in use.",
-                        input.dataset_arn
-                    )),
+                    message: Some(message),
                 })
             }
             crate::state::MetadataPutError::InvalidInput(message) => {
