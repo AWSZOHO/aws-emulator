@@ -41,8 +41,9 @@ pub enum PacketVerdict {
     Drop,
 }
 
-/// ONE packet offered to an endpoint, as its five-tuple — the whole of what a firewall's
-/// header criteria are stated over.
+/// ONE packet offered to an endpoint: its five-tuple — what a firewall's header criteria are
+/// stated over — and the application-layer request the flow it belongs to opened with, which
+/// is what a firewall's application-layer criteria are stated over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectedPacket {
     /// The IANA keyword of the protocol the packet carries, lower case (`tcp`, `udp`).
@@ -55,6 +56,28 @@ pub struct InspectedPacket {
     pub destination: String,
     /// The port it is going to.
     pub destination_port: u16,
+    /// The HTTP request the flow carries, for a packet of a flow the carrying component knows
+    /// one of, and `None` for a flow whose application layer it holds nothing of — where a
+    /// criterion stated over that layer has nothing to match against.
+    pub http: Option<InspectedHttpRequest>,
+}
+
+/// The HTTP request ONE inspected flow opened with, as an application-layer criterion is
+/// stated over it.
+///
+/// A firewall inspects the CONTENT of a flow as well as its addresses — the domain a client
+/// names in a request is the criterion a domain rule is written on — so the component that
+/// carries the flow offers that request beside the five-tuple. Each field is one request field
+/// as the client sent it; a component that carries a flow it knows no request of offers none at
+/// all rather than an empty one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InspectedHttpRequest {
+    /// The host the client named for the request — the value of its `Host` header.
+    pub host: String,
+    /// The method it asked with.
+    pub method: String,
+    /// The target it asked for: the path, with the query after it.
+    pub uri: String,
 }
 
 /// The service that owns firewalls, as the components carrying a packet reach it.
@@ -166,6 +189,7 @@ mod tests {
             source_port: 40_000,
             destination: "10.0.2.10".to_string(),
             destination_port,
+            http: None,
         }
     }
 

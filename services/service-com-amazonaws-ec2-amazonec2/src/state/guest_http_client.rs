@@ -68,7 +68,7 @@ use ::service_common::instance_metadata_service::{
 use ::service_common::posix_shell_session::{ProgramFiles, ProgramStreams};
 
 use super::guest_agents::{machine_path, TRANSFER_PROGRAM};
-use super::guest_network_paths::{GuestConnection, GuestFetch, GuestNetworkView};
+use super::guest_network_paths::{GuestConnection, GuestFetch, GuestHttpRequest, GuestNetworkView};
 use super::guest_services::{served_from, GuestHttpResponse, GuestServer};
 
 /// The status the client exits with when it fetched what it was asked for.
@@ -102,6 +102,13 @@ const LOOPBACK_NAMES: &[&str] = &["localhost", "localhost.localdomain", "ip6-loc
 /// The address a server of this machine sees a request made over that interface come FROM,
 /// which is what its request log carries for one ([`super::guest_services::request_logged`]).
 const OWN_LOOPBACK_ADDRESS: &str = "127.0.0.1";
+
+/// The header a client names the host of its request in, which a program probing a deployment
+/// states itself to ask one server for a document of a named site (`curl -H 'Host: …'`): it is
+/// the host the request is ABOUT, as against the address it is carried to, so it is what a
+/// firewall endpoint on the path inspects the flow's content by
+/// ([`super::guest_network_paths::GuestHttpRequest`]).
+const HOST_HEADER: &str = "host";
 
 /// The destination that names the client's own standard output rather than a file of the
 /// machine, which is how a script pipes what it fetched into the command after it.
@@ -156,8 +163,17 @@ pub fn fetched(
     if !target.own_machine && !network.is_own_machine(&target.host) {
         // An address of ANOTHER machine: what the network between the two does with the packets
         // decides it, and the machine at that address serves the answer out of its own files.
+        // The request is carried as the client SENT it — the `Host` header an invocation names
+        // included, which is what a firewall endpoint on the path inspects the flow's content
+        // by ([`GuestHttpRequest`]).
         let port = u16::try_from(target.port).ok()?;
-        return match network.served(&target.host, port, asked, &target.path) {
+        let host_header = invocation.header(HOST_HEADER);
+        let sent = GuestHttpRequest {
+            method: asked,
+            path: &target.path,
+            host_header: host_header.as_deref(),
+        };
+        return match network.served(&target.host, port, &sent) {
             GuestFetch::Served(answered) => {
                 Some(answer_of(&invocation, &target, &answered, files))
             }

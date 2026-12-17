@@ -60,7 +60,7 @@ use ::std::collections::BTreeMap;
 use ::std::sync::{Arc, Mutex};
 
 use ::service_common::firewall_endpoint_packets::{
-    EndpointPacketFilters, InspectedPacket, PacketVerdict,
+    EndpointPacketFilters, InspectedHttpRequest, InspectedPacket, PacketVerdict,
 };
 use ::service_common::posix_shell_volume::StreamSink;
 
@@ -343,7 +343,11 @@ impl GuestNetworkView {
             self.record_attempt(host, port, None, self.left_the_interface(port));
             return GuestConnection::Unreachable;
         };
-        self.reaches(reached, host, port)
+        // A connection a program OPENS carries no application-layer request of its own: what
+        // the program writes into it afterwards is not something this attempt states, so a
+        // firewall criterion over that layer has nothing of this flow to match
+        // ([`::service_common::firewall_endpoint_packets::InspectedPacket::http`]).
+        self.reaches(reached, host, port, None)
     }
 
     /// What one attempt to `port` did at the interface it LEFT, for a destination this view
@@ -396,11 +400,20 @@ impl GuestNetworkView {
     /// What an attempt to open a connection to `port` at the already-resolved machine `reached`
     /// comes to, RECORDING the flow the account's network carried for it.
     ///
+    /// `http` is the application-layer request the flow opens with, where the program made one
+    /// — what a firewall endpoint on the path states its application-layer criteria over.
+    ///
     /// The one place an attempt of this machine is accounted to the interfaces it crossed, so a
     /// connection and a request made over one are observed alike
     /// ([`Self::record_attempt`]).
-    fn reaches(&self, reached: &ReachableHost, host: &str, port: u16) -> GuestConnection {
-        let outcome = self.path_of(reached, host, port);
+    fn reaches(
+        &self,
+        reached: &ReachableHost,
+        host: &str,
+        port: u16,
+        http: Option<&InspectedHttpRequest>,
+    ) -> GuestConnection {
+        let outcome = self.path_of(reached, host, port, http);
         self.record_attempt(
             &Self::addressed(reached, host),
             port,
@@ -466,13 +479,20 @@ impl GuestNetworkView {
     }
 
     /// What the network does with an attempt to open a connection to `port` at the
-    /// already-resolved machine `reached`.
+    /// already-resolved machine `reached`, whose flow opens with the application-layer request
+    /// `http` where the program made one.
     ///
     /// The decisions are taken in the order the packet meets them: what the network between the
     /// two carries, then the groups on the interface it leaves, then the firewall endpoints the
     /// route sends it through, then the groups on the interface it arrives at, and last what is
     /// listening there.
-    fn path_of(&self, reached: &ReachableHost, host: &str, port: u16) -> PathOutcome {
+    fn path_of(
+        &self,
+        reached: &ReachableHost,
+        host: &str,
+        port: u16,
+        http: Option<&InspectedHttpRequest>,
+    ) -> PathOutcome {
         // What the NETWORK between the two does with the packets, before any security group of
         // either machine is asked: a packet is carried only where each side's subnet holds a
         // route to the other's address — "when determining how to route traffic, we use the
@@ -506,6 +526,10 @@ impl GuestNetworkView {
             source_port: EPHEMERAL_SOURCE_PORT,
             destination: host.to_string(),
             destination_port: port,
+            // ... and what the flow CARRIES, where the program that opened it stated a request:
+            // a firewall inspects the content of a flow as well as its addresses, and the
+            // request this machine sent is what such a criterion is matched against.
+            http: http.cloned(),
         };
         if let Some(filters) = self.filters.as_ref() {
             for endpoint_id in &reached.endpoints_on_path {
@@ -552,11 +576,16 @@ impl GuestNetworkView {
     /// ([`served_by`]), so a document fetched from another machine and one fetched from inside
     /// it cannot be two different documents.
     ///
+    /// `request` is what the client SENT, which is both what the server at that address is
+    /// asked for and what a firewall endpoint on the path states its application-layer criteria
+    /// over: a firewall inspects the content of a flow — the host a request names above all —
+    /// and not only the addresses it is carried between.
+    ///
     /// `None` for an address no machine of this account has an answer for in this view — the
     /// machine the view belongs to included, whose own loopback is a request that never leaves
     /// it and is answered where that request is read ([`super::guest_http_client`]).
     #[must_use]
-    pub fn served(&self, host: &str, port: u16, method: &str, path: &str) -> GuestFetch {
+    pub fn served(&self, host: &str, port: u16, request: &GuestHttpRequest<'_>) -> GuestFetch {
         let host = host.trim();
         let Some(reached) = self.reached(host) else {
             // Nothing of this account's own network has that address, so this view carries no
@@ -566,17 +595,24 @@ impl GuestNetworkView {
             self.record_attempt(host, port, None, self.left_the_interface(port));
             return GuestFetch::NotServed(GuestConnection::Unreachable);
         };
-        match self.reaches(reached, host, port) {
+        let inspected = request.inspected(host);
+        match self.reaches(reached, host, port, Some(&inspected)) {
             GuestConnection::Opened => match reached.servers.get(&i32::from(port)) {
                 Some(server) => {
-                    let answered = served_by(server, &reached.files, method, path);
+                    let answered = served_by(server, &reached.files, request.method, request.path);
                     // The machine that answered LOGGED the request, the way its server logs
                     // every request it answers ([`super::guest_services::request_logged`]) —
                     // recorded here and written into that machine's own storage once the
                     // program that made it is over, for the same reason the flow is
                     // ([`Self::record_attempt`]): this view is read while the store's guard is
                     // held and the program runs with it given up.
-                    self.record_request_logged(reached, server, &answered, method, path);
+                    self.record_request_logged(
+                        reached,
+                        server,
+                        &answered,
+                        request.method,
+                        request.path,
+                    );
                     GuestFetch::Served(answered)
                 }
                 // Unreachable in practice: a connection is OPENED only where that port is one
@@ -662,6 +698,37 @@ impl GuestNetworkView {
             .lock()
             .map(|mut logged| ::std::mem::take(&mut *logged))
             .unwrap_or_default()
+    }
+}
+
+/// ONE HTTP request a program inside a guest makes to another machine of the account, as the
+/// client SENT it.
+///
+/// What the server at that address is asked for, and — because a firewall endpoint on the path
+/// inspects the content of the flow as well as its addresses — what the application-layer
+/// criteria of a rule crossing that path are matched against
+/// ([`::service_common::firewall_endpoint_packets::InspectedHttpRequest`]).
+#[derive(Debug, Clone, Copy)]
+pub struct GuestHttpRequest<'a> {
+    /// The method it asks with.
+    pub method: &'a str,
+    /// The target it asks for: the path, with the query after it.
+    pub path: &'a str,
+    /// The `Host` header the client sends with it, where the invocation that made it named one
+    /// of its own; `None` leaves the host the ADDRESS the request is made to, which is what a
+    /// client states for a request carrying no header of its own.
+    pub host_header: Option<&'a str>,
+}
+
+impl GuestHttpRequest<'_> {
+    /// The request as a firewall's application-layer criteria are stated over it, made to
+    /// `host`.
+    fn inspected(&self, host: &str) -> InspectedHttpRequest {
+        InspectedHttpRequest {
+            host: self.host_header.unwrap_or(host).trim().to_string(),
+            method: self.method.trim().to_string(),
+            uri: self.path.to_string(),
+        }
     }
 }
 

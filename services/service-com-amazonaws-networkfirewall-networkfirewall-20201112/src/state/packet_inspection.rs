@@ -26,8 +26,11 @@
 //!   `aws:forward_to_sfe` "forwards it to the stateful rule engine for inspection"
 //!   (`RuleDefinition$Actions`);
 //! * the STATEFUL stage decides a packet the stateless stage forwarded. The stateful rules of
-//!   the referenced rule groups are compared against the packet's five-tuple
-//!   ([`Header`]-matching below), and a matched rule's action decides it: "PASS — permits the
+//!   the referenced rule groups are compared against the flow — its five-tuple
+//!   ([`Header`]-matching below) and the criteria a rule states over the flow's own
+//!   APPLICATION layer ([`super::application_criteria`]: a protocol keyword naming an
+//!   application protocol, the `content` its options state over a buffer of the request, and
+//!   the targets of a domain list rule group) — and a matched rule's action decides it: "PASS — permits the
 //!   packets to go to the intended destination", "DROP — blocks the packets from going to the
 //!   intended destination", "ALERT — sends an alert log message", "REJECT — drops traffic that
 //!   matches the conditions of the stateful rule" (`StatefulRule$Action`). So `PASS` and
@@ -73,8 +76,9 @@ use ::service_common::firewall_endpoint_packets::{
 };
 use ::suricatax_rule_parser::scanner::{RuleScanEvent, RuleScanner};
 
-use crate::ops::types::{Header, MatchAttributes, RuleGroup, StatefulRule};
+use crate::ops::types::{Header, MatchAttributes, RuleGroup, RuleOption, StatefulRule};
 
+use super::application_criteria::{application_protocol_match, domain_list_action, ContentCriteria};
 use super::{
     effective_rule_order, service_state, ComAmazonawsNetworkfirewallNetworkfirewall20201112State,
     ATTACHMENT_READY, FIREWALL_READY, RULE_GROUP_STATEFUL, RULE_GROUP_STATELESS, STRICT_RULE_ORDER,
@@ -92,10 +96,14 @@ const STATELESS_FORWARD: &str = "aws:forward_to_sfe";
 
 /// The `StatefulAction` values, as `StatefulRule$Action` spells them
 /// (`smithy_query(query="shape",shape="StatefulAction")`).
-const STATEFUL_PASS: &str = "PASS";
-const STATEFUL_DROP: &str = "DROP";
-const STATEFUL_ALERT: &str = "ALERT";
-const STATEFUL_REJECT: &str = "REJECT";
+///
+/// `pub(crate)` because a DOMAIN LIST rule group states the same actions as the behaviour its
+/// `GeneratedRulesType` names, which is read beside the rest of a rule's application-layer
+/// criteria ([`super::application_criteria`]).
+pub(crate) const STATEFUL_PASS: &str = "PASS";
+pub(crate) const STATEFUL_DROP: &str = "DROP";
+pub(crate) const STATEFUL_ALERT: &str = "ALERT";
+pub(crate) const STATEFUL_REJECT: &str = "REJECT";
 
 /// The spelling a header criterion uses for "match with any": "to match with any address,
 /// specify `ANY`" (`Header$Source`), and the same for a port (`Header$SourcePort`).
@@ -351,18 +359,31 @@ fn stateful_action_verdict(action: &str) -> PacketVerdict {
 /// The actions of every rule of `group` that `packet` matches, in the order the rules were
 /// given.
 ///
-/// A stateful rule group states its rules in either of the two forms the model carries, and
-/// both are read: the structured `StatefulRules`, and the `RulesString` "provided in Suricata
-/// compatible rules", "with one rule per line" — whose header is read with the same scanner
-/// this service reads a submitted rules string with ([`super::stateful_rules`]), so nothing
-/// here parses that format itself.
+/// A stateful rule group states its rules in the forms the model carries, and each is read: the
+/// structured `StatefulRules`, the `RulesString` "provided in Suricata compatible rules", "with
+/// one rule per line" — whose header and options are read with the same scanner this service
+/// reads a submitted rules string with ([`super::stateful_rules`]), so nothing here parses that
+/// format itself — and the `RulesSourceList` of a domain list rule group, whose targets are a
+/// criterion over the flow's own content like a rule's `content` options
+/// ([`super::application_criteria`]).
+///
+/// A rule matches only where EVERY criterion it states matches: its header, and the criteria
+/// its options state over the application layer of the flow.
 fn matching_stateful_actions(group: &RuleGroup, packet: &InspectedPacket) -> Vec<String> {
     let mut actions: Vec<String> = group
         .rules_source
         .stateful_rules
         .iter()
         .flatten()
-        .filter(|rule| header_matches(&rule.header, packet))
+        .filter(|rule| {
+            header_matches(&rule.header, packet)
+                && ContentCriteria::stated_by(
+                    rule.rule_options
+                        .iter()
+                        .map(|option| (option.keyword.as_str(), stated_setting(option))),
+                )
+                .matched_by(packet)
+        })
         .map(|rule: &StatefulRule| rule.action.trim().to_ascii_uppercase())
         .collect();
     let from_string = group
@@ -372,21 +393,43 @@ fn matching_stateful_actions(group: &RuleGroup, packet: &InspectedPacket) -> Vec
         .map(|rules| {
             super::suricata_rule_lines(rules)
                 .filter_map(scanned_rule)
-                .filter(|(_, header)| header_matches(header, packet))
-                .map(|(action, _)| action)
+                .filter(|(_, header, criteria)| {
+                    header_matches(header, packet) && criteria.matched_by(packet)
+                })
+                .map(|(action, _, _)| action)
                 .collect::<Vec<String>>()
         })
         .unwrap_or_default();
     actions.extend(from_string);
+    actions.extend(
+        group
+            .rules_source
+            .rules_source_list
+            .as_ref()
+            .and_then(|list| domain_list_action(list, packet))
+            .map(str::to_string),
+    );
     actions
 }
 
-/// The action and the header one rule of a Suricata flat-format rules string states, read with
-/// the scanner — `None` for a rule the scanner could not read a whole header out of, which
-/// states no criteria this service can compare a packet against.
-fn scanned_rule(rule: &str) -> Option<(String, Header)> {
+/// The setting one structured rule option states, as a `content` reading takes it: "rule
+/// options have zero or more setting values" (`RuleOption$Settings`), and the ones read here
+/// carry at most one.
+fn stated_setting(option: &RuleOption) -> Option<&str> {
+    option
+        .settings
+        .as_deref()
+        .and_then(<[String]>::first)
+        .map(String::as_str)
+}
+
+/// The action, the header and the application-layer criteria one rule of a Suricata flat-format
+/// rules string states, read with the scanner — `None` for a rule the scanner could not read a
+/// whole header out of, which states no criteria this service can compare a packet against.
+fn scanned_rule(rule: &str) -> Option<(String, Header, ContentCriteria)> {
     let mut action: Option<String> = None;
     let mut header = Header::default();
+    let mut options: Vec<(String, Option<String>)> = Vec::new();
     for event in RuleScanner::new(rule) {
         match event {
             Ok(RuleScanEvent::Action(token)) => action = Some(token.trim().to_ascii_uppercase()),
@@ -398,6 +441,7 @@ fn scanned_rule(rule: &str) -> Option<(String, Header)> {
             Ok(RuleScanEvent::DestPort(token)) => {
                 header.destination_port = token.trim().to_string();
             }
+            Ok(RuleScanEvent::Option { name, value }) => options.push((name, value)),
             Ok(_) => {}
             Err(_) => break,
         }
@@ -406,7 +450,12 @@ fn scanned_rule(rule: &str) -> Option<(String, Header)> {
     if header.protocol.is_empty() || header.source.is_empty() || header.destination.is_empty() {
         return None;
     }
-    Some((action, header))
+    let criteria = ContentCriteria::stated_by(
+        options
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_deref())),
+    );
+    Some((action, header, criteria))
 }
 
 /// The `StatefulRuleDirection` the arrow a Suricata rule is written with states: `<>` is the
@@ -427,7 +476,7 @@ fn direction_of(arrow: &str) -> String {
 /// for example `1990:1994`", and the direction decides whether the packet's own orientation is
 /// compared one way or both ([`DIRECTION_ANY`]).
 fn header_matches(header: &Header, packet: &InspectedPacket) -> bool {
-    if !protocol_matches(&header.protocol, &packet.protocol) {
+    if !protocol_matches(&header.protocol, packet) {
         return false;
     }
     let forward = address_matches(&header.source, &packet.source)
@@ -446,11 +495,19 @@ fn header_matches(header: &Header, packet: &InspectedPacket) -> bool {
         && port_matches(&header.destination_port, packet.source_port)
 }
 
-/// Whether the protocol criterion `stated` matches a packet of `carried`: `IP` matches every
-/// protocol, and every other value names one.
-fn protocol_matches(stated: &str, carried: &str) -> bool {
+/// Whether the protocol criterion `stated` matches the flow `packet` belongs to: `IP` matches
+/// every protocol, a keyword naming an APPLICATION protocol matches a flow carrying that
+/// protocol ([`application_protocol_match`], where that reading lives), and every other value
+/// names the transport the packet itself carries.
+fn protocol_matches(stated: &str, packet: &InspectedPacket) -> bool {
     let stated = stated.trim();
-    stated.eq_ignore_ascii_case(HEADER_EVERY_PROTOCOL) || stated.eq_ignore_ascii_case(carried)
+    if stated.eq_ignore_ascii_case(HEADER_EVERY_PROTOCOL) {
+        return true;
+    }
+    if let Some(carries_it) = application_protocol_match(stated, packet) {
+        return carries_it;
+    }
+    stated.eq_ignore_ascii_case(&packet.protocol)
 }
 
 /// Whether the address criterion `stated` covers `address`: `ANY` covers every address, and

@@ -7,7 +7,11 @@
 //! rules and, for a packet they forward (`aws:forward_to_sfe`), the stateful rules of the
 //! referenced rule groups, where a matched rule's action decides it (`DROP` and `REJECT` stop
 //! the packet, `PASS` and `ALERT` leave it on its way) and a packet no rule matches takes the
-//! policy's own default actions. A packet whose route names no firewall endpoint is evaluated
+//! policy's own default actions. A rule matches a flow only when EVERY criterion it states
+//! matches it, and the criteria include the ones stated over the flow's own APPLICATION layer:
+//! a protocol keyword naming an application protocol, and the `content` a rule's options state
+//! over a buffer of the request — `http.host` being the host the request named, which is what a
+//! domain rule is written on. A packet whose route names no firewall endpoint is evaluated
 //! against nothing.
 //!
 //! The only client that can OBSERVE a packet-level decision is one inside the network, so the
@@ -71,6 +75,12 @@ const BLOCKED: &str = "BLOCKED";
 /// The `Protocol` a stateful rule header names TCP by
 /// (`smithy_query(query="shape",shape="StatefulRuleProtocol")`).
 const TCP: &str = "TCP";
+
+/// The domain the stateful DOMAIN rule below names, and the other two domains the same probe
+/// asks the same server for: one under the named domain, and one unrelated to it.
+const BLOCKED_HOST: &str = "blocked.example.internal";
+const SUBDOMAIN_HOST: &str = "shop.blocked.example.internal";
+const OTHER_HOST: &str = "other.example.internal";
 
 /// One network the test builds, as Amazon EC2 minted it.
 struct Network {
@@ -442,6 +452,25 @@ fn probe_program(ports: &[i32]) -> String {
     program
 }
 
+/// The console of `instance_id`, decoded — what the guest's own boot program wrote.
+async fn console_of(ec2: &::aws_sdk_ec2::Client, case: &str, instance_id: &str) -> String {
+    let output = ec2
+        .get_console_output()
+        .instance_id(instance_id)
+        .send()
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: EC2 must serve the console of {instance_id}: {error:?}")
+        });
+    output
+        .output()
+        .map(|encoded| {
+            String::from_utf8_lossy(&::aws_smithy_types::base64::decode(encoded).unwrap_or_default())
+                .into_owned()
+        })
+        .unwrap_or_default()
+}
+
 /// Poll the console of `instance_id` until it reports every port of `ports`, and answer what it
 /// reported for each.
 async fn probed_ports(
@@ -452,23 +481,7 @@ async fn probed_ports(
 ) -> BTreeMap<i32, String> {
     let deadline = Instant::now() + CONDITION_DEADLINE;
     loop {
-        let output = ec2
-            .get_console_output()
-            .instance_id(instance_id)
-            .send()
-            .await
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: EC2 must serve the console of {instance_id}: {error:?}")
-            });
-        let console = output
-            .output()
-            .map(|encoded| {
-                String::from_utf8_lossy(
-                    &::aws_smithy_types::base64::decode(encoded).unwrap_or_default(),
-                )
-                .into_owned()
-            })
-            .unwrap_or_default();
+        let console = console_of(ec2, case, instance_id).await;
         let reported: BTreeMap<i32, String> = ports
             .iter()
             .filter_map(|port| {
@@ -616,4 +629,214 @@ async fn a_stateful_drop_rule_stops_the_port_it_names_on_the_routed_path() {
              got {read:?}"
         );
     }
+}
+
+/// Create a STATEFUL rule group named `name` whose rules are the Suricata flat-format
+/// `rules_string`, and answer its ARN.
+async fn create_rules_string_group(
+    harness: &Harness,
+    case: &str,
+    name: &str,
+    rules_string: &str,
+) -> String {
+    let (status, body) = harness
+        .call(
+            "CreateRuleGroup",
+            &json!({
+                "RuleGroupName": name,
+                "Type": "STATEFUL",
+                "Capacity": 100,
+                "RuleGroup": { "RulesSource": { "RulesString": rules_string } },
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateRuleGroup must be served, got {status} {body:?}"
+    );
+    string_at(&body, &["RuleGroupResponse", "RuleGroupArn"]).to_string()
+}
+
+/// The boot program of a probing instance for the DOMAIN rule: it asks the ONE server at
+/// [`TARGET_ADDRESS`] for a document once per host of `hosts`, naming that host in the request's
+/// own `Host` header, and reports on its own console whether the request was answered.
+///
+/// Every request goes to the same address and the same port, so the only thing that differs
+/// between them is the host the request names — which is what the rule under test is written
+/// on.
+fn host_probe_program(hosts: &[&str]) -> String {
+    let mut program = String::from("#!/bin/bash\n");
+    for host in hosts {
+        program.push_str(&format!(
+            "curl -s -m 5 -H \"Host: {host}\" http://{TARGET_ADDRESS}:{OPEN_PORT}/ && \
+             echo HOST-{host}={ALLOWED} || echo HOST-{host}={BLOCKED}\n"
+        ));
+    }
+    program
+}
+
+/// Poll the console of `instance_id` until it reports every host of `hosts`, and answer what it
+/// reported for each.
+async fn probed_hosts(
+    ec2: &::aws_sdk_ec2::Client,
+    case: &str,
+    instance_id: &str,
+    hosts: &[&str],
+) -> BTreeMap<String, String> {
+    let deadline = Instant::now() + CONDITION_DEADLINE;
+    loop {
+        let console = console_of(ec2, case, instance_id).await;
+        let reported: BTreeMap<String, String> = hosts
+            .iter()
+            .filter_map(|host| {
+                for verdict in [ALLOWED, BLOCKED] {
+                    if console.contains(&format!("HOST-{host}={verdict}")) {
+                        return Some(((*host).to_string(), verdict.to_string()));
+                    }
+                }
+                None
+            })
+            .collect();
+        if reported.len() == hosts.len() {
+            return reported;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the probe never reported every host of {hosts:?}; it reported \
+             {reported:?} and its console is {console:?}"
+        );
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// RULE: a stateful rule whose options state a `content` over the host of the request — the
+/// domain rule a client deploys a firewall for — stops the flows whose request names that
+/// domain and leaves every other flow to the same server alone, and a flow whose route names no
+/// firewall endpoint is evaluated against nothing.
+#[tokio::test]
+async fn a_stateful_domain_rule_stops_the_requests_naming_the_domain_it_matches_on() {
+    let case = "a stateful rule matching the host of an HTTP request";
+    let harness = Harness::with_ec2();
+    let ec2 = harness.ec2();
+    let network = create_network(&ec2, case).await;
+    // The rule a client writes to filter on a domain: the application protocol as its protocol
+    // keyword, and the domain as a `content` over the request's own host buffer.
+    let rule_group = create_rules_string_group(
+        &harness,
+        case,
+        "drops-one-domain",
+        &format!(
+            "drop http any any -> any any (http.host; content:\"{BLOCKED_HOST}\"; \
+             msg:\"block domain\"; sid:1; rev:1;)"
+        ),
+    )
+    .await;
+    let endpoint_id = create_firewall(
+        &harness,
+        case,
+        "inspecting",
+        &network.vpc_id,
+        &network.firewall_subnet,
+        &["aws:forward_to_sfe"],
+        &[rule_group],
+    )
+    .await;
+    route_subnet(
+        &ec2,
+        case,
+        &network.vpc_id,
+        &network.workload_subnet,
+        TARGET_CIDR,
+        Some(&endpoint_id),
+    )
+    .await;
+    route_subnet(
+        &ec2,
+        case,
+        &network.vpc_id,
+        &network.target_subnet,
+        WORKLOAD_CIDR,
+        Some(&endpoint_id),
+    )
+    .await;
+    route_subnet(
+        &ec2,
+        case,
+        &network.vpc_id,
+        &network.bypass_subnet,
+        TARGET_CIDR,
+        None,
+    )
+    .await;
+
+    let image_id = published_image(&ec2, case).await;
+    let target = launch(
+        &ec2,
+        case,
+        &image_id,
+        &network.target_subnet,
+        &network.security_group_id,
+        Some(TARGET_ADDRESS),
+        &target_program(),
+    )
+    .await;
+    let probed = [BLOCKED_HOST, SUBDOMAIN_HOST, OTHER_HOST];
+    let workload = launch(
+        &ec2,
+        case,
+        &image_id,
+        &network.workload_subnet,
+        &network.security_group_id,
+        None,
+        &host_probe_program(&probed),
+    )
+    .await;
+    let bypass = launch(
+        &ec2,
+        case,
+        &image_id,
+        &network.bypass_subnet,
+        &network.security_group_id,
+        None,
+        &host_probe_program(&[BLOCKED_HOST]),
+    )
+    .await;
+    assert_ne!(
+        target, workload,
+        "case {case:?}: expected two instances, got one id twice"
+    );
+
+    // (the case, the host the request names, what the probe through the endpoint must report)
+    let rows: &[(&str, &str, &str)] = &[
+        ("the domain the rule names", BLOCKED_HOST, BLOCKED),
+        (
+            "a subdomain under the domain the rule names",
+            SUBDOMAIN_HOST,
+            BLOCKED,
+        ),
+        (
+            "another domain, on the same server and port",
+            OTHER_HOST,
+            ALLOWED,
+        ),
+    ];
+    let reported = probed_hosts(&ec2, case, &workload, &probed).await;
+    for (row, host, expected) in rows {
+        let read = reported.get(*host).cloned().unwrap_or_default();
+        assert_eq!(
+            read, *expected,
+            "case {row:?}: expected a request naming {host} to be {expected}, got {read:?}"
+        );
+    }
+
+    // The control: the same request, to the same server, from a subnet whose route table names
+    // no firewall endpoint — so what stopped it above is the firewall's own inspection of the
+    // flow's content and not the host, the groups or the port.
+    let unfiltered = probed_hosts(&ec2, case, &bypass, &[BLOCKED_HOST]).await;
+    let read = unfiltered.get(BLOCKED_HOST).cloned().unwrap_or_default();
+    assert_eq!(
+        read, ALLOWED,
+        "case \"no firewall endpoint on the route\": expected a request naming {BLOCKED_HOST} \
+         to be {ALLOWED}, got {read:?}"
+    );
 }

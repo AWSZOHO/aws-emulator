@@ -18,6 +18,7 @@ use crate::ops::types::{
     SourceMetadata, StatelessRule, SubnetMapping, SummaryConfiguration, SyncState, Tag,
 };
 
+pub mod application_criteria;
 pub mod firewall_endpoints;
 pub mod firewall_policies_v2;
 pub mod log_destinations;
