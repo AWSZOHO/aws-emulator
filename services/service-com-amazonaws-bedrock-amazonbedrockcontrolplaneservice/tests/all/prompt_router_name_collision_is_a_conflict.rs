@@ -3,14 +3,16 @@
 //! `CreatePromptRouter` for a `promptRouterName` the account and region already holds.
 //!
 //! The rule, asserted over a SET of inputs rather than over one recorded request: a name
-//! another router of this account and region already holds is a CONFLICT with that router,
-//! so the create is refused 400 `ConflictException` — the class the operation models for a
-//! conflict, beside the `ValidationException` it models for a value the service cannot read
-//! — in the sentence that names the name asked for and the id of the router holding it, and,
-//! being a refusal, it writes nothing: the router holding the name keeps every member it was
-//! created with, exactly one router of the account carries the name, the refused request's
-//! `clientRequestToken` is not recorded, and the next create under a free name is admitted
-//! and readable.
+//! another router of this account and region already holds is a value of the request the
+//! service cannot accept, so the create is refused 400 `ValidationException` in the sentence
+//! that names the name asked for, and, being a refusal, it writes nothing: the router
+//! holding the name keeps every member it was created with, exactly one router of the
+//! account carries the name, the refused request's `clientRequestToken` is not recorded, and
+//! the next create under a free name is admitted and readable.
+//!
+//! The class and the sentence are the ones this service answers with
+//! ([`crate::state::duplicate_prompt_router_message`]), which the crate's own refusal-wording
+//! suite reads at the same operation.
 //!
 //! `promptRouterName` is documented "The name must be unique within your Amazon Web
 //! Services account in the current region" and is modelled `PromptRouterName`, length
@@ -27,7 +29,7 @@
 
 use serde_json::{json, Value};
 
-use crate::support::{emulator, job_id_of, label, Emulator};
+use crate::support::{emulator, label, Emulator};
 
 /// Foundation-model ARNs `PromptRouterTargetModel$modelArn` admits
 /// (`smithy_query(query="shape",shape="PromptRouterTargetModel")`: the member targets
@@ -40,11 +42,13 @@ const MODEL_ARNS: &[&str] = &[
 ];
 
 /// The sentence Amazon Bedrock answers for a name another prompt router already holds. The
-/// fixed text is `A router named `, ` already exists: ` and `.`; the variable parts are the
-/// name THE REQUEST asked for and the id of the router that HOLDS it, read out of that
-/// router's own ARN.
-fn already_exists(prompt_router_name: &str, held_by_id: &str) -> String {
-    format!("A router named {prompt_router_name} already exists: {held_by_id}.")
+/// fixed text is `Failed to create the resource because the prompt router with name ` and
+/// ` already exists.`; the one variable part is the name THE REQUEST asked for.
+fn already_exists(prompt_router_name: &str) -> String {
+    format!(
+        "Failed to create the resource because the prompt router with name \
+         {prompt_router_name} already exists."
+    )
 }
 
 /// A create body with only the required members, at a routing criteria the service accepts.
@@ -187,12 +191,12 @@ async fn a_name_another_router_holds_is_refused_as_the_conflict_it_is() {
         );
         assert_eq!(
             refused.error.as_deref(),
-            Some("ConflictException"),
-            "case {case}: a taken name conflicts with the router holding it, so it is \
-             reported as ConflictException, got {:?}",
+            Some("ValidationException"),
+            "case {case}: a taken name is a value of the request the service cannot accept, \
+             so it is reported as ValidationException, got {:?}",
             refused.error
         );
-        let expected = already_exists(&row.name, &job_id_of(&arn));
+        let expected = already_exists(&row.name);
         let stated = refused
             .body
             .get("message")

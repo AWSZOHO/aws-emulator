@@ -13,8 +13,10 @@
 //! downstream check a client makes of a deployed network — that a public subnet routes
 //! `0.0.0.0/0` to the gateway, that an isolated one does not — starts from it.
 //!
-//! A sibling suite (`default_vpc_internet_path_runs_ecs_tasks`) pins this filter over the
-//! Region's ambient default network, and `cloudformation_ec2_cdk_vpc_estate` pins the route
+//! Amazon EC2's own suite
+//! (`services/service-com-amazonaws-ec2-amazonec2/tests/all/default_vpc_internet_path.rs`)
+//! pins this filter over the Region's ambient default network, and
+//! `cloudformation_ec2_cdk_vpc_estate` pins the route
 //! tables of a stack-shaped VPC; what is pinned HERE is the attachment a STACK made, read
 //! back the way a client that holds only the stack's `VpcId` output has to read it.
 //!

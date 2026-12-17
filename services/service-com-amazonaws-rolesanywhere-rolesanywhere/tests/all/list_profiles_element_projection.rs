@@ -22,9 +22,10 @@
 //! create filled in (nothing, the required field alone, the required field with a subject
 //! type, every field — spanning both values of `TipSubjectType` and both of
 //! `TipSubjectSource`), which other optional members the create carried, how many profiles
-//! the one store holds, how large a page the listing is asked for, and which operation
-//! wrote the record last (the create, a partial update, the enablement pair or the
-//! attribute-mapping pair).
+//! the one store holds, how large a page the listing is asked for, which operation wrote
+//! the record last (the create, a partial update, the enablement pair or the
+//! attribute-mapping pair), and which name the profile is stored under (every length bound
+//! and character class `ResourceName` admits, generated names included).
 //!
 //! The harness below is local to this suite, as in each sibling suite.
 
@@ -727,5 +728,135 @@ async fn a_listed_element_is_the_record_every_write_path_answers_with() {
             "case {case:?}: a write naming no TIP settings must leave the listed element \
              carrying tipConfiguration {expected_written:?}, got {actual_written:?}"
         );
+    }
+}
+
+/// One row per name a profile can be stored under, with the TIP settings its create
+/// carries.
+///
+/// `ProfileDetail$name` is a `ResourceName`: 1 to 255 characters matching
+/// `^[ a-zA-Z0-9-_]*$` (`smithy_query(query="shape", shape="ProfileDetail")`, member
+/// `name`, and `smithy_query(query="shape", shape="ResourceName")`). The rows span both
+/// published length bounds and each class of character that pattern admits — letters of
+/// either case, digits, the space, the hyphen and the underscore — including the
+/// machine-generated form a probe or an infrastructure tool mints, with and without
+/// submitted settings.
+fn name_rows() -> Vec<(&'static str, String, Option<Value>)> {
+    vec![
+        ("shortest-name", "a".to_string(), None),
+        ("longest-name", "n".repeat(255), None),
+        ("name-with-spaces", "profile with spaces".to_string(), None),
+        (
+            "generated-name",
+            "probe-rolesanywhere-ts-0f31ad7c".to_string(),
+            None,
+        ),
+        (
+            "every-character-class",
+            "Profile_09 name-X".to_string(),
+            Some(json!({
+                "status": "ENABLED",
+                "subjectSource": "x509SAN/URI",
+                "subjectType": "workload",
+            })),
+        ),
+        (
+            "longest-name-with-settings",
+            format!("Z{}", "m".repeat(254)),
+            Some(json!({"status": "ENABLED"})),
+        ),
+    ]
+}
+
+/// The completeness of a listed element is a property of the stored record, not of the
+/// profile's name: every name `ResourceName` admits reaches an element carrying the whole
+/// `ProfileDetail` — trusted identity propagation settings included, at whatever its own
+/// write left them — and a name one character past the published upper bound stores no
+/// profile for the listing to report at all.
+#[tokio::test]
+async fn the_element_projection_does_not_depend_on_the_profile_name() {
+    let client = Client::new();
+
+    let mut stored: Vec<(&'static str, Option<Value>, String)> = Vec::new();
+    for (case, name, submitted) in name_rows() {
+        let mut body = json!({
+            "name": name,
+            "roleArns": [role_arn("NamedRow")],
+        });
+        if let Some(submitted) = &submitted {
+            body.as_object_mut()
+                .expect("an object")
+                .insert("tipConfiguration".to_string(), submitted.clone());
+        }
+        let created = client.create_profile(body).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: expected CreateProfile 201, got {created:?}"
+        );
+        let profile = created.profile(case);
+        assert_eq!(
+            profile.get("name").and_then(Value::as_str),
+            Some(name.as_str()),
+            "case {case:?}: the create must store the name it was given, got {profile:?}"
+        );
+        let id = profile
+            .get("profileId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("case {case:?}: a create must mint a profileId"));
+        stored.push((case, submitted, id));
+    }
+
+    // One character past the upper length bound is not a profile, so nothing of it can
+    // reach the listing.
+    let over_bound = client
+        .create_profile(json!({
+            "name": "o".repeat(256),
+            "roleArns": [role_arn("TooLong")],
+        }))
+        .await;
+    assert_eq!(
+        over_bound.status, 400,
+        "case \"name one past the 255-character bound\": expected a validation refusal, got \
+         {over_bound:?}"
+    );
+
+    for page_size in [None, Some(2)] {
+        let paging = match page_size {
+            None => "whole listing".to_string(),
+            Some(size) => format!("pageSize={size}"),
+        };
+        let elements = client.listed_elements(&paging, page_size).await;
+        assert_eq!(
+            elements.len(),
+            stored.len(),
+            "case {paging:?}: expected {} elements, got {elements:?}",
+            stored.len()
+        );
+
+        for (row, submitted, id) in &stored {
+            let case = format!("{paging}/{row}");
+            let listed = element_for(&case, &elements, id);
+            let expected = expected_tip_configuration(submitted.as_ref());
+            let actual = listed.get("tipConfiguration").cloned();
+            assert_eq!(
+                actual.as_ref(),
+                Some(&expected),
+                "case {case:?}: the listed element must carry tipConfiguration {expected:?}, \
+                 got {actual:?}"
+            );
+
+            let read = client.get_profile(id).await;
+            assert_eq!(
+                read.status, 200,
+                "case {case:?}: expected GetProfile 200, got {read:?}"
+            );
+            assert_eq!(
+                listed,
+                read.profile(&case),
+                "case {case:?}: the listed element must report the record GetProfile answers \
+                 with, got {listed:?}"
+            );
+        }
     }
 }
