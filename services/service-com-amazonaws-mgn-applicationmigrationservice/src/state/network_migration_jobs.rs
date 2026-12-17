@@ -13,7 +13,7 @@
 use std::time::{Duration, SystemTime};
 
 use super::*;
-use crate::ops::types::NetworkMigrationAnalysisResult;
+use crate::ops::types::{NetworkMigrationAnalysisJobDetails, NetworkMigrationAnalysisResult};
 
 /// The most network migration mapping jobs this store holds at a time — per account AND
 /// in total.
@@ -611,6 +611,26 @@ impl NetworkMigrationAnalysisJob {
             None
         } else {
             Some(self.completes_at)
+        }
+    }
+
+    /// This job as the model's `NetworkMigrationAnalysisJobDetails` structure — the shape
+    /// `ListNetworkMigrationAnalyses` lists — as of `now`.
+    ///
+    /// Every member is read from the job's own record and stored instants, exactly as
+    /// [`NetworkMigrationMappingJob::to_shape`] reads a mapping job's: `endedAt` is absent
+    /// while the run is still analysing, and `statusDetails` is the job's detail entries,
+    /// which for a run the emulator carried to its due instant without incident is the empty
+    /// list ([`NETWORK_MIGRATION_JOB_NO_STATUS_DETAILS`]).
+    pub fn to_shape(&self, now: SystemTime) -> NetworkMigrationAnalysisJobDetails {
+        NetworkMigrationAnalysisJobDetails {
+            job_id: Some(self.job_id.clone()),
+            network_migration_execution_id: Some(self.network_migration_execution_id.clone()),
+            network_migration_definition_id: Some(self.network_migration_definition_id.clone()),
+            created_at: Some(to_date_time(self.created_at)),
+            ended_at: self.ended_at(now).map(to_date_time),
+            status: Some(self.status(now).to_string()),
+            status_details: Some(NETWORK_MIGRATION_JOB_NO_STATUS_DETAILS.to_string()),
         }
     }
 
