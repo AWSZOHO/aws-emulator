@@ -1,0 +1,31 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: ecs__events__logs__sqs.ecs-container-oom-kill-reason-matches-eventbridge-task-state-change-detail
+Issue-Finder-Service: com.amazonaws.eventbridge#AWSEvents
+Issue-Trace-Services: com.amazonaws.cloudwatchlogs#Logs_20140328 com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113 com.amazonaws.eventbridge#AWSEvents com.amazonaws.sqs#AmazonSQS
+Issue-Commit: b67b8038c7b49275a3bd5dcb5a87b98b276eac45
+
+# ecs__events__logs__sqs: a container over its container-level memory limit is never OOM-killed, so neither DescribeTasks nor a STOPPED 'ECS Task State Change' event carries the OOM reason
+
+> _Note: this issue was identified against the code base at commit `b67b8038c7b49275a3bd5dcb5a87b98b276eac45`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeTasks
+
+## Description
+Cause 1 of 1: a Fargate container whose containerDefinitions[].memory hard limit is below the memory it allocates is not killed for exceeding that limit, the task never settles into an observable STOPPED state with the OOM vocabulary, and no STOPPED Task State Change event carrying the same reason is published.
+AWS: Smithy models the fields the kill must be reported in — Container.exitCode ('The exit code returned from the container'), Container.reason ('A short (1024 max characters) human-readable string to provide additional details about a running or stopped container'), Container.memory ('The hard limit (in MiB) of memory set for the container'), Task.stopCode (TaskStopCode, 'The stop code indicating why a task was stopped') and Task.stoppedReason ('The reason that the task was stopped'). The values themselves are recorded behavior only (AWS documents them at AmazonECS/latest/developerguide/ecs_task_events.html and stopped-task-error-codes.html): a container killed for exceeding its container-level limit reports exitCode 137 and reason exactly 'OutOfMemoryError: container killed due to memory usage' (fixed text, lower-case 'container'; it is ECS's own sentence, not Docker's 'OOMKilled' vocabulary), while the task reports stopCode 'EssentialContainerExited' and stoppedReason exactly 'Essential container in task exited'. Every STOPPED 'ECS Task State Change' event published on the default bus for that task carries the same container reason verbatim in its detail; an under-limit control container in the same task definition exits 0 instead. The variable parts of these records are the task/cluster/container ARNs and timestamps, taken from the request and the emulator's state; the reason sentences above are fixed text.
+Emulator: the check creates two clusters, a log group, an execution role, two rules/queues (one scoped to the subject cluster, one to an empty sibling cluster), registers a task definition whose container memory is 512 MiB inside a 1024 MiB task, and runs a victim task that allocates ~1 GiB plus an under-limit control. It then polls for both tasks to reach STOPPED. Nothing settles: the check is killed at the harness budget — 'the check timed out: its process outlived its 60s budget and was killed' — before any of the exitCode/reason/stopCode/stoppedReason or event-detail assertions can run, so the OOM kill is not merely mis-reported, it never happens or never becomes observable.
+Why: a client that diagnoses container memory exhaustion from DescribeTasks (exitCode 137 + the OutOfMemoryError reason) or from the STOPPED Task State Change event detail gets no signal at all; container-level memory limits are not enforced, so a workload that would be killed on AWS appears to run, and any alarm or runbook keyed on the OOM reason never fires. A consumer polling for the task to reach STOPPED hangs indefinitely.
+Why (eventing half): because no STOPPED Task State Change event is published for the subject cluster at all, the negative-delivery half (the sibling-cluster rule, which differs in exactly one pattern field, must receive nothing) cannot distinguish 'correctly withheld' from 'never sent'.
+Fix: the ECS task runtime/state machine (container memory-limit enforcement and the stopped-task bookkeeping that fills Container.exitCode/reason and Task.stopCode/stoppedReason) and the 'ECS Task State Change' event publication into the default event bus.
+Traces: ecs__events__logs__sqs.ecs-container-oom-kill-reason-matches-eventbridge-task-state-change-detail.
+
+Related open issues that do NOT carry this check's replay key (the suite did not mark it owned), named for dedupe: 20261217T024031Z-ecs-events-logs-sqs-a-container-over-its-f71235.md, 20261216T231223Z-ecs-events-logs-sqs-a-fargate-container-over.md, 20261216T202848Z-ecs-events-logs-sqs-an-oom-killed-container.md.
+
+## Evidence
+Expected: the victim task reaches lastStatus STOPPED with containers[0].exitCode == 137, containers[0].reason == 'OutOfMemoryError: container killed due to memory usage', stopCode == 'EssentialContainerExited' and stoppedReason == 'Essential container in task exited'; its awslogs stream shows ALLOC_START and no ALLOC_DONE; the rule scoped to the subject cluster receives an 'ECS Task State Change' event whose detail repeats that same container reason, and the rule scoped to the empty sibling cluster receives nothing. Actual: neither the victim nor the control task ever settles to STOPPED and no event is delivered; the check is killed with 'the check timed out: its process outlived its 60s budget and was killed', so no field is graded.
+
+## Steps to Reproduce
+Create two ECS clusters (subject and an empty sibling), a CloudWatch log group, and an execution role; put one EventBridge rule per cluster on {source:['aws.ecs'], detail-type:['ECS Task State Change']} scoped to that cluster, each with an SQS target. RegisterTaskDefinition for FARGATE with cpu 256, task memory 1024 and a single essential container with memory 512 and an awslogs logConfiguration. RunTask twice in the subject cluster with awsvpc networking: a victim whose command allocates ~1 GiB and an under-limit control (~16 MiB). Poll DescribeTasks until both are STOPPED and inspect exitCode/reason/stopCode/stoppedReason, then receive from both queues.
