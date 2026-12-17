@@ -417,8 +417,8 @@ async fn a_started_session_reads_back_what_the_start_persisted() {
              {status_member:?}"
         );
         assert!(
-            status_member["EndDateTime"].as_f64() > status_member["StartDateTime"].as_f64(),
-            "case {case:?}: a session is released after it was started, got {status_member:?}"
+            status_member["EndDateTime"].is_null(),
+            "case {case:?}: a session that has not ended reports no end, got {status_member:?}"
         );
         // "Contains the DPU execution time": no calculation has run in this session, so the
         // structure carries no duration — a zero would be a duration for work nothing did —

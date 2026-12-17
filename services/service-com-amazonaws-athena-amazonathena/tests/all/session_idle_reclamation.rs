@@ -209,13 +209,12 @@ async fn a_session_left_idle_its_whole_window_is_reclaimed() {
             // the sessions in an active state, so a session the clock has moved out of one is
             // no member of it, while a listing naming the state it reached reports it.
             let status = session_status(&router, &id).await;
-            if expected == SESSION_STATE_TERMINATED {
-                assert!(
-                    status["EndDateTime"].as_f64().is_some(),
-                    "case {case:?} {point:?}: a reclaimed session reports when it ended, got \
-                     {status:?}"
-                );
-            }
+            assert_eq!(
+                !status["EndDateTime"].is_null(),
+                expected == SESSION_STATE_TERMINATED,
+                "case {case:?} {point:?}: a session reports when it ended only once it has \
+                 ended, got {status:?}"
+            );
             if expected != SESSION_STATE_IDLE {
                 assert_eq!(
                     status["StateChangeReason"].as_str(),

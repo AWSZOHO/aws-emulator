@@ -11,8 +11,11 @@
 //!   is the form this service's own ARN-addressed operations resolve a session by;
 //! * a session's status states the reason for the state it is in, which follows from the state
 //!   and from WHAT put it there: a session acquiring its resources, one able to accept a
-//!   calculation, a shutdown a caller asked for and a shutdown the idle window the start
-//!   configured caused each state their own reason;
+//!   calculation, a shutdown a caller asked for — stated in the sentence of the engine line the
+//!   session runs on — and a shutdown the idle window the start configured caused each state
+//!   their own reason, and every surface that reports a session's status states the same one;
+//! * a session's status reports an end instant exactly for a session that has ENDED, dated at
+//!   the transition that ended it;
 //! * a session reports the log-delivery settings it runs under — the start's own, the
 //!   workgroup's where the start named none, and managed log persistence where neither named
 //!   any — and the data processing unit time its calculations have really accrued, as a
@@ -332,22 +335,33 @@ async fn every_session_response_reports_the_one_arn_of_its_session() {
     }
 }
 
-/// One session seeded at a point of its lifecycle, and the reasons its status must state.
+/// One session seeded at a point of its lifecycle, and the reason its status must state.
 struct ReasonCase {
     case: &'static str,
+    /// The engine line the session's workgroup selected, which is what decides WHICH sentence a
+    /// shutdown a caller asked for is stated in.
+    engine_version: &'static str,
     /// How long ago the session was started.
     started_ago: Duration,
     /// The idle window the start configured, in minutes.
     idle_timeout_minutes: i32,
     /// How long ago a CALLER asked for the shutdown, where one did.
     asked_ago: Option<Duration>,
-    /// The reason a read of that one session must state.
-    read_reason: &'static str,
-    /// The reason the workgroup's listing must state for it.
-    listed_reason: &'static str,
+    /// The reason EVERY surface that reports this session's status must state for it.
+    reason: &'static str,
 }
 
-/// Seed one session of `work_group` at the point `row` describes, and hand back its id.
+/// The workgroup the sessions of the engine line `engine_version` are seeded into.
+fn reason_work_group(engine_version: &str) -> &'static str {
+    if engine_version == APACHE_SPARK_ENGINE_VERSION {
+        "reason-spark"
+    } else {
+        "reason-pyspark"
+    }
+}
+
+/// Seed one session of `work_group` at the point `row` describes, on the engine line the row
+/// names, and hand back its id.
 fn given_session(
     engine: &Arc<engine::InMemoryEngine>,
     work_group: &str,
@@ -357,11 +371,12 @@ fn given_session(
     let started_at = now
         .checked_sub(row.started_ago)
         .expect("an instant inside the clock's range");
-    let id = state::new_session_id(Some(APACHE_SPARK_ENGINE_VERSION));
-    let mut record = SessionRecord::started(id.clone(), work_group.to_string(), None, started_at);
+    let work_group = work_group.to_string();
+    let id = state::new_session_id(Some(row.engine_version));
+    let mut record = SessionRecord::started(id.clone(), work_group, None, started_at);
     record.configuration.session_idle_timeout_in_minutes = Some(row.idle_timeout_minutes);
     record.description = Some(format!("seeded for {:?}", row.case));
-    record.engine_version = Some(APACHE_SPARK_ENGINE_VERSION.to_string());
+    record.engine_version = Some(row.engine_version.to_string());
     if let Some(ago) = row.asked_ago {
         record.terminate_requested_at = Some(
             now.checked_sub(ago)
@@ -377,111 +392,176 @@ fn given_session(
 /// what a row that needs the idle window to have run out configures.
 const SHORTEST_IDLE_WINDOW: Duration = Duration::from_secs(60);
 
-/// The rows: a session at each point its own instants can put it at, with the reason each
-/// surface states for it.
+/// The rows: a session at each point its own instants can put it at, on EACH engine line the
+/// service publishes a Spark offer for, with the reason its status states.
 fn reason_cases() -> Vec<ReasonCase> {
     vec![
         ReasonCase {
             case: "a session still acquiring its resources",
+            engine_version: APACHE_SPARK_ENGINE_VERSION,
             started_ago: Duration::ZERO,
             idle_timeout_minutes: 480,
             asked_ago: None,
-            read_reason: SESSION_CREATING_STATE_REASON,
-            listed_reason: SESSION_CREATING_STATE_REASON,
+            reason: SESSION_CREATING_STATE_REASON,
         },
         ReasonCase {
             case: "a session able to accept a calculation",
+            engine_version: PYSPARK_ENGINE_VERSION,
             started_ago: SESSION_CREATION * 2,
             idle_timeout_minutes: 480,
             asked_ago: None,
-            read_reason: SESSION_IDLE_STATE_REASON,
-            listed_reason: SESSION_IDLE_STATE_REASON,
+            reason: SESSION_IDLE_STATE_REASON,
         },
         ReasonCase {
-            case: "a session a caller has just asked to shut down",
+            case: "a session of the Apache Spark line a caller has just asked to shut down",
+            engine_version: APACHE_SPARK_ENGINE_VERSION,
             started_ago: SESSION_CREATION * 2,
             idle_timeout_minutes: 480,
             asked_ago: Some(Duration::ZERO),
-            read_reason: SESSION_TERMINATED_ON_REQUEST_REASON,
-            listed_reason: SESSION_TERMINATION_REQUESTED_REASON,
+            reason: SESSION_TERMINATION_REQUESTED_REASON,
         },
         ReasonCase {
-            case: "a session whose requested shutdown is long complete",
+            case: "a session of the notebook line a caller has just asked to shut down",
+            engine_version: PYSPARK_ENGINE_VERSION,
+            started_ago: SESSION_CREATION * 2,
+            idle_timeout_minutes: 480,
+            asked_ago: Some(Duration::ZERO),
+            reason: SESSION_TERMINATED_ON_REQUEST_REASON,
+        },
+        ReasonCase {
+            case: "an Apache Spark session whose requested shutdown is long complete",
+            engine_version: APACHE_SPARK_ENGINE_VERSION,
             started_ago: SESSION_CREATION * 2 + SESSION_TERMINATION * 20,
             idle_timeout_minutes: 480,
             asked_ago: Some(SESSION_TERMINATION * 20),
-            read_reason: SESSION_TERMINATED_ON_REQUEST_REASON,
-            listed_reason: SESSION_TERMINATION_REQUESTED_REASON,
+            reason: SESSION_TERMINATION_REQUESTED_REASON,
         },
         ReasonCase {
-            case: "a session the idle window reclaimed with nobody asking",
+            case: "a notebook-line session whose requested shutdown is long complete",
+            engine_version: PYSPARK_ENGINE_VERSION,
+            started_ago: SESSION_CREATION * 2 + SESSION_TERMINATION * 20,
+            idle_timeout_minutes: 480,
+            asked_ago: Some(SESSION_TERMINATION * 20),
+            reason: SESSION_TERMINATED_ON_REQUEST_REASON,
+        },
+        ReasonCase {
+            case: "an Apache Spark session the idle window reclaimed with nobody asking",
+            engine_version: APACHE_SPARK_ENGINE_VERSION,
             started_ago: SESSION_CREATION
                 + SHORTEST_IDLE_WINDOW
                 + Duration::from_secs(1)
                 + SESSION_TERMINATION * 20,
             idle_timeout_minutes: 1,
             asked_ago: None,
-            read_reason: SESSION_IDLE_TIMEOUT_REASON,
-            listed_reason: SESSION_IDLE_TIMEOUT_REASON,
+            reason: SESSION_IDLE_TIMEOUT_REASON,
+        },
+        ReasonCase {
+            case: "a notebook-line session the idle window reclaimed with nobody asking",
+            engine_version: PYSPARK_ENGINE_VERSION,
+            started_ago: SESSION_CREATION
+                + SHORTEST_IDLE_WINDOW
+                + Duration::from_secs(1)
+                + SESSION_TERMINATION * 20,
+            idle_timeout_minutes: 1,
+            asked_ago: None,
+            reason: SESSION_IDLE_TIMEOUT_REASON,
         },
     ]
 }
 
+/// Assert the end instant `status` reports follows the STATE it reports: "The date and time
+/// that the session ended" is the instant of the transition that ended the session, which is
+/// the instant that session last changed, and a session that has not ended reports no end at
+/// all. Hands back whether this status was that of an ended session, so a table can assert it
+/// spanned both.
+fn assert_end_instant(case: &str, surface: &str, status: &Value) -> bool {
+    let ended = status["State"].as_str() == Some(SESSION_STATE_TERMINATED);
+    if ended {
+        assert_eq!(
+            status["EndDateTime"].as_f64(),
+            status["LastModifiedDateTime"].as_f64(),
+            "case {case:?}: expected {surface} to date the session's end at the transition it \
+             last changed in, got {status:?}"
+        );
+        assert!(
+            status["EndDateTime"].as_f64().is_some(),
+            "case {case:?}: expected {surface} to report when the session ended, got {status:?}"
+        );
+    } else {
+        assert!(
+            status["EndDateTime"].is_null(),
+            "case {case:?}: expected {surface} to report no end for a session that has not \
+             ended, got {status:?}"
+        );
+    }
+    ended
+}
+
 /// RULE: a session's status states the reason for the state it is in, and that reason follows
-/// from the state and from what put the session in it — acquiring its resources, able to
-/// accept a calculation, shut down because a caller asked, or shut down because the idle
-/// window the start configured ran out. Every surface that reports a session's status reports
-/// it.
+/// from the state, from what put the session in it — acquiring its resources, able to accept a
+/// calculation, shut down because a caller asked, or shut down because the idle window the
+/// start configured ran out — and, for a shutdown a caller asked for, from the ENGINE LINE the
+/// session runs on, each of the two Spark offers stating its own sentence. Every surface that
+/// reports a session's status states the same sentence for the same session, and reports an end
+/// instant exactly for a session that has ENDED.
 #[tokio::test]
 async fn the_state_change_reason_follows_the_state_and_what_caused_it() {
     let (engine, router) = engine_and_router();
-    let work_group = "reason-sessions";
-    given_spark_work_group(&router, work_group, APACHE_SPARK_ENGINE_VERSION, None).await;
+    for engine_version in [APACHE_SPARK_ENGINE_VERSION, PYSPARK_ENGINE_VERSION] {
+        given_spark_work_group(&router, reason_work_group(engine_version), engine_version, None)
+            .await;
+    }
+
+    // What the rows must span between them, so the end-instant rule is measured on both sides
+    // of the transition rather than on whichever side the table happens to produce.
+    let mut saw_ended = false;
+    let mut saw_running = false;
 
     for row in reason_cases() {
         let case = row.case;
+        let work_group = reason_work_group(row.engine_version);
         let session_id = given_session(&engine, work_group, &row);
 
         let read = read_session(&router, case, &session_id).await;
         assert_eq!(
             read["Status"]["StateChangeReason"].as_str(),
-            Some(row.read_reason),
+            Some(row.reason),
             "case {case:?}: expected GetSession to state {:?}, got {read:?}",
-            row.read_reason
+            row.reason
         );
         let status = read_status(&router, case, &session_id).await;
         assert_eq!(
             status["Status"]["StateChangeReason"].as_str(),
-            Some(row.read_reason),
+            Some(row.reason),
             "case {case:?}: expected GetSessionStatus to state {:?}, got {status:?}",
-            row.read_reason
+            row.reason
         );
-        // The workgroup's listing states the same reason, worded as that surface words it. It
-        // is read under the state the session is in, because an active listing reports only the
-        // sessions in an active state and these rows span the ended ones too.
+        // The workgroup's listing states that same sentence: the reason follows the session,
+        // not the surface reporting it. It is read under the state the session is in, because
+        // an active listing reports only the sessions in an active state and these rows span
+        // the ended ones too.
         let (listed_under, summary) =
             listed_under_its_own_state(&router, case, work_group, &session_id).await;
         assert_eq!(
             summary["Status"]["StateChangeReason"].as_str(),
-            Some(row.listed_reason),
+            Some(row.reason),
             "case {case:?}: expected the listing of the sessions in {listed_under} to state \
              {:?}, got {summary:?}",
-            row.listed_reason
+            row.reason
         );
 
-        // Every surface reports the instant the session's resources are released: the
-        // shutdown under way where one has begun, and otherwise the instant the idle window
-        // the start configured is due to reclaim the session at.
+        // Every surface reports the instant the session started, and reports an end instant
+        // exactly for a session that has ended — asserted against the state the SAME response
+        // reports, so the clock moving a session on between two reads cannot decide the
+        // assertion.
         for (surface, reported) in [
             ("GetSession", &read["Status"]),
             ("GetSessionStatus", &status["Status"]),
             ("ListSessions", &summary["Status"]),
         ] {
-            assert!(
-                reported["EndDateTime"].as_f64().is_some(),
-                "case {case:?}: expected {surface} to report the instant the session is \
-                 released, got {reported:?}"
-            );
+            let ended = assert_end_instant(case, surface, reported);
+            saw_ended |= ended;
+            saw_running |= !ended;
             assert!(
                 reported["StartDateTime"].as_f64().is_some(),
                 "case {case:?}: expected {surface} to report the instant the session started, \
@@ -495,14 +575,17 @@ async fn the_state_change_reason_follows_the_state_and_what_caused_it() {
                 summary["Description"].as_str(),
                 summary["EngineVersion"]["SelectedEngineVersion"].as_str()
             ),
-            (
-                read["Description"].as_str(),
-                Some(APACHE_SPARK_ENGINE_VERSION)
-            ),
+            (read["Description"].as_str(), Some(row.engine_version)),
             "case {case:?}: expected the listing to describe the session the read describes, \
              got {summary:?} against {read:?}"
         );
     }
+
+    assert!(
+        saw_ended && saw_running,
+        "the rows must span a session that has ended and one that has not, got ended={saw_ended} \
+         and running={saw_running}"
+    );
 }
 
 /// RULE: a session reports the log-delivery settings it was started under — the start's own,
@@ -674,11 +757,11 @@ async fn a_listing_reports_the_active_sessions_and_a_filter_the_state_it_names()
     for (case, started_ago, idle_timeout_minutes, asked_ago, expected_state) in rows {
         let row = ReasonCase {
             case,
+            engine_version: APACHE_SPARK_ENGINE_VERSION,
             started_ago,
             idle_timeout_minutes,
             asked_ago,
-            read_reason: SESSION_IDLE_STATE_REASON,
-            listed_reason: SESSION_IDLE_STATE_REASON,
+            reason: SESSION_IDLE_STATE_REASON,
         };
         let id = given_session(&engine, work_group, &row);
         // A session of ANOTHER workgroup at the same point, so what the listing below reports

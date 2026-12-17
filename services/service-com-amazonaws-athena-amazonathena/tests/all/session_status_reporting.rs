@@ -8,9 +8,9 @@
 //! `SessionState` the clock puts the record in, and reports the instants that state follows
 //! from (`StartDateTime` the start, `LastModifiedDateTime` the transition being observed,
 //! `IdleSinceDateTime` only while the session is idle, `EndDateTime` the instant the
-//! session's resources are released, `StateChangeReason` the reason the state it is in
-//! follows from). It is a REPORTING operation, so reading a session changes nothing a later
-//! caller sees: repeated reads answer identically, and the status is the same projection
+//! session ended and nothing while it has not ended, `StateChangeReason` the reason the state
+//! it is in follows from). It is a REPORTING operation, so reading a session changes nothing a
+//! later caller sees: repeated reads answer identically, and the status is the same projection
 //! `GetSession` and `ListSessions` report for that session at that instant. An id this
 //! account holds no session under is refused with HTTP 400 `InvalidRequestException`
 //! carrying Athena's fixed sentence for that class, and a `SessionId` outside the modelled
@@ -237,8 +237,8 @@ async fn a_status_read_reports_the_state_the_clock_puts_the_session_in() {
             "case {case:?}: the session last changed when it was started, got {creating:?}"
         );
         // Not idle, and in a state the caller's own start asked for: a session still
-        // acquiring its resources states that state as its reason, and the end it reports is
-        // the instant its idle window is due to reclaim it.
+        // acquiring its resources states that state as its reason, and it has not ended, so
+        // there is no end for it to report.
         assert_absent(case, &creating, "IdleSinceDateTime");
         assert_eq!(
             creating["StateChangeReason"].as_str(),
@@ -246,12 +246,7 @@ async fn a_status_read_reports_the_state_the_clock_puts_the_session_in() {
             "case {case:?}: a session acquiring its resources states that state, got \
              {creating:?}"
         );
-        let due_to_end = instant(case, &creating, "EndDateTime");
-        assert!(
-            due_to_end > started_at,
-            "case {case:?}: a session is released after it was started, got {due_to_end} \
-             against {started_at} in {creating:?}"
-        );
+        assert_absent(case, &creating, "EndDateTime");
 
         let idle = settled_in(case, &router, &session_id, SESSION_STATE_IDLE).await;
         // A session able to accept a calculation states that as the reason for the state it
@@ -362,21 +357,17 @@ async fn a_status_read_follows_a_terminate_through_to_terminated() {
         "case {case:?}: a session whose teardown is still due reports TERMINATING, got \
          {terminating:?}"
     );
-    // A session shutting down is no longer idle, it reports the end its shutdown settles at,
-    // and it states that a caller asked for that shutdown.
+    // A session shutting down is no longer idle, it has not ended yet — "TERMINATING - The
+    // session is in the process of shutting down" — so it reports no end, and it states that a
+    // caller asked for that shutdown.
     assert_absent(case, &terminating, "IdleSinceDateTime");
     assert_eq!(
         terminating["StateChangeReason"].as_str(),
         Some(SESSION_TERMINATED_ON_REQUEST_REASON),
         "case {case:?}: a shutdown a caller asked for states that reason, got {terminating:?}"
     );
-    let ending_at = instant(case, &terminating, "EndDateTime");
+    assert_absent(case, &terminating, "EndDateTime");
     let asked_at = instant(case, &terminating, "LastModifiedDateTime");
-    assert!(
-        ending_at >= asked_at,
-        "case {case:?}: a session ends no earlier than its shutdown was asked for, got \
-         {ending_at} against {asked_at} in {terminating:?}"
-    );
     assert!(
         asked_at >= idle_since,
         "case {case:?}: the shutdown was asked for no earlier than the session became idle, \
@@ -401,11 +392,6 @@ async fn a_status_read_follows_a_terminate_through_to_terminated() {
         "case {case:?}: the instant a session started never moves, got {terminated:?}"
     );
     assert_absent(case, &terminated, "IdleSinceDateTime");
-    assert_eq!(
-        ended_at, ending_at,
-        "case {case:?}: the end the shutdown settles at does not move when the clock reaches \
-         it, got {terminated:?} against {ending_at}"
-    );
     assert_eq!(
         terminated["StateChangeReason"].as_str(),
         Some(SESSION_TERMINATED_ON_REQUEST_REASON),

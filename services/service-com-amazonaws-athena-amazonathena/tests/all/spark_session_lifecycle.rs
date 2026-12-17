@@ -400,12 +400,11 @@ async fn a_start_persists_the_session_every_read_reports() {
              {read:?}",
             case.case
         );
-        // "The date and time that the session ended": the instant the session's resources
-        // are released — here the one its idle window is due to reclaim it at, nothing having
-        // asked it to shut down.
+        // "The date and time that the session ended": a session that is still running has not
+        // ended, so there is no instant to report for it.
         assert!(
-            read["Status"]["EndDateTime"].as_f64() > read["Status"]["StartDateTime"].as_f64(),
-            "case {:?}: a session is released after it was started, got {read:?}",
+            read["Status"]["EndDateTime"].is_null(),
+            "case {:?}: a running session reports no end, got {read:?}",
             case.case
         );
         assert_eq!(

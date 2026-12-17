@@ -145,22 +145,29 @@ pub fn session_state_reason(state: &str) -> Option<&'static str> {
     }
 }
 
-/// The reason a session whose shutdown a CALLER asked for states, as a read of that one
-/// session reports it.
+/// The reason a session of the line Athena runs its NOTEBOOKS on states for a shutdown a
+/// CALLER asked for.
 ///
 /// The change `SessionStatus$StateChangeReason` gives as its own example ("canceled because
 /// the session was terminated"): a shutdown nobody asked for is the idle window running out
 /// ([`SESSION_IDLE_TIMEOUT_REASON`]), which is the other thing that shuts a session down and
 /// the one a client has to tell apart from this. Fixed text with no variable part.
+///
+/// RECORDED behaviour, and which of the two sentences a session states follows the ENGINE LINE
+/// it runs on rather than which surface is reporting it
+/// ([`SESSION_TERMINATION_REQUESTED_REASON`]): the PySpark line
+/// ([`PYSPARK_ENGINE_VERSION_PREFIX`]) states this one, so a read of one session, a status
+/// read and the workgroup's listing all state it alike for the same session.
 pub const SESSION_TERMINATED_ON_REQUEST_REASON: &str = "Session was terminated per request";
 
-/// The same shutdown as a LISTING of the workgroup's sessions states it.
+/// The reason a session of Athena's APACHE SPARK line ([`is_apache_spark_line`]) states for
+/// that same shutdown.
 ///
-/// RECORDED behaviour: the sentence a session summary carries for a shutdown a caller asked
-/// for is the listing surface's own wording, which is not the one a read of that single
-/// session states ([`SESSION_TERMINATED_ON_REQUEST_REASON`]) — so the two are stated here
-/// side by side, and each surface projects the reason it reports through the one place its
-/// own wording is named.
+/// RECORDED behaviour: the two Spark offers this catalog publishes word the change in their
+/// own sentences ([`SESSION_TERMINATED_ON_REQUEST_REASON`]) — the same line the form of a
+/// minted id and the connection a session grants already follow — so the two are stated here
+/// side by side and the line decides which of them a session states. Fixed text with no
+/// variable part.
 pub const SESSION_TERMINATION_REQUESTED_REASON: &str = "Termination requested by user";
 
 /// The reason a session the CLOCK reclaimed states: the idle window the start configured ran
@@ -388,12 +395,31 @@ impl SessionRecord {
     }
 
     /// When the shutdown this session was asked for is complete, for a session whose
-    /// shutdown has begun at `now`: [`SESSION_TERMINATION`] after it began, which is also the
-    /// instant `SessionStatus$EndDateTime` reports ("The date and time that the session
-    /// ended").
+    /// shutdown has begun at `now`: [`SESSION_TERMINATION`] after it began. It is the instant
+    /// the session ENDS at, which is reported only once the clock has reached it
+    /// ([`Self::ended_date_time`]).
     pub fn ended_at(&self, now: SystemTime) -> Option<SystemTime> {
         self.shutdown_began_at(now)
             .map(|began| due_at(began, SESSION_TERMINATION))
+    }
+
+    /// The instant this session ENDED, as of `now`, or `None` for a session that has not
+    /// ended.
+    ///
+    /// "The date and time that the session ended" (`SessionStatus$EndDateTime`) — a member
+    /// that has a value only once the session HAS one, the way the instant beside it is absent
+    /// while the session is not idle ("Can be empty if the session is not currently idle",
+    /// `SessionStatus$IdleSinceDateTime`). A session that is running has not ended, and
+    /// neither has one whose shutdown is still under way ("TERMINATING - The session is in the
+    /// process of shutting down"): the end such a shutdown is due to settle at
+    /// ([`Self::ended_at`]) is not an end the session reports, and neither is the instant the
+    /// idle window its start configured is due to reclaim it at. Once the shutdown is complete
+    /// the instant reported is the one of THAT transition — the same instant the state it
+    /// settled in is dated from ([`Self::state_changed_at`]) — and it never moves again,
+    /// because it is derived from the instant the shutdown began rather than from when the
+    /// record was last read.
+    pub fn ended_date_time(&self, now: SystemTime) -> Option<SystemTime> {
+        self.ended_at(now).filter(|ended| now >= *ended)
     }
 
     /// The idle window this session was configured with, as a span.
@@ -491,14 +517,11 @@ impl SessionRecord {
         SessionStatus {
             start_date_time: Some(reported_time(self.created_at)),
             last_modified_date_time: Some(reported_time(self.state_changed_at(state, now))),
-            // "The date and time that the session ended": the instant the session's resources
-            // are released, which every session's own record already decides — the shutdown
-            // under way settles at [`Self::ended_at`], and a session nothing has shut down is
-            // released when the idle window its start configured runs out
-            // ([`Self::idle_expires_at`]).
-            end_date_time: Some(reported_time(
-                self.ended_at(now).unwrap_or_else(|| self.idle_expires_at()),
-            )),
+            // "The date and time that the session ended": reported only once the session HAS
+            // ended ([`Self::ended_date_time`]), and then the instant it ended at — a session
+            // that has not ended reports no end at all, the way the instant below is absent
+            // while the session is not idle.
+            end_date_time: self.ended_date_time(now).map(reported_time),
             idle_since_date_time: self.idle_since(state).map(reported_time),
             state: Some(state.to_string()),
             state_change_reason: self
@@ -507,37 +530,37 @@ impl SessionRecord {
         }
     }
 
-    /// "The reason for the session state change" at `now`, for a session reporting `state`, as
-    /// a read of that ONE session states it — and `None` for a state this service states no
-    /// reason for.
+    /// "The reason for the session state change" at `now`, for a session reporting `state` —
+    /// and `None` for a state this service states no reason for.
     ///
-    /// The reason follows the state the session is in and WHAT put it there, both of which the
+    /// The ONE place a session's reason is decided, so `GetSession`, a status read and a
+    /// listing state the same sentence for the same session: the reason belongs to the SESSION
+    /// rather than to the surface reporting it.
+    ///
+    /// It follows the state the session is in and WHAT put it there, both of which the
     /// record's own instants already decide: a session running states the state it is in
     /// ([`session_state_reason`]), and a session shutting down or shut down states whether a
-    /// caller asked for that shutdown ([`SESSION_TERMINATED_ON_REQUEST_REASON`]) or the idle
+    /// caller asked for that shutdown ([`SESSION_TERMINATED_ON_REQUEST_REASON`] and
+    /// [`SESSION_TERMINATION_REQUESTED_REASON`], the sentence of its engine line) or the idle
     /// window the start configured ran out with nobody asking
     /// ([`SESSION_IDLE_TIMEOUT_REASON`]) — which is the distinction this member exists to
     /// convey.
     pub fn state_change_reason(&self, state: &str, now: SystemTime) -> Option<&'static str> {
         if self.shutdown_began_at(now).is_some() {
-            return Some(if self.shutdown_was_asked_for(now) {
-                SESSION_TERMINATED_ON_REQUEST_REASON
+            if !self.shutdown_was_asked_for(now) {
+                return Some(SESSION_IDLE_TIMEOUT_REASON);
+            }
+            // WHICH sentence a shutdown a caller asked for is stated in follows the engine
+            // line the session runs on, the one place the two Spark offers are told apart
+            // ([`is_apache_spark_line`]) — and it is the session's own line, so every surface
+            // that reports this session's status states the same sentence for it.
+            return Some(if is_apache_spark_line(self.engine_version.as_deref()) {
+                SESSION_TERMINATION_REQUESTED_REASON
             } else {
-                SESSION_IDLE_TIMEOUT_REASON
+                SESSION_TERMINATED_ON_REQUEST_REASON
             });
         }
         session_state_reason(state)
-    }
-
-    /// The same reason as the LISTING of a workgroup's sessions states it: a shutdown a caller
-    /// asked for is worded as that surface words it
-    /// ([`SESSION_TERMINATION_REQUESTED_REASON`]), and every other reason is the one a read of
-    /// the single session states ([`Self::state_change_reason`]).
-    pub fn listed_state_change_reason(&self, state: &str, now: SystemTime) -> Option<&'static str> {
-        if self.shutdown_was_asked_for(now) {
-            return Some(SESSION_TERMINATION_REQUESTED_REASON);
-        }
-        self.state_change_reason(state, now)
     }
 
     /// Whether the shutdown this session is in, at `now`, is one a CALLER asked for rather
@@ -626,14 +649,7 @@ impl SessionRecord {
                 category: None,
             }))),
             notebook_version: self.notebook_version.clone(),
-            status: Some(SessionStatus {
-                // The reason a LISTING words in its own way, every other member of the status
-                // projected by the one place a session's status is projected above.
-                state_change_reason: self
-                    .listed_state_change_reason(state, now)
-                    .map(::std::string::ToString::to_string),
-                ..self.to_session_status(state, now)
-            }),
+            status: Some(self.to_session_status(state, now)),
         }
     }
 
@@ -663,11 +679,7 @@ impl SessionRecord {
             SESSION_STATE_TERMINATED => EXECUTOR_STATE_TERMINATED,
             _ => EXECUTOR_STATE_REGISTERED,
         };
-        let terminated = self
-            .is_terminated_at(now)
-            .then(|| self.ended_at(now))
-            .flatten()
-            .map(epoch_millis);
+        let terminated = self.ended_date_time(now).map(epoch_millis);
         self.executors
             .iter()
             .map(|executor| ExecutorsSummary {
@@ -1372,6 +1384,142 @@ mod tests {
                 !record.is_active_at(now),
                 "case {case:?}: a session that was asked to shut down is in no active state"
             );
+        }
+    }
+
+    /// RULE: "The date and time that the session ended" is reported for a session that HAS
+    /// ended and for no other — dated at the transition that ended it, never at an end still
+    /// due — and the reason a shutdown a CALLER asked for is stated in is the sentence of the
+    /// ENGINE LINE the session runs on, the same sentence whichever surface reports that
+    /// session's status.
+    #[test]
+    fn the_end_instant_and_the_reason_follow_the_session_not_the_surface() {
+        let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let asked_at = started_at + SESSION_CREATION;
+        let ended_at = asked_at + SESSION_TERMINATION;
+        // The rows differ along the engine line the session's workgroup selected — both Spark
+        // offers this catalog publishes, and a session that selected no version at all — and
+        // along how far the clock has moved: before the resources are up, once they are, while
+        // a shutdown a caller asked for is under way, and once it is complete.
+        for (line, selected, requested_reason) in [
+            (
+                "the Apache Spark line",
+                Some(APACHE_SPARK_ENGINE_VERSION),
+                SESSION_TERMINATION_REQUESTED_REASON,
+            ),
+            (
+                "the line Athena runs its notebooks on",
+                Some(PYSPARK_ENGINE_VERSION),
+                SESSION_TERMINATED_ON_REQUEST_REASON,
+            ),
+            (
+                "a session that selected no version",
+                None,
+                SESSION_TERMINATED_ON_REQUEST_REASON,
+            ),
+        ] {
+            let mut live = session("spark-wg", started_at);
+            live.engine_version = selected.map(str::to_string);
+            live.configuration.session_idle_timeout_in_minutes =
+                Some(MAX_SESSION_IDLE_TIMEOUT_MINUTES);
+            let mut shutting_down = live.clone();
+            shutting_down.terminate(asked_at);
+
+            let cases = [
+                (
+                    "while the resources are being acquired",
+                    &live,
+                    started_at,
+                    None,
+                    SESSION_CREATING_STATE_REASON,
+                ),
+                (
+                    "once the resources are up",
+                    &live,
+                    asked_at,
+                    None,
+                    SESSION_IDLE_STATE_REASON,
+                ),
+                (
+                    "long after they are up",
+                    &live,
+                    asked_at + SESSION_CREATION * 100,
+                    None,
+                    SESSION_IDLE_STATE_REASON,
+                ),
+                (
+                    "the instant the shutdown was asked for",
+                    &shutting_down,
+                    asked_at,
+                    None,
+                    requested_reason,
+                ),
+                (
+                    "a moment before the shutdown is due",
+                    &shutting_down,
+                    ended_at - Duration::from_millis(1),
+                    None,
+                    requested_reason,
+                ),
+                (
+                    "the instant the shutdown is complete",
+                    &shutting_down,
+                    ended_at,
+                    Some(ended_at),
+                    requested_reason,
+                ),
+                (
+                    "long after it is complete",
+                    &shutting_down,
+                    ended_at + SESSION_TERMINATION * 100,
+                    Some(ended_at),
+                    requested_reason,
+                ),
+            ];
+            for (case, record, now, expected_end, expected_reason) in cases {
+                let case = format!("{line}, {case}");
+                assert_eq!(
+                    record.ended_date_time(now),
+                    expected_end,
+                    "case {case:?}: expected the session to have ended at {expected_end:?}, got \
+                     {:?}",
+                    record.ended_date_time(now)
+                );
+                let state = record.state_at(now);
+                let status = record.to_session_status(state, now);
+                // A session that has not ended reports no end at all, rather than one it has
+                // not reached.
+                assert_eq!(
+                    status.end_date_time,
+                    expected_end.map(reported_time),
+                    "case {case:?}: expected the status to report {expected_end:?} as the end, \
+                     got {status:?}"
+                );
+                assert_eq!(
+                    status.state_change_reason.as_deref(),
+                    Some(expected_reason),
+                    "case {case:?}: expected the status to state {expected_reason:?}, got \
+                     {status:?}"
+                );
+                // The workgroup's listing projects that same status for that same session: the
+                // reason follows the session rather than the surface reporting it.
+                let summary = record.to_summary(state, now);
+                let listed = summary.status.unwrap_or_default();
+                assert_eq!(
+                    (
+                        listed.state_change_reason.as_deref(),
+                        listed.end_date_time,
+                        listed.state.as_deref()
+                    ),
+                    (
+                        status.state_change_reason.as_deref(),
+                        status.end_date_time,
+                        status.state.as_deref()
+                    ),
+                    "case {case:?}: expected the listing to report the status a read reports, \
+                     got {listed:?}"
+                );
+            }
         }
     }
 

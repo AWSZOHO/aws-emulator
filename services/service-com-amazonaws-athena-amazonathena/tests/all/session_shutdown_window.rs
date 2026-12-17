@@ -14,8 +14,8 @@
 //! answer the terminate gives and in a read made straight after it. Everything that follows
 //! from the shutdown being complete follows with it: the roster `ListExecutors` reports
 //! settling to the terminal state the session's executors reached, and
-//! `SessionStatus$EndDateTime` ("The date and time that the session ended") reporting the end
-//! the record holds from the moment the shutdown began.
+//! `SessionStatus$EndDateTime` ("The date and time that the session ended") reporting the
+//! instant the session ended once it HAS ended, and nothing before that.
 //!
 //! Each rule is asserted over a TABLE rather than one session: the rows differ along what the
 //! rule generalises over — which of the two things began the shutdown, how far into it the
@@ -339,13 +339,14 @@ async fn a_shutdown_completes_inside_the_window_a_teardown_caller_has() {
             Some(expected),
             "case {case:?}: GetSession and GetSessionStatus must report the same state"
         );
-        // A session reports when it ended from the moment its shutdown began: the instant
-        // that shutdown settles at is the end the record holds either way.
+        // "The date and time that the session ended": a session whose shutdown is still under
+        // way has not ended, so the end it is due to settle at is not an end it reports; one
+        // whose shutdown is complete reports the instant it ended.
         let ended = expected == SESSION_STATE_TERMINATED;
-        assert!(
-            status["EndDateTime"].as_f64().is_some(),
-            "case {case:?}: a session whose shutdown has begun reports the end it holds, got \
-             {status:?}"
+        assert_eq!(
+            !status["EndDateTime"].is_null(),
+            ended,
+            "case {case:?}: expected an end instant reported = {ended}, got {status:?}"
         );
         // And the reason follows WHAT shut it down: the caller that asked, or the idle window
         // that ran out with nobody asking.
