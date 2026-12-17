@@ -22,6 +22,10 @@
 //! 5. **The cancel is on the execution's timeline**, as an `executionCanceled` event naming
 //!    the step the execution stood on and carrying the comment the request gave, and the
 //!    canceled execution is what the listings report from then on.
+//! 6. **Every step the cancel stops is accounted for on that timeline**, as a `stepCanceled`
+//!    event naming it, in workflow order and ahead of the execution-level event that closes
+//!    the timeline; a step that had already finished is named by none of them, because the
+//!    cancel changed nothing about it.
 //!
 //! Every case drives the emulator through the same `MultiServiceRouter::dispatch` the
 //! router serves on a socket, so what these tests observe is what an SDK observes:
@@ -48,6 +52,19 @@ const CANCELED: &str = "canceled";
 const STEP_CANCELED: &str = "canceled";
 const STEP_COMPLETED: &str = "completed";
 const STEP_NOT_STARTED: &str = "notStarted";
+
+/// The `StepStatus` values a step never leaves, from that same enum: a step reporting one
+/// of them reached an outcome of its own (`completed`, `failed`) or was already stopped or
+/// passed over from outside itself (`canceled`, `skipped`). Every other member is a step
+/// the workflow still has to get through, which is what a cancel stops.
+const FINISHED_STEP_STATUSES: &[&str] = &[STEP_COMPLETED, "failed", STEP_CANCELED, "skipped"];
+
+/// The `ExecutionEventType` recorded for each step a cancel stops, and the execution-level
+/// one that closes the timeline, from the model's `ExecutionEventType` enum
+/// (`smithy_query(query="shape", shape="ExecutionEventType",
+/// model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`).
+const EVENT_STEP_CANCELED: &str = "stepCanceled";
+const EVENT_EXECUTION_CANCELED: &str = "executionCanceled";
 
 /// Call `CancelPlanExecution`, with the optional `comment` the request may carry.
 async fn cancel(
@@ -672,5 +689,139 @@ async fn the_cancel_is_recorded_and_reported() {
                 if listed { "report" } else { "not report" }
             );
         }
+    }
+}
+
+/// The `(type, stepName)` of every event on an execution's timeline, oldest first.
+fn timeline_of(events: &[Value]) -> Vec<(String, Option<String>)> {
+    events
+        .iter()
+        .map(|event| {
+            (
+                event["type"].as_str().unwrap_or_default().to_string(),
+                event["stepName"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// RULE 6: every step the cancel stops is accounted for on the timeline by a `stepCanceled`
+/// event naming it, ahead of the execution-level event that closes the timeline — so a
+/// caller reading `ListPlanExecutionEvents` after a cancel is told which steps it stopped,
+/// not only that the execution ended.
+#[tokio::test]
+async fn every_step_the_cancel_stops_is_named_on_the_timeline() {
+    // The rows differ along what the rule generalises over: how many steps the workflow
+    // runs, where the execution stands when the cancel arrives, and how many of the steps
+    // had already finished by then.
+    let cases: [(&str, &[&str], Standing); 6] = [
+        (
+            "one step the clock has not reached",
+            &["Gate"],
+            Standing::JustStarted,
+        ),
+        (
+            "the one step the execution waits on",
+            &["Gate"],
+            Standing::WaitingOnApproval,
+        ),
+        (
+            "the step it waits on and the one queued behind it",
+            &["Gate", "Second"],
+            Standing::WaitingOnApproval,
+        ),
+        (
+            "every step queued behind the one it waits on",
+            &["Gate", "Second", "Third", "Fourth"],
+            Standing::WaitingOnApproval,
+        ),
+        (
+            "a step that already finished is none of the cancel's doing",
+            &["Gate", "Second", "Third"],
+            Standing::PastTheFirstApproval,
+        ),
+        (
+            "an execution a pause holds",
+            &["Gate", "Second"],
+            Standing::Paused,
+        ),
+    ];
+
+    for (case, steps, where_it_stands) in cases {
+        let emulator = Emulator::new();
+        let (plan_arn, execution_id) = standing(
+            &emulator,
+            case,
+            "step-cancel-events",
+            steps.iter().map(|name| approval_step(name)).collect(),
+            where_it_stands,
+        )
+        .await;
+
+        // The steps the cancel is about are the ones the workflow still had to get
+        // through when it arrived — read from the execution rather than assumed, so the
+        // expectation is the state the cancel really found.
+        let before = get_execution(&emulator, case, &plan_arn, &execution_id).await;
+        let stopped: Vec<String> = step_statuses(&before)
+            .into_iter()
+            .filter(|(_, status)| !FINISHED_STEP_STATUSES.contains(&status.as_str()))
+            .map(|(name, _)| name)
+            .collect();
+        assert!(
+            !stopped.is_empty(),
+            "case {case:?}: the case should leave the execution steps to stop, got {:?}",
+            step_statuses(&before)
+        );
+
+        let (status, body) = cancel(&emulator, &plan_arn, &execution_id, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CancelPlanExecution expected 200, got {status} with {body}"
+        );
+
+        let events = events_of(&emulator, case, &plan_arn, &execution_id).await;
+        let timeline = timeline_of(&events);
+
+        // One `stepCanceled` event per step the cancel stopped, naming it, in workflow
+        // order — and none for a step that had already finished, which the cancel left
+        // exactly as it was.
+        let named: Vec<String> = timeline
+            .iter()
+            .filter(|(event_type, _)| event_type == EVENT_STEP_CANCELED)
+            .map(|(_, step_name)| step_name.clone().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            named, stopped,
+            "case {case:?}: expected a {EVENT_STEP_CANCELED} event naming each of {stopped:?}, \
+             got the timeline {timeline:?}"
+        );
+
+        // The step events account for the steps; the execution-level event closes the
+        // execution, once, after them.
+        let closing: Vec<usize> = timeline
+            .iter()
+            .enumerate()
+            .filter(|(_, (event_type, _))| event_type == EVENT_EXECUTION_CANCELED)
+            .map(|(position, _)| position)
+            .collect();
+        assert_eq!(
+            closing,
+            vec![timeline.len() - 1],
+            "case {case:?}: expected one {EVENT_EXECUTION_CANCELED} event closing the timeline, \
+             got {timeline:?}"
+        );
+
+        // The statuses the events account for are the ones the execution now reports.
+        let after = get_execution(&emulator, case, &plan_arn, &execution_id).await;
+        let now_canceled: Vec<String> = step_statuses(&after)
+            .into_iter()
+            .filter(|(_, status)| status == STEP_CANCELED)
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(
+            now_canceled, stopped,
+            "case {case:?}: expected the steps reporting {STEP_CANCELED} to be the ones the \
+             timeline names ({stopped:?}), got {now_canceled:?}"
+        );
     }
 }

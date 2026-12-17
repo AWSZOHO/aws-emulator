@@ -243,6 +243,11 @@ pub const EVENT_STEP_PAUSED_BY_ERROR: &str = "stepPausedByError";
 /// The `ExecutionEventType` recorded when an operator skips a step.
 pub const EVENT_STEP_SKIPPED: &str = "stepSkipped";
 
+/// The `ExecutionEventType` recorded when a step is stopped from OUTSIDE itself rather
+/// than by an outcome of its own — the step counterpart of [`STEP_CANCELED`], which is
+/// what the cancel of the plan execution the step belongs to writes onto it.
+pub const EVENT_STEP_CANCELED: &str = "stepCanceled";
+
 /// The `ExecutionEventType` recorded when ONE step is re-pointed at
 /// [`MODE_UNGRACEFUL`], as against the execution-wide
 /// [`EVENT_BEHAVIOR_CHANGED_TO_UNGRACEFUL`].
@@ -2220,6 +2225,12 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// the clock never reached was never performed, so it is timestamped with neither a
     /// start nor an end; one it HAD reached records the instant the cancel stopped it.
     ///
+    /// Each step it stops is accounted for on the execution's timeline, as the step event
+    /// its new status corresponds to ([`EVENT_STEP_CANCELED`]) naming that step — the same
+    /// pairing of a status write with a step event every other step transition records — and
+    /// the execution-level [`EVENT_EXECUTION_CANCELED`] follows them, naming the step the
+    /// workflow stood on and carrying the comment the request gave.
+    ///
     /// An execution that has already reached a state it never leaves has no further steps
     /// to prevent, and this operation models no state error, so it is
     /// [`CancelOutcome::AlreadyEnded`] — answered as a success that changes nothing, which
@@ -2248,6 +2259,10 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             .and_then(|step| step.name.clone());
 
         let at = reported_instant(now);
+        // Every step the cancel stops is recorded on the timeline below, so the names are
+        // collected as the statuses are written: what the events account for is exactly
+        // what the cancel changed.
+        let mut stopped: Vec<Option<String>> = Vec::new();
         if let Some(execution) = self.executions.get_mut(key) {
             for step in &mut execution.step_states {
                 let finished = step
@@ -2261,6 +2276,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 if step.start_time.is_some() {
                     step.end_time = Some(at);
                 }
+                stopped.push(step.name.clone());
             }
             execution.execution_state = CANCELED.to_string();
             execution.updated_at = at;
@@ -2271,6 +2287,13 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             if comment.is_some() {
                 execution.comment = comment.clone();
             }
+        }
+        // Each step the cancel stopped is accounted for on the timeline by the step event
+        // its new status corresponds to, naming that step, in workflow order; the
+        // execution-level event that follows is what closes the execution, and it is the
+        // one the caller's comment is about.
+        for name in stopped {
+            self.push_detailed_event(key, EVENT_STEP_CANCELED, name, None, None, at);
         }
         self.push_detailed_event(key, EVENT_EXECUTION_CANCELED, standing, comment, None, at);
         self.finish_execution(key);

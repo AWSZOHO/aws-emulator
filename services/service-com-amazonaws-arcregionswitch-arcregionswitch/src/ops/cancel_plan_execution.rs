@@ -6,8 +6,9 @@
 //! declares.
 //!
 //! Cancelling prevents any further step of the execution from being processed: the clock
-//! owes it nothing more, it reports `canceled` with an end time, the step the workflow
-//! stood on is recorded as stopped from outside itself, and the plan it held is released,
+//! owes it nothing more, it reports `canceled` with an end time, every step it had still to
+//! get through is recorded as stopped from outside itself — on the step's own status and on
+//! the execution's event timeline alike — and the plan it held is released,
 //! so the plan can be deleted or executed again. An execution that has already reached a
 //! state it never leaves has no further steps to prevent — and this operation models no
 //! state error — so the call changes nothing and still answers 200. A plan or an execution
