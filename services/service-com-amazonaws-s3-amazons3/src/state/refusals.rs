@@ -944,6 +944,21 @@ pub const BUCKET_NOT_EMPTY_MESSAGE: &str = "The bucket you tried to delete is no
 /// says "versions" to a versioned bucket's caller.
 pub const BUCKET_NOT_EMPTY_VERSIONED_MESSAGE: &str =
     "The bucket you tried to delete is not empty. You must delete all versions in the bucket.";
+/// The code S3 answers a `DeleteBucket` of a bucket that still has an S3 ACCESS POINT
+/// attached to it, with HTTP 400: an access point is "attached to" the one bucket it fronts
+/// (Amazon S3 User Guide, *Managing data access with Amazon S3 access points*), so the
+/// access points of a bucket are deleted before the bucket they front. Not a shape in this
+/// model, so it goes out through the unmodelled channel.
+pub const BUCKET_HAS_ACCESS_POINTS_ATTACHED_CODE: &str = "BucketHasAccessPointsAttached";
+/// See [`BUCKET_HAS_ACCESS_POINTS_ATTACHED_CODE`] — the FIXED text S3 sends with that code,
+/// which carries nothing of the request or of this store's state: neither the bucket's name,
+/// nor any access point's, nor how many are attached.
+pub const BUCKET_HAS_ACCESS_POINTS_ATTACHED_MESSAGE: &str =
+    "Bucket has access points attached and cannot be deleted.";
+/// The HTTP status [`BUCKET_HAS_ACCESS_POINTS_ATTACHED_CODE`] is rendered with: 400, as the
+/// condition is a statement about the request's own precondition rather than about what the
+/// bucket holds (which is [`BUCKET_NOT_EMPTY_CODE`]'s 409).
+pub const BUCKET_HAS_ACCESS_POINTS_ATTACHED_STATUS: u16 = 400;
 /// The code S3 answers a write whose declared digest is not the digest of the bytes it
 /// carried — a `Content-MD5` or an `x-amz-checksum-*` value that is well formed but does
 /// not describe the payload ([`IntegrityRejection`] decides which sentence it carries).

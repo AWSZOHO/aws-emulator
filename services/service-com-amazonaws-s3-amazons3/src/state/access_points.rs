@@ -227,6 +227,20 @@ impl ComAmazonawsS3Amazons3State {
         }
     }
 
+    /// Whether any access point this store holds a route for is ATTACHED TO the bucket named
+    /// `bucket` — that is, fronts it ([`AccessPointRoute::bucket`]).
+    ///
+    /// Read-only, and asked by the delete of a bucket: an access point is attached to the one
+    /// bucket it fronts, so while any of them still is, that bucket is not the caller's to
+    /// remove yet. The answer is the same for every access point whatever its addresses,
+    /// network origin or policy, so this is a question about the BUCKET and not about any one
+    /// of them.
+    pub fn bucket_has_access_points(&self, bucket: &str) -> bool {
+        self.access_points
+            .values()
+            .any(|route| route.bucket == bucket)
+    }
+
     /// How many access point routes this store holds.
     pub fn access_point_routes(&self) -> usize {
         self.access_points.len()
@@ -468,6 +482,53 @@ mod tests {
              {}",
             store.access_point_routes(),
             store.access_point_addresses()
+        );
+    }
+
+    #[test]
+    fn a_bucket_carries_access_points_exactly_while_one_of_them_fronts_it() {
+        let mut store = ComAmazonawsS3Amazons3State::default();
+        for name in ["reports-bucket", "archive-bucket"] {
+            store.create_bucket(name, "us-east-1");
+        }
+        // Two access points over one bucket and one over another, so the answer is shown to
+        // be about WHICH bucket each fronts and not about how many are held.
+        let first = route("reports-ap", "reports-bucket");
+        let second = route("reports-ap-two", "reports-bucket");
+        let other = route("archive-ap", "archive-bucket");
+        for held in [&first, &second, &other] {
+            store.record_access_point(held.clone());
+        }
+        // (case, the bucket asked about, whether an access point is attached to it) — asserted
+        // again after each withdrawal, so being fronted is shown to hold while ANY is left.
+        let rows: [(&str, &str, bool); 4] = [
+            ("a bucket two access points front", "reports-bucket", true),
+            ("a bucket one access point fronts", "archive-bucket", true),
+            ("a bucket no access point fronts", "staging-bucket", false),
+            // An access point's own ALIAS is not a bucket anything fronts.
+            ("an access point's alias", &first.alias, false),
+        ];
+        for (case, bucket, attached) in rows {
+            assert_eq!(
+                store.bucket_has_access_points(bucket),
+                attached,
+                "case {case}: expected attached {attached}, got {}",
+                store.bucket_has_access_points(bucket)
+            );
+        }
+        store.forget_access_point(&first.arn);
+        assert!(
+            store.bucket_has_access_points("reports-bucket"),
+            "case one of two withdrawn: the bucket the other still fronts must carry it"
+        );
+        store.forget_access_point(&second.arn);
+        assert!(
+            !store.bucket_has_access_points("reports-bucket"),
+            "case the last one withdrawn: the bucket must carry no access point, got one"
+        );
+        assert!(
+            store.bucket_has_access_points("archive-bucket"),
+            "case another bucket's access point: it must be untouched by the withdrawals"
         );
     }
 

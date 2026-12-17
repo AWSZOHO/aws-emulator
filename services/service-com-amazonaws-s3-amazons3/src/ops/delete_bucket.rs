@@ -11,6 +11,11 @@
 //! bucket another emulated service provisioned as the object store of one of its own
 //! resources is refused too, with `AccessDenied` (403): that service owns its lifecycle.
 //!
+//! A bucket that still has an S3 ACCESS POINT attached to it is refused as well, with
+//! `BucketHasAccessPointsAttached` (400): an access point is attached to the one bucket it
+//! fronts, so a bucket's access points are deleted before the bucket, and nothing about the
+//! bucket changes while one is still attached.
+//!
 //! The delete is AUTHORIZED before anything is removed: "you must have the `s3:DeleteBucket`
 //! permission on the specified bucket in a policy", so a signed request is judged against the
 //! identity-based documents in force on the principal it speaks for and against the bucket's
@@ -309,6 +314,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 403,
                 crate::scaffolded::documented_error_message("AccessDenied")
                     .unwrap_or("Access Denied"),
+            ));
+        }
+
+        // An access point is "attached to" the one bucket it fronts (Amazon S3 User Guide,
+        // *Managing data access with Amazon S3 access points*), and an attached one keeps
+        // that bucket alive: its access points are deleted before the bucket they front, so
+        // while any of them is still attached the delete is refused with
+        // `BucketHasAccessPointsAttached` (400) — a code the model carries no shape for —
+        // and NOTHING about the bucket changes, which is what makes the teardown order the
+        // service's to enforce rather than the client's to remember, and what keeps an
+        // access point from being left addressing a bucket that is gone. Asked of the store
+        // that holds the access points of this service's buckets
+        // ([`crate::state::access_points`]), which is the record S3 Control's
+        // `CreateAccessPoint` writes and its `DeleteAccessPoint` withdraws.
+        if store.bucket_has_access_points(&input.bucket) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::BUCKET_HAS_ACCESS_POINTS_ATTACHED_CODE,
+                crate::state::BUCKET_HAS_ACCESS_POINTS_ATTACHED_STATUS,
+                crate::state::BUCKET_HAS_ACCESS_POINTS_ATTACHED_MESSAGE,
             ));
         }
 
