@@ -262,7 +262,16 @@ fn assert_epoch_seconds(case: &str, member: &str, value: &Value) {
 
 /// Assert the provider map `reported` carries the built-in provider with its catalogue, plus
 /// an entry for each of `registered`, and nothing else.
-fn assert_built_in_provider(case: &str, where_: &str, reported: &Value, registered: &[&str]) {
+///
+/// `pub(crate)` because `crate::policy_engine_retirement_reports_its_providers` asserts the
+/// same descriptor on the faces of an engine on its way out: one reading of what the built-in
+/// provider must report, so the two suites cannot drift over it.
+pub(crate) fn assert_built_in_provider(
+    case: &str,
+    where_: &str,
+    reported: &Value,
+    registered: &[&str],
+) {
     let map = reported.as_object().unwrap_or_else(|| {
         panic!(
             "case {case:?}: {where_} must report policyInformationProviderConfiguration, got \

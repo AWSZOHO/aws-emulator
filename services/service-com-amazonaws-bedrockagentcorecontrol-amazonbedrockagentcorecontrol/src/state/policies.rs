@@ -98,7 +98,8 @@ pub fn resolved_policy_information_provider_url(
 /// provider that names no callable endpoint earns.
 ///
 /// A request that registers none leaves the engine with an empty registry, which
-/// every read of it reports as no configuration at all.
+/// every read of it reports as the built-in provider alone
+/// ([`PolicyEngineRecord::policy_information_provider_configuration`]).
 fn registered_policy_information_providers(
     requested: Option<
         std::collections::HashMap<String, CreatePolicyInformationProviderConfiguration>,

@@ -23,8 +23,9 @@
 //! engine is still `CREATING` or already `ACTIVE` when the deletion arrives.
 //!
 //! The request harness and the refusal wording below are `pub` because the
-//! `policy_engine_deletion_scope` suite drives the same operations with them: one copy, so
-//! two suites cannot drift apart over how a request is signed or how a missing engine reads.
+//! `policy_engine_deletion_scope` and `policy_engine_retirement_reports_its_providers` suites
+//! drive the same operations with them: one copy, so the suites cannot drift apart over how a
+//! request is signed or how a missing engine reads.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,7 +66,7 @@ pub struct Answer {
     pub body: Value,
 }
 
-async fn send(
+pub async fn send(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
