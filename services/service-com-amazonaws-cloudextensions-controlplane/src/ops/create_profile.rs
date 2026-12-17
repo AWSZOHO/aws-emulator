@@ -230,7 +230,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.name,
                 arn,
                 description: input.description,
-                extension_defaults: input.extension_defaults,
+                // A clearable member carried empty holds no value, at a create as at an
+                // update: a role stored as the empty string is not the `RoleArn` every
+                // output reports it as.
+                extension_defaults: crate::state::normalized_extension_defaults(
+                    input.extension_defaults,
+                ),
                 // A tag key identifies at most one tag, so the tags a create carries are
                 // keyed by it: a request naming one key twice persists one tag.
                 tags: input.tags.unwrap_or_default().into_iter().collect(),

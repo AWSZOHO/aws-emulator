@@ -16,7 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ops::types::{ExtensionDefaults, InterfaceOptions, VersionPolicy};
+use crate::ops::types::{
+    ExtensionDefaults, HttpInterfaceDefaults, InterfaceDefaults, InterfaceOptions, VersionPolicy,
+};
 
 use super::ComAmazonawsCloudextensionsControlplaneState;
 
@@ -167,6 +169,101 @@ impl Profile {
     }
 }
 
+/// The changes one update asks of a profile: each member is `Some` exactly when the
+/// request carried it, since "Only provided fields are changed; omitted fields remain
+/// unchanged" (`UpdateProfile`).
+///
+/// [`ComAmazonawsCloudextensionsControlplaneState::update_profile`] applies it; the
+/// uniqueness of a new [`Self::name`] is the caller's to refuse first, because that is a
+/// conflict with another profile rather than something to store.
+#[derive(Debug, Default, Clone)]
+pub struct ProfileUpdate {
+    /// "The new name of the profile", or `None` to keep the one it holds.
+    pub name: Option<String>,
+    /// The new description, as the request wrote it: the EMPTY string removes the stored
+    /// one ("An empty string removes the description."), and `None` keeps it.
+    pub description: Option<String>,
+    /// The defaults the request carries, applied member by member over the stored ones.
+    pub extension_defaults: Option<ExtensionDefaults>,
+}
+
+impl ProfileUpdate {
+    /// Whether this update carries no mutable member at all, so there is nothing for it to
+    /// change about the profile it addresses.
+    pub fn changes_nothing(&self) -> bool {
+        self.name.is_none() && self.description.is_none() && self.extension_defaults.is_none()
+    }
+}
+
+/// `provided` applied over `stored`, member by member.
+///
+/// A member the request carries replaces the stored one, a member it omits keeps it, and a
+/// clearable string it carries EMPTY removes it ("On update, an empty string removes the
+/// default role." — `ExtensionDefaults$executionRole`), which is what makes omission mean
+/// "unchanged" rather than "removed" at every level of the structure.
+pub fn merged_extension_defaults(
+    stored: Option<ExtensionDefaults>,
+    provided: ExtensionDefaults,
+) -> Option<ExtensionDefaults> {
+    let stored = stored.unwrap_or_default();
+    normalized_extension_defaults(Some(ExtensionDefaults {
+        execution_role: match provided.execution_role {
+            Some(role) => Some(role),
+            None => stored.execution_role,
+        },
+        interface_defaults: match provided.interface_defaults {
+            Some(provided) => Some(merged_interface_defaults(
+                stored.interface_defaults,
+                provided,
+            )),
+            None => stored.interface_defaults,
+        },
+    }))
+}
+
+/// The defaults as they are STORED: a clearable member carried empty holds no value.
+///
+/// Applied by every write of a profile's defaults, so neither a create nor an update can
+/// store a role that the `RoleArn` every output reports it as is not (len 20..1011). A
+/// structure the request carries stays a member of the record even when it sets nothing
+/// inside it: an empty modelled structure is a present value, not an absent one.
+pub fn normalized_extension_defaults(
+    defaults: Option<ExtensionDefaults>,
+) -> Option<ExtensionDefaults> {
+    let mut defaults = defaults?;
+    defaults.execution_role = defaults.execution_role.filter(|role| !role.is_empty());
+    Some(defaults)
+}
+
+/// [`merged_extension_defaults`] for the interface defaults inside it.
+fn merged_interface_defaults(
+    stored: Option<InterfaceDefaults>,
+    provided: InterfaceDefaults,
+) -> InterfaceDefaults {
+    let stored = stored.unwrap_or_default();
+    InterfaceDefaults {
+        http: match provided.http {
+            Some(provided) => Some(merged_http_defaults(stored.http, provided)),
+            None => stored.http,
+        },
+    }
+}
+
+/// [`merged_extension_defaults`] for the HTTP interface defaults inside it.
+fn merged_http_defaults(
+    stored: Option<HttpInterfaceDefaults>,
+    provided: HttpInterfaceDefaults,
+) -> HttpInterfaceDefaults {
+    HttpInterfaceDefaults {
+        // `Authentication` is a union — "Exactly one member must be set" — so an
+        // authentication the request carries replaces the stored one whole rather than
+        // merging into it.
+        authentication: provided
+            .authentication
+            .or_else(|| stored.and_then(|stored| stored.authentication)),
+    }
+}
+
 /// The profiles of ONE region, with the indexes that address them.
 #[derive(Debug, Default)]
 pub struct RegionalProfiles {
@@ -178,6 +275,21 @@ pub struct RegionalProfiles {
     names: BTreeMap<String, String>,
     /// Which profile each `clientToken` already created.
     client_tokens: BTreeMap<String, String>,
+}
+
+impl RegionalProfiles {
+    /// The id of the profile `identifier` names here: an `Identifier` is the union of the
+    /// id and the name patterns, so it is either an id this region holds or the id its
+    /// name index holds for that name. `None` when the region holds no such profile.
+    ///
+    /// The one place that resolution is written for a caller about to WRITE, which must
+    /// hold the id rather than a borrow of the record.
+    fn id_for(&self, identifier: &str) -> Option<String> {
+        match self.profiles.contains_key(identifier) {
+            true => Some(identifier.to_string()),
+            false => self.names.get(identifier).cloned(),
+        }
+    }
 }
 
 impl ComAmazonawsCloudextensionsControlplaneState {
@@ -208,10 +320,7 @@ impl ComAmazonawsCloudextensionsControlplaneState {
     /// [`Self::profile`], for a caller about to write to the profile.
     pub fn profile_mut(&mut self, region: &str, identifier: &str) -> Option<&mut Profile> {
         let regional = self.regions.get_mut(region)?;
-        let id = match regional.profiles.contains_key(identifier) {
-            true => identifier.to_string(),
-            false => regional.names.get(identifier)?.clone(),
-        };
+        let id = regional.id_for(identifier)?;
         regional.profiles.get_mut(&id)
     }
 
@@ -276,6 +385,54 @@ impl ComAmazonawsCloudextensionsControlplaneState {
         regional.profiles.insert(profile.id.clone(), profile);
     }
 
+    /// Apply `update` to the profile `identifier` names in `region` and answer the stored
+    /// record it leaves, or `None` when that region holds no such profile.
+    ///
+    /// The ONE place a profile is updated: a new name is written to the record AND to the
+    /// name index together, so the profile is reachable under the name this call set and
+    /// under no other. A new name another profile of the region already holds is a
+    /// CONFLICT, refused by the caller before it gets here.
+    ///
+    /// `now_millis` becomes `updatedAt` — "When the profile was last updated" — for an
+    /// update that CARRIES a mutable member, whatever value it gives it; one that carries
+    /// none changes nothing, including the timestamp.
+    pub fn update_profile(
+        &mut self,
+        region: &str,
+        identifier: &str,
+        update: ProfileUpdate,
+        now_millis: i64,
+    ) -> Option<&Profile> {
+        let regional = self.regions.get_mut(region)?;
+        let id = regional.id_for(identifier)?;
+        let held = regional.profiles.get(&id)?.name.clone();
+        if update.changes_nothing() {
+            return regional.profiles.get(&id);
+        }
+        // The index first, while nothing else borrows the region: the name the profile
+        // held names no profile once another one replaces it.
+        if let Some(name) = update.name.as_deref() {
+            if name != held {
+                regional.names.remove(&held);
+                regional.names.insert(name.to_string(), id.clone());
+            }
+        }
+        let profile = regional.profiles.get_mut(&id)?;
+        if let Some(name) = update.name {
+            profile.name = name;
+        }
+        if let Some(description) = update.description {
+            // "An empty string removes the description."
+            profile.description = Some(description).filter(|value| !value.is_empty());
+        }
+        if let Some(provided) = update.extension_defaults {
+            profile.extension_defaults =
+                merged_extension_defaults(profile.extension_defaults.take(), provided);
+        }
+        profile.updated_at_millis = now_millis;
+        regional.profiles.get(&id)
+    }
+
     /// Remove the profile `identifier` names in `region`, with the entries it owns and
     /// everything that addressed it, and answer it.
     ///
@@ -283,10 +440,7 @@ impl ComAmazonawsCloudextensionsControlplaneState {
     /// region whose last profile is gone.
     pub fn remove_profile(&mut self, region: &str, identifier: &str) -> Option<Profile> {
         let regional = self.regions.get_mut(region)?;
-        let id = match regional.profiles.contains_key(identifier) {
-            true => identifier.to_string(),
-            false => regional.names.get(identifier)?.clone(),
-        };
+        let id = regional.id_for(identifier)?;
         let profile = regional.profiles.remove(&id)?;
         regional.names.remove(&profile.name);
         regional.client_tokens.retain(|_, created| created != &id);
