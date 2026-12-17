@@ -11,16 +11,16 @@
 //! and every other key the pool holds is left exactly as it was. A call that is refused
 //! writes nothing, so a pool's tag set only ever changes through a call that succeeded.
 //!
-//! Four rules refuse a call before it writes: a tag KEY outside the bounds the model's own
-//! `IdentityPoolTagsType` states (400 `ValidationException`, the protocol-level constraint
-//! refusal, stated once at the `tags` member — quoting the map the request sent and listing
-//! what a key of it has to satisfy — because a map's key is the one modelled constraint the
-//! boundary walk ahead of this handler treats as a path segment rather than as a constrained
-//! leaf, while the map's VALUES that walk does check); a key or a value carrying a character
-//! tags may not hold; a key in the `aws:` namespace AWS reserves for its own tags; and a
-//! call that would leave the pool with more tags than an identity pool can have. The last
-//! three are bad input parameters, which is the modelled 400 `InvalidParameterException` —
-//! the only client-input error this operation models for a tag this service will not store.
+//! Three rules refuse a call before it writes: a key or a value carrying a character tags
+//! may not hold; a key in the `aws:` namespace AWS reserves for its own tags; and a call that
+//! would leave the pool with more tags than an identity pool can have. All three are bad
+//! input parameters, which is the modelled 400 `InvalidParameterException` — the only
+//! client-input error this operation models for a tag this service will not store. A tag KEY
+//! outside the bounds the model's own `IdentityPoolTagsType` states never reaches this
+//! handler at all: a map's KEY is the one modelled constraint the boundary walk treats as a
+//! path segment rather than as a constrained leaf, so the constraint layer ahead of every
+//! handler applies it ([`crate::service::map_key_constraints`], 400 `ValidationException`)
+//! while the map's VALUES that walk checks itself.
 //!
 //! ## Shape of an operation
 //!
@@ -244,37 +244,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TagResource<Eng> 
         let mut requested: Vec<(&String, &String)> = input.tags.iter().collect();
         requested.sort_by_key(|(tag_key, _)| *tag_key);
 
-        // The one MODELLED bound of this map the protocol's boundary walk does not reach:
-        // its KEYS, which that walk treats as a path segment rather than as a constrained
-        // leaf. The map's VALUES are checked against `TagValueType` before this handler
-        // runs, so they are not re-checked here. A constraint the model states is a
-        // protocol-level refusal — HTTP 400 `ValidationException` naming the member, the map
-        // it was handed and what a key of that map has to satisfy — which is what
-        // `Scaffolded::validation` answers.
+        // A tag KEY outside the bounds `TagKeysType` declares never reaches here: it is a
+        // constraint the MODEL states, so it is refused by the constraint layer ahead of
+        // every handler of this service ([`crate::service::map_key_constraints`]) — the one
+        // place a map's key constraints are applied, so the clause about one is counted in
+        // the same envelope as every other violation of the request.
         //
-        // The value named is the MEMBER's own, and a member fails one constraint once, so a
-        // map carrying several keys outside the bound is refused for that one failure rather
-        // than once per key.
-        if requested
-            .iter()
-            .any(|(tag_key, _)| {
-                !crate::state::length_is_within(tag_key, &crate::state::TAG_KEY_LENGTH)
-            })
-        {
-            let submitted: ::std::collections::BTreeMap<String, String> = requested
-                .iter()
-                .map(|(tag_key, tag_value)| ((*tag_key).clone(), (*tag_value).clone()))
-                .collect();
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::map_key_constraint_refusal(
-                    TAGS_MEMBER_PATH,
-                    &submitted,
-                    &crate::state::TAG_KEY_LENGTH,
-                    None,
-                ),
-            ));
-        }
-
         // The CHARACTERS a tag is spelled with, which the model bounds nothing about: AWS
         // publishes one character set for a tag key and a tag value alike, and an entry
         // outside it is a bad input parameter rather than a constraint the model states.
@@ -335,10 +310,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TagResource<Eng> 
         Ok(TagResourceOutput {})
     }
 }
-
-/// The member path a refusal names the `Tags` map at: the member's own name, in the
-/// lowerCamel spelling a constraint clause spells a member in.
-const TAGS_MEMBER_PATH: &str = "tags";
 
 /// The modelled refusal for a bad input parameter (HTTP 400), carrying what was wrong with
 /// the request.

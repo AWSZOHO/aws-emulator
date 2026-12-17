@@ -37,6 +37,13 @@ pub const IDENTITY_POOL_NAME_PATTERN: &str = r"^[\w\s+=,.@-]+$";
 /// The MODELLED `@pattern` of `DeveloperProviderName`, `^[\w._-]+$`, from the same query.
 pub const DEVELOPER_PROVIDER_NAME_PATTERN: &str = r"^[\w._-]+$";
 
+/// The MODELLED `@pattern` of `RoleType`, `^(un)?authenticated$` — the key shape of the role
+/// map a pool's roles are configured through
+/// (`smithy_query(query="shape",shape="RolesMap,RoleType")`), and the one KEY shape of this
+/// model that declares an expression at all
+/// ([`crate::service::map_key_constraints`] applies it).
+pub const ROLE_TYPE_PATTERN: &str = "^(un)?authenticated$";
+
 /// Whether `value` satisfies the modelled `@pattern` `pattern` AS AWS READS IT.
 ///
 /// AWS's constraint layer matches a modelled expression with its `\w`, `\s` and `\d`
@@ -63,16 +70,20 @@ pub fn satisfies_modelled_pattern(value: &str, pattern: &str) -> bool {
 /// as AWS reads them ([`satisfies_modelled_pattern`]) — one entry per pattern the rules
 /// here name, built on first use rather than per request.
 static MODELLED_EXPRESSIONS: LazyLock<HashMap<&'static str, Regex>> = LazyLock::new(|| {
-    [IDENTITY_POOL_NAME_PATTERN, DEVELOPER_PROVIDER_NAME_PATTERN]
-        .into_iter()
-        .filter_map(|pattern| {
-            RegexBuilder::new(pattern)
-                .unicode(false)
-                .build()
-                .ok()
-                .map(|expression| (pattern, expression))
-        })
-        .collect()
+    [
+        IDENTITY_POOL_NAME_PATTERN,
+        DEVELOPER_PROVIDER_NAME_PATTERN,
+        ROLE_TYPE_PATTERN,
+    ]
+    .into_iter()
+    .filter_map(|pattern| {
+        RegexBuilder::new(pattern)
+            .unicode(false)
+            .build()
+            .ok()
+            .map(|expression| (pattern, expression))
+    })
+    .collect()
 });
 
 /// The message a constraint refusal of `member_path` carries, for a value outside the

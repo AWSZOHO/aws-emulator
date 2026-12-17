@@ -45,16 +45,24 @@ struct ExpressionFirst {
 /// Every member of every operation whose recorded refusals state that member's `@pattern`
 /// clause BEFORE the `@length` clause the same value broke.
 ///
-/// One row, from one recorded refusal: the lookup of a developer identity, whose refusal of an
-/// empty `NextToken` states the expression `PaginationKey` declares and then its floor of 1.
+/// Two rows, each from one recorded refusal: the lookup of a developer identity, whose
+/// refusal of an empty `NextToken` states the expression `PaginationKey` declares and then its
+/// floor of 1; and the setting of a pool's roles, whose refusal of an empty rule `Claim`
+/// states the expression `ClaimName` declares and then ITS floor of 1.
 ///
 /// Every other member of every other operation states the floor first, which is what this
 /// endpoint's other recorded refusals carry — the create of a pool with an empty
 /// `DeveloperProviderName` among them.
-const EXPRESSION_STATED_BEFORE_THE_BOUNDS: &[ExpressionFirst] = &[ExpressionFirst {
-    operation: "LookupDeveloperIdentity",
-    member: "nextToken",
-}];
+const EXPRESSION_STATED_BEFORE_THE_BOUNDS: &[ExpressionFirst] = &[
+    ExpressionFirst {
+        operation: "LookupDeveloperIdentity",
+        member: "nextToken",
+    },
+    ExpressionFirst {
+        operation: "SetIdentityPoolRoles",
+        member: "claim",
+    },
+];
 
 /// The member a validation path names: its LAST segment, so a member at any depth is decided
 /// by the member it is rather than by the position it sat at.

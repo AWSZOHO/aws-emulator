@@ -98,29 +98,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-/// The keys `RolesMap` admits, from the modelled `RoleType`'s own pattern
-/// [`ROLE_TYPE_PATTERN`] (`smithy_query(query="shape",shape="RolesMap")`), which the
-/// `Roles` doc states as "either \"authenticated\" or \"unauthenticated\"". Anchored, that
-/// expression admits exactly these two strings and nothing else, so a key outside this list
-/// is a key outside the shape's constraints. The two keys are the store's own
-/// ([`crate::state::AUTHENTICATED_ROLE_TYPE`] /
-/// [`crate::state::UNAUTHENTICATED_ROLE_TYPE`]), so the key written here is the one a vend
-/// reads the pool's role by.
-const ROLE_TYPES: &[&str] = &[
-    crate::state::AUTHENTICATED_ROLE_TYPE,
-    crate::state::UNAUTHENTICATED_ROLE_TYPE,
-];
-
-/// The member path a refusal names the `Roles` map at: the member's own name, in the
-/// lowerCamel spelling a constraint clause spells a member in.
-const ROLES_MEMBER_PATH: &str = "roles";
-
-/// The MODELLED `@length` of a `Roles` KEY, from `RoleType`'s own `length 1..128`
-/// (`smithy_query(query="shape",shape="RolesMap")`), and its MODELLED `@pattern`.
-/// A refusal of a key lists what the key shape requires, so both are read from here.
-const ROLE_TYPE_LENGTH: ::std::ops::RangeInclusive<usize> = 1..=128;
-const ROLE_TYPE_PATTERN: &str = "^(un)?authenticated$";
-
 /// The `RoleMappingType` value whose mapping picks the role from the token's claims through
 /// RULES, and so is the one that requires a `RulesConfiguration`
 /// (`crate::ops::types::ROLE_MAPPING_TYPE_VALUES`).
@@ -406,13 +383,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SetIdentityPoolRo
 /// The `Roles` map as it will be stored, or the refusal for the first entry the map may not
 /// carry.
 ///
-/// Two refusals, and they are different CLASSES. A KEY outside the constraints `RoleType`
-/// declares breaks a constraint the MODEL states, which is a protocol-level refusal — HTTP
-/// 400 `ValidationException` naming the member, the map it was handed and what a key of that
-/// map has to satisfy ([`crate::state::map_key_constraint_refusal`]) — and reaches a handler
-/// at all only because the validating walk ahead of it treats a map's key as a path segment
-/// rather than as a constrained leaf. A VALUE satisfies every constraint the model states
-/// (`ARNString` bounds only the length), so what is asked of it is not its form but whether
+/// A KEY outside the constraints `RoleType` declares never reaches here: it breaks a
+/// constraint the MODEL states, which the constraint layer ahead of every handler of this
+/// service applies ([`crate::service::map_key_constraints`], HTTP 400 `ValidationException`
+/// naming the member, the map it was handed and what a key of that map has to satisfy) — the
+/// one place a map's key constraints are applied, so the clause about one is counted in the
+/// same envelope as every other violation of the request, the `@length` of this very map
+/// among them. What is left is the VALUES, which satisfy every constraint the model states
+/// (`ARNString` bounds only the length): what is asked of one is not its form but whether
 /// Amazon Cognito may be passed it, in the two classes that question is refused in
 /// ([`refused_pass_role`]).
 fn validated_roles(
@@ -424,17 +402,7 @@ fn validated_roles(
         .iter()
         .map(|(role_type, role_arn)| (role_type.clone(), role_arn.clone()))
         .collect();
-    for (role_type, role_arn) in &submitted {
-        if !ROLE_TYPES.contains(&role_type.as_str()) {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::map_key_constraint_refusal(
-                    ROLES_MEMBER_PATH,
-                    &submitted,
-                    &ROLE_TYPE_LENGTH,
-                    Some(&::service_common::validation::unanchored(ROLE_TYPE_PATTERN)),
-                ),
-            ));
-        }
+    for role_arn in submitted.values() {
         if let Some(refused) = refused_pass_role(role_arn) {
             return Err(refused);
         }

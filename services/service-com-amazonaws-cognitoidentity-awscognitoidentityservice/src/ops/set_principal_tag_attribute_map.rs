@@ -314,16 +314,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SetPrincipalTagAt
     }
 }
 
-/// The MODELLED bounds of a `PrincipalTags` key, from `PrincipalTagID`'s own
-/// `length 1..128` (`smithy_query(query="shape",shape="PrincipalTags")`). Counted in
-/// CHARACTERS, the unit a Smithy length constraint is measured in. The key shape declares
-/// no `@pattern`, so a refusal of a key lists these bounds and nothing else.
-const PRINCIPAL_TAG_KEY_LENGTH: ::std::ops::RangeInclusive<usize> = 1..=128;
-
-/// The member path a refusal names the `PrincipalTags` map at: the member's own name, in
-/// the lowerCamel spelling a constraint clause spells a member in.
-const PRINCIPAL_TAGS_MEMBER_PATH: &str = "principalTags";
-
 /// The `PrincipalTags` map as it will be stored, or the refusal for the first key that is
 /// not a tag key an IAM policy could reference. Values are user attribute (claim) names and
 /// are stored exactly as sent, whatever characters they are spelled with.
@@ -342,32 +332,13 @@ fn validated_principal_tags(
         })
         .unwrap_or_default();
 
-    // The one MODELLED bound of this map the protocol's boundary walk does not reach: its
-    // KEYS, which that walk treats as a path segment rather than as a constrained leaf. The
-    // map's own size and its VALUES are checked against `PrincipalTags` and
-    // `PrincipalTagValue` before this handler runs, so neither is re-checked here. A
-    // constraint the model states is a protocol-level refusal — HTTP 400
-    // `ValidationException` naming the member, the map it was handed and what a key of that
-    // map has to satisfy — which is what `Scaffolded::validation` answers.
-    //
-    // The value named is the MEMBER's own, and a member fails one constraint once, so a map
-    // with several keys outside the bound is refused for that one failure rather than once
-    // per key. Past the boundary walk the map is at most the modelled maximum entries of
-    // modelled length, so quoting it cannot grow a message without bound.
-    if stored
-        .keys()
-        .any(|tag_key| !PRINCIPAL_TAG_KEY_LENGTH.contains(&tag_key.chars().count()))
-    {
-        return Err(crate::scaffolded::Scaffolded::validation(
-            crate::state::map_key_constraint_refusal(
-                PRINCIPAL_TAGS_MEMBER_PATH,
-                &stored,
-                &PRINCIPAL_TAG_KEY_LENGTH,
-                None,
-            ),
-        ));
-    }
-
+    // A principal-tag KEY outside the bounds `PrincipalTagID` declares never reaches here:
+    // it is a constraint the MODEL states, so it is refused by the constraint layer ahead of
+    // every handler of this service ([`crate::service::map_key_constraints`]) — the one place
+    // a map's key constraints are applied, so the clause about one is counted in the same
+    // envelope as every other violation of the request. The map's own size and its VALUES are
+    // checked against `PrincipalTags` and `PrincipalTagValue` by the validating walk, so
+    // neither is re-checked here either.
     for tag_key in stored.keys() {
         // The reserved `aws:` namespace is NOT checked here: it is a rule about a RESOURCE
         // tag assigned to a pool, which a caller may not write into, while a principal tag

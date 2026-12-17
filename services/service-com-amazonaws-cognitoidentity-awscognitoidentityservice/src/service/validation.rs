@@ -30,8 +30,11 @@
 //! the whole map and listing every requirement the value shape declares
 //! (`Map value must satisfy constraint: [ … ]`). So one offending map is ONE validation
 //! error however many of its entries, or of one value's constraints, were broken \u2014 the
-//! sibling of the `Map keys must satisfy constraint: …` clause a handler of this service
-//! states for the one bound of such a map the walk ahead of it does not reach, its KEYS.
+//! sibling of the `Map keys must satisfy constraint: …` clause [`super::map_key_constraints`]
+//! states for the one bound of such a map the walk ahead of it does not reach, its KEYS. That
+//! clause is counted in the SAME envelope as the walk's own
+//! ([`validation_error_message`]), because AWS counts every violation of one request
+//! together.
 //!
 //! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is handed
 //! the violations alone and never the request they were found in, so neither value can be
@@ -76,7 +79,7 @@ use service_common::validation::{
     refusing_violations_with_mapped_echoes_quoting_up_to, unanchored, SubmittedEcho,
 };
 use service_common::validation_message::{
-    aws_validation_refusal_over_collections_quoting, aws_validation_refusal_with,
+    aws_validation_clauses_over_collections_quoting, aws_validation_refusal_with, envelope_over,
     in_hashed_enum_order, quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
 use smithy_server_runtime::{
@@ -85,6 +88,7 @@ use smithy_server_runtime::{
 
 use super::clause_order::{in_recorded_clause_order, REFUSED_BEFORE_AN_OPERATION_WAS_RESOLVED};
 use super::error_type_header::with_error_type_header;
+use super::map_key_constraints::refused_map_key_clauses;
 use super::map_length_clause::quoting_printed_map_entries;
 
 /// The error code a constraint refusal of this service carries.
@@ -107,7 +111,7 @@ const LARGEST_DECLARED_LENGTH: usize = 65_535;
 /// value a little past the largest member's bound is quoted whole while one clause can never
 /// carry request-sized content: a MODEL constant rather than a request-sized one. Past it the
 /// framework's own elided rendering stands, which is the fail-safe direction.
-const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
+pub(super) const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
 
 /// The message a constraint refusal carries: how many of the request's values failed, then
 /// one clause per failure — each naming the member, the value the request gave it and the
@@ -132,22 +136,37 @@ const MAX_QUOTED_VALUE: usize = 2 * LARGEST_DECLARED_LENGTH;
 /// the clause stated at that map's member instead — the whole map as the value and the value
 /// shape's whole declared set as the requirement — and `None` keeps the framework's own
 /// per-entry clause.
+///
+/// `map_key_clauses` are the clauses about the one constraint class that walk never reports,
+/// a map's KEYS ([`super::map_key_constraints`], which owns both the rule and the wording):
+/// they are stated AFTER the walk's own, in ONE envelope with them, because AWS counts every
+/// violation of one request together — a request breaking a map's `@length` and its key
+/// shape's bounds at once is `2 validation errors detected`, not two refusals and not one
+/// clause.
 pub fn validation_error_message(
     operation: &str,
     violations: &[Violation],
     quoted_collection: impl Fn(&str) -> Option<String>,
     map_value_clause: impl Fn(&str) -> Option<String>,
+    map_key_clauses: &[String],
     input_schema: &'static ::aws_smithy_schema::Schema,
 ) -> Option<String> {
     let stated: Vec<Violation> = stated_order(operation, violations);
-    aws_validation_refusal_over_collections_quoting(
+    let mut clauses = aws_validation_clauses_over_collections_quoting(
         &Refusal::Invalid(stated),
         &[input_schema],
         unanchored,
         quoted_collection,
         map_value_clause,
-    )
-    .map(|refused| refused.message)
+    );
+    // An identical clause is stated once, exactly as the shared renderer states one clause
+    // for one offending member however many of its entries were reported.
+    for clause in map_key_clauses {
+        if !clauses.contains(clause) {
+            clauses.push(clause.clone());
+        }
+    }
+    envelope_over(&clauses)
 }
 
 /// The violations of one refusal of `operation` in the ORDER this service states its clauses
@@ -280,7 +299,13 @@ where
                 .zip(echoes)
                 .map(|(violation, echo)| quoted_value_half(violation, echo))
                 .collect();
-            if !refused.is_empty() {
+            // The constraint class that walk does not reach: a MAP's KEYS, judged against
+            // the key shape's own bounds over the map the request carried
+            // ([`super::map_key_constraints`]). Decided here so its clauses are counted in
+            // the SAME envelope as the walk's own, and so that a request AWS refuses at
+            // admission never reaches the handler that would otherwise serve it.
+            let map_key_clauses = refused_map_key_clauses(Op::NAME, req);
+            if !refused.is_empty() || !map_key_clauses.is_empty() {
                 // A clause stated at a collection quotes the list that member held, which
                 // the collecting walk recorded under the same member path; a clause about
                 // one of a MAP's VALUES is stated at the map member, quoting the map the
@@ -297,6 +322,7 @@ where
                     &refused,
                     |member| submitted_lists.get(member).cloned(),
                     |path| map_value_clauses.get(path).cloned(),
+                    &map_key_clauses,
                     Op::INPUT_SCHEMA,
                 );
                 if let Some(message) = message {

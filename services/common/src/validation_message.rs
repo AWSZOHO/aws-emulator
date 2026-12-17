@@ -1614,15 +1614,43 @@ pub fn map_key_refusal_quoting(
     max_length: i64,
     pattern: Option<&str>,
 ) -> String {
-    let requirements: Vec<String> = [
+    map_key_requirements_refusal(
+        member_path,
+        value,
+        &map_key_requirements(min_length, max_length, pattern),
+    )
+}
+
+/// The CLAUSE [`map_key_refusal_quoting`] envelopes, without the envelope — the bounds-and-
+/// pattern entry point for the layer that counts a map-key finding together with the
+/// violations the validating walk reported ([`map_key_requirements_clause`]).
+#[must_use]
+pub fn map_key_clause_quoting(
+    member_path: &str,
+    value: Option<&str>,
+    min_length: i64,
+    max_length: i64,
+    pattern: Option<&str>,
+) -> String {
+    map_key_requirements_clause(
+        member_path,
+        value,
+        &map_key_requirements(min_length, max_length, pattern),
+    )
+}
+
+/// What a key of such a map has to satisfy, in the order a clause states the requirements:
+/// the `@length` maximum, its minimum, then the `@pattern` the key shape declares, each
+/// sentence the framework's own ([`requirement`]).
+fn map_key_requirements(min_length: i64, max_length: i64, pattern: Option<&str>) -> Vec<String> {
+    [
         Some(requirement(ViolationKind::MaxLength(max_length))),
         Some(requirement(ViolationKind::MinLength(min_length))),
         pattern.map(|pattern| requirement(ViolationKind::Pattern(pattern.to_string()))),
     ]
     .into_iter()
     .flatten()
-    .collect();
-    map_key_requirements_refusal(member_path, value, &requirements)
+    .collect()
 }
 
 /// As [`map_key_refusal_quoting`], with the requirements the key shape declares stated by
@@ -1647,16 +1675,7 @@ pub fn map_key_requirements_refusal(
     value: Option<&str>,
     requirements: &[String],
 ) -> String {
-    // The value half is the framework's own spelling of one, so a clause about a key reads
-    // like a clause about a member the walk reported.
-    let stated_value = match value {
-        Some(value) => format!("Value '{value}' at"),
-        None => "Value at".to_string(),
-    };
-    let clause = format!(
-        "{stated_value} '{member_path}' failed to satisfy constraint: {}",
-        map_key_set_requirement(requirements)
-    );
+    let clause = map_key_requirements_clause(member_path, value, requirements);
     // The ENVELOPE is the framework's too: one placeholder violation about the same
     // member renders it, and that violation's own clause is then swapped for the one
     // about the key — the same substitution [`stated_refusal`] makes on a clause whose
@@ -1671,6 +1690,32 @@ pub fn map_key_requirements_refusal(
         Some(rendered) => rendered.replace(&placeholder.message(), &clause),
         None => clause,
     }
+}
+
+/// The CLAUSE [`map_key_requirements_refusal`] envelopes, without the envelope — for the
+/// layer that counts a map-key finding TOGETHER with the violations the validating walk
+/// reported, which is one envelope over both rather than two messages
+/// ([`envelope_over`] joins them).
+///
+/// The clause, its value half and the bracketed requirement list are the same body the
+/// enveloped form states, so a service that counts its own findings and one that states a
+/// map-key refusal alone cannot word one map two ways.
+#[must_use]
+pub fn map_key_requirements_clause(
+    member_path: &str,
+    value: Option<&str>,
+    requirements: &[String],
+) -> String {
+    // The value half is the framework's own spelling of one, so a clause about a key reads
+    // like a clause about a member the walk reported.
+    let stated_value = match value {
+        Some(value) => format!("Value '{value}' at"),
+        None => "Value at".to_string(),
+    };
+    format!(
+        "{stated_value} '{member_path}' failed to satisfy constraint: {}",
+        map_key_set_requirement(requirements)
+    )
 }
 
 /// The REQUIREMENT half of a violation's clause — the `Member must …` sentence — taken
@@ -2337,6 +2382,40 @@ pub fn aws_validation_refusal_over_collections_quoting(
     )
 }
 
+/// The CLAUSES [`aws_validation_refusal_over_collections_quoting`] states `refusal` with, for
+/// a service that puts them in the envelope ITSELF ([`envelope_over`]) because it has a
+/// finding of its own to count beside them.
+///
+/// The one constraint class no walk ahead of a handler reports is a MAP's KEY — that walk
+/// treats a key as a path segment rather than as a constrained leaf — so the layer that
+/// checks a key states its clause ([`map_key_refusal_quoting`]) and then has to join it to
+/// the walk's own clauses in ONE counted envelope, because AWS counts every violation of one
+/// request together. This is the walk's half of that join: the same grouping over a
+/// collection's elements, the same clause per violation and the same value halves
+/// [`aws_validation_refusal_over_collections_quoting`] renders — only the envelope is left to
+/// the caller.
+///
+/// Empty for anything that is not a constraint refusal, and for one carrying no violation,
+/// exactly as [`stated_clauses`] answers for the ungrouped path.
+#[must_use]
+pub fn aws_validation_clauses_over_collections_quoting(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: impl Fn(&str) -> String,
+    quoted_collection: impl Fn(&str) -> Option<String>,
+    map_value_clause: impl Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    grouped_clauses(
+        refusal,
+        input_schemas,
+        &quote_pattern,
+        &quoted_collection,
+        &|_| false,
+        &|_| None,
+        &map_value_clause,
+    )
+}
+
 /// [`aws_validation_refusal_over_collections_quoting`], with the clauses that state NO VALUE
 /// decided from the VIOLATION rather than from its member path — the entry point for a
 /// service whose recordings show the map grouping AND a value half withheld for a whole
@@ -2712,8 +2791,35 @@ fn grouped_refusal(
     element_set: &dyn Fn(&str) -> Option<String>,
     map_value_clause: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Refused> {
+    let clauses = grouped_clauses(
+        refusal,
+        input_schemas,
+        quote_pattern,
+        quoted_collection,
+        withholds_value,
+        element_set,
+        map_value_clause,
+    );
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_owned(),
+        message: envelope_over(&clauses)?,
+    })
+}
+
+/// The clauses [`grouped_refusal`] envelopes — its whole body but the envelope, so the
+/// refusal and the clause list a service joins its own findings to cannot state one violation
+/// two ways.
+fn grouped_clauses(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: &dyn Fn(&str) -> String,
+    quoted_collection: &dyn Fn(&str) -> Option<String>,
+    withholds_value: &dyn Fn(&Violation) -> bool,
+    element_set: &dyn Fn(&str) -> Option<String>,
+    map_value_clause: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
     let Refusal::Invalid(violations) = refusal else {
-        return None;
+        return Vec::new();
     };
     let mut clauses: Vec<String> = Vec::new();
     // Dedupe through a set rather than by scanning what is already collected, so the cost
@@ -2759,10 +2865,7 @@ fn grouped_refusal(
             clauses.push(clause);
         }
     }
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_owned(),
-        message: envelope_over(&clauses)?,
-    })
+    clauses
 }
 
 /// `violation` with its `@pattern` requirement quoted the way the caller chose, and

@@ -447,10 +447,11 @@ impl IdentityPool {
 
     /// Why the `Logins` map of a request authorizes nothing, if so: what the PRESENTED
     /// TOKENS themselves say, then what their issuers' published keys say about the
-    /// signatures they carry ([`Self::refuse_unverified_signature`]), then what this pool's
-    /// stored configuration trusts ([`PoolLoginTrust::refuse`]), and last what the user pool
-    /// a token was issued by says about the user it stands for
-    /// ([`Self::refuse_server_side_token_check`]).
+    /// signatures they carry ([`Self::refuse_unverified_signature`]), then whether one of
+    /// them is a token AMAZON COGNITO issued presented under another provider's name
+    /// ([`Self::refuse_cognito_token`]), then what this pool's stored configuration trusts
+    /// ([`PoolLoginTrust::refuse`]), and last what the user pool a token was issued by says
+    /// about the user it stands for ([`Self::refuse_server_side_token_check`]).
     ///
     /// The entries are decided in a stable order, so a map that breaks the rule in two
     /// places is refused the same way every time, and the token's own form, issuer and
@@ -481,6 +482,11 @@ impl IdentityPool {
             .or_else(|| {
                 presented.iter().find_map(|(provider_name, _)| {
                     Self::refuse_unverified_signature(integrated, provider_name)
+                })
+            })
+            .or_else(|| {
+                presented.iter().find_map(|(provider_name, token)| {
+                    self.refuse_cognito_token(provider_name, token)
                 })
             })
             .or_else(|| self.login_trust(registered).refuse(logins))
@@ -684,6 +690,45 @@ impl IdentityPool {
             .keys()
             .any(|provider_name| self.names_developer_provider(provider_name))
             .then_some(LoginTokenRefusal::NotACognitoToken)
+    }
+
+    /// Why the value presented under `provider_name` is a token AMAZON COGNITO issued rather
+    /// than a login of that provider, if so.
+    ///
+    /// A token this service mints names this service as its issuer ([`OIDC_TOKEN_ISSUER`])
+    /// and stands for an IDENTITY of the pool that minted it: it is the credential the basic
+    /// flow hands back, and the one provider name it is redeemed under is this service's own
+    /// ([`COGNITO_IDENTITY_LOGIN_PROVIDER`]). Under ANY other provider's name it stands for
+    /// no user of that provider — the provider never issued it and could not have — so it is
+    /// refused for what it is ([`COGNITO_TOKEN_UNDER_ANOTHER_PROVIDER_MESSAGE`]) rather than
+    /// matched against the pool's configuration or against the identity a call names.
+    ///
+    /// Decided from the VALUE alone, through the same reading every other judgement of a
+    /// presented token here makes ([`minted_token_claims`], over
+    /// `service_common::jwt::read_unsecured`): a value claiming this service as its issuer is
+    /// one this service minted or a forgery of one, and neither is a login of another
+    /// provider. The claim is only ever used to REFUSE, so nothing is granted on an
+    /// unverified signature.
+    ///
+    /// Two names are NOT another provider's, and each keeps the sentence its own rule states:
+    /// this service's own, under which such a token is exactly what belongs; and this pool's
+    /// own developer "domain", where the value is read as a developer user IDENTIFIER
+    /// whatever it looks like ([`Self::refuse_developer_provider_login`],
+    /// `NotACognitoToken`). A name the pool declares as an identity PROVIDER keeps the
+    /// sentence its issuer check states ([`Self::refuse_presented_token`],
+    /// `IssuerMismatch`): that check runs first, so a configured provider presented with
+    /// someone else's token is answered about the issuer that token names.
+    fn refuse_cognito_token(
+        &self,
+        provider_name: &str,
+        token: &str,
+    ) -> Option<LoginProviderRefusal> {
+        if provider_name == COGNITO_IDENTITY_LOGIN_PROVIDER
+            || self.names_developer_provider(provider_name)
+        {
+            return None;
+        }
+        minted_token_claims(token).map(|_| LoginProviderRefusal::CognitoTokenUnderAnotherProvider)
     }
 }
 
@@ -1063,6 +1108,10 @@ pub enum LoginProviderRefusal {
     /// validation, and the user pool it names says the token stands for no user that still
     /// signs in: one it has signed out, deactivated or deleted.
     InactiveToken,
+    /// The value is a token AMAZON COGNITO issued, presented under some OTHER provider's
+    /// name: a credential of an identity pool where a credential of that provider's user has
+    /// to be.
+    CognitoTokenUnderAnotherProvider,
 }
 
 impl LoginProviderRefusal {
@@ -1083,6 +1132,9 @@ impl LoginProviderRefusal {
             }
             Self::IncorrectAudience => Cow::Borrowed(INCORRECT_TOKEN_AUDIENCE_MESSAGE),
             Self::InactiveToken => Cow::Borrowed(INACTIVE_LOGIN_TOKEN_MESSAGE),
+            Self::CognitoTokenUnderAnotherProvider => {
+                Cow::Borrowed(COGNITO_TOKEN_UNDER_ANOTHER_PROVIDER_MESSAGE)
+            }
         }
     }
 }
@@ -1164,6 +1216,24 @@ pub const INVALID_OPEN_ID_CONNECT_TOKEN_MESSAGE: &str =
 /// neither the issuer the token claimed nor the provider it was presented under.
 pub const MISMATCHED_TOKEN_ISSUER_MESSAGE: &str =
     "Invalid login token. Issuer doesn't match providerName";
+
+/// How AWS words the refusal of a login whose value is a token AMAZON COGNITO issued,
+/// presented under the name of some OTHER provider.
+///
+/// A token this service mints stands for an IDENTITY of an identity pool — it is the
+/// credential the basic flow hands back, redeemed under this service's own provider name
+/// ([`COGNITO_IDENTITY_LOGIN_PROVIDER`], "if the token is for
+/// cognito-identity.amazonaws.com, it will be passed through to Security Token Service") —
+/// so under another provider's name it stands for no user of that provider at all, whatever
+/// that provider would have made of it. The caller is told what the value is rather than that
+/// its logins did not match, because a Cognito token is the one value this service can say
+/// that about.
+///
+/// Fixed text with no request- or state-derived part, as the other refusals of a presented
+/// token are: it names neither the provider the token was presented under, nor the identity,
+/// nor the pool that minted it.
+pub const COGNITO_TOKEN_UNDER_ANOTHER_PROVIDER_MESSAGE: &str =
+    "Invalid login token. Can't pass in a Cognito token.";
 
 /// How AWS words the refusal of an UNAUTHENTICATED call — one presenting no login at all —
 /// to a pool whose `AllowUnauthenticatedIdentities` does not admit one: "identities from
@@ -1615,37 +1685,6 @@ pub fn validation_errors_detected(detected: usize, violations: &[String]) -> Str
         "{detected} validation error{} detected: {}",
         if detected == 1 { "" } else { "s" },
         violations.join("; ")
-    )
-}
-
-/// The refusal of a MAP member whose KEY is outside the constraints its key shape declares:
-/// the framework's envelope and clause over the map MEMBER, quoting the map the request
-/// sent and listing what a key of it has to satisfy.
-///
-/// A map's key is the one modelled constraint the validating walk ahead of a handler does
-/// not report — it treats a key as a path segment rather than as a constrained leaf — so the
-/// HANDLER applies the key shape's own bounds and words the refusal with this. Both halves
-/// are the shared renderings (`service_common::validation_message::map_key_refusal_quoting`
-/// for the sentence and `service_common::validation::rendered_map` for the value), so a
-/// clause a handler of this service words and one restored from the walk state one map the
-/// same way.
-///
-/// `key_length` is the key shape's declared `@length` and `key_pattern` its declared
-/// `@pattern`, unanchored as a refusal of this service quotes an expression
-/// ([`crate::service::validation`]) — and `None` for a key shape that declares none.
-pub fn map_key_constraint_refusal(
-    member_path: &str,
-    submitted: &BTreeMap<String, String>,
-    key_length: &::std::ops::RangeInclusive<usize>,
-    key_pattern: Option<&str>,
-) -> String {
-    let quoted = rendered_map(submitted);
-    ::service_common::validation_message::map_key_refusal_quoting(
-        member_path,
-        Some(&quoted),
-        *key_length.start() as i64,
-        *key_length.end() as i64,
-        key_pattern,
     )
 }
 

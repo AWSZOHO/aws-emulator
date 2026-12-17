@@ -83,6 +83,13 @@
 //! the one collection whose values no walk renders — a map of modelled STRUCTURES — stated in
 //! [`map_length_clause`].
 //!
+//! ## Applying the one constraint class no walk reaches
+//!
+//! A constraint a map's KEY SHAPE declares is never reported by the framework's walk — it
+//! treats a key as a path segment rather than as a constrained leaf — so
+//! [`map_key_constraints`] applies it, in that same per-operation wrapper and ahead of every
+//! handler, and its clause is counted in the same envelope as every clause the walk found.
+//!
 //! ## Answering a request that presented no credential
 //!
 //! Most of this API is `@optionalAuth` and the rest is signed; a request to one of the signed
@@ -93,6 +100,7 @@
 
 mod clause_order;
 pub mod error_type_header;
+mod map_key_constraints;
 mod map_length_clause;
 pub mod unsigned_request;
 pub mod validation;

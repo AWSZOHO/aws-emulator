@@ -128,16 +128,43 @@ fn quoted_map(
     if keys.len() != entries {
         return None;
     }
-    // The entries are stated in the order this service states a map's entries in, and the
-    // printed value is the object the layer held that entry's value in — so the value is
-    // taken from the entry's position in that order and carries nothing of the request.
+    printed_entries(shape, &violation.path, keys)
+}
+
+/// The map the request carried at the member path `path`, as a clause quotes a map of
+/// modelled STRUCTURES — the keys it sent, each against the printed value — together with
+/// those keys, and `None` when `path` names no such map of this service, the body carries no
+/// map there, or it carries more entries than one clause quotes.
+///
+/// The sibling entry point of [`quoted_map`], for the layer that states a clause about such a
+/// map's KEYS ([`super::map_key_constraints`]) rather than about its `@length`: the keys are
+/// what that rule is decided on, and the rendering beside them is this module's one printed
+/// form, so the two clauses about one map quote it identically.
+#[must_use]
+pub(super) fn quoted_printed_map(path: &str, body: &[u8]) -> Option<(Vec<String>, String)> {
+    let shape = value_shape(path)?;
+    let steps: Vec<&str> = path.split('.').collect();
+    let keys = submitted_map_keys_at(body, &steps)?;
+    if keys.len() > MAX_QUOTED_ENTRIES {
+        return None;
+    }
+    let quoted = printed_entries(shape, path, &keys)?;
+    Some((keys, quoted))
+}
+
+/// `keys` as the value half of a clause about the map of modelled structures at `path`
+/// states them: the keys the request sent, in the order this service states a map's entries
+/// in, each against the printed value the layer in front of this service holds that entry's
+/// value in — so the value is taken from the entry's position in that order and carries
+/// nothing of the request.
+fn printed_entries(shape: &str, path: &str, keys: &[String]) -> Option<String> {
     let held: Vec<(String, String)> = keys
         .iter()
         .map(|key| (key.clone(), String::new()))
         .collect();
     let ordered = in_hashed_entry_order(&held)?;
     let printed: Vec<String> = (1..=ordered.len())
-        .map(|position| printed_value(shape, &violation.path, position))
+        .map(|position| printed_value(shape, path, position))
         .collect();
     let stated: Vec<(&str, &str)> = ordered
         .iter()
