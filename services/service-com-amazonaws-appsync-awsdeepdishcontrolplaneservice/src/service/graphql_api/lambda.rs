@@ -231,6 +231,21 @@ pub async fn invoke(
 
 /// [`invoke`] under `deadline`: the span this hop waits for the function's answer before the
 /// run is one that did not answer in time ([`Unreached::TimedOut`]).
+///
+/// `deadline` bounds the WAIT and not the run. The invocation is `RequestResponse`, so Lambda
+/// runs the function to its own completion under the function's own `Timeout` whatever the
+/// caller does with the answer — a caller that stops waiting stops READING the answer, it does
+/// not take the run away. So what the run does while nobody is waiting for it any more — the
+/// lines it logs, the calls its handler makes, the records it writes — is there afterwards,
+/// exactly as it is for a caller that invoked the function itself, while this hop reports the
+/// span closing on it ([`Unreached::TimedOut`]).
+///
+/// That is why the call is made on a task of its own: dropping the handle of a spawned task does
+/// not stop the task, while awaiting the call under a deadline here would drop the CALL when the
+/// span closed and leave the run half-performed. The task holds nothing of this request and no
+/// lock of this service, and what it may consume is bounded by the component that OWNS the run —
+/// Lambda admits the invocation against its own envelope and ends it at the function's `Timeout`
+/// — so a hop that stops waiting leaves no work growing behind it.
 pub async fn invoke_within(
     callback: &EmbeddedEmulator,
     target: &FunctionTarget,
@@ -243,9 +258,13 @@ pub async fn invoke_within(
         .function_name(&target.arn)
         .payload(::aws_smithy_types::Blob::new(payload))
         .send();
-    let answered = match ::tokio::time::timeout(deadline, call).await {
-        Ok(answered) => answered,
-        Err(_elapsed) => return Err(Unreached::TimedOut(deadline)),
+    let running = ::tokio::spawn(call);
+    let answered = match ::tokio::time::timeout(deadline, running).await {
+        Ok(Ok(answered)) => answered,
+        // The invocation did not come back at all, so there is no answer to tell a refusal from
+        // a run: nothing resolves from it either way, which is what the span closing on it
+        // already reports.
+        Ok(Err(_)) | Err(_) => return Err(Unreached::TimedOut(deadline)),
     };
     let output = match answered {
         Ok(output) => output,
