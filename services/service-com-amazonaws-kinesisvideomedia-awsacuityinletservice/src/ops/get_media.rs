@@ -542,14 +542,16 @@ fn wire_timestamp_millis(value: &::aws_smithy_types::DateTime) -> Option<i64> {
 
 /// One fragment's SERVER stamp — the instant this service received it — in epoch
 /// milliseconds. The stamp every selector that reads receive order resolves its cursor
-/// from, and the one every emitted chunk's `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is
-/// measured in.
+/// from, the one every emitted chunk's `AWS_KINESISVIDEO_SERVER_TIMESTAMP` states, and the
+/// one its `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is measured in.
 fn server_millis_of(fragment: &crate::state::Fragment) -> i64 {
     crate::state::epoch_millis(fragment.server_timestamp)
 }
 
 /// One fragment's PRODUCER stamp — the instant the producer says it was captured — in
-/// epoch milliseconds. The order [`crate::state::MediaStream::fragments`] is held in.
+/// epoch milliseconds. The order [`crate::state::MediaStream::fragments`] is held in, the
+/// stamp the selector that reads capture order resolves its cursor from, and the one every
+/// emitted chunk's `AWS_KINESISVIDEO_PRODUCER_TIMESTAMP` states.
 fn producer_millis_of(fragment: &crate::state::Fragment) -> i64 {
     crate::state::epoch_millis(fragment.producer_timestamp)
 }
@@ -1568,11 +1570,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     );
                     continue;
                 };
-                let server_millis = crate::state::epoch_millis(fragment.server_timestamp);
+                let server_millis = server_millis_of(fragment);
                 let pairs = kvs_tag_pairs(
                     &fragment.fragment_number,
                     server_millis,
-                    crate::state::epoch_millis(fragment.producer_timestamp),
+                    producer_millis_of(fragment),
                     token,
                     // "how far behind the chunk returned in the response is from the
                     // latest chunk on the stream". Never negative: the stamp it is
