@@ -1,27 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHAT a send's `InvalidInstanceId` refusal SAYS: the nodes it is about and the account they
-//! were resolved in.
+//! WHAT a send's `InvalidInstanceId` refusal says about the nodes it names: NOTHING — the
+//! sentence is fixed text, so this suite pins what it may not carry as much as what it does.
 //!
 //! RULE under test: when Run Command refuses a send because nodes it NAMED cannot take the
 //! command — "SSM Agent isn't registered with the SSM endpoint … The managed node isn't in a
-//! valid state" (`SendCommand`'s `InvalidInstanceId`) — the refusal's sentence interpolates its
-//! variable parts: the ids of the named nodes that cannot take it, in the order the request
-//! named them and printed as the service prints one list of node ids, and the id of the account
-//! those ids were resolved in. Fixed text alone cannot say which node or which account was
-//! refused, so a client cannot attribute the refusal to a resource.
+//! valid state" (`SendCommand`'s `InvalidInstanceId`) — the sentence it carries is FIXED TEXT:
+//! "Instances not in a valid state for account", the whole statement, with no variable part at
+//! all. Neither the ids the send named nor the account they were resolved in appear in it, so
+//! every send refused for this class is worded identically however many nodes it named, whichever
+//! of the documented states left them unusable, and in whichever spelling of the named list they
+//! arrived.
 //!
 //! The rows differ along what the rule generalises over: HOW MANY ids the refusal is about (one,
 //! two, three), WHY each cannot take the command (no node registered under it, a registered node
 //! whose agent has stopped reporting, a node registered in another Region), whether usable nodes
 //! were named beside them, WHICH SPELLING of the named list carried them (`InstanceIds`, a target
 //! keyed by node id, a target keyed by the EC2 instance resource), and the ORDER the request
-//! wrote them in.
+//! wrote them in — none of which the sentence may vary along.
 //!
 //! The sentence this suite compares against is written out here rather than read off the
-//! implementation's own builder, so a wrong wording there cannot make this suite pass. Only the
-//! account id is read from the emulator's own identity, because it is this endpoint's account
-//! rather than a value of any one run.
+//! implementation's own constant, so a wrong wording there cannot make this suite pass. The
+//! refused ids and the emulator's account id are asserted ABSENT from it, which is what pins the
+//! sentence as fixed text rather than as a template that happened to be filled in once.
 //!
 //! Every case goes through the front door a client uses, over the router this crate's other Run
 //! Command suites call through ([`crate::state_manager_associations::service`]).
@@ -61,6 +62,10 @@ const ALSO_UNREGISTERED: &str = "i-0aaa0001";
 /// A node registered only in [`OTHER_REGION`].
 const OTHER_ONLY: &str = "i-0eeee222";
 
+/// The sentence Run Command words this refusal with, written out here: the whole statement, with
+/// nothing of the request or of the caller in it.
+const REFUSAL: &str = "Instances not in a valid state for account";
+
 /// The refusal message of a failure body, from either spelling of the member.
 fn error_message(body: &Value) -> String {
     body["Message"]
@@ -68,16 +73,6 @@ fn error_message(body: &Value) -> String {
         .or_else(|| body["message"].as_str())
         .unwrap_or("<no message>")
         .to_string()
-}
-
-/// The sentence Run Command words this refusal with, written out here: the fixed text around the
-/// ids the refusal is about and the account they were resolved in.
-fn refusal_naming(node_ids: &[&str]) -> String {
-    format!(
-        "Instances [[{}]] not in a valid state for account {}",
-        node_ids.join(", "),
-        ::engine::emulator_account_id()
-    )
 }
 
 /// One registered node, inserted the way its own registration would.
@@ -132,12 +127,13 @@ fn sending() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// RULE: the refusal names the nodes it is about and the account they were resolved in.
+/// RULE: the refusal carries the fixed sentence, and names neither the nodes nor the account.
 #[tokio::test]
-async fn a_refused_send_names_the_nodes_that_cannot_take_it_and_the_account() {
+async fn a_refused_send_carries_the_fixed_sentence_and_names_no_node_or_account() {
     let (router, _engine) = sending();
+    let account = ::engine::emulator_account_id();
 
-    // (case, the send, the ids the refusal is about, in the order the request named them)
+    // (case, the send, the ids this send named that cannot take the command)
     let rows: Vec<(&str, Value, Vec<&str>)> = vec![
         (
             "one id no node is registered under",
@@ -212,10 +208,22 @@ async fn a_refused_send_names_the_nodes_that_cannot_take_it_and_the_account() {
             "case {case:?}: expected 400 InvalidInstanceId, got {status} with {refused:?}"
         );
         let message = error_message(&refused);
-        let expected = refusal_naming(&named);
         assert_eq!(
-            message, expected,
-            "case {case:?}: expected {expected:?}, got {message:?}"
+            message, REFUSAL,
+            "case {case:?}: expected {REFUSAL:?}, got {message:?}"
+        );
+        // The sentence is fixed text: whatever the send named, none of it is in the message,
+        // and neither is the account the ids were resolved in.
+        for id in &named {
+            assert!(
+                !message.contains(id),
+                "case {case:?}: the sentence must not carry the node id {id:?}, got {message:?}"
+            );
+        }
+        assert!(
+            !message.contains(account),
+            "case {case:?}: the sentence must not carry the account id {account:?}, got \
+             {message:?}"
         );
     }
 }

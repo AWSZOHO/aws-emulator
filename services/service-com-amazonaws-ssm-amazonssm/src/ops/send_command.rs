@@ -568,21 +568,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // A node takes a command through its agent's poll, so a node whose agent is not
         // reporting is one of the states `InvalidInstanceId` is documented for ("SSM Agent
-        // isn't running… The managed node isn't in a valid state"). The refusal names the
-        // ids it is ABOUT — the ones this send named that cannot take it, in the order the
-        // request named them — so a send that names a usable node beside an unusable one is
-        // refused for the unusable one by id
-        // ([`crate::state::commands::nodes_not_in_a_valid_state`]).
-        let unreachable: Vec<&str> = named
+        // isn't running… The managed node isn't in a valid state"). A send that names a
+        // usable node beside an unusable one is refused whole, in the fixed sentence this
+        // class is worded with — which names neither the ids nor the account
+        // ([`crate::state::commands::NODES_NOT_IN_A_VALID_STATE`]).
+        let has_unreachable_node = named
             .iter()
-            .map(String::as_str)
-            .filter(|id| !store.node_agent_is_responding(&region, id))
-            .collect();
-        if !unreachable.is_empty() {
+            .any(|id| !store.node_agent_is_responding(&region, id));
+        if has_unreachable_node {
             return Err(SendCommandErrorModeled::InvalidInstanceId(InvalidInstanceId {
-                message: Some(crate::state::commands::nodes_not_in_a_valid_state(
-                    &unreachable,
-                )),
+                message: Some(crate::state::commands::NODES_NOT_IN_A_VALID_STATE.to_string()),
             })
             .into());
         }
@@ -616,15 +611,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resolved against the inventory exactly as a value of `InstanceIds` is: it is
             // the other spelling of the same list, and an id that names no node this Region
             // can send to is refused rather than selecting nothing.
-            let unreachable: Vec<&str> = crate::state::commands::node_ids_a_target_names(target)
+            let has_unreachable_node = crate::state::commands::node_ids_a_target_names(target)
                 .into_iter()
-                .filter(|id| !store.node_agent_is_responding(&region, id))
-                .collect();
-            if !unreachable.is_empty() {
+                .any(|id| !store.node_agent_is_responding(&region, id));
+            if has_unreachable_node {
                 return Err(SendCommandErrorModeled::InvalidInstanceId(InvalidInstanceId {
-                    message: Some(crate::state::commands::nodes_not_in_a_valid_state(
-                        &unreachable,
-                    )),
+                    message: Some(crate::state::commands::NODES_NOT_IN_A_VALID_STATE.to_string()),
                 })
                 .into());
             }

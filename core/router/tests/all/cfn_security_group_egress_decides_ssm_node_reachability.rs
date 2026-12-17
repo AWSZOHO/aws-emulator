@@ -113,17 +113,10 @@ const TERMINAL_STATUSES: &[&str] = &["Success", "Failed", "TimedOut", "Cancelled
 /// The refusal a send to a node that is not reporting carries.
 const INVALID_INSTANCE_ID: &str = "InvalidInstanceId";
 
-/// The sentence Systems Manager words that refusal with: fixed text around the ids of the named
-/// nodes that cannot take the command and the account those ids were resolved in, so a client can
-/// attribute the refusal to a resource. Written out here rather than read off the service, so a
-/// wrong wording there cannot make this suite pass.
-fn not_in_a_valid_state(node_ids: &[&str]) -> String {
-    format!(
-        "Instances [[{}]] not in a valid state for account {}",
-        node_ids.join(", "),
-        engine::emulator_account_id()
-    )
-}
+/// The sentence Systems Manager words that refusal with: fixed text that names neither the nodes
+/// the send asked for nor the account they were resolved in. Written out here rather than read
+/// off the service, so a wrong wording there cannot make this suite pass.
+const NOT_IN_A_VALID_STATE: &str = "Instances not in a valid state for account";
 
 /// The logical ids the template declares.
 const ROLE_LOGICAL: &str = "NodeRole";
@@ -870,7 +863,7 @@ async fn a_restarted_node_behind_blocked_egress_takes_no_command_until_the_rule_
     );
     assert_eq!(
         refusal_message(&refused),
-        Some(not_in_a_valid_state(&[target.as_str()])),
+        Some(NOT_IN_A_VALID_STATE.to_string()),
         "case {case:?}: expected the documented sentence, got {refused}"
     );
 

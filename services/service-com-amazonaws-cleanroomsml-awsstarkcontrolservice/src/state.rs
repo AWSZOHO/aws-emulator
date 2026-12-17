@@ -2133,6 +2133,34 @@ pub fn resource_not_found_in_collaboration(
     }
 }
 
+/// The `ResourceNotFoundException` payload a CANCEL carries for an identifier that names no
+/// resource of `kind`.
+///
+/// A kind's not-found wording belongs to the CALL that answers it as much as to the kind:
+/// Clean Rooms ML words the cancel of a job it holds none of as the job being there at all —
+/// the kind, the identifier the request carried, and the clause that closes a sentence about
+/// a resource that exists nowhere ([`CLOSING_DOES_NOT_EXIST`]) — and names no scope, where
+/// the READ of the same identifier words it as the scope the lookup was made in not reaching
+/// one ([`resource_not_found_in_collaboration`]). So the two calls do not share one
+/// template, and this one carries nothing but the identifier the request spelled.
+pub fn resource_not_found_cancelling(kind: &str, identifier: &str) -> ResourceNotFoundException {
+    let sentence = match kind_sentence(kind) {
+        // The separator between the kind and the identifier is the kind's own; only the
+        // closing clause and the scope belong to the call.
+        NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind, ..
+        } => NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind,
+            closing: CLOSING_DOES_NOT_EXIST,
+            names_collaboration: false,
+        },
+        other => other,
+    };
+    ResourceNotFoundException {
+        message: sentence_message(sentence, kind, identifier, None),
+    }
+}
+
 /// The sentence [`resource_not_found`] and [`resource_not_found_in_collaboration`] both
 /// state, worded for `kind`; `collaboration_identifier` is the scope the lookup was made
 /// in, which only a kind whose wording names one uses.
@@ -2141,14 +2169,35 @@ fn not_found_message(
     identifier: &str,
     collaboration_identifier: Option<&str>,
 ) -> String {
-    let sentence = NOT_FOUND_SENTENCES
+    sentence_message(
+        kind_sentence(kind),
+        kind,
+        identifier,
+        collaboration_identifier,
+    )
+}
+
+/// The sentence `kind`'s own control plane states a not-found refusal in
+/// ([`NOT_FOUND_SENTENCES`]), or the one every kind left out of that table states.
+fn kind_sentence(kind: &str) -> NotFoundSentence {
+    NOT_FOUND_SENTENCES
         .iter()
         .find_map(|(worded, sentence)| (*worded == kind).then_some(*sentence))
         .unwrap_or(NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind: false,
             closing: CLOSING_DOES_NOT_EXIST,
             names_collaboration: false,
-        });
+        })
+}
+
+/// `sentence` written out for `kind` and the identifier the request carried, in the scope the
+/// lookup was made in where the sentence names one.
+fn sentence_message(
+    sentence: NotFoundSentence,
+    kind: &str,
+    identifier: &str,
+    collaboration_identifier: Option<&str>,
+) -> String {
     match sentence {
         NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind,
@@ -2205,9 +2254,11 @@ enum NotFoundSentence {
 /// `<kind>: <identifier> not found.` wherever one is resolved — both on a read of the
 /// algorithm itself and on a create that references one — its ASSOCIATION answers that same
 /// sentence on the read of one the endpoint no longer holds, the trained model inference job
-/// is resolved inside the membership it was started under and answers
+/// is READ inside the membership it was started under and answers
 /// `<kind>: <identifier> not found in collaboration <collaborationId>.`, naming the scope the
-/// lookup was made in, the TRAINED MODEL answers `<kind>: <identifier> not
+/// lookup was made in — while the CANCEL of one answers `<kind>: <identifier> does not
+/// exist.`, which is why the sentence is resolved per CALL and not per kind alone
+/// ([`resource_not_found_cancelling`]) — the TRAINED MODEL answers `<kind>: <identifier> not
 /// found.` for an ARN that names none of the ones a call may reach, and the ML configuration
 /// of a membership answers `<kind> not found for membership ID: <identifier>.` on both the
 /// read and the delete that resolve one.

@@ -510,37 +510,25 @@ async fn a_named_node_that_is_not_registered_or_cannot_take_a_command_is_refused
     seed_inventory(&engine);
 
     // One row per way a named id resolves to no usable node: unregistered, registered in
-    // another Region, registered but not reporting, and one of each beside a usable node —
-    // with the ids the refusal is ABOUT, which are the named ones that cannot take it.
+    // another Region, registered but not reporting, and one of each beside a usable node.
     let rows = vec![
-        (
-            "no node is registered under the id",
-            vec![UNREGISTERED],
-            vec![UNREGISTERED],
-        ),
+        ("no node is registered under the id", vec![UNREGISTERED]),
         (
             "the node is registered in another Region",
             vec![OTHER_ONLY],
-            vec![OTHER_ONLY],
         ),
-        (
-            "the node's agent has stopped reporting",
-            vec![OFFLINE],
-            vec![OFFLINE],
-        ),
+        ("the node's agent has stopped reporting", vec![OFFLINE]),
         (
             "one usable node and one unregistered",
             vec![LINUX, UNREGISTERED],
-            vec![UNREGISTERED],
         ),
         (
             "one usable node and one not reporting",
             vec![LINUX, OFFLINE],
-            vec![OFFLINE],
         ),
     ];
 
-    for (case, ids, unusable) in rows {
+    for (case, ids) in rows {
         let before = stored_commands(&engine);
         let (status, refused) = send(
             &router,
@@ -556,11 +544,13 @@ async fn a_named_node_that_is_not_registered_or_cannot_take_a_command_is_refused
             "case {case:?}: expected the send to be refused, got {status} with {refused:?}"
         );
         let message = error_message(&refused);
+        // Written out here rather than read off the service, so a wrong wording there cannot
+        // make this suite pass; the suite that owns this sentence's cases is
+        // [`crate::send_command_refusal_names_the_nodes`].
         assert_eq!(
-            message,
-            commands::nodes_not_in_a_valid_state(&unusable),
-            "case {case:?}: expected the refusal this service words for the ids it cannot \
-             resolve, got {message:?}"
+            message, "Instances not in a valid state for account",
+            "case {case:?}: expected the sentence this service words this refusal with, got \
+             {message:?}"
         );
         assert_eq!(
             stored_commands(&engine),

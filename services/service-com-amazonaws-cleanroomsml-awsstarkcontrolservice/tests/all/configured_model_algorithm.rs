@@ -457,11 +457,13 @@ fn ml_arn(partition: &str, region: &str, account: &str, resource_path: &str) -> 
 /// reported `<kind> <identifier> does not exist.`; and the colon and the closing clause are
 /// independent parts, so the
 /// trained-model-inference-job kind's recorded `<kind>: <identifier> does not exist.` is
-/// the third combination (pinned in the suite that owns that kind's cases).
-/// The sentence follows the kind being RESOLVED rather than the operation doing
-/// the resolving, so an audience-model create that refers to an absent training dataset
-/// words its refusal for the training-dataset kind, and a read of a sub-resource words it
-/// for the sub-resource's own kind.
+/// the third combination (pinned in the suite that owns that kind's cases, which also pins
+/// the one call of that kind recorded with a different closing clause — its READ, which
+/// names the collaboration the lookup was scoped to).
+/// For every kind here the sentence follows the kind being RESOLVED rather than the
+/// operation doing the resolving, so an audience-model create that refers to an absent
+/// training dataset words its refusal for the training-dataset kind, and a read of a
+/// sub-resource words it for the sub-resource's own kind.
 ///
 /// The ML-configuration kind is addressed by the membership that holds it rather than by an
 /// identifier of its own, and its sentence names that identifier as a membership ID:

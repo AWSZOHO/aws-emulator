@@ -2240,22 +2240,23 @@ pub const NODE_ID_WITH_PENDING_STATUS: &str =
 
 /// How this service states that the managed nodes a request NAMED cannot take the call.
 ///
-/// `InvalidInstanceId` is what every operation that RESOLVES a node id answers with when
-/// the ids name no node it can act on: "SSM Agent isn't registered with the SSM endpoint
-/// … The managed node isn't in a valid state". The sentence states WHICH nodes were refused
-/// and WHERE they were looked for, because that is what lets a client attribute the refusal
-/// to a resource: fixed text around the ids of the nodes that cannot take the command —
-/// taken from the request, in the order it named them, and printed the way the service
-/// prints one list of node ids, inside brackets of its own — and the account the call was
-/// made for ([`::engine::emulator_account_id`]), which is the account those ids were
-/// resolved in.
-pub fn nodes_not_in_a_valid_state(node_ids: &[&str]) -> String {
-    format!(
-        "Instances [[{}]] not in a valid state for account {}",
-        node_ids.join(", "),
-        ::engine::emulator_account_id()
-    )
-}
+/// `InvalidInstanceId` is what a send answers with when the ids it named resolve to no node
+/// it can act on: "SSM Agent isn't registered with the SSM endpoint … The managed node
+/// isn't in a valid state". The sentence is the WHOLE statement and it is fixed text: it
+/// carries neither the ids the send named nor the account they were resolved in, so a send
+/// refused for one node and a send refused for several are worded identically.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, units
+/// `ssm.send-command-rejects-nonexistent-instance`,
+/// `ssm.send-command-repeated-instance-id-rejected`,
+/// `ec2__ssm.send-command-to-an-instance-without-the-ssm-role-rejected-invalid-instance-id`,
+/// `ec2__ssm.ssm-send-command-to-a-stopped-instance-rejected-and-no-invocation-is-created`):
+/// every refusal of this class carries exactly this sentence, whatever the ids the send
+/// named and whichever of the documented states left them unusable. Those units assert the
+/// sentence by equality and report what the endpoint answered beside it, so a reply that DID
+/// carry a node id and an account id was compared against this text verbatim: the ids are
+/// absent from the recorded sentence rather than withheld from the recording.
+pub const NODES_NOT_IN_A_VALID_STATE: &str = "Instances not in a valid state for account";
 
 /// How Run Command words a call naming the same managed node more than once.
 ///

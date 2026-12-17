@@ -168,7 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `ssm.deregister-managed-instance-rejects-unknown-id`): the refusal is 400
             // `InvalidInstanceId` carrying an EMPTY message, so the error code is the whole
             // statement and none is invented here — the sentence-carrying form of this
-            // refusal ([`crate::state::commands::nodes_not_in_a_valid_state`]) is what the
+            // refusal ([`crate::state::commands::NODES_NOT_IN_A_VALID_STATE`]) is what the
             // operations that resolve a SET of nodes word it with.
             return Err(DeregisterManagedInstanceErrorModeled::InvalidInstanceId(
                 InvalidInstanceId { message: None },
