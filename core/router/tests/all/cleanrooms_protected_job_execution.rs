@@ -623,3 +623,89 @@ async fn a_job_whose_membership_names_no_result_location_reports_no_result() {
         "case {case:?}: no result object was written anywhere, got {keys:?}"
     );
 }
+
+/// A start call can name only ONE destination — the MEMBER that receives the results
+/// (`ProtectedJobOutputConfigurationInput` declares `member` alone) — and that member is where
+/// the results are DELIVERED, not a reason to write them nowhere: the rows land at the Amazon S3
+/// location that member's own membership configured for its job results, and the job reports the
+/// member that received them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_delivered_to_a_member_writes_where_that_members_membership_says() {
+    let case = "the results are delivered to the member that started the job";
+    let account = ::engine::emulator_account_id();
+    let router = emulator();
+    let membership_id =
+        given_collaboration_with_data(&router, case, "protected-job-member-output", Some("CSV"))
+            .await;
+    let template_arn = given_analysis(
+        &router,
+        case,
+        &membership_id,
+        "grouping-member-output",
+        GROUPED_BY_STATEMENT,
+        false,
+    )
+    .await;
+
+    let started = cleanrooms(
+        &router,
+        case,
+        "POST",
+        &format!("/memberships/{membership_id}/protectedJobs"),
+        Some(&json!({
+            "type": "PYSPARK",
+            "jobParameters": { "analysisTemplateArn": template_arn },
+            "computeConfiguration": { "worker": { "type": "CR.1X", "number": 4 } },
+            "resultConfiguration": {
+                "outputConfiguration": { "member": { "accountId": account } },
+            },
+        })),
+    )
+    .await;
+    let job = started["protectedJob"].clone();
+    assert_eq!(
+        job["resultConfiguration"]["outputConfiguration"]["member"]["accountId"].as_str(),
+        Some(account),
+        "case {case:?}: the job reports the member the call named, got {job}"
+    );
+    let job_id = job["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no protectedJob.id in {started}"))
+        .to_string();
+
+    let job = settled(&router, case, &membership_id, &job_id).await;
+    assert_eq!(
+        job["status"].as_str(),
+        Some("SUCCESS"),
+        "case {case:?}: an analysis that ran to its end succeeds, got {job}"
+    );
+    // The member that received the results is what a member delivery reports.
+    assert_eq!(
+        job["result"]["output"]["memberList"][0]["accountId"].as_str(),
+        Some(account),
+        "case {case:?}: the result names the member that received it, got {job}"
+    );
+
+    // BACKED: the rows are at the location the receiving member's membership configured, under
+    // this job's own folder, and they are what the analysis computed.
+    let folder = format!("{JOB_RESULT_PREFIX}{job_id}/");
+    let keys = listed_keys(&router, case, RESULTS_BUCKET, &folder).await;
+    assert_eq!(
+        keys.len(),
+        1,
+        "case {case:?}: the run wrote the result it returned under {folder:?}, got {keys:?}"
+    );
+    let body = object_body(&router, case, RESULTS_BUCKET, &keys[0]).await;
+    let mut lines: Vec<&str> = body.lines().collect();
+    let header = lines.first().copied().unwrap_or_default().to_string();
+    if !lines.is_empty() {
+        lines.remove(0);
+    }
+    lines.sort_unstable();
+    assert_eq!(
+        (header.as_str(), lines.as_slice()),
+        ("joinkey,total", ["A,40", "B,60", "C,50"].as_slice()),
+        "case {case:?}: the delivered result holds what the analysis computed, got {body:?}"
+    );
+}
+

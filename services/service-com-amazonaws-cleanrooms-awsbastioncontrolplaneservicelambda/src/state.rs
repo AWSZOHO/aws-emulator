@@ -3387,6 +3387,18 @@ pub fn configured_table_association_analysis_rule_policy_type(
     }
 }
 
+/// What the service says when the configured table a request ADDRESSES by its identifier is
+/// not one the store holds.
+///
+/// The sentence is `No such table '<configuredTableIdentifier>'`: everything but the
+/// identifier is fixed text — the quotes included — and the identifier is the one the request
+/// carried, echoed as sent. Shared by every operation whose path addresses a configured table
+/// (the read, the update, the delete and the create of its analysis rule), so one lookup
+/// reports one sentence whichever of them resolved it.
+pub fn configured_table_not_found_message(configured_table_id: &str) -> String {
+    format!("No such table '{configured_table_id}'")
+}
+
 /// What the service says when the configured table association a request addresses is not
 /// one the membership in its path holds.
 ///

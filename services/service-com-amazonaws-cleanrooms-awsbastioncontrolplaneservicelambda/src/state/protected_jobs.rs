@@ -215,6 +215,7 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
                 job: record.job.clone(),
                 result_format: record.result_format.clone(),
                 run_as_role_arn: record.run_as_role_arn.clone(),
+                result_target: record.result_target.clone(),
             });
         }
         claimed
@@ -345,6 +346,12 @@ pub struct ProtectedJobRecord {
     /// location"). `None` where none is named, in which case the run signs with the credential
     /// the framework hands this emulator's handlers.
     pub run_as_role_arn: Option<String>,
+    /// The Amazon S3 location this job's results are WRITTEN at, which is not always the one the
+    /// reported configuration spells: a destination naming the receiving MEMBER is written to
+    /// the location that member's own membership configured (see
+    /// [`JobResultDestination::written_to`]). `None` where nothing resolves a location, in which
+    /// case no result object is written.
+    pub result_target: Option<ProtectedJobS3OutputConfigurationOutput>,
 }
 
 impl ProtectedJobRecord {
@@ -357,6 +364,7 @@ impl ProtectedJobRecord {
             terminal_due: None,
             result_format: None,
             run_as_role_arn: None,
+            result_target: None,
         }
     }
 }
@@ -372,6 +380,8 @@ pub struct ClaimedProtectedJob {
     pub result_format: Option<String>,
     /// See [`ProtectedJobRecord::run_as_role_arn`].
     pub run_as_role_arn: Option<String>,
+    /// See [`ProtectedJobRecord::result_target`].
+    pub result_target: Option<ProtectedJobS3OutputConfigurationOutput>,
 }
 
 /// The message every operation that addresses a stored protected job reports when the
@@ -421,16 +431,59 @@ fn protected_job_elapsed(job: &ProtectedJob, completed: SystemTime) -> i64 {
     i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The account that pays for a collaboration's JOB compute costs.
+/// Whether `account_id` is a PAYER CANDIDATE for this collaboration's job compute costs.
 ///
-/// `JobComputePaymentConfig$isResponsible` documents the rule the same way its query-compute
-/// sibling does: "one or more members can be configured as payer candidates for query and job
-/// compute costs", and "an error is returned if the collaboration creator sets a FALSE value
-/// for the member who can run queries and jobs" — so the payer is the first account the
-/// creator configured as responsible for job compute, else the first account granted
-/// [`ABILITY_CAN_RUN_JOB`], in declaration order (the creator, then the `members` list). `None`
-/// when the collaboration configured neither, which leaves the optional member absent rather
-/// than guessed.
+/// `JobComputePaymentConfig$isResponsible` says who may pay: it "indicates whether the
+/// collaboration creator has configured the collaboration member to pay for query and job
+/// compute costs (TRUE) or has not configured the collaboration member to pay (FALSE)", and
+/// "one or more members can be configured as payer candidates for query and job compute
+/// costs". So an account the creator configured FALSE for is NOT a candidate, whatever it can
+/// otherwise do. Where the creator configured nothing for job compute, the account that can
+/// run jobs is the candidate — the default its query-compute sibling documents ("if the
+/// collaboration creator hasn't specified anyone as the member paying for query compute costs,
+/// then the member who can query is the default payer") read for the ability that runs jobs,
+/// which is the same default this service fills a membership's accepted responsibility from
+/// ([`membership_payment_configuration`]).
+pub fn is_job_compute_payer_candidate(record: &CollaborationRecord, account_id: &str) -> bool {
+    let Some(grant) = record.grant_for(account_id) else {
+        return false;
+    };
+    match grant
+        .payment_configuration
+        .as_ref()
+        .and_then(|payment| payment.job_compute.as_ref())
+    {
+        Some(job_compute) => job_compute.is_responsible,
+        None => grant
+            .member_abilities
+            .iter()
+            .any(|ability| ability == ABILITY_CAN_RUN_JOB),
+    }
+}
+
+/// Every account this collaboration may charge its job compute to, in declaration order (the
+/// creator, then the `members` list). EMPTY for a collaboration that has no payer candidate for
+/// job compute at all, which is a collaboration no job can be run in.
+pub fn job_compute_payer_candidates(record: &CollaborationRecord) -> Vec<String> {
+    record
+        .party_accounts()
+        .into_iter()
+        .filter(|account| is_job_compute_payer_candidate(record, account))
+        .collect()
+}
+
+/// What this service answers a job start in a collaboration that has no payer candidate for job
+/// compute: the work has nobody to charge, so it is not started. Entirely fixed text — the
+/// refusal is about the collaboration's configuration rather than about any value the request
+/// carried.
+pub const NO_JOB_COMPUTE_PAYER_CANDIDATE_MESSAGE: &str =
+    "There are no payer candidates for job compute. You must configure a payer candidate for \
+     this collaboration before running a job.";
+
+/// The account that pays for a collaboration's JOB compute costs: the first account the creator
+/// configured as responsible for job compute, else the first payer candidate
+/// ([`job_compute_payer_candidates`]). `None` when the collaboration has no candidate at all,
+/// which leaves the optional member absent rather than guessed.
 pub fn job_compute_payer(record: &CollaborationRecord) -> Option<String> {
     let accounts = record.party_accounts();
     let configured = accounts.iter().find(|account| {
@@ -445,74 +498,118 @@ pub fn job_compute_payer(record: &CollaborationRecord) -> Option<String> {
     if let Some(account) = configured {
         return Some(account.clone());
     }
-    accounts.into_iter().find(|account| {
-        record.grant_for(account).is_some_and(|grant| {
-            grant
-                .member_abilities
-                .iter()
-                .any(|ability| ability == ABILITY_CAN_RUN_JOB)
-        })
-    })
+    accounts
+        .into_iter()
+        .find(|account| is_job_compute_payer_candidate(record, account))
 }
 
-/// Where a protected job's results are written, in which format, and as which role.
-///
-/// The configuration IN EFFECT for a job is the one the call carried
-/// (`StartProtectedJobInput$resultConfiguration`, "the details needed to write the job
-/// results"), else the membership's stored `defaultJobResultConfiguration` — documented on
-/// `CreateMembershipInput$defaultJobResultConfiguration` as "the default job result
-/// configuration" — projected onto the job-side OUTPUT shape. `None` when the request named
-/// none and the membership holds no default, which leaves the optional member absent and the
-/// job's results with nowhere to go.
-///
-/// The two values beside the configuration are the ones that shape cannot carry: the
-/// `resultFormat` an Amazon S3 location is written in, and the role Clean Rooms writes it as
-/// (`MembershipProtectedJobResultConfiguration$roleArn`, "an IAM role that is used by Clean
-/// Rooms to write protected job results to the result location").
-pub fn effective_job_result_configuration(
-    requested: Option<ProtectedJobResultConfigurationInput>,
-    membership: &Membership,
-) -> Option<(ProtectedJobResultConfigurationOutput, Option<String>, Option<String>)> {
-    if let Some(requested) = requested {
-        // The input union declares ONE member, `member` — the account the results are
-        // delivered to — which names no location and no format of its own.
-        let output_configuration = match requested.output_configuration {
-            ProtectedJobOutputConfigurationInput::Member(member) => {
-                ProtectedJobOutputConfigurationOutput::Member(
+/// Where a protected job's results GO: the configuration a read of the job reports, the Amazon
+/// S3 location the rows are really written at, the format they are written in and the role they
+/// are written as.
+#[derive(Debug, Clone)]
+pub struct JobResultDestination {
+    /// What `ProtectedJob$resultConfiguration` reports: the destination as the call named it.
+    pub configuration: ProtectedJobResultConfigurationOutput,
+    /// The Amazon S3 location the result objects are written at, and `None` where nothing
+    /// resolves one — a receiving member whose membership configured no default job result
+    /// configuration — in which case no object is written rather than one being written
+    /// somewhere nobody named.
+    pub written_to: Option<ProtectedJobS3OutputConfigurationOutput>,
+    /// See [`ProtectedJobRecord::result_format`].
+    pub result_format: Option<String>,
+    /// See [`ProtectedJobRecord::run_as_role_arn`].
+    pub run_as_role_arn: Option<String>,
+}
+
+impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
+    /// Where the results of a job `membership` starts go, given the `resultConfiguration` the
+    /// call carried.
+    ///
+    /// The destination IN EFFECT is the one the call named
+    /// (`StartProtectedJobInput$resultConfiguration`, "the details needed to write the job
+    /// results"), else the submitting membership's stored `defaultJobResultConfiguration` —
+    /// documented on `CreateMembershipInput$defaultJobResultConfiguration` as "the default job
+    /// result configuration".
+    ///
+    /// Either way the rows are WRITTEN to an Amazon S3 location, because that is the only
+    /// location the model lets a membership configure
+    /// (`MembershipProtectedJobOutputConfiguration` declares `s3` alone). The call's own
+    /// configuration names no location: its union declares `member` alone — the member that
+    /// receives the results, reported back as the accounts that "received the results of the
+    /// job" (`ProtectedJobOutput$memberList`) — so the location is the one THAT member's
+    /// membership in the same collaboration configured, which is the location
+    /// `MembershipProtectedJobResultConfiguration$roleArn` calls the one "given by the member
+    /// who can receive results".
+    ///
+    /// `None` when the request named no destination and the membership holds no default, which
+    /// leaves the optional member absent and the job's results with nowhere to go.
+    pub fn job_result_destination(
+        &self,
+        requested: Option<ProtectedJobResultConfigurationInput>,
+        membership: &Membership,
+    ) -> Option<JobResultDestination> {
+        let Some(requested) = requested else {
+            let destination = self.membership_job_result_location(membership)?;
+            return Some(JobResultDestination {
+                configuration: ProtectedJobResultConfigurationOutput {
+                    output_configuration: ProtectedJobOutputConfigurationOutput::S3(
+                        destination.0.clone(),
+                    ),
+                },
+                written_to: Some(destination.0),
+                result_format: destination.1,
+                run_as_role_arn: destination.2,
+            });
+        };
+        let ProtectedJobOutputConfigurationInput::Member(member) = requested.output_configuration;
+        // The results are delivered to that member, so they are written where that member's own
+        // membership of this collaboration says its job results go.
+        let receiving = self
+            .membership_of(&membership.collaboration_id, &member.account_id)
+            .cloned();
+        let location = receiving
+            .as_ref()
+            .and_then(|receiving| self.membership_job_result_location(receiving));
+        Some(JobResultDestination {
+            configuration: ProtectedJobResultConfigurationOutput {
+                output_configuration: ProtectedJobOutputConfigurationOutput::Member(
                     ProtectedJobMemberOutputConfigurationOutput {
                         account_id: member.account_id,
                     },
-                )
-            }
-        };
-        return Some((
-            ProtectedJobResultConfigurationOutput {
-                output_configuration,
+                ),
             },
-            None,
-            None,
-        ));
+            written_to: location.as_ref().map(|held| held.0.clone()),
+            result_format: location.as_ref().and_then(|held| held.1.clone()),
+            run_as_role_arn: location.and_then(|held| held.2),
+        })
     }
-    let default = membership.default_job_result_configuration.as_ref()?;
-    // `MembershipProtectedJobOutputConfiguration` declares one member, `s3`, whose shape is
-    // the INPUT side of the location: the output side carries the bucket and the prefix,
-    // which is what a read of the job reports, and the format travels on the record.
-    let (output_configuration, result_format) = match &default.output_configuration {
-        MembershipProtectedJobOutputConfiguration::S3(s3) => (
-            ProtectedJobOutputConfigurationOutput::S3(ProtectedJobS3OutputConfigurationOutput {
+
+    /// The Amazon S3 location `membership` configured for its job results, the format they are
+    /// written in and the role they are written as — `None` for a membership that configured no
+    /// default job result configuration.
+    ///
+    /// `MembershipProtectedJobOutputConfiguration` declares one member, `s3`, whose shape is the
+    /// INPUT side of the location: the output side carries the bucket and the prefix, which is
+    /// what a read of the job reports, and the format travels on the stored record.
+    fn membership_job_result_location(
+        &self,
+        membership: &Membership,
+    ) -> Option<(
+        ProtectedJobS3OutputConfigurationOutput,
+        Option<String>,
+        Option<String>,
+    )> {
+        let default = membership.default_job_result_configuration.as_ref()?;
+        let MembershipProtectedJobOutputConfiguration::S3(s3) = &default.output_configuration;
+        Some((
+            ProtectedJobS3OutputConfigurationOutput {
                 bucket: s3.bucket.clone(),
                 key_prefix: s3.key_prefix.clone(),
-            }),
+            },
             s3.result_format.clone(),
-        ),
-    };
-    Some((
-        ProtectedJobResultConfigurationOutput {
-            output_configuration,
-        },
-        result_format,
-        Some(default.role_arn.clone()),
-    ))
+            Some(default.role_arn.clone()),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -1603,6 +1700,350 @@ mod tests {
             st::RESOURCE_TYPE_COLLABORATION,
             "the refusal must name what was missing: {answered}"
         );
+    }
+
+    /// A collaboration whose creator holds `abilities` and carries `creator_payment` (absent
+    /// where it is `None`), with `members` declared beside it, and the caller's membership in it
+    /// — carrying `default_job_result_configuration` as its stored default for a job's results.
+    async fn membership_paying(
+        emulator: &Emulator,
+        name: &str,
+        abilities: &[&str],
+        creator_payment: Option<Value>,
+        members: Value,
+        default_job_result_configuration: Option<Value>,
+    ) -> Membership {
+        let mut collaboration_body = json!({
+            "name": name,
+            "creatorDisplayName": "job-owner",
+            "creatorMemberAbilities": abilities,
+            "members": members,
+            "queryLogStatus": "DISABLED",
+            "jobLogStatus": "ENABLED",
+        });
+        if let Some(payment) = creator_payment {
+            collaboration_body["creatorPaymentConfiguration"] = payment;
+        }
+        let (status, collaboration) = emulator
+            .cleanrooms("POST", "/collaborations", Some(collaboration_body))
+            .await;
+        assert_eq!(
+            status, 200,
+            "setup {name:?}: CreateCollaboration answered {collaboration}"
+        );
+        let collaboration_id = at(&collaboration, "/collaboration/id").to_string();
+        let mut body = json!({
+            "collaborationIdentifier": collaboration_id,
+            "queryLogStatus": "DISABLED",
+            "jobLogStatus": "ENABLED",
+        });
+        if let Some(configuration) = default_job_result_configuration {
+            body["defaultJobResultConfiguration"] = configuration;
+        }
+        let (status, membership) = emulator.cleanrooms("POST", "/memberships", Some(body)).await;
+        assert_eq!(
+            status, 200,
+            "setup {name:?}: CreateMembership answered {membership}"
+        );
+        Membership {
+            id: at(&membership, "/membership/id").to_string(),
+            collaboration_id,
+            arn: at(&membership, "/membership/arn").to_string(),
+        }
+    }
+
+    /// One row of the payer-candidate table: how the collaboration configured who pays for job
+    /// compute, and whether a job may be run in it at all.
+    struct PayerCase {
+        label: &'static str,
+        abilities: &'static [&'static str],
+        /// The creator's `PaymentConfiguration`, absent where the row configures none.
+        creator_payment: Option<Value>,
+        /// The `members` the collaboration declares beside the creator.
+        members: Value,
+        /// What the start call carries beside the required members.
+        extra: Value,
+        /// The account the accepted job reports as its job-compute payer, and `None` for a row
+        /// whose start must be REFUSED.
+        payer: Option<&'static str>,
+    }
+
+    /// A `PaymentConfiguration` carrying the required query-compute responsibility and, where
+    /// `job_compute` says so, the job-compute one.
+    fn payment_configuration(query_compute: bool, job_compute: Option<bool>) -> Value {
+        let mut held = json!({ "queryCompute": { "isResponsible": query_compute } });
+        if let Some(job_compute) = job_compute {
+            held["jobCompute"] = json!({ "isResponsible": job_compute });
+        }
+        held
+    }
+
+    /// RULE: a protected job is started only in a collaboration that has a PAYER CANDIDATE for
+    /// job compute — an account the creator configured responsible for it, or, where the creator
+    /// configured nothing for job compute, the account that can run jobs. A collaboration whose
+    /// configuration leaves none is refused with the modelled `ValidationException` before any
+    /// job state is written, so nothing is listed for that membership afterwards.
+    ///
+    /// The rows vary what the rule generalises over: whether job compute was configured at all,
+    /// what it was configured to, WHICH party it was configured on, and whether the call names a
+    /// payer itself.
+    #[tokio::test]
+    async fn start_protected_job_needs_a_job_compute_payer_candidate() {
+        let cases = [
+            PayerCase {
+                label: "the creator declines job compute",
+                abilities: &["CAN_QUERY", "CAN_RUN_JOB"],
+                creator_payment: Some(payment_configuration(true, Some(false))),
+                members: json!([]),
+                extra: json!({}),
+                payer: None,
+            },
+            PayerCase {
+                label: "the creator declines job compute and the call names itself as payer",
+                abilities: &["CAN_QUERY", "CAN_RUN_JOB"],
+                creator_payment: Some(payment_configuration(true, Some(false))),
+                members: json!([]),
+                extra: json!({ "jobComputePayerAccountId": st::caller_account_id() }),
+                payer: None,
+            },
+            PayerCase {
+                label: "the creator is configured responsible for job compute",
+                abilities: &["CAN_QUERY", "CAN_RUN_JOB"],
+                creator_payment: Some(payment_configuration(true, Some(true))),
+                members: json!([]),
+                extra: json!({}),
+                payer: Some(st::caller_account_id()),
+            },
+            PayerCase {
+                label: "nothing is configured for job compute, and the creator can run jobs",
+                abilities: &["CAN_RUN_JOB"],
+                creator_payment: None,
+                members: json!([]),
+                extra: json!({}),
+                payer: Some(st::caller_account_id()),
+            },
+            PayerCase {
+                label: "a payment configuration that says nothing about job compute",
+                abilities: &["CAN_QUERY", "CAN_RUN_JOB"],
+                creator_payment: Some(payment_configuration(true, None)),
+                members: json!([]),
+                extra: json!({}),
+                payer: Some(st::caller_account_id()),
+            },
+            PayerCase {
+                label: "another member is the configured payer while the creator declines",
+                abilities: &["CAN_QUERY", "CAN_RUN_JOB"],
+                creator_payment: Some(payment_configuration(true, Some(false))),
+                members: json!([{
+                    "accountId": OTHER_ACCOUNT,
+                    "displayName": "the payer",
+                    "memberAbilities": ["CAN_RECEIVE_RESULTS"],
+                    "paymentConfiguration": payment_configuration(false, Some(true)),
+                }]),
+                extra: json!({}),
+                payer: Some(OTHER_ACCOUNT),
+            },
+        ];
+
+        for (index, case) in cases.iter().enumerate() {
+            let label = case.label;
+            let emulator = Emulator::new();
+            let joined = membership_paying(
+                &emulator,
+                &format!("job-payer-collab-{index}"),
+                case.abilities,
+                case.creator_payment.clone(),
+                case.members.clone(),
+                None,
+            )
+            .await;
+
+            let mut body = minimal_job_body(&joined.id);
+            if let Some(extra) = case.extra.as_object() {
+                for (member, value) in extra {
+                    body[member.as_str()] = value.clone();
+                }
+            }
+            let (status, answered) = start_job(&emulator, &joined.id, body).await;
+
+            let Some(payer) = case.payer else {
+                assert_eq!(
+                    status, 400,
+                    "case {label:?}: a collaboration with no payer candidate refuses the start, \
+                     got {status}: {answered}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    "ValidationException",
+                    "case {label:?}: unexpected error code: {answered}"
+                );
+                assert_eq!(
+                    error_message(&answered),
+                    st::NO_JOB_COMPUTE_PAYER_CANDIDATE_MESSAGE,
+                    "case {label:?}: unexpected refusal sentence: {answered}"
+                );
+                // And NOTHING was written: the refusal happens before any job state.
+                let (status, listed) = list(&emulator, &joined.id, "").await;
+                assert_eq!(
+                    status, 200,
+                    "case {label:?}: ListProtectedJobs answered {status}: {listed}"
+                );
+                assert!(
+                    reported_ids(&listed).is_empty(),
+                    "case {label:?}: a refused start leaves no job behind, got {listed}"
+                );
+                continue;
+            };
+
+            assert_eq!(
+                status, 200,
+                "case {label:?}: a collaboration with a payer candidate accepts the start, got \
+                 {status}: {answered}"
+            );
+            assert_eq!(
+                at(&answered, "/protectedJob/jobComputePayerAccountId"),
+                payer,
+                "case {label:?}: expected the payer candidate {payer:?}: {answered}"
+            );
+            let (status, listed) = list(&emulator, &joined.id, "").await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: ListProtectedJobs answered {status}: {listed}"
+            );
+            assert_eq!(
+                reported_ids(&listed),
+                vec![at(&answered, "/protectedJob/id").to_string()],
+                "case {label:?}: the accepted job is the one the membership lists, got {listed}"
+            );
+        }
+    }
+
+    /// One row of the destination table: how the start call names where the results go, and the
+    /// Amazon S3 location the rows are written at for it.
+    struct DestinationCase {
+        label: &'static str,
+        /// The `resultConfiguration` the call carries, absent where it carries none.
+        requested: Option<Value>,
+        /// What `ProtectedJob$resultConfiguration` must report back.
+        reported: Value,
+        /// The `(bucket, keyPrefix)` the results are written at, and `None` where nothing
+        /// resolves a location.
+        written_to: Option<(&'static str, &'static str)>,
+    }
+
+    /// RULE: a protected job's results are WRITTEN to the Amazon S3 location in effect for its
+    /// destination — the location the submitting membership configured when the call names no
+    /// destination, and the location the RECEIVING member's own membership configured when the
+    /// call names that member (the only destination the input union can name) — so a job whose
+    /// results are delivered to a member still has them written where that member's membership
+    /// says, rather than nowhere.
+    ///
+    /// The rows vary how the destination is named: not at all, the submitting account as the
+    /// receiver, and a member of the collaboration that holds no membership (so no location
+    /// resolves and nothing is written).
+    #[tokio::test]
+    async fn a_job_writes_its_results_where_the_destination_in_effect_points() {
+        let cases = [
+            DestinationCase {
+                label: "no destination named, so the membership's own default",
+                requested: None,
+                reported: json!({
+                    "outputConfiguration": {
+                        "s3": { "bucket": "job-results", "keyPrefix": "runs/" },
+                    },
+                }),
+                written_to: Some(("job-results", "runs/")),
+            },
+            DestinationCase {
+                label: "the submitting account as the receiving member",
+                requested: Some(json!({
+                    "outputConfiguration": { "member": { "accountId": st::caller_account_id() } },
+                })),
+                reported: json!({
+                    "outputConfiguration": { "member": { "accountId": st::caller_account_id() } },
+                }),
+                written_to: Some(("job-results", "runs/")),
+            },
+            DestinationCase {
+                label: "a member of the collaboration that never joined it",
+                requested: Some(json!({
+                    "outputConfiguration": { "member": { "accountId": OTHER_ACCOUNT } },
+                })),
+                reported: json!({
+                    "outputConfiguration": { "member": { "accountId": OTHER_ACCOUNT } },
+                }),
+                written_to: None,
+            },
+        ];
+
+        for (index, case) in cases.iter().enumerate() {
+            let label = case.label;
+            let emulator = Emulator::new();
+            let joined = membership_paying(
+                &emulator,
+                &format!("job-destination-collab-{index}"),
+                &["CAN_RUN_JOB", "CAN_RECEIVE_RESULTS"],
+                None,
+                json!([{
+                    "accountId": OTHER_ACCOUNT,
+                    "displayName": "the receiver",
+                    "memberAbilities": ["CAN_RECEIVE_RESULTS"],
+                }]),
+                Some(membership_default_job_result_configuration("CSV")),
+            )
+            .await;
+
+            let mut body = minimal_job_body(&joined.id);
+            if let Some(requested) = case.requested.clone() {
+                body["resultConfiguration"] = requested;
+            }
+            let (status, answered) = start_job(&emulator, &joined.id, body).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: expected HTTP 200, got {status}: {answered}"
+            );
+            assert_eq!(
+                answered["protectedJob"]["resultConfiguration"], case.reported,
+                "case {label:?}: expected the destination the call named to be reported: \
+                 {answered}"
+            );
+
+            // The location the rows are written at is the one the destination resolves to, which
+            // the reported configuration does not always spell.
+            let job_id = at(&answered, "/protectedJob/id").to_string();
+            let state = emulator.store();
+            let store = state.lock();
+            let record = store
+                .protected_jobs
+                .get(&job_id)
+                .unwrap_or_else(|| panic!("case {label:?}: the job was not persisted"));
+            let written = record
+                .result_target
+                .as_ref()
+                .map(|target| (target.bucket.clone(), target.key_prefix.clone()));
+            let expected = case
+                .written_to
+                .map(|(bucket, prefix)| (bucket.to_string(), Some(prefix.to_string())));
+            assert_eq!(
+                written, expected,
+                "case {label:?}: expected the results to be written at {expected:?}, got \
+                 {written:?}"
+            );
+            // A location that resolved carries the format and the role that membership
+            // configured for its job results; one that did not carries neither.
+            assert_eq!(
+                record.result_format.is_some(),
+                case.written_to.is_some(),
+                "case {label:?}: the format follows the location, got {:?}",
+                record.result_format
+            );
+            assert_eq!(
+                record.run_as_role_arn.is_some(),
+                case.written_to.is_some(),
+                "case {label:?}: the role follows the location, got {:?}",
+                record.run_as_role_arn
+            );
+        }
     }
 
     /// RULE: a protected job is addressed under the membership that started it, so an identifier

@@ -163,9 +163,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(configured_table) => Ok(GetConfiguredTableOutput { configured_table }),
             None => Err(GetConfiguredTableErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: format!(
-                        "configured table {} not found",
-                        input.configured_table_identifier
+                    message: st::configured_table_not_found_message(
+                        &input.configured_table_identifier,
                     ),
                     resource_id: input.configured_table_identifier,
                     resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE.to_string(),

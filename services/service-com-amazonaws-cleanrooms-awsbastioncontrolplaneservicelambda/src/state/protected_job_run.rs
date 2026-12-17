@@ -299,7 +299,13 @@ pub async fn run_protected_job<Eng: Send + Sync + 'static>(
         Ok(computed) => computed,
         Err(error) => return JobRun::Failed(error),
     };
-    match write_results(&**engine, job, claimed.result_format.as_deref(), &computed) {
+    match write_results(
+        &**engine,
+        job,
+        claimed.result_format.as_deref(),
+        claimed.result_target.as_ref(),
+        &computed,
+    ) {
         Ok(result) => JobRun::Succeeded(result),
         Err(error) => JobRun::Failed(error),
     }
@@ -746,30 +752,44 @@ fn answered_cell(held: &::serde_json::Value) -> Cell {
     }
 }
 
-/// Write what the analysis returned where the job's result configuration points, and report the
+/// Write what the analysis returned where the job's results GO, and report the
 /// `ProtectedJobResult` the job carries for it.
+///
+/// `target` is the Amazon S3 location the rows are written at
+/// ([`ClaimedProtectedJob::result_target`]), which the reported configuration does not always
+/// spell: a destination naming the receiving MEMBER is written to the location that member's
+/// own membership configured, and reported as the member that received the results.
 fn write_results<Eng: Send + Sync + 'static>(
     engine: &Eng,
     job: &ProtectedJob,
     result_format: Option<&str>,
+    target: Option<&ProtectedJobS3OutputConfigurationOutput>,
     results: &[NamedResult],
 ) -> Result<Option<ProtectedJobResult>, ProtectedJobError> {
     let Some(configuration) = job.result_configuration.as_ref() else {
-        // Nothing names a location for the results, so none was written and the job reports no
-        // result rather than one nothing holds.
+        // Nothing names a destination for the results, so none was written and the job reports
+        // no result rather than one nothing holds.
         return Ok(None);
     };
+    // The rows go to the Amazon S3 location in effect, whichever way the destination was named:
+    // an analysis that returned no dataset wrote nothing, and so did a destination no location
+    // could be resolved for.
+    let written = match (target, results.is_empty()) {
+        (Some(target), false) => Some(write_objects(engine, job, result_format, results, target)?),
+        _ => None,
+    };
     let output = match &configuration.output_configuration {
-        ProtectedJobOutputConfigurationOutput::S3(s3) => {
-            if results.is_empty() {
-                // The analysis returned no dataset, so there is nothing to write and no
-                // location to report one at.
+        ProtectedJobOutputConfigurationOutput::S3(_) => {
+            let Some(written) = written else {
+                // There is nothing at the location, so there is no location to report one at.
                 return Ok(None);
-            }
-            ProtectedJobOutput::S3(write_objects(engine, job, result_format, results, s3)?)
+            };
+            ProtectedJobOutput::S3(written)
         }
-        // A `member` output configuration delivers the results to that member rather than to a
-        // location of the caller's, which is what the `memberList` output reports.
+        // A `member` output configuration delivers the results to that member — written to the
+        // location that member's own membership configured — which is what the `memberList`
+        // output reports: "the list of member Amazon Web Services account(s) that received the
+        // results of the job".
         ProtectedJobOutputConfigurationOutput::Member(member) => {
             ProtectedJobOutput::memberList(vec![ProtectedJobSingleMemberOutput {
                 account_id: member.account_id.clone(),

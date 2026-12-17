@@ -7,9 +7,12 @@
 //!
 //! Every resource check reads state: the membership must exist, the collaboration it joined
 //! must still exist, and the calling account must hold the `CAN_RUN_JOB` ability the
-//! collaboration granted it. The members the SERVICE decides are derived from state too — the
-//! result configuration falls back to the membership's stored default for a job
-//! (`crate::state::effective_job_result_configuration`) and the job-compute payer to the
+//! collaboration granted it. The collaboration must also have somebody to charge the job
+//! compute to (`crate::state::job_compute_payer_candidates`), because nothing makes a payer of
+//! an account the creator did not configure as one. The members the SERVICE decides are derived
+//! from state too — where the results go falls back to the membership's stored default for a job
+//! and resolves the location a receiving member's own membership configured
+//! (`crate::state::CleanRoomsState::job_result_destination`), and the job-compute payer to the
 //! collaboration's payer candidate (`crate::state::job_compute_payer`).
 //!
 //! The analysis itself is RUN: a `PYSPARK` job's analysis template holds a PySpark program, so
@@ -269,6 +272,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The job's compute has to be CHARGED to somebody: `JobComputePaymentConfig` is how a
+        // collaboration configures its payer candidates for job compute, and — unlike query
+        // compute, whose sibling documents the member who can query as the default payer —
+        // nothing makes an account that was not configured one. So a collaboration with no
+        // candidate at all is one no job runs in, and the start is refused before any job state
+        // is written rather than accepted with nobody to charge
+        // (`st::job_compute_payer_candidates`).
+        if st::job_compute_payer_candidates(&record).is_empty() {
+            return Err(StartProtectedJobErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(st::NO_JOB_COMPUTE_PAYER_CANDIDATE_MESSAGE.to_string()),
+                    // The collaboration's payment configuration is what fails, not a field of
+                    // this request, so the reason is the configuration one out of the model's
+                    // catalog (FIELD_VALIDATION_FAILED | INVALID_CONFIGURATION | INVALID_QUERY |
+                    // IAM_SYNCHRONIZATION_DELAY) and no field is named.
+                    reason: Some(st::VALIDATION_REASON_INVALID_CONFIGURATION.to_string()),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+
         // Last, AFTER the resource and request checks, so an unknown membership still answers
         // 404 and a bad request still answers 400 at the cap: this store grows by one job per
         // call and holds it for the life of the process, so past the cap the service answers
@@ -291,14 +316,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let started_at = ::std::time::SystemTime::now();
         let id = st::new_uuid();
-        // Where the results go, in which format and as which role: the call's own
-        // configuration, else the membership's stored default for a job
-        // (`st::effective_job_result_configuration`). The format and the role are not members
-        // of the shape a read reports, so they travel on the stored record.
-        let (result_configuration, result_format, run_as_role_arn) =
-            match st::effective_job_result_configuration(input.result_configuration, &membership) {
-                Some((configuration, format, role)) => (Some(configuration), format, role),
-                None => (None, None, None),
+        // Where the results go, in which format and as which role: the destination the call
+        // named, else the membership's stored default for a job
+        // (`CleanRoomsState::job_result_destination`). The format, the role and the Amazon S3
+        // location a receiving member's own membership configured are not members of the shape a
+        // read reports, so they travel on the stored record.
+        let destination = store.job_result_destination(input.result_configuration, &membership);
+        let (result_configuration, result_format, run_as_role_arn, result_target) =
+            match destination {
+                Some(destination) => (
+                    Some(destination.configuration),
+                    destination.result_format,
+                    destination.run_as_role_arn,
+                    destination.written_to,
+                ),
+                None => (None, None, None, None),
             };
         let job = ProtectedJob {
             id: id.clone(),
@@ -337,6 +369,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 terminal_status: st::PROTECTED_JOB_STATUS_SUCCESS.to_string(),
                 result_format,
                 run_as_role_arn,
+                result_target,
             },
         );
         store.protected_job_order.push(id.clone());

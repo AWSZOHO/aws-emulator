@@ -232,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdateConfiguredTableErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: format!("configured table {table_id} not found"),
+                        message: st::configured_table_not_found_message(&table_id),
                         resource_id: table_id,
                         resource_type: st::RESOURCE_TYPE_CONFIGURED_TABLE.to_string(),
                     },
