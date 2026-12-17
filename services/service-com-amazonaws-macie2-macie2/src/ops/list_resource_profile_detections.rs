@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListResourceProfileDetections
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListResourceProfileDetections`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListResourceProfileDetections::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +152,797 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListResourceProfileDetections` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListResourceProfileDetectionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListResourceProfileDetections"))
+        // The bucket the request addresses, read from its `resourceArn` BEFORE
+        // anything is looked up, in the words this service refuses such a value
+        // with for a call that addresses a bucket's profile itself — what this
+        // read reports is the types and amounts of sensitive data OF the
+        // bucket, as `GetResourceProfile` reports its statistics, rather than
+        // the objects behind the profile. A request that carries no
+        // `resourceArn` parameter at all never reaches here: it matches no
+        // route, and `crate::service` answers it with the parameter the REST
+        // front door finds missing.
+        let Some(bucket_name) = crate::state::profiled_bucket_name(&input.resource_arn) else {
+            return Err(
+                ListResourceProfileDetectionsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::invalid_resource_arn_message(
+                            &input.resource_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListResourceProfileDetectionsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the resource profile store is unavailable on this engine".to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        let region = crate::state::request_region(ctx);
+        let state = store.lock();
+
+        if state.session(&region).is_none() {
+            return Err(
+                ListResourceProfileDetectionsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(crate::state::MACIE_NOT_ENABLED_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A `nextToken` is this service's own opaque encoding of the cursor a
+        // page resumes after, so one it did not issue names no page and is
+        // refused rather than silently read as "start again". A parameter that
+        // is present but carries nothing asks for no page in particular, which
+        // is the first one.
+        let resume_after = match input.next_token.as_deref().filter(|it| !it.is_empty()) {
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(cursor) => Some(cursor),
+                None => {
+                    return Err(
+                        ListResourceProfileDetectionsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: Some(
+                                    crate::state::FOREIGN_PAGE_TOKEN_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            },
+            None => None,
+        };
+
+        // `maxResults` carries a modelled range of 1 to 25, so the boundary
+        // validator has already refused anything outside it; a request naming
+        // none takes the page that range caps this read at.
+        let page_size = match input.max_results {
+            Some(requested) if requested > 0 => usize::try_from(requested)
+                .unwrap_or(crate::state::MAX_RESOURCE_PROFILE_DETECTION_PAGE_SIZE)
+                .min(crate::state::MAX_RESOURCE_PROFILE_DETECTION_PAGE_SIZE),
+            _ => crate::state::MAX_RESOURCE_PROFILE_DETECTION_PAGE_SIZE,
+        };
+
+        // "Retrieves information about the types and amount of sensitive data
+        // that Amazon Macie found in an S3 bucket": the types are derived from
+        // the analysis results Macie holds for the bucket, so this read reports
+        // what the store says NOW and writes nothing.
+        let Some(detected) = state.resource_profile_detections(&region, bucket_name) else {
+            return Err(
+                ListResourceProfileDetectionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::bucket_profile_absent_message(bucket_name)),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The detections are in one stable total order, and each one's place in
+        // it is one comparable value, so a page starts exactly after the
+        // detection the previous one ended on.
+        let cursors: Vec<String> = detected
+            .iter()
+            .map(crate::state::ProfileDetection::page_cursor)
+            .collect();
+        let start = match resume_after.as_deref() {
+            Some(cursor) => cursors.partition_point(|at| at.as_str() <= cursor),
+            None => 0,
+        };
+        let end = start.saturating_add(page_size).min(detected.len());
+        let page = detected.get(start..end).unwrap_or_default();
+
+        let detections: Vec<Detection> = page
+            .iter()
+            .map(crate::state::ProfileDetection::to_modeled)
+            .collect();
+
+        // A token only when types remain after this page, so a caller stops
+        // paging exactly when the detections are exhausted.
+        let next_token = (end < detected.len())
+            .then(|| {
+                page.last()
+                    .map(|detection| crate::state::encode_page_token(&detection.page_cursor()))
+            })
+            .flatten();
+
+        Ok(ListResourceProfileDetectionsOutput {
+            detections: Some(detections),
+            next_token,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What a read of a bucket's detections reports, end to end through the
+    //! production `MultiServiceRouter` with this service mounted on one shared
+    //! engine: every case dispatches a real `restJson1` request, so what is
+    //! pinned is the HTTP behaviour and the response BODY rather than a handler
+    //! called directly.
+    //!
+    //! The rules each table states, over a SET of inputs rather than one
+    //! request:
+    //!
+    //! * a request that carries no `resourceArn` parameter at all matches no
+    //!   route and is refused 400 with that parameter in brackets; one carrying
+    //!   a value this service cannot read as the ARN of an S3 bucket is refused
+    //!   400 with the service's own sentence for such a value — both settled
+    //!   before anything about the account is consulted;
+    //! * a bucket Macie holds nothing about in the addressed region has no
+    //!   profile, so no detections, and a region with no Macie session answers
+    //!   for the session first;
+    //! * the detections of a bucket are the types of sensitive data automated
+    //!   sensitive data discovery found in it, one per data identifier, each
+    //!   reporting that identifier and the occurrences found across the
+    //!   bucket's objects;
+    //! * the detections are reported a page at a time, in one stable order,
+    //!   capped by the `maxResults` the request asks for, and a token this read
+    //!   did not issue names no page.
+
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    use serde_json::Value;
+    use smithy_server_runtime::MultiServiceRouter;
+
+    use crate::service::test_emulator::{
+        call, detection_finding, emulator, emulator_on, enable, encoded, error_code, error_message,
+        held_finding, Detected,
+    };
+
+    /// The region most cases sign for.
+    const REGION: &str = "us-west-2";
+
+    /// A second region, for the cases that pin the per-region scope of a
+    /// bucket's detections.
+    const OTHER_REGION: &str = "eu-west-1";
+
+    /// This operation's URI, from its `@http` binding.
+    const DETECTIONS_URI: &str = "/resource-profiles/detections";
+
+    /// Where a sample finding is created, from `CreateSampleFindings`'s own
+    /// binding.
+    const SAMPLE_URI: &str = "/findings/sample";
+
+    /// Where a custom data identifier is created, from
+    /// `CreateCustomDataIdentifier`'s own binding.
+    const IDENTIFIERS_URI: &str = "/custom-data-identifiers";
+
+    /// The bucket every sample finding of this service applies to. Written out
+    /// here rather than read from the crate, so these expectations can fail.
+    const SAMPLE_BUCKET: &str = "amzn-s3-demo-bucket";
+
+    /// The custom data identifier a sample finding of the custom-identifier
+    /// type names.
+    const SAMPLE_IDENTIFIER_NAME: &str = "sample-custom-data-identifier";
+
+    /// The occurrences one sample finding reports for each type it detected.
+    const SAMPLE_OCCURRENCES: i64 = 1;
+
+    /// The status a result of an object Macie analysed in full records.
+    const COMPLETE: &str = "COMPLETE";
+
+    /// How this service refuses a request that carries no `resourceArn`
+    /// parameter at all: the parameter the REST front door finds missing, in
+    /// brackets.
+    const MISSING_RESOURCE_ARN_MESSAGE: &str = "[resourceArn]";
+
+    /// How it refuses a `resourceArn` it cannot read as the ARN of an S3
+    /// bucket: fixed text, with the value the request carried in brackets.
+    fn invalid_resource_arn_message(value: &str) -> String {
+        format!("Invalid resource arn [{value}]")
+    }
+
+    /// How it refuses a call addressing a bucket it holds no profile for.
+    fn absent_bucket_message(bucket_name: &str) -> String {
+        format!("The S3 bucket doesn't exist: {bucket_name}")
+    }
+
+    /// The ARN of the S3 bucket `name`, as a request addresses one.
+    fn bucket_arn(name: &str) -> String {
+        format!("arn:aws:s3:::{name}")
+    }
+
+    /// This operation's URI, with the parameters the case carries.
+    fn detections_uri(
+        resource_arn: Option<&str>,
+        next_token: Option<&str>,
+        max_results: Option<i32>,
+    ) -> String {
+        let mut parameters: Vec<String> = Vec::new();
+        if let Some(value) = resource_arn {
+            parameters.push(format!("resourceArn={}", encoded(value)));
+        }
+        if let Some(value) = next_token {
+            parameters.push(format!("nextToken={}", encoded(value)));
+        }
+        if let Some(value) = max_results {
+            parameters.push(format!("maxResults={value}"));
+        }
+        if parameters.is_empty() {
+            return DETECTIONS_URI.to_string();
+        }
+        format!("{DETECTIONS_URI}?{}", parameters.join("&"))
+    }
+
+    /// `GET /resource-profiles/detections`.
+    async fn read_detections(
+        router: &MultiServiceRouter,
+        region: &str,
+        resource_arn: Option<&str>,
+        next_token: Option<&str>,
+        max_results: Option<i32>,
+    ) -> (u16, Value) {
+        call(
+            router,
+            region,
+            "GET",
+            &detections_uri(resource_arn, next_token, max_results),
+            "",
+        )
+        .await
+    }
+
+    /// One detection of `reply`, as the row a case asserts on: the type of data
+    /// identifier, its id, its name, its ARN, the occurrences and whether they
+    /// are suppressed.
+    type DetectionRow = (String, Value, Value, Value, i64, bool);
+
+    /// The detections of `reply`, each as that row.
+    fn detection_rows(reply: &Value, case: &str) -> Vec<DetectionRow> {
+        let detections = reply["detections"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: detections must be an array, got {reply:?}"));
+        detections
+            .iter()
+            .map(|detection| {
+                (
+                    detection["type"].as_str().unwrap_or_default().to_string(),
+                    detection["id"].clone(),
+                    detection["name"].clone(),
+                    detection["arn"].clone(),
+                    detection["count"].as_i64().unwrap_or_else(|| {
+                        panic!("case {case:?}: count must be a number, got {detection:?}")
+                    }),
+                    detection["suppressed"].as_bool().unwrap_or_else(|| {
+                        panic!("case {case:?}: suppressed must be a boolean, got {detection:?}")
+                    }),
+                )
+            })
+            .collect()
+    }
+
+    /// The row a managed data identifier's detection of `occurrences`
+    /// occurrences must come back as: its id and its name are the type of
+    /// sensitive data it detects, and it carries no ARN.
+    fn managed_row(data_type: &str, occurrences: i64) -> DetectionRow {
+        (
+            "MANAGED".to_string(),
+            Value::String(data_type.to_string()),
+            Value::String(data_type.to_string()),
+            Value::Null,
+            occurrences,
+            false,
+        )
+    }
+
+    /// A read of a bucket's detections, requiring the documented 200.
+    async fn detections_of(
+        router: &MultiServiceRouter,
+        region: &str,
+        bucket_name: &str,
+        next_token: Option<&str>,
+        max_results: Option<i32>,
+        case: &str,
+    ) -> Value {
+        let (status, reply) = read_detections(
+            router,
+            region,
+            Some(&bucket_arn(bucket_name)),
+            next_token,
+            max_results,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a bucket Macie holds a profile for must answer 200, got {status} \
+             with {reply:?}"
+        );
+        reply
+    }
+
+    /// Create the sample findings of `finding_types`, requiring the documented
+    /// 200.
+    async fn sample(router: &MultiServiceRouter, region: &str, finding_types: &[&str], case: &str) {
+        let body = serde_json::json!({ "findingTypes": finding_types }).to_string();
+        let (status, reply) = call(router, region, "POST", SAMPLE_URI, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateSampleFindings must answer 200, got {status} with {reply:?}"
+        );
+    }
+
+    /// Create one custom data identifier named `name` and hand back the id it
+    /// minted.
+    async fn create_identifier(router: &MultiServiceRouter, region: &str, name: &str) -> String {
+        let body = serde_json::json!({ "name": name, "regex": "[0-9]{3}" }).to_string();
+        let (status, reply) = call(router, region, "POST", IDENTIFIERS_URI, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: CreateCustomDataIdentifier must answer 200, got {status} with \
+             {reply:?}"
+        );
+        reply["customDataIdentifierId"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("case {name:?}: a create must report a customDataIdentifierId, got {reply:?}")
+            })
+            .to_string()
+    }
+
+    /// A request that carries no `resourceArn` is refused with that parameter
+    /// in brackets, and one carrying a value that names no S3 bucket with the
+    /// service's own sentence for such a value — both whether or not Macie is
+    /// enabled, because each is settled from the request alone.
+    ///
+    /// The rows differ along what the rule generalises over: no parameter at
+    /// all, the parameter carrying nothing, a value that is no ARN, an ARN of
+    /// another service, and an ARN naming an object inside a bucket.
+    #[tokio::test]
+    async fn a_resource_arn_naming_no_bucket_is_refused_with_what_the_request_sent() {
+        let other_service_arn =
+            "arn:aws:macie2:us-west-2:000000000000:allow-list/aaaaaaaaaaaaaaaaaaaaaa";
+        let rows: Vec<(&str, Option<&str>, String)> = vec![
+            (
+                "no parameter at all",
+                None,
+                MISSING_RESOURCE_ARN_MESSAGE.to_string(),
+            ),
+            (
+                "the parameter carrying nothing",
+                Some(""),
+                invalid_resource_arn_message(""),
+            ),
+            (
+                "a value that is no ARN",
+                Some("not-an-arn"),
+                invalid_resource_arn_message("not-an-arn"),
+            ),
+            (
+                "an ARN of another service",
+                Some(other_service_arn),
+                invalid_resource_arn_message(other_service_arn),
+            ),
+            (
+                "an ARN naming an object inside a bucket",
+                Some("arn:aws:s3:::sensitive-data/records.csv"),
+                invalid_resource_arn_message("arn:aws:s3:::sensitive-data/records.csv"),
+            ),
+        ];
+
+        let without_session = emulator();
+        let with_session = emulator();
+        enable(&with_session, REGION).await;
+        for (enabled, router) in [(false, &without_session), (true, &with_session)] {
+            for (case, resource_arn, expected) in &rows {
+                let (status, reply) =
+                    read_detections(router, REGION, *resource_arn, None, None).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?} (Macie enabled: {enabled}): expected 400, got {status} \
+                     with {reply:?}"
+                );
+                assert_eq!(
+                    error_code(&reply),
+                    "ValidationException",
+                    "case {case:?} (Macie enabled: {enabled}): expected the modelled \
+                     ValidationException, got {reply:?}"
+                );
+                let message = error_message(&reply);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?} (Macie enabled: {enabled}): expected {expected:?}, got \
+                     {message:?}"
+                );
+            }
+        }
+    }
+
+    /// A bucket Macie holds nothing about in the addressed region has no
+    /// profile and so no detections, and a region with no Macie session answers
+    /// for the session before any bucket is looked up.
+    #[tokio::test]
+    async fn a_bucket_macie_holds_nothing_about_has_no_detections() {
+        let router = emulator();
+        let arn = bucket_arn(SAMPLE_BUCKET);
+
+        let (status, reply) = read_detections(&router, REGION, Some(&arn), None, None).await;
+        assert_eq!(
+            status, 403,
+            "case {:?}: expected 403 before Macie is enabled, got {status} with {reply:?}",
+            "no Macie session"
+        );
+        assert_eq!(
+            error_code(&reply),
+            "AccessDeniedException",
+            "case {:?}: expected AccessDeniedException, got {reply:?}",
+            "no Macie session"
+        );
+
+        enable(&router, REGION).await;
+        enable(&router, OTHER_REGION).await;
+        sample(
+            &router,
+            OTHER_REGION,
+            &["SensitiveData:S3Object/Financial"],
+            "another region",
+        )
+        .await;
+
+        for (case, bucket) in [
+            ("a bucket nothing was ever reported about", "records-archive"),
+            ("a bucket analysed in another region only", SAMPLE_BUCKET),
+        ] {
+            let (status, reply) =
+                read_detections(&router, REGION, Some(&bucket_arn(bucket)), None, None).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected 404, got {status} with {reply:?}"
+            );
+            assert_eq!(
+                error_code(&reply),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {reply:?}"
+            );
+            let message = error_message(&reply);
+            let expected = absent_bucket_message(bucket);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+
+        // The region the results WERE reported in still reports what Macie
+        // found, which is what makes the refusals above a scope and not an
+        // absence.
+        let reply = detections_of(
+            &router,
+            OTHER_REGION,
+            SAMPLE_BUCKET,
+            None,
+            None,
+            "the reporting region",
+        )
+        .await;
+        assert_eq!(
+            detection_rows(&reply, "the reporting region"),
+            vec![managed_row("CREDIT_CARD_NUMBER", SAMPLE_OCCURRENCES)],
+            "the region the result was reported in must report the type it found, got {reply:?}"
+        );
+    }
+
+    /// The detections of a bucket are the types of sensitive data Macie found
+    /// in it, one per data identifier, each reporting the occurrences found
+    /// across the bucket's objects — and a read changes nothing.
+    ///
+    /// The rows differ along what the rule generalises over: how many objects
+    /// Macie analysed, how many types one result reports, the same type found
+    /// in two objects, whether a custom or a managed data identifier detected
+    /// it, and a report that analyses no object at all (a policy finding,
+    /// which reports a change to the bucket and so finds no sensitive data).
+    #[tokio::test]
+    async fn the_detections_report_the_types_macie_found_in_the_bucket() {
+        /// What one set of sampled finding types must leave in the detections.
+        struct Row {
+            case: &'static str,
+            sampled: &'static [&'static str],
+            detections: Vec<DetectionRow>,
+        }
+        let custom_row: DetectionRow = (
+            "CUSTOM".to_string(),
+            // The sample names a custom data identifier this account does not
+            // hold, so the store knows no id and no ARN for it.
+            Value::Null,
+            Value::String(SAMPLE_IDENTIFIER_NAME.to_string()),
+            Value::Null,
+            SAMPLE_OCCURRENCES,
+            false,
+        );
+        let rows: Vec<Row> = vec![
+            Row {
+                case: "a policy finding alone, which analyses no object",
+                sampled: &["Policy:IAMUser/S3BucketPublic"],
+                detections: vec![],
+            },
+            Row {
+                case: "one object with one type of sensitive data",
+                sampled: &["SensitiveData:S3Object/Financial"],
+                detections: vec![managed_row("CREDIT_CARD_NUMBER", SAMPLE_OCCURRENCES)],
+            },
+            Row {
+                case: "one object with two types",
+                sampled: &["SensitiveData:S3Object/Multiple"],
+                detections: vec![
+                    managed_row("CREDIT_CARD_NUMBER", SAMPLE_OCCURRENCES),
+                    managed_row("USA_SOCIAL_SECURITY_NUMBER", SAMPLE_OCCURRENCES),
+                ],
+            },
+            Row {
+                case: "the same type found in two objects",
+                sampled: &[
+                    "SensitiveData:S3Object/Financial",
+                    "SensitiveData:S3Object/Multiple",
+                ],
+                detections: vec![
+                    managed_row("CREDIT_CARD_NUMBER", 2 * SAMPLE_OCCURRENCES),
+                    managed_row("USA_SOCIAL_SECURITY_NUMBER", SAMPLE_OCCURRENCES),
+                ],
+            },
+            Row {
+                case: "one object a custom data identifier matched",
+                sampled: &["SensitiveData:S3Object/CustomIdentifier"],
+                detections: vec![custom_row.clone()],
+            },
+            Row {
+                case: "every type of sensitive data beside a policy finding",
+                sampled: &[
+                    "SensitiveData:S3Object/Credentials",
+                    "SensitiveData:S3Object/CustomIdentifier",
+                    "SensitiveData:S3Object/Personal",
+                    "Policy:IAMUser/S3BucketPublic",
+                ],
+                // The custom data identifier first, then the managed ones by
+                // identifier.
+                detections: vec![
+                    custom_row.clone(),
+                    managed_row("AWS_CREDENTIALS", SAMPLE_OCCURRENCES),
+                    managed_row("USA_SOCIAL_SECURITY_NUMBER", SAMPLE_OCCURRENCES),
+                ],
+            },
+        ];
+
+        for row in rows {
+            // One emulator per row, so each row's detections are its own
+            // results and nothing else's.
+            let router = emulator();
+            enable(&router, REGION).await;
+            sample(&router, REGION, row.sampled, row.case).await;
+            let reply = detections_of(&router, REGION, SAMPLE_BUCKET, None, None, row.case).await;
+
+            let reported = detection_rows(&reply, row.case);
+            assert_eq!(
+                reported, row.detections,
+                "case {:?}: expected {:?}, got {reported:?}",
+                row.case, row.detections
+            );
+            // Every type fits one page, so there is no next page to name.
+            assert_eq!(
+                reply["nextToken"],
+                Value::Null,
+                "case {:?}: detections that fit one page name no next page, got {reply:?}",
+                row.case
+            );
+
+            // A read reports what the store says and changes nothing, so the
+            // same request answers the same thing again.
+            let again = detections_of(&router, REGION, SAMPLE_BUCKET, None, None, row.case).await;
+            assert_eq!(
+                again, reply,
+                "case {:?}: a second read must report the same detections, got {again:?}",
+                row.case
+            );
+        }
+    }
+
+    /// A detection of a custom data identifier this account HOLDS reports that
+    /// identifier's own id, name and ARN, so a detection and the identifier's
+    /// own read cannot name one identifier two ways.
+    #[tokio::test]
+    async fn a_custom_detection_names_the_identifier_the_account_holds() {
+        let router = emulator();
+        enable(&router, REGION).await;
+        let id = create_identifier(&router, REGION, SAMPLE_IDENTIFIER_NAME).await;
+        sample(
+            &router,
+            REGION,
+            &["SensitiveData:S3Object/CustomIdentifier"],
+            "a held custom data identifier",
+        )
+        .await;
+
+        let reply = detections_of(
+            &router,
+            REGION,
+            SAMPLE_BUCKET,
+            None,
+            None,
+            "a held custom data identifier",
+        )
+        .await;
+        let expected: Vec<DetectionRow> = vec![(
+            "CUSTOM".to_string(),
+            Value::String(id.clone()),
+            Value::String(SAMPLE_IDENTIFIER_NAME.to_string()),
+            Value::String(format!(
+                "arn:aws:macie2:{REGION}:{}:custom-data-identifier/{id}",
+                ::engine::emulator_account_id()
+            )),
+            SAMPLE_OCCURRENCES,
+            false,
+        )];
+        let reported = detection_rows(&reply, "a held custom data identifier");
+        assert_eq!(
+            reported, expected,
+            "case {:?}: expected {expected:?}, got {reported:?}",
+            "a held custom data identifier"
+        );
+    }
+
+    /// The detections are reported a page at a time, in one stable order,
+    /// capped by the `maxResults` the request asks for, and a token this read
+    /// did not issue names no page.
+    ///
+    /// The store is seeded with more types than one page holds, which no
+    /// operation of this service creates: the rows differ along what the rule
+    /// generalises over — the page size asked for, including both published
+    /// bounds of its range and no size at all.
+    #[tokio::test]
+    async fn the_detections_are_reported_a_page_at_a_time() {
+        /// How many types of sensitive data the seeded bucket holds results
+        /// for: more than one page, so the read has to issue a token.
+        const SEEDED_TYPES: usize = 30;
+
+        /// The largest page this read reports, the top of the modelled range of
+        /// its `maxResults`.
+        const MAX_PAGE: usize = 25;
+
+        let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
+        let router = emulator_on(Arc::clone(&engine));
+        enable(&router, REGION).await;
+
+        // One object per type, so the detections are the types summed over the
+        // bucket's objects rather than one object's own report.
+        let mut expected: Vec<DetectionRow> = Vec::new();
+        {
+            let store = crate::state::service_state(&*engine)
+                .expect("the store of this service is on this engine");
+            let mut state = store.lock();
+            for index in 0..SEEDED_TYPES {
+                let data_type = format!("SEEDED_TYPE_{index:03}");
+                let occurrences = i64::try_from(index).unwrap_or_default() + 1;
+                expected.push(managed_row(&data_type, occurrences));
+                let id = format!("seeded-{index:03}");
+                let finding = detection_finding(
+                    &id,
+                    SAMPLE_BUCKET,
+                    Some(&format!("objects/{index:03}.bin")),
+                    Some(COMPLETE),
+                    Detected {
+                        managed: &[(data_type.as_str(), occurrences)],
+                        custom: &[],
+                    },
+                    Some(crate::state::AUTOMATED_DISCOVERY_ORIGIN),
+                );
+                let at = SystemTime::UNIX_EPOCH + Duration::from_secs(index as u64);
+                state
+                    .findings
+                    .insert(id.clone(), held_finding(REGION, at, finding));
+            }
+        }
+
+        for asked in [None, Some(1), Some(7), Some(25)] {
+            let page_size = asked.map_or(MAX_PAGE, |value: i32| value as usize);
+            let case = format!("pages of {asked:?}");
+            let mut reported: Vec<DetectionRow> = Vec::new();
+            let mut token: Option<String> = None;
+            let mut pages = 0;
+            loop {
+                let reply = detections_of(
+                    &router,
+                    REGION,
+                    SAMPLE_BUCKET,
+                    token.as_deref(),
+                    asked,
+                    &case,
+                )
+                .await;
+                let page = detection_rows(&reply, &case);
+                assert!(
+                    page.len() <= page_size,
+                    "case {case:?}: a page reports at most {page_size} detections, got {}",
+                    page.len()
+                );
+                reported.extend(page);
+                pages += 1;
+                token = reply["nextToken"].as_str().map(str::to_string);
+                if token.is_none() {
+                    break;
+                }
+                assert!(
+                    pages <= SEEDED_TYPES,
+                    "case {case:?}: paging must end, and {SEEDED_TYPES} types take at most one \
+                     page each"
+                );
+            }
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: the pages together must report every type Macie found, in one \
+                 stable order"
+            );
+            let whole_pages = SEEDED_TYPES.div_ceil(page_size);
+            assert_eq!(
+                pages, whole_pages,
+                "case {case:?}: {SEEDED_TYPES} types take {whole_pages} pages of at most \
+                 {page_size}, got {pages}"
+            );
+        }
+
+        // A page size outside the modelled range is refused before this read
+        // runs, and a token this read did not issue names no page — while a
+        // parameter carrying nothing asks for no page in particular, which is
+        // the first.
+        for (case, token, max_results, expected_status) in [
+            ("a size below the modelled range", None, Some(0), 400),
+            ("a size above the modelled range", None, Some(26), 400),
+            (
+                "a token that is no token of this service",
+                Some("not-a-token"),
+                None,
+                400,
+            ),
+            ("the token parameter carrying nothing", Some(""), None, 200),
+        ] {
+            let (status, reply) = read_detections(
+                &router,
+                REGION,
+                Some(&bucket_arn(SAMPLE_BUCKET)),
+                token,
+                max_results,
+            )
+            .await;
+            assert_eq!(
+                status, expected_status,
+                "case {case:?}: expected {expected_status}, got {status} with {reply:?}"
+            );
+            if expected_status == 400 {
+                assert_eq!(
+                    error_code(&reply),
+                    "ValidationException",
+                    "case {case:?}: expected the modelled ValidationException, got {reply:?}"
+                );
+            }
+        }
     }
 }

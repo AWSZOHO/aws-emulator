@@ -29,7 +29,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use crate::ops::types::{Finding, ResourceProfileArtifact, ResourceStatistics};
+use crate::ops::types::{Detection, Finding, ResourceProfileArtifact, ResourceStatistics};
 
 use super::findings::{finding_property, PropertyValue};
 use super::ComAmazonawsMacie2Macie2State;
@@ -80,6 +80,32 @@ pub const AUTOMATED_DISCOVERY_ORIGIN: &str = "AUTOMATED_SENSITIVE_DATA_DISCOVERY
 /// objects, one for each of 1-100 S3 objects that Amazon Macie selected for
 /// analysis."
 pub const MAX_RESOURCE_PROFILE_ARTIFACTS: usize = 100;
+
+/// The most types of sensitive data one `ListResourceProfileDetections`
+/// response reports: the top of the range its `maxResults` declares
+/// (`smithy_query(query="operation",operation="ListResourceProfileDetections")`
+/// reports `range 1..25` for the member documented as "The maximum number of
+/// items to include in each page of a paginated response"), so it is both the
+/// largest page that read can be asked for and the page a request naming no
+/// size takes.
+pub const MAX_RESOURCE_PROFILE_DETECTION_PAGE_SIZE: usize = 25;
+
+/// The `DataIdentifierType` of a detection a CUSTOM data identifier produced,
+/// as that enum spells it: "Possible values are: CUSTOM, for a custom data
+/// identifier; and, MANAGED, for a managed data identifier."
+pub const DATA_IDENTIFIER_TYPE_CUSTOM: &str = "CUSTOM";
+
+/// The `DataIdentifierType` of a detection a MANAGED data identifier produced —
+/// the other value of that sentence.
+pub const DATA_IDENTIFIER_TYPE_MANAGED: &str = "MANAGED";
+
+/// What separates the two parts of the cursor a page of a bucket's detections
+/// resumes after ([`ProfileDetection::page_cursor`]): the type of the data
+/// identifier that detected the data, and the identifier itself. Neither type
+/// is a prefix of the other, so comparing two cursors as text compares them by
+/// type and then by identifier — exactly the order the detections are reported
+/// in.
+const DETECTION_CURSOR_SEPARATOR: char = '/';
 
 /// Where an object Macie found sensitive data in sits in the order a read
 /// reports a bucket's selection in: `artifacts` documents that Macie "populates
@@ -286,6 +312,10 @@ struct ObjectAnalysis {
     /// `totalCount` of each category of sensitive data it found, and of the
     /// custom data identifiers that detected any.
     detections: i64,
+    /// The same occurrences broken down by the data identifier that detected
+    /// them, which is what a bucket's detections are summed from: one entry per
+    /// type of sensitive data the result names in the object.
+    detected: Vec<DetectedSensitiveData>,
     /// The `ClassificationResultStatus$code` the result records, or `None` when
     /// it records none.
     status_code: Option<String>,
@@ -299,6 +329,94 @@ impl ObjectAnalysis {
     /// ([`CLASSIFICATION_SKIPPED_CODE`]).
     fn skipped(&self) -> bool {
         self.status_code.as_deref() == Some(CLASSIFICATION_SKIPPED_CODE)
+    }
+}
+
+/// ONE type of sensitive data an analysis result reports in ONE object: the
+/// data identifier that detected it, as the result names that identifier, and
+/// the occurrences it counted.
+///
+/// A managed data identifier is named by the type of sensitive data it detects
+/// (`DefaultDetection$type` — "For example, AWS_CREDENTIALS, PHONE_NUMBER, or
+/// ADDRESS"); a custom one by the ARN and the name the result recorded for it
+/// (`CustomDetection$arn`, `$name`).
+#[derive(Debug, Clone)]
+struct DetectedSensitiveData {
+    /// Whether a custom or a managed data identifier detected the data.
+    identifier_type: &'static str,
+    /// The ARN the result recorded for the identifier, which only a custom one
+    /// has.
+    arn: Option<String>,
+    /// How the result names the identifier.
+    name: Option<String>,
+    /// The occurrences of that type the result counted in the object.
+    count: i64,
+}
+
+/// ONE type of sensitive data a bucket's profile reports, as `Detection`
+/// reports it: the data identifier that detected the data, and the occurrences
+/// of it Macie found across the bucket's objects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileDetection {
+    /// "The unique identifier for the custom data identifier or managed data
+    /// identifier that detected the sensitive data", or `None` when the store
+    /// holds no identifier the analysis result names.
+    pub id: Option<String>,
+    /// "The name of the custom data identifier or managed data identifier that
+    /// detected the sensitive data. For a managed data identifier, this value
+    /// is the same as the unique identifier (id)."
+    pub name: Option<String>,
+    /// "If the sensitive data was detected by a custom data identifier, the
+    /// Amazon Resource Name (ARN) of the custom data identifier that detected
+    /// the data. Otherwise, this value is null."
+    pub arn: Option<String>,
+    /// "The type of data identifier that detected the sensitive data":
+    /// [`DATA_IDENTIFIER_TYPE_CUSTOM`] or [`DATA_IDENTIFIER_TYPE_MANAGED`].
+    pub identifier_type: &'static str,
+    /// "The total number of occurrences of the sensitive data."
+    pub count: i64,
+    /// Whether occurrences of this type "are excluded (true) or included
+    /// (false) in the bucket's sensitivity score, if the score is calculated
+    /// by Amazon Macie".
+    pub suppressed: bool,
+}
+
+impl ProfileDetection {
+    /// Which identifier this detection is OF, as one value: the id the store
+    /// holds for it, and otherwise the only other thing the analysis result
+    /// named it by. Two detections of one bucket carrying the same type and
+    /// the same key are the same type of sensitive data found twice, so their
+    /// occurrences are summed rather than reported twice.
+    pub fn grouping_key(&self) -> String {
+        self.id
+            .clone()
+            .or_else(|| self.arn.clone())
+            .or_else(|| self.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// This detection's place in the order a read reports a bucket's detections
+    /// in, as one comparable value — which is what a page of them resumes
+    /// after. Two of these compare as the detections are ordered, so a read
+    /// resumes exactly after the detection the previous page ended on.
+    pub fn page_cursor(&self) -> String {
+        format!(
+            "{}{DETECTION_CURSOR_SEPARATOR}{}",
+            self.identifier_type,
+            self.grouping_key()
+        )
+    }
+
+    /// This detection as a read reports it.
+    pub fn to_modeled(&self) -> Detection {
+        Detection {
+            arn: self.arn.clone(),
+            count: Some(self.count),
+            id: self.id.clone(),
+            name: self.name.clone(),
+            suppressed: Some(self.suppressed),
+            r#type: Some(self.identifier_type.to_string()),
+        }
     }
 }
 
@@ -444,11 +562,45 @@ fn object_analysis(finding: &Finding, at: SystemTime) -> Option<ObjectAnalysis> 
         .as_ref()
         .and_then(|identifiers| identifiers.total_count)
         .unwrap_or_default();
+    // The same occurrences, by the data identifier that detected them. A
+    // detection that names NO identifier — a category reporting a total and no
+    // type, a custom detection carrying neither ARN nor name — is left out: it
+    // reports no type of sensitive data for a read to report one of.
+    let mut detected: Vec<DetectedSensitiveData> = Vec::new();
+    for item in result.sensitive_data.iter().flatten() {
+        for detection in item.detections.iter().flatten() {
+            let Some(name) = detection.r#type.clone() else {
+                continue;
+            };
+            detected.push(DetectedSensitiveData {
+                identifier_type: DATA_IDENTIFIER_TYPE_MANAGED,
+                arn: None,
+                name: Some(name),
+                count: detection.count.unwrap_or_default(),
+            });
+        }
+    }
+    for detection in result
+        .custom_data_identifiers
+        .iter()
+        .flat_map(|identifiers| identifiers.detections.iter().flatten())
+    {
+        if detection.arn.is_none() && detection.name.is_none() {
+            continue;
+        }
+        detected.push(DetectedSensitiveData {
+            identifier_type: DATA_IDENTIFIER_TYPE_CUSTOM,
+            arn: detection.arn.clone(),
+            name: detection.name.clone(),
+            count: detection.count.unwrap_or_default(),
+        });
+    }
     Some(ObjectAnalysis {
         at,
         object_key: finding_object_key(finding),
         bytes_classified: result.size_classified.unwrap_or_default(),
         detections: found.saturating_add(custom),
+        detected,
         status_code: result
             .status
             .as_ref()
@@ -619,6 +771,130 @@ impl ComAmazonawsMacie2Macie2State {
         // them leaves that order inside each rank.
         selected.sort_by_key(SelectedObject::selection_rank);
         Some(selected)
+    }
+
+    /// The data identifier `detected` names, as a detection of a profile
+    /// reports it.
+    ///
+    /// A MANAGED data identifier is named by the type of sensitive data it
+    /// detects, which IS its unique identifier and the name a read reports
+    /// (`Detection$name`: "For a managed data identifier, this value is the
+    /// same as the unique identifier (id)"), and carries no ARN.
+    ///
+    /// A CUSTOM one is a data identifier of this account: it is resolved
+    /// against the region's registry — by the ARN the analysis result recorded
+    /// or, when it recorded none, by the identifier's name — and reported with
+    /// that record's id, ARN and name, so a detection and the identifier's own
+    /// read cannot name one identifier two ways. A retired identifier resolves
+    /// too: `DeleteCustomDataIdentifier` soft deletes, and the result it
+    /// produced still names it. One the account does NOT hold is reported as
+    /// the result names it and nothing more — the store knows no id for it.
+    fn identified_detection(
+        &self,
+        region: &str,
+        detected: &DetectedSensitiveData,
+    ) -> ProfileDetection {
+        let held = (detected.identifier_type == DATA_IDENTIFIER_TYPE_CUSTOM)
+            .then(|| self.detecting_identifier(region, detected))
+            .flatten();
+        ProfileDetection {
+            id: match held {
+                Some(identifier) => Some(identifier.id.clone()),
+                // A managed data identifier's id is the type of sensitive data
+                // it detects, which is how the result names it.
+                None if detected.identifier_type == DATA_IDENTIFIER_TYPE_MANAGED => {
+                    detected.name.clone()
+                }
+                None => None,
+            },
+            name: match held {
+                Some(identifier) => Some(identifier.name.clone()),
+                None => detected.name.clone(),
+            },
+            arn: match held {
+                Some(identifier) => Some(identifier.arn.clone()),
+                None => detected.arn.clone(),
+            },
+            identifier_type: detected.identifier_type,
+            count: detected.count,
+            // Occurrences are excluded from the score by the sensitivity
+            // scoring settings of the bucket, which name the types of
+            // sensitive data to suppress; no setting of this store suppresses
+            // a type, so none of the occurrences Macie found is excluded —
+            // the same fact [`Self::resource_profile`] reports as no
+            // suppressed occurrences at all.
+            suppressed: false,
+        }
+    }
+
+    /// The custom data identifier of `region` that the analysis result named in
+    /// `detected`, or `None` when the region holds none it names.
+    fn detecting_identifier(
+        &self,
+        region: &str,
+        detected: &DetectedSensitiveData,
+    ) -> Option<&super::CustomDataIdentifier> {
+        if let Some(arn) = detected.arn.as_deref() {
+            let id = ::service_common::arn::resource_id_of_type(
+                arn,
+                super::CUSTOM_DATA_IDENTIFIER_RESOURCE_TYPE,
+            )?;
+            return self.identifier(region, id);
+        }
+        let name = detected.name.as_deref()?;
+        self.custom_data_identifiers
+            .values()
+            .find(|identifier| identifier.region == region && identifier.name == name)
+    }
+
+    /// The types of sensitive data Macie found in the bucket `bucket_name` of
+    /// `region`, in the order a read reports them, or `None` when Macie holds
+    /// no profile for that bucket at all — the same resource
+    /// [`Self::resource_profile`] reports nothing for.
+    ///
+    /// "Retrieves information about the types and amount of sensitive data that
+    /// Amazon Macie found in an S3 bucket": the types are derived from the same
+    /// analysis results the bucket's statistics and its artifacts rest on, so no
+    /// read of the plane can disagree with another about what Macie found. A
+    /// `Detection` reports data "that Amazon Macie found in an S3 bucket while
+    /// performing automated sensitive data discovery", so only the results that
+    /// discovery produced ([`AUTOMATED_DISCOVERY_ORIGIN`]) are summed — the same
+    /// origin [`Self::resource_profile_artifacts`] reports the objects of — and
+    /// an object Macie was stopped on reports no type, exactly as the statistics
+    /// count it in neither the data analysed nor the occurrences found.
+    ///
+    /// Occurrences of ONE type found in several objects are ONE detection
+    /// reporting their total, because what the operation reports is the types
+    /// and amounts of a BUCKET. The order is the stable total order of the
+    /// identifier's type and the identifier itself, which is what a page
+    /// boundary rests on.
+    ///
+    /// A read: it reports what the store says now and writes nothing.
+    pub fn resource_profile_detections(
+        &self,
+        region: &str,
+        bucket_name: &str,
+    ) -> Option<Vec<ProfileDetection>> {
+        let settings = self
+            .resource_profile_settings
+            .get(&(region.to_string(), bucket_name.to_string()));
+        let analysed = self.bucket_analysis(region, bucket_name);
+        profile_instant(analysed.reported_at, settings)?;
+
+        let mut found: BTreeMap<(&'static str, String), ProfileDetection> = BTreeMap::new();
+        for analysis in analysed.objects.values() {
+            if !analysis.automated || analysis.skipped() {
+                continue;
+            }
+            for detected in &analysis.detected {
+                let reported = self.identified_detection(region, detected);
+                found
+                    .entry((reported.identifier_type, reported.grouping_key()))
+                    .and_modify(|held| held.count = held.count.saturating_add(detected.count))
+                    .or_insert(reported);
+            }
+        }
+        Some(found.into_values().collect())
     }
 
     /// Assign the bucket `bucket_name` of `region` the score `score`, or hand
@@ -1187,6 +1463,325 @@ mod tests {
             Some(Vec::new()),
             "case {:?}: a scored bucket Macie has analysed nothing in reports an empty \
              selection, got {selected:?}",
+            "a bucket with a score and no analysis"
+        );
+    }
+
+    /// The two values a detection's `type` may carry are the ones the model
+    /// declares for `DataIdentifierType`, so this plane can report no type the
+    /// wire does not accept.
+    #[test]
+    fn a_detection_reports_only_a_modelled_data_identifier_type() {
+        for (case, value) in [
+            ("a custom data identifier", DATA_IDENTIFIER_TYPE_CUSTOM),
+            ("a managed data identifier", DATA_IDENTIFIER_TYPE_MANAGED),
+        ] {
+            assert!(
+                crate::ops::types::DATA_IDENTIFIER_TYPE_VALUES.contains(&value),
+                "case {case:?}: {value:?} is not one of the modelled values {:?}",
+                crate::ops::types::DATA_IDENTIFIER_TYPE_VALUES
+            );
+        }
+    }
+
+    /// One analysis result reporting WHICH data identifiers found sensitive
+    /// data in an object, as a case writes it into the store.
+    struct Found<'a> {
+        /// The finding's own id, and the key the store holds it under.
+        id: &'static str,
+        /// The object the result applies to, or `None` when it names none.
+        object_key: Option<&'static str>,
+        /// The status the result records, or `None` when it records none.
+        status_code: Option<&'static str>,
+        /// What the result reports as detected in the object.
+        detected: crate::service::test_emulator::Detected<'a>,
+        /// What produced the result, as `originType` names it.
+        origin_type: Option<&'static str>,
+        /// How many seconds after the epoch Macie produced the result.
+        after: u64,
+    }
+
+    /// A store holding `held`, every result of it about [`SELECTION_BUCKET`] in
+    /// `region`.
+    fn detection_store(region: &str, held: &[Found<'_>]) -> ComAmazonawsMacie2Macie2State {
+        let mut state = ComAmazonawsMacie2Macie2State::default();
+        for entry in held {
+            let finding = crate::service::test_emulator::detection_finding(
+                entry.id,
+                SELECTION_BUCKET,
+                entry.object_key,
+                entry.status_code,
+                entry.detected,
+                entry.origin_type,
+            );
+            state.findings.insert(
+                entry.id.to_string(),
+                crate::service::test_emulator::held_finding(
+                    region,
+                    SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(entry.after),
+                    finding,
+                ),
+            );
+        }
+        state
+    }
+
+    /// A custom data identifier of `region` under `id`, named `name`, as the
+    /// registry holds one.
+    fn held_identifier(region: &str, id: &str, name: &str) -> crate::state::CustomDataIdentifier {
+        crate::state::CustomDataIdentifier {
+            id: id.to_string(),
+            arn: crate::state::custom_data_identifier_arn(region, id),
+            region: region.to_string(),
+            name: name.to_string(),
+            description: None,
+            regex: "[0-9]{3}".to_string(),
+            keywords: Vec::new(),
+            ignore_words: Vec::new(),
+            maximum_match_distance: crate::state::DEFAULT_MAXIMUM_MATCH_DISTANCE,
+            severity_levels: Vec::new(),
+            tags: BTreeMap::new(),
+            created_at: SystemTime::UNIX_EPOCH,
+            deleted: false,
+        }
+    }
+
+    /// A bucket's detections report every type of sensitive data automated
+    /// sensitive data discovery found in it, and only those: one detection per
+    /// data identifier, carrying the occurrences of that type found across the
+    /// bucket's objects.
+    ///
+    /// The rows differ along what the rule generalises over: a managed data
+    /// identifier and a custom one, a type found in one object and the same
+    /// type found in two, a custom identifier named by ARN and one named by
+    /// name alone, an identifier the account does not hold, the result of a
+    /// classification job rather than of automated discovery, an object Macie
+    /// was stopped on, and a detection naming no identifier at all.
+    #[test]
+    fn the_detections_report_the_types_automated_discovery_found_in_the_bucket() {
+        /// The custom data identifier the region holds, which two results below
+        /// name — one by its ARN and one by its name.
+        const HELD_IDENTIFIER_ID: &str = "abcdefghij0123456789ab";
+        const HELD_IDENTIFIER_NAME: &str = "support-ticket-numbers";
+
+        let held_arn = crate::state::custom_data_identifier_arn(SELECTION_REGION, HELD_IDENTIFIER_ID);
+        let by_arn: &[(Option<&str>, Option<&str>, i64)] =
+            &[(Some(held_arn.as_str()), None, 2)];
+        let by_name: &[(Option<&str>, Option<&str>, i64)] =
+            &[(None, Some(HELD_IDENTIFIER_NAME), 3)];
+        let unheld: &[(Option<&str>, Option<&str>, i64)] =
+            &[(None, Some("sample-custom-data-identifier"), 4)];
+
+        let held = &[
+            Found {
+                id: "two-managed-types",
+                object_key: Some("alpha/customer-records.csv"),
+                status_code: Some(CLASSIFICATION_COMPLETE_CODE),
+                detected: crate::service::test_emulator::Detected {
+                    managed: &[("CREDIT_CARD_NUMBER", 5), ("USA_SOCIAL_SECURITY_NUMBER", 1)],
+                    custom: &[],
+                },
+                origin_type: Some(AUTOMATED_DISCOVERY_ORIGIN),
+                after: 10,
+            },
+            Found {
+                id: "the-same-managed-type-again",
+                object_key: Some("beta/transactions.csv"),
+                status_code: None,
+                detected: crate::service::test_emulator::Detected {
+                    managed: &[("CREDIT_CARD_NUMBER", 7)],
+                    custom: by_arn,
+                },
+                origin_type: Some(AUTOMATED_DISCOVERY_ORIGIN),
+                after: 11,
+            },
+            Found {
+                id: "the-held-identifier-by-name",
+                object_key: Some("gamma/support-tickets.txt"),
+                status_code: Some(CLASSIFICATION_COMPLETE_CODE),
+                detected: crate::service::test_emulator::Detected {
+                    managed: &[],
+                    custom: by_name,
+                },
+                origin_type: Some(AUTOMATED_DISCOVERY_ORIGIN),
+                after: 12,
+            },
+            Found {
+                id: "an-identifier-the-account-does-not-hold",
+                object_key: Some("delta/notes.txt"),
+                status_code: Some(CLASSIFICATION_COMPLETE_CODE),
+                detected: crate::service::test_emulator::Detected {
+                    managed: &[],
+                    custom: unheld,
+                },
+                origin_type: Some(AUTOMATED_DISCOVERY_ORIGIN),
+                after: 13,
+            },
+            Found {
+                id: "produced-by-a-classification-job",
+                object_key: Some("job/export.csv"),
+                status_code: Some(CLASSIFICATION_COMPLETE_CODE),
+                detected: crate::service::test_emulator::Detected {
+                    managed: &[("ADDRESS", 9)],
+                    custom: &[],
+                },
+                origin_type: Some(JOB_ORIGIN),
+                after: 14,
+            },
+            Found {
+                id: "an-object-macie-was-stopped-on",
+                object_key: Some("epsilon/archive.zip"),
+                status_code: Some(CLASSIFICATION_SKIPPED_CODE),
+                detected: crate::service::test_emulator::Detected {
+                    managed: &[("PHONE_NUMBER", 6)],
+                    custom: &[],
+                },
+                origin_type: Some(AUTOMATED_DISCOVERY_ORIGIN),
+                after: 15,
+            },
+            Found {
+                id: "a-detection-naming-no-identifier",
+                object_key: Some("zeta/plain.txt"),
+                status_code: Some(CLASSIFICATION_COMPLETE_CODE),
+                detected: crate::service::test_emulator::Detected {
+                    managed: &[],
+                    custom: &[(None, None, 8)],
+                },
+                origin_type: Some(AUTOMATED_DISCOVERY_ORIGIN),
+                after: 16,
+            },
+        ];
+
+        let mut state = detection_store(SELECTION_REGION, held);
+        state.custom_data_identifiers.insert(
+            HELD_IDENTIFIER_ID.to_string(),
+            held_identifier(SELECTION_REGION, HELD_IDENTIFIER_ID, HELD_IDENTIFIER_NAME),
+        );
+
+        // The detections of one data identifier, whatever object or objects
+        // they were found in: the custom ones first, then the managed ones by
+        // identifier.
+        let expected: Vec<ProfileDetection> = vec![
+            ProfileDetection {
+                id: Some(HELD_IDENTIFIER_ID.to_string()),
+                name: Some(HELD_IDENTIFIER_NAME.to_string()),
+                arn: Some(held_arn.clone()),
+                identifier_type: DATA_IDENTIFIER_TYPE_CUSTOM,
+                // The same identifier named twice, once by ARN and once by
+                // name, is ONE detection reporting both counts.
+                count: 5,
+                suppressed: false,
+            },
+            ProfileDetection {
+                id: None,
+                name: Some("sample-custom-data-identifier".to_string()),
+                arn: None,
+                identifier_type: DATA_IDENTIFIER_TYPE_CUSTOM,
+                count: 4,
+                suppressed: false,
+            },
+            ProfileDetection {
+                id: Some("CREDIT_CARD_NUMBER".to_string()),
+                name: Some("CREDIT_CARD_NUMBER".to_string()),
+                arn: None,
+                identifier_type: DATA_IDENTIFIER_TYPE_MANAGED,
+                count: 12,
+                suppressed: false,
+            },
+            ProfileDetection {
+                id: Some("USA_SOCIAL_SECURITY_NUMBER".to_string()),
+                name: Some("USA_SOCIAL_SECURITY_NUMBER".to_string()),
+                arn: None,
+                identifier_type: DATA_IDENTIFIER_TYPE_MANAGED,
+                count: 1,
+                suppressed: false,
+            },
+        ];
+
+        let reported = state
+            .resource_profile_detections(SELECTION_REGION, SELECTION_BUCKET)
+            .unwrap_or_else(|| {
+                panic!("the bucket Macie reported on must have detections to report")
+            });
+        assert_eq!(
+            reported, expected,
+            "case {:?}: expected {expected:?}, got {reported:?}",
+            "every result of the bucket"
+        );
+
+        // Each detection's place in that order is one comparable value, which
+        // is what a page of them resumes after, so the cursors ascend with the
+        // order the detections are reported in.
+        let cursors: Vec<String> = reported.iter().map(ProfileDetection::page_cursor).collect();
+        let mut ascending = cursors.clone();
+        ascending.sort();
+        assert_eq!(
+            cursors, ascending,
+            "case {:?}: the page cursors must ascend with the reported order, got {cursors:?}",
+            "the cursors of every detection"
+        );
+
+        // A read reports what the store says and changes nothing, so the same
+        // call answers the same detections again.
+        let again = state.resource_profile_detections(SELECTION_REGION, SELECTION_BUCKET);
+        assert_eq!(
+            again,
+            Some(reported),
+            "case {:?}: a second read must report the same detections, got {again:?}",
+            "the same bucket read twice"
+        );
+    }
+
+    /// A bucket has detections exactly when it has a profile: a bucket Macie
+    /// holds nothing about in the region has neither, and one a score was
+    /// written for has detections with nothing in them.
+    #[test]
+    fn only_a_bucket_with_a_profile_has_detections() {
+        let held = &[Found {
+            id: "the-only-result",
+            object_key: Some("sample-data/records.csv"),
+            status_code: Some(CLASSIFICATION_COMPLETE_CODE),
+            detected: crate::service::test_emulator::Detected {
+                managed: &[("CREDIT_CARD_NUMBER", 1)],
+                custom: &[],
+            },
+            origin_type: Some(AUTOMATED_DISCOVERY_ORIGIN),
+            after: 10,
+        }];
+        let state = detection_store(SELECTION_REGION, held);
+
+        for (case, region, bucket) in [
+            (
+                "a bucket nothing was ever reported about",
+                SELECTION_REGION,
+                "records-archive",
+            ),
+            (
+                "the analysed bucket in another region",
+                "eu-west-1",
+                SELECTION_BUCKET,
+            ),
+        ] {
+            let detections = state.resource_profile_detections(region, bucket);
+            assert!(
+                detections.is_none(),
+                "case {case:?}: a bucket with no profile has no detections, got {detections:?}"
+            );
+        }
+
+        let mut scored = ComAmazonawsMacie2Macie2State::default();
+        scored.set_sensitivity_score_override(
+            SELECTION_REGION,
+            "records-archive",
+            Some(MANUAL_SENSITIVITY_SCORE),
+            SystemTime::UNIX_EPOCH,
+        );
+        let detections = scored.resource_profile_detections(SELECTION_REGION, "records-archive");
+        assert_eq!(
+            detections,
+            Some(Vec::new()),
+            "case {:?}: a scored bucket Macie has found nothing in reports no detections, got \
+             {detections:?}",
             "a bucket with a score and no analysis"
         );
     }

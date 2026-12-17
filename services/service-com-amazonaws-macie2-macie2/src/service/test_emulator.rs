@@ -70,6 +70,79 @@ pub(crate) fn analysis_finding(
     }
 }
 
+/// What one analysis result reports as detected in an object: the data
+/// identifiers that detected sensitive data in it, each with the occurrences it
+/// counted. A managed data identifier is named by the type of sensitive data it
+/// detects (`DefaultDetection$type`), a custom one by the ARN and the name the
+/// result records for it (`CustomDetection$arn`, `$name`).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Detected<'a> {
+    /// `(type, occurrences)` per managed data identifier, each reported as its
+    /// own category of sensitive data, the way an analysis result carries them.
+    pub(crate) managed: &'a [(&'a str, i64)],
+    /// `(arn, name, occurrences)` per custom data identifier, either of whose
+    /// names the result may leave out.
+    pub(crate) custom: &'a [(Option<&'a str>, Option<&'a str>, i64)],
+}
+
+/// A finding reporting Macie's analysis of ONE object of a bucket in which
+/// `detected` was found: the same report [`analysis_finding`] writes, with the
+/// occurrences broken down by the data identifier that detected them.
+pub(crate) fn detection_finding(
+    id: &str,
+    bucket_name: &str,
+    object_key: Option<&str>,
+    status_code: Option<&str>,
+    detected: Detected<'_>,
+    origin_type: Option<&str>,
+) -> crate::ops::types::Finding {
+    let sensitive_data: Vec<crate::ops::types::SensitiveDataItem> = detected
+        .managed
+        .iter()
+        .map(|(data_type, count)| crate::ops::types::SensitiveDataItem {
+            category: None,
+            detections: Some(vec![crate::ops::types::DefaultDetection {
+                count: Some(*count),
+                occurrences: None,
+                r#type: Some((*data_type).to_string()),
+            }]),
+            total_count: Some(*count),
+        })
+        .collect();
+    let custom_detections: Vec<crate::ops::types::CustomDetection> = detected
+        .custom
+        .iter()
+        .map(|(arn, name, count)| crate::ops::types::CustomDetection {
+            arn: arn.map(str::to_string),
+            count: Some(*count),
+            name: name.map(str::to_string),
+            occurrences: None,
+        })
+        .collect();
+    let custom_total: i64 = detected.custom.iter().map(|(_, _, count)| *count).sum();
+    crate::ops::types::Finding {
+        classification_details: Some(crate::ops::types::ClassificationDetails {
+            origin_type: origin_type.map(str::to_string),
+            result: Some(crate::ops::types::ClassificationResult {
+                sensitive_data: (!sensitive_data.is_empty()).then_some(sensitive_data),
+                custom_data_identifiers: (!custom_detections.is_empty()).then_some(
+                    crate::ops::types::CustomDataIdentifiers {
+                        detections: Some(custom_detections),
+                        total_count: Some(custom_total),
+                    },
+                ),
+                status: status_code.map(|code| crate::ops::types::ClassificationResultStatus {
+                    code: Some(code.to_string()),
+                    reason: None,
+                }),
+                ..crate::ops::types::ClassificationResult::default()
+            }),
+            ..crate::ops::types::ClassificationDetails::default()
+        }),
+        ..bucket_report_finding(id, bucket_name, object_key)
+    }
+}
+
 /// A finding reporting something about the bucket `bucket_name` that analysed
 /// no object — what `Finding$classificationDetails` is null for.
 pub(crate) fn bucket_report_finding(
