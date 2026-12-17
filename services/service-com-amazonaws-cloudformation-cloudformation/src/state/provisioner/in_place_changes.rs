@@ -1723,6 +1723,26 @@ impl Provisioner {
             Self::CloudWatchDashboard => {
                 retag_dashboard(ctx, region, resource, declared, propagated).await
             }
+            // Each of the three other Amazon CloudWatch types is in exactly that position, and
+            // the template's `Tags` are the COMPLETE set the resource is to carry — so a key a
+            // later deployment no longer declares is taken off the live resource rather than
+            // left on it:
+            //
+            // * an alarm's and a composite alarm's tags are each put's own `Tags` member only
+            //   while it CREATES the alarm ("if you are using this operation to update an
+            //   existing alarm, any tags you specify in this parameter are ignored. To change
+            //   the tags of an existing alarm, use TagResource or UntagResource");
+            // * a metric stream's are the same ("If you're using PutMetricStream to update an
+            //   existing stream, you can't change the tags of the existing stream").
+            Self::CloudWatchAlarm => {
+                retag_metric_alarm(ctx, region, resource, declared, propagated).await
+            }
+            Self::CloudWatchCompositeAlarm => {
+                retag_composite_alarm(ctx, region, resource, declared, propagated).await
+            }
+            Self::CloudWatchMetricStream => {
+                retag_metric_stream(ctx, region, resource, declared, propagated).await
+            }
             // A repository's tags are Amazon ECR's own `TagResource`/`UntagResource`:
             // `CreateRepository`'s `tags` list applies to the repository that call creates and
             // to no repository that already exists, which is why

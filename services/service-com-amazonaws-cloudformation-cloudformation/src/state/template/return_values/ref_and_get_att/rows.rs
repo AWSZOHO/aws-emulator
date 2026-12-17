@@ -4280,9 +4280,10 @@ pub(crate) fn return_values(
         // metric stream's ARN spells its resource `metric-stream/<name>`, which is what
         // CloudWatch's own `PutMetricStream` answers); the other three are values the
         // OWNING service decides when it creates the stream — two instants of its clock and
-        // the state its lifecycle is in — so they are reported only where that service
-        // reports them (`super::provisioner` records what the create answered) rather than
-        // minted here.
+        // the state its lifecycle is in — so each carries the stand-in a value only that
+        // service can state carries until it has stated it
+        // ([`service_assigned_document`]), and `super::provisioner` re-points all three at
+        // what CloudWatch really reports for the stream.
         CLOUDWATCH_METRIC_STREAM => {
             attributes.insert(
                 "Arn".to_string(),
@@ -4292,6 +4293,12 @@ pub(crate) fn return_values(
                     &format!("metric-stream/{name}"),
                 ),
             );
+            for attribute in ["CreationDate", "LastUpdateDate", "State"] {
+                attributes.insert(
+                    attribute.to_string(),
+                    service_assigned_document(name, attribute),
+                );
+            }
             (name.to_string(), attributes)
         }
         // "Ref returns the experiment template ID"; Fn::GetAtt: Id. FIS ASSIGNS that id —

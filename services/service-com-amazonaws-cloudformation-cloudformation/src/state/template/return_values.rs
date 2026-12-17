@@ -1087,7 +1087,7 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         }
         CODEBUILD_REPORT_GROUP => &["Arn"],
         CODEBUILD_PROJECT => &["Arn"],
-        CLOUDWATCH_METRIC_STREAM => &["Arn"],
+        CLOUDWATCH_METRIC_STREAM => &["Arn", "CreationDate", "LastUpdateDate", "State"],
         CODEARTIFACT_DOMAIN => &["Arn", "EncryptionKey", "Name", "Owner"],
         CODEARTIFACT_REPOSITORY => &["Arn", "DomainOwner", "Name"],
         COGNITO_USER_POOL => &["Arn", "ProviderName", "ProviderURL"],

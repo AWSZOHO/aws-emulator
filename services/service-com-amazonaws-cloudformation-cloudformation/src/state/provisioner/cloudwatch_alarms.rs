@@ -55,6 +55,10 @@ const ALARM_NOT_FOUND: &str = "ResourceNotFound";
 const ALARM_NAME_MEMBER: &str = "AlarmName";
 const ALARM_NAMES_MEMBER: &str = "AlarmNames";
 
+/// The member a reported alarm carries its own ARN in (`MetricAlarm$AlarmArn`), which is the
+/// handle CloudWatch's tagging calls address an alarm by.
+const ALARM_ARN_MEMBER: &str = "AlarmArn";
+
 /// The member `DescribeAlarms` answers the metric alarms it holds in.
 const METRIC_ALARMS_MEMBER: &str = "MetricAlarms";
 
@@ -68,7 +72,11 @@ const METRIC_ALARMS_MEMBER: &str = "MetricAlarms";
 /// (`smithy_query(query="shape",shape="AlarmType")`).
 const ALARM_LISTS: &[&str] = &[METRIC_ALARMS_MEMBER, "CompositeAlarms", "LogAlarms"];
 const ALARM_TYPES_MEMBER: &str = "AlarmTypes";
-const ALARM_TYPES: &[&str] = &["MetricAlarm", "CompositeAlarm", "LogAlarm"];
+const ALARM_TYPES: &[&str] = &[METRIC_ALARM_TYPE, "CompositeAlarm", "LogAlarm"];
+
+/// The kind of alarm THIS module's type is, as `AlarmType` spells it — what a read narrowed to
+/// the alarms this arm provisions asks for.
+const METRIC_ALARM_TYPE: &str = "MetricAlarm";
 
 /// The property carrying the alarm's own tag set, merged with the ones CloudFormation
 /// propagates ([`tags_of`]) and rebuilt rather than carried.
@@ -189,6 +197,12 @@ pub(super) async fn put_metric_alarm(
 /// Apply a CHANGED declaration to the alarm the stack already has, through the same
 /// `PutMetricAlarm`: that one call "creates or updates an alarm", so the configuration the
 /// template now declares is put under the name the alarm was created with.
+///
+/// The alarm's TAGS are not part of what this carries: "if you are using this operation to
+/// update an existing alarm, any tags you specify in this parameter are ignored. To change the
+/// tags of an existing alarm, use TagResource or UntagResource"
+/// (`PutMetricAlarmInput$Tags`), so the set the declaration now states reaches CloudWatch
+/// through [`retag_metric_alarm`].
 pub(super) async fn update_metric_alarm(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -197,6 +211,66 @@ pub(super) async fn update_metric_alarm(
 ) -> Result<Created, Refusal> {
     refuse_unapplied_properties(declared, &resource.resource_type)?;
     put_alarm_configuration(ctx, region, &resource.physical_resource_id, declared).await
+}
+
+/// Bring the tags of the alarm a resource record names to the ones this deployment gives it,
+/// through CloudWatch's own `TagResource` and `UntagResource`.
+///
+/// The template's `Tags` are the COMPLETE tag set the resource is to carry, so the keys the
+/// declaration no longer states are taken off the live alarm rather than left on it — and the
+/// three records CloudFormation keeps about a resource it manages, being part of every
+/// deployment's set ([`tags_of`]), are never among them. The put cannot carry this: that call's
+/// own `Tags` member applies to the alarm it CREATES and is ignored for one that already
+/// exists, which is why this is where a later deployment's tag change reaches CloudWatch.
+///
+/// The alarm's own ARN, as CloudWatch reports it, is what its tagging calls address it by
+/// ([`metric_alarm_arn`]); an alarm that service no longer holds has no tags to reconcile.
+pub(super) async fn retag_metric_alarm(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<(), Refusal> {
+    let desired = tags_of(declared, propagated);
+    let Some(arn) = metric_alarm_arn(ctx, region, &resource.physical_resource_id).await? else {
+        return Ok(());
+    };
+    retag_cloudwatch_resource(ctx, region, &arn, &desired).await
+}
+
+/// The ARN CloudWatch reports for the metric alarm held under `name` — the `AlarmArn` of its
+/// `DescribeAlarms` entry — or `None` for a name that service holds no metric alarm under.
+pub(super) async fn metric_alarm_arn(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+) -> Result<Option<String>, Refusal> {
+    let request = serde_json::json!({
+        ALARM_NAMES_MEMBER: [name],
+        ALARM_TYPES_MEMBER: [METRIC_ALARM_TYPE],
+    });
+    let answered = call_query_compatible_json_rpc(
+        ctx,
+        CLOUDWATCH_SIGNING_NAME,
+        region,
+        AWS_JSON_1_0,
+        &format!("{CLOUDWATCH_TARGET_PREFIX}.{DESCRIBE_ALARMS}"),
+        &request,
+    )
+    .await?;
+    Ok(answered
+        .get(METRIC_ALARMS_MEMBER)
+        .and_then(Value::as_array)
+        .and_then(|alarms| {
+            alarms
+                .iter()
+                .find(|alarm| alarm.get(ALARM_NAME_MEMBER).and_then(Value::as_str) == Some(name))
+        })
+        .and_then(|alarm| alarm.get(ALARM_ARN_MEMBER))
+        .and_then(Value::as_str)
+        .filter(|arn| !arn.is_empty())
+        .map(ToString::to_string))
 }
 
 /// `PutMetricAlarm` with `properties` as the request and `name` as the one member

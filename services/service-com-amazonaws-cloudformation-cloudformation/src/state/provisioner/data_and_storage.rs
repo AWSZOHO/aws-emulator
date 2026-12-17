@@ -928,6 +928,13 @@ pub(super) async fn put_metric_stream(
 /// two cannot send a different request for the same declaration. `properties` is the
 /// configuration to put: the resource's own on a create, and the document the deployment
 /// DECLARES on an update.
+///
+/// What the deployment RECORDS about the stream is what CloudWatch reports for it
+/// ([`metric_stream_attributes`]): the put answers the ARN alone, while the type publishes
+/// the stream's state and the two instants of its lifecycle beside it, so the stream is read
+/// back — the same `GetMetricStream` a client reads it with — and the four values the type
+/// publishes are taken off that one record. A stream the read no longer reports leaves the
+/// put's own ARN as the only value recorded.
 pub(super) async fn put_metric_stream_configuration(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -952,7 +959,76 @@ pub(super) async fn put_metric_stream_configuration(
     if let Some(arn) = reported.get("Arn").and_then(Value::as_str) {
         attributes.insert("Arn".to_string(), arn.to_string());
     }
+    if let Some(stream) = describe_metric_stream(ctx, region, name).await? {
+        attributes.extend(metric_stream_attributes(&stream));
+    }
     Ok(Created::attributes(attributes))
+}
+
+/// The attributes an `AWS::CloudWatch::MetricStream` publishes that CloudWatch reports as
+/// TEXT: the ARN it keyed the stream by and the state its lifecycle is in.
+const METRIC_STREAM_TEXT_ATTRIBUTES: &[&str] = &["Arn", "State"];
+
+/// The attributes that type publishes that are INSTANTS: a timestamp is a value on the
+/// awsJson wire rather than text, so each is rendered through the one reading of that
+/// direction ([`instant_text`]).
+const METRIC_STREAM_INSTANT_ATTRIBUTES: &[&str] = &["CreationDate", "LastUpdateDate"];
+
+/// The values an `AWS::CloudWatch::MetricStream` publishes, read off the stream CloudWatch
+/// reports — the `GetMetricStream` answer, whose members carry the type's own attribute names.
+///
+/// The rule: an attribute a type publishes that the OWNING service decides is reported as that
+/// service reports it, so a stack output taking one reads the same value the owning service's
+/// own read answers with. The stream's state and the two instants of its lifecycle are
+/// CloudWatch's (`GetMetricStream` answers `State`, `CreationDate` and `LastUpdateDate`), and
+/// its ARN is the one that service keyed it by. A member the answer does not carry contributes
+/// nothing, rather than an attribute published empty.
+fn metric_stream_attributes(reported: &Value) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::new();
+    for attribute in METRIC_STREAM_TEXT_ATTRIBUTES {
+        if let Some(text) = reported
+            .get(*attribute)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+        {
+            attributes.insert((*attribute).to_string(), text.to_string());
+        }
+    }
+    for attribute in METRIC_STREAM_INSTANT_ATTRIBUTES {
+        if let Some(instant) = reported.get(*attribute).and_then(instant_text) {
+            attributes.insert((*attribute).to_string(), instant);
+        }
+    }
+    attributes
+}
+
+/// Bring the tags of the metric stream a resource record names to the ones this deployment
+/// gives it, through CloudWatch's own `TagResource` and `UntagResource`.
+///
+/// `PutMetricStream`'s `Tags` member cannot carry a change to the tags of a stream that
+/// already exists — "If you're using PutMetricStream to update an existing stream, you can't
+/// change the tags of the existing stream" — so the set a later deployment states reaches
+/// CloudWatch through its own tagging calls, exactly as a dashboard's does
+/// ([`retag_dashboard`]). The stream's ARN, as CloudWatch reports it, is what those calls
+/// address it by; a stream that service no longer holds has no tags to reconcile.
+pub(super) async fn retag_metric_stream(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<(), Refusal> {
+    let desired = tags_of(declared, propagated);
+    let Some(arn) = describe_metric_stream(ctx, region, &resource.physical_resource_id)
+        .await?
+        .as_ref()
+        .and_then(|stream| stream.get("Arn"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+    else {
+        return Ok(());
+    };
+    retag_cloudwatch_resource(ctx, region, &arn, &desired).await
 }
 
 /// Delete the metric stream a stack created: "Permanently deletes the metric stream that
@@ -1138,6 +1214,27 @@ pub(super) async fn retag_dashboard(
     else {
         return Ok(());
     };
+    retag_cloudwatch_resource(ctx, region, &arn, &desired).await
+}
+
+/// Bring the tags of ONE Amazon CloudWatch resource — the resource `arn` addresses — to
+/// `desired`, through that service's own `TagResource` and `UntagResource`.
+///
+/// The rule: CloudWatch tags every resource it tags by its ARN, through one pair of calls
+/// ("the only CloudWatch resources that can be tagged are alarms, dashboards, Contributor
+/// Insights rules and metric streams", `TagResource$ResourceARN`), so the reconciliation is
+/// written once here and each type's arm supplies the ARN and the set. A key outside `desired`
+/// is one this deployment no longer gives the resource and is removed, and a key in it with
+/// another value is re-valued ("adds or updates the specified tags", `TagResource`) — so the
+/// three records CloudFormation keeps about a resource it manages, being part of every
+/// deployment's set, are never taken away. Where the two sets already agree nothing is called
+/// at all, which is what makes this safe to ask on every deployment.
+pub(super) async fn retag_cloudwatch_resource(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    arn: &str,
+    desired: &[(String, String)],
+) -> Result<(), Refusal> {
     let held = declared_tags(
         // CloudWatch answers its tag read as the same `[{Key, Value}]` list a declaration's
         // `Tags` property is written as, so one reader serves both sides.
@@ -1147,11 +1244,11 @@ pub(super) async fn retag_dashboard(
             region,
             AWS_JSON_1_0,
             &format!("{CLOUDWATCH_TARGET_PREFIX}.ListTagsForResource"),
-            &serde_json::json!({ "ResourceARN": &arn }),
+            &serde_json::json!({ "ResourceARN": arn }),
         )
         .await?,
     );
-    let (added, removed) = tag_delta(&held, &desired);
+    let (added, removed) = tag_delta(&held, desired);
     if !added.is_empty() {
         call_query_compatible_json_rpc(
             ctx,
@@ -1160,7 +1257,7 @@ pub(super) async fn retag_dashboard(
             AWS_JSON_1_0,
             &format!("{CLOUDWATCH_TARGET_PREFIX}.TagResource"),
             &serde_json::json!({
-                "ResourceARN": &arn,
+                "ResourceARN": arn,
                 "Tags": tags_as_list(&added, UPPER_CASED_TAG),
             }),
         )
@@ -1174,7 +1271,7 @@ pub(super) async fn retag_dashboard(
             AWS_JSON_1_0,
             &format!("{CLOUDWATCH_TARGET_PREFIX}.UntagResource"),
             &serde_json::json!({
-                "ResourceARN": &arn,
+                "ResourceARN": arn,
                 "TagKeys": tag_keys_as_list(&removed),
             }),
         )

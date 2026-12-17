@@ -54,6 +54,10 @@ const ALARM_NOT_FOUND: &str = "ResourceNotFound";
 pub(in crate::state) const COMPOSITE_ALARM_NAME_MEMBER: &str = "AlarmName";
 const ALARM_NAMES_MEMBER: &str = "AlarmNames";
 
+/// The member a reported alarm carries its own ARN in (`CompositeAlarm$AlarmArn`), which is the
+/// handle CloudWatch's tagging calls address an alarm by.
+const COMPOSITE_ALARM_ARN_MEMBER: &str = "AlarmArn";
+
 /// The member `DescribeAlarms` answers the composite alarms it holds in, the member that asks
 /// it for them, and the `AlarmType` value that names this kind.
 ///
@@ -153,6 +157,12 @@ pub(super) async fn put_composite_alarm(
 /// Apply a CHANGED declaration to the composite alarm the stack already has, through the same
 /// `PutCompositeAlarm`: that one call "creates or updates a composite alarm", so the
 /// configuration the template now declares is put under the name the alarm was created with.
+///
+/// The alarm's TAGS are not part of what this carries: "if you are using this operation to
+/// update an existing alarm, any tags you specify in this parameter are ignored. To change the
+/// tags of an existing alarm, use TagResource or UntagResource"
+/// (`PutCompositeAlarmInput$Tags`), so the set the declaration now states reaches CloudWatch
+/// through [`retag_composite_alarm`].
 pub(super) async fn update_composite_alarm(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -161,6 +171,66 @@ pub(super) async fn update_composite_alarm(
 ) -> Result<Created, Refusal> {
     refuse_unapplied_composite_properties(declared, &resource.resource_type)?;
     put_composite_alarm_configuration(ctx, region, &resource.physical_resource_id, declared).await
+}
+
+/// Bring the tags of the composite alarm a resource record names to the ones this deployment
+/// gives it, through CloudWatch's own `TagResource` and `UntagResource` — the same
+/// reconciliation a METRIC alarm's tags travel through
+/// ([`super::cloudwatch_alarms::retag_metric_alarm`]), for the same reason: that put's own
+/// `Tags` member applies to the alarm it CREATES and is ignored for one that already exists.
+///
+/// The alarm's own ARN, as CloudWatch reports it, is what its tagging calls address it by; an
+/// alarm that service no longer holds has no tags to reconcile.
+pub(super) async fn retag_composite_alarm(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<(), Refusal> {
+    let desired = tags_of(declared, propagated);
+    let Some(arn) = composite_alarm_arn(ctx, region, &resource.physical_resource_id).await?
+    else {
+        return Ok(());
+    };
+    retag_cloudwatch_resource(ctx, region, &arn, &desired).await
+}
+
+/// The ARN CloudWatch reports for the composite alarm held under `name` — the `AlarmArn` of its
+/// `DescribeAlarms` entry — or `None` for a name that service holds no composite alarm under.
+async fn composite_alarm_arn(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    name: &str,
+) -> Result<Option<String>, Refusal> {
+    let request = serde_json::json!({
+        ALARM_NAMES_MEMBER: [name],
+        ALARM_TYPES_MEMBER: [COMPOSITE_ALARM_TYPE],
+    });
+    let answered = call_query_compatible_json_rpc(
+        ctx,
+        CLOUDWATCH_SIGNING_NAME,
+        region,
+        AWS_JSON_1_0,
+        &format!("{CLOUDWATCH_TARGET_PREFIX}.{DESCRIBE_ALARMS}"),
+        &request,
+    )
+    .await?;
+    Ok(answered
+        .get(COMPOSITE_ALARMS_MEMBER)
+        .and_then(Value::as_array)
+        .and_then(|alarms| {
+            alarms.iter().find(|alarm| {
+                alarm
+                    .get(COMPOSITE_ALARM_NAME_MEMBER)
+                    .and_then(Value::as_str)
+                    == Some(name)
+            })
+        })
+        .and_then(|alarm| alarm.get(COMPOSITE_ALARM_ARN_MEMBER))
+        .and_then(Value::as_str)
+        .filter(|arn| !arn.is_empty())
+        .map(ToString::to_string))
 }
 
 /// `PutCompositeAlarm` with `properties` as the request and `name` as the one member
