@@ -15,6 +15,12 @@
 //! the write is refused, leaving the rule the account holds as it was
 //! ([`crate::state::scope_names_both_dimensions`]).
 //!
+//! A rule owned by Amazon Web Services states the parameters the MANAGED rule it is an
+//! instance of DECLARES, so a parameter naming none of them is a requirement that rule's
+//! check never reads; the write is refused rather than creating a rule that can never
+//! report what the caller asked about
+//! ([`crate::state::undeclared_input_parameters`]).
+//!
 //! A rule owned by CUSTOM_LAMBDA is evaluated by the function its `SourceIdentifier` names
 //! rather than by Config, so the write is refused `InsufficientPermissionsException` where
 //! Config could not invoke that function — the ARN names none, or its own resource-based
@@ -296,6 +302,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
                     message: Some(crate::state::SCOPE_RESOURCE_AND_TAG_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // A rule owned by Amazon Web Services is an instance of one of Config's own managed
+        // rules, and the requirements it may state are the parameters that managed rule
+        // DECLARES: a parameter naming none of them is a requirement the rule's check never
+        // reads, so no rule is created or updated to state it
+        // ([`crate::state::undeclared_input_parameters`]). Judged before anything is
+        // written, so a refused request leaves the rule the account holds — or does not
+        // hold — exactly as it was.
+        if !crate::state::undeclared_input_parameters(
+            &requested.source,
+            requested.input_parameters.as_deref(),
+        )
+        .is_empty()
+        {
+            return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(crate::state::unknown_input_parameters_message(
+                        requested.input_parameters.as_deref().unwrap_or_default(),
+                    )),
                 },
             )
             .into());

@@ -6,6 +6,12 @@
 
 use super::*;
 
+// The parameters each AWS MANAGED Config rule declares, and which of the parameters a
+// rule states name none of them — the reading beside the ones below that a rule's
+// `Source` decides, in a file of its own because it is a CATALOGUE of managed rules.
+mod managed_rule_parameter;
+pub use managed_rule_parameter::*;
+
 /// What identifies one evaluation result WITHIN a rule: the resource type, the
 /// resource id and the evaluation mode of its `EvaluationResultQualifier`
 /// (`EvaluationResultQualifier` carries `ConfigRuleName`, `ResourceType`, `ResourceId`
@@ -966,7 +972,9 @@ pub fn missing_custom_policy_details(source: &Source) -> bool {
 /// declare ([`unmodelled_rule_owner`]), a rule that names neither an evaluator
 /// ([`missing_source_identifier`]) nor the policy that is one
 /// ([`missing_custom_policy_details`]) and a scope naming both of a scope's dimensions
-/// ([`scope_names_both_dimensions`]) — stated in ONE place so a rule a conformance pack's
+/// ([`scope_names_both_dimensions`]), and parameters the managed rule the definition names
+/// does not declare ([`undeclared_input_parameters`]) — stated in ONE place so a rule a
+/// conformance pack's
 /// template declares is judged by the same readings: nothing can create a Config rule a
 /// create of it would refuse, the way [`unusable_remediation`] is the one reading for a
 /// declared remediation action. The one precondition that is not here is the rule's
@@ -1018,6 +1026,18 @@ pub fn unusable_config_rule(
         return Some(format!(
             "the Config rule {name} is scoped by both a resource and a tag, and a scope \
              selects resources along one of those dimensions only"
+        ));
+    }
+    // A rule owned by Amazon Web Services states the parameters the managed rule it is an
+    // instance of DECLARES; one naming none of them is a requirement that rule's check
+    // never reads ([`undeclared_input_parameters`]).
+    let undeclared = undeclared_input_parameters(source, input_parameters);
+    if !undeclared.is_empty() {
+        return Some(format!(
+            "the Config rule {name} states the parameter(s) {} that the managed rule {} does \
+             not declare",
+            undeclared.join(", "),
+            managed_rule_identifier(source).unwrap_or_default(),
         ));
     }
     unselectable_scope(scope).map(|detail| format!("the Config rule {name} {detail}"))

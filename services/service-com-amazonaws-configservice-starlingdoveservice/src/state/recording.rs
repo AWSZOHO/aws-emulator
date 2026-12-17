@@ -363,18 +363,18 @@ fn bucket_encryption_verdict(subject: &RecordedSubject<'_>) -> &'static str {
 /// How many tag requirements one `REQUIRED_TAGS` rule states: "you can check up to 6 tags
 /// at a time", which the rule takes as the numbered parameter pairs
 /// [`required_tag_key_parameter`] names.
-const REQUIRED_TAG_PAIRS: usize = 6;
+pub(super) const REQUIRED_TAG_PAIRS: usize = 6;
 
 /// The parameter a `REQUIRED_TAGS` rule names its `pair`th required tag KEY in, as the
 /// managed rule's own documentation spells it (`tag1Key` … `tag6Key`).
-fn required_tag_key_parameter(pair: usize) -> String {
+pub(super) fn required_tag_key_parameter(pair: usize) -> String {
     format!("tag{pair}Key")
 }
 
 /// The parameter a `REQUIRED_TAGS` rule names the values that `pair`th tag may carry in
 /// (`tag1Value` … `tag6Value`), which is optional: a pair naming only a key requires the
 /// tag whatever its value.
-fn required_tag_value_parameter(pair: usize) -> String {
+pub(super) fn required_tag_value_parameter(pair: usize) -> String {
     format!("tag{pair}Value")
 }
 

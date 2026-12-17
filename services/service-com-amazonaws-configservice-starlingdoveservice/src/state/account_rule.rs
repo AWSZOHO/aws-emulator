@@ -153,6 +153,15 @@ impl RuleParameters {
         Self { parameters }
     }
 
+    /// The NAMES of the parameters the rule states, in the order Config reads them.
+    ///
+    /// What a rule states is read here as well as what each value requires, because the
+    /// names are what is held against the parameters a managed rule DECLARES
+    /// ([`super::undeclared_input_parameters`]): a rule's parameters are keyed by name.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.parameters.keys().map(String::as_str)
+    }
+
     /// The boolean the parameter `name` requires, or `None` when the rule does not name
     /// it (or names it as something that is no boolean).
     pub fn flag(&self, name: &str) -> Option<bool> {

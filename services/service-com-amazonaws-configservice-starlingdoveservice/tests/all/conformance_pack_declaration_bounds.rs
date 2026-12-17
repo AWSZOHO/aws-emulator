@@ -191,7 +191,11 @@ fn rows() -> Vec<Row> {
             "InputParameters that are the JSON document the member carries",
             declared(
                 "parameterised-rule",
-                json!({ "InputParameters": json!({ "minimumCount": "1" }).to_string() }),
+                // A parameter the managed rule the declaration names DECLARES
+                // (`s3-bucket-versioning-enabled` takes `isMfaDeleteEnabled`): a rule
+                // stating one its managed rule does not declare is refused by its own
+                // reading, which `managed_rule_input_parameters` pins.
+                json!({ "InputParameters": json!({ "isMfaDeleteEnabled": "false" }).to_string() }),
             ),
             false,
         ),
@@ -199,13 +203,25 @@ fn rows() -> Vec<Row> {
             "InputParameters that are not a JSON document",
             declared(
                 "unparseable-rule",
-                json!({ "InputParameters": "minimumCount = 1" }),
+                json!({ "InputParameters": "isMfaDeleteEnabled = false" }),
             ),
             true,
         ),
         row(
             "InputParameters the member carries none of",
             declared("parameterless-rule", json!({ "InputParameters": "" })),
+            true,
+        ),
+        row(
+            // A rule owned by Amazon Web Services states the parameters its managed rule
+            // DECLARES, so a template declaring one that rule does not declare declares a
+            // rule no `PutConfigRule` would create either (pinned end to end in
+            // `managed_rule_input_parameters`).
+            "InputParameters stating a parameter the managed rule does not declare",
+            declared(
+                "undeclared-parameter-rule",
+                json!({ "InputParameters": json!({ "mfaDelete": "true" }).to_string() }),
+            ),
             true,
         ),
         row(

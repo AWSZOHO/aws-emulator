@@ -733,7 +733,7 @@ async fn a_rule_is_read_back_exactly_as_it_was_put() {
                 "ComplianceResourceTypes": ["AWS::S3::Bucket"],
                 "ComplianceResourceId": "the-logs-bucket",
             },
-            "InputParameters": "{\"minimumCount\":\"1\"}",
+            "InputParameters": "{\"isMfaDeleteEnabled\":\"false\"}",
         }),
     ));
     cases.push((

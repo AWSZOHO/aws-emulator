@@ -360,8 +360,12 @@ fn recorder_role() -> String {
 
 /// The parameters the third row declares as a template DOCUMENT, and the text Config has to
 /// report them as.
+///
+/// A parameter the managed rule the row names DECLARES (`iam-password-policy` takes
+/// `MaxPasswordAge`): a rule owned by Amazon Web Services states the parameters its managed
+/// rule declares, so one naming none of them is refused rather than deployed.
 fn declared_input_parameters() -> Value {
-    json!({ "maxAccessKeyAge": "90" })
+    json!({ "MaxPasswordAge": "90" })
 }
 
 /// Assert that Config reports `reported` for a recorder member the declaration STATES. A
