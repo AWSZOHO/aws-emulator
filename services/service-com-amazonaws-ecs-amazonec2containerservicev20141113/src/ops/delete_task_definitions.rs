@@ -258,7 +258,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            requested.push((family, revision));
+            requested.push((reference.as_str(), family, revision));
         }
 
         let region = crate::state::request_region(ctx);
@@ -270,7 +270,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The same revision named twice is one revision, so it is deleted — and reported
         // — once, however many entries name it.
         let mut seen = ::std::collections::HashSet::new();
-        for (family, revision) in requested {
+        for (reference, family, revision) in requested {
             if !seen.insert((family.clone(), revision)) {
                 continue;
             }
@@ -278,11 +278,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // An entry that resolves to no stored revision is a per-entry failure,
                 // not a refusal of the request: this operation reports "any failures
                 // associated with the call" beside the revisions it did delete, so one
-                // unknown entry cannot cancel the deletion of the others. The failure
-                // names the ARN the entry pointed at.
-                failures.push(crate::state::missing_failure(
-                    &crate::state::task_definition_arn(&region, &family, revision),
-                ));
+                // unknown entry cannot cancel the deletion of the others. The entry echoes
+                // the identifier the request carried, which is the only value a client can
+                // match the failure back to: a revision that does not exist has no stored
+                // ARN of its own to be named by
+                // ([`crate::state::missing_task_definition_failure`]).
+                failures.push(crate::state::missing_task_definition_failure(reference));
                 continue;
             };
             // "You must deregister a task definition revision before you delete it" — a

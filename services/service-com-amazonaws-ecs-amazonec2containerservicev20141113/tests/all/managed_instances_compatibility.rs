@@ -11,10 +11,12 @@
 //! Amazon ECS provisions and operates for a cluster, is reported when both of these hold of
 //! the stored revision:
 //!
-//! * its task runs under `awsvpc` networking, the mode that allocates a task its own elastic
-//!   network interface ("If the network mode is `awsvpc`, the task is allocated an elastic
-//!   network interface"), so a revision running in the documented default, `bridge`, `host`
-//!   or `none` reports nothing about it;
+//! * its task runs on the EC2 network stack: `awsvpc`, where "the task is allocated an elastic
+//!   network interface" of its own, or `host`. The `networkMode` doc names the pair together —
+//!   "The `host` and `awsvpc` network modes offer the highest networking performance for
+//!   containers because they use the EC2 network stack instead of the virtualized network
+//!   stack provided by the `bridge` mode" — and a revision running in the documented default,
+//!   `bridge` or `none` reports nothing about this launch type;
 //! * it asks for no storage only Fargate presents a task with. Task-level ephemeral storage
 //!   "is used to expand the total amount of ephemeral storage available, beyond the default
 //!   amount, for tasks hosted on Fargate", so a revision that declares it was validated
@@ -170,7 +172,7 @@ fn rows() -> Vec<(&'static str, Value, Vec<&'static str>)> {
         (
             "host",
             json!({"networkMode": "host"}),
-            vec!["EXTERNAL", "EC2"],
+            vec!["EXTERNAL", "EC2", MANAGED_INSTANCES],
         ),
         (
             "none",
@@ -270,7 +272,7 @@ fn rows() -> Vec<(&'static str, Value, Vec<&'static str>)> {
 }
 
 /// RULE: a revision reports the capacity Amazon ECS operates for a cluster when its task runs
-/// under `awsvpc` networking and asks for no storage only Fargate presents a task with —
+/// on the EC2 network stack and asks for no storage only Fargate presents a task with —
 /// in an account that created no capacity provider of that class.
 #[tokio::test]
 async fn the_launch_type_follows_the_network_mode_and_the_storage_the_revision_asks_for() {
@@ -286,7 +288,9 @@ async fn the_launch_type_follows_the_network_mode_and_the_storage_the_revision_a
     }
 }
 
-/// RULE, the other side of it: the derivation does not read the account's capacity providers,
+/// RULE: a revision reports the capacity Amazon ECS operates for a cluster when its task runs
+/// on the EC2 network stack and asks for no storage only Fargate presents a task with — the
+/// other side of it: the derivation does not read the account's capacity providers,
 /// so the same rows registered in an account that HOLDS a managed-instances capacity provider
 /// report exactly the same list.
 #[tokio::test]

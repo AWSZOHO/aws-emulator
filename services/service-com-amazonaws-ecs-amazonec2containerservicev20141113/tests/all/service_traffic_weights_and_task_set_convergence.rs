@@ -505,8 +505,8 @@ async fn a_service_that_deploys_through_task_sets_reaches_a_steady_state() {
             );
         }
 
-        // The task set reports the service ARN it STORES, whichever operation projects it:
-        // the cluster-less form, for a task set a deployment controller created.
+        // Wherever the SERVICE projects its own task sets, each names the service by the ARN
+        // the service carries — the long-ARN form, cluster segment included.
         let task_sets = list(&settled, "taskSets", case);
         assert_eq!(
             task_sets.len(),
@@ -515,8 +515,8 @@ async fn a_service_that_deploys_through_task_sets_reaches_a_steady_state() {
         );
         assert_eq!(
             string(&task_sets[0], "serviceArn", case),
-            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{name}"),
-            "case {case:?}: expected the ARN the task set stores, got {settled}"
+            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{cluster}/{name}"),
+            "case {case:?}: expected the service's own ARN, got {settled}"
         );
         assert_eq!(
             string(&task_sets[0], "stabilityStatus", case),

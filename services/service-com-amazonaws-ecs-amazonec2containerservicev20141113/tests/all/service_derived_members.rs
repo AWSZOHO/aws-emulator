@@ -914,15 +914,16 @@ async fn the_ecs_managed_capacity_providers_are_active_without_being_created() {
         case,
     )
     .await;
-    let names: Vec<String> = list(&body, "capacityProviders", case)
+    let mut names: Vec<String> = list(&body, "capacityProviders", case)
         .iter()
         .map(|provider| string(provider, "name", case))
         .collect();
+    names.sort();
     assert_eq!(
         names,
-        vec!["FARGATE".to_string()],
-        "case {case:?}: only the providers associated with the cluster are in scope, got \
-         {body}"
+        vec!["FARGATE".to_string(), "FARGATE_SPOT".to_string()],
+        "case {case:?}: a cluster-scoped read reports the providers Amazon ECS reserves for \
+         the account whether or not the cluster was associated with them, got {body}"
     );
 }
 

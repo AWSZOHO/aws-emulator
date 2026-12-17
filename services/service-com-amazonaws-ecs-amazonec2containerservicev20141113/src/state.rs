@@ -2984,19 +2984,29 @@ pub fn created_az_rebalancing(
 }
 
 /// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request
-/// named, else the value the service already has.
+/// named, else the value the service was LEFT WITH by whatever last named one.
 ///
 /// The member's own doc states the update case in two sentences: "For update service requests,
 /// when no value is specified for AvailabilityZoneRebalancing, Amazon ECS defaults to the
 /// existing service's AvailabilityZoneRebalancing value. If the service never had an
-/// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The CREATE
-/// resolves a value for every service it makes ([`created_az_rebalancing`]), so a service
-/// served by this API date always HAS one — the closing sentence is about a service that never
-/// did — and the first sentence is therefore the whole rule here: an update that names no
-/// value leaves the service reporting exactly what it reported before, however many updates it
-/// has seen.
-pub fn az_rebalancing_after_update(requested: Option<&str>, stored: &str) -> String {
-    requested.unwrap_or(stored).to_string()
+/// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." Both sentences
+/// are read here, which is why `stored_was_set` is passed: a service whose
+/// `availabilityZoneRebalancing` no request ever named
+/// ([`ServiceRecord::availability_zone_rebalancing_set`]) is the one the closing sentence is
+/// about, so an update that names no value settles it on [`AZ_REBALANCING_DISABLED`] whatever
+/// the create REPORTED — a create's default is what the service reads back with, not a value
+/// the service HAD set. An update that names a value sets it, and one made on a service that
+/// has a value set leaves that value exactly as it was.
+pub fn az_rebalancing_after_update(
+    requested: Option<&str>,
+    stored: &str,
+    stored_was_set: bool,
+) -> String {
+    match requested {
+        Some(requested) => requested.to_string(),
+        None if stored_was_set => stored.to_string(),
+        None => AZ_REBALANCING_DISABLED.to_string(),
+    }
 }
 
 /// `maximumPercent` of a `REPLICA` service's deployment configuration when the request

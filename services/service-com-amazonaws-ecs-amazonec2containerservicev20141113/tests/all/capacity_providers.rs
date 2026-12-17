@@ -883,7 +883,9 @@ async fn describe_capacity_providers_filters_pages_and_reports_failures() {
     }
 
     // "only capacity providers associated with this cluster are returned, including
-    // Amazon ECS Managed Instances capacity providers".
+    // Amazon ECS Managed Instances capacity providers" — beside the two Amazon ECS RESERVES
+    // for every account, which belong to the account rather than to one cluster's association
+    // list and are therefore reported for every cluster of it.
     let case = "the providers of one cluster";
     let body = ok(
         &router,
@@ -899,10 +901,16 @@ async fn describe_capacity_providers_filters_pages_and_reports_failures() {
     scoped.sort();
     assert_eq!(
         scoped,
-        vec!["provider00".to_string(), "scopedmanaged".to_string()],
-        "case {case:?}: expected the associated and the cluster-scoped provider, got {body}"
+        vec![
+            "FARGATE".to_string(),
+            "FARGATE_SPOT".to_string(),
+            "provider00".to_string(),
+            "scopedmanaged".to_string(),
+        ],
+        "case {case:?}: expected the associated, the cluster-scoped and the reserved providers, \
+         got {body}"
     );
-    let case = "a cluster with no providers";
+    let case = "a cluster with no providers of its own";
     let body = ok(
         &router,
         "DescribeCapacityProviders",
@@ -910,9 +918,16 @@ async fn describe_capacity_providers_filters_pages_and_reports_failures() {
         case,
     )
     .await;
-    assert!(
-        list(&body, "capacityProviders", case).is_empty(),
-        "case {case:?}: expected no provider for a cluster holding none, got {body}"
+    let mut unassociated: Vec<String> = list(&body, "capacityProviders", case)
+        .iter()
+        .map(|provider| string(provider, "name", case))
+        .collect();
+    unassociated.sort();
+    assert_eq!(
+        unassociated,
+        vec!["FARGATE".to_string(), "FARGATE_SPOT".to_string()],
+        "case {case:?}: expected the reserved providers alone for a cluster associated with \
+         none of its own, got {body}"
     );
 
     // A name that matches nothing is a FAILURE entry beside the results, not a refusal.

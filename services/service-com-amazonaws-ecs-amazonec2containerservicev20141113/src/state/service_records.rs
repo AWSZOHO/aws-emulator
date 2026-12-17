@@ -105,6 +105,16 @@ pub struct ServiceRecord {
     /// an update that names no value defaults to what the service has
     /// ([`az_rebalancing_after_update`]).
     pub availability_zone_rebalancing: String,
+    /// Whether a REQUEST ever named this service's `availabilityZoneRebalancing`, which is
+    /// the condition the member's own doc closes on: "If the service never had an
+    /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as `DISABLED`."
+    ///
+    /// A create that named no value leaves the service REPORTING the create's default
+    /// ([`default_az_rebalancing`]) without that value having been SET, so the next update
+    /// that names none is the one the closing sentence speaks of and settles the service on
+    /// [`AZ_REBALANCING_DISABLED`] ([`az_rebalancing_after_update`]); a value a request did
+    /// name is the service's own from then on, and an update that names none keeps it.
+    pub availability_zone_rebalancing_set: bool,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].
@@ -1062,7 +1072,8 @@ pub struct TaskSetRecord {
     pub cluster_name: String,
     pub cluster_arn: String,
     pub service_name: String,
-    /// `TaskSet$serviceArn`, as a task set reports it ([`task_set_service_arn`]).
+    /// `TaskSet$serviceArn`, as the task set stores it ([`task_set_service_arn`] for one a
+    /// caller created, the service's own ARN for one Amazon ECS minted).
     pub service_arn: String,
     pub external_id: Option<String>,
     pub status: String,

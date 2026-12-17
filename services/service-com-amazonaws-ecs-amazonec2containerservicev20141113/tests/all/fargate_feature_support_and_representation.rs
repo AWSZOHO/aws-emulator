@@ -293,7 +293,11 @@ async fn a_network_mode_reads_back_exactly_as_it_was_declared() {
     let rows: [(&str, Option<&str>, &[&str]); 5] = [
         ("no network mode at all", None, &["EXTERNAL", "EC2"]),
         ("bridge", Some("bridge"), &["EXTERNAL", "EC2"]),
-        ("host", Some("host"), &["EXTERNAL", "EC2"]),
+        (
+            "host",
+            Some("host"),
+            &["EXTERNAL", "EC2", "MANAGED_INSTANCES"],
+        ),
         ("none", Some("none"), &["EXTERNAL", "EC2"]),
         ("awsvpc", Some("awsvpc"), &["EC2", "MANAGED_INSTANCES"]),
     ];

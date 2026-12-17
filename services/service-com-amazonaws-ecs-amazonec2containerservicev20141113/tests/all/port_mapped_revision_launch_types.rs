@@ -192,7 +192,7 @@ fn rows() -> Vec<Row> {
                 "requiresCompatibilities": ["EC2", "EXTERNAL"],
             }),
             requires: &["EC2", "EXTERNAL"],
-            expected: &["EXTERNAL", "EC2"],
+            expected: &["EXTERNAL", "EC2", "MANAGED_INSTANCES"],
         },
         Row {
             case: "bridge with two mapped containers",

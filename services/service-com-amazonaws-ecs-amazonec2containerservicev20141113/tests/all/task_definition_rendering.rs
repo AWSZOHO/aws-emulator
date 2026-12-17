@@ -329,6 +329,10 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
     const SSM_SECRET: &str = "arn:aws:ssm:us-west-2:000000000000:parameter/prod/db";
     const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
     const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
+    /// The agent API floor EVERY revision requires of a container instance, whatever features
+    /// it declares: reported FIRST, ahead of what any one feature needs, so each row below
+    /// tables only the capabilities its own features contribute.
+    const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
     const TASK_ENI: &str = "ecs.capability.task-eni";
     const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
     const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -341,8 +345,8 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
         execution_role: bool,
         /// What each container of the revision declares beyond name/image/memory.
         containers: Vec<Value>,
-        /// The attribute names expected back, in order; empty means the member stays
-        /// ABSENT.
+        /// The attribute names the row's own features contribute, in order, BESIDE the floor
+        /// every revision requires; empty means the features contribute none.
         expected: Vec<&'static str>,
     }
 
@@ -614,14 +618,11 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
         for (source, definition) in
             register_and_describe(&router, &format!("attributes-{index}"), request, case).await
         {
-            if row.expected.is_empty() {
-                assert!(
-                    definition.get("requiresAttributes").is_none(),
-                    "case {case:?}: {source} expected requiresAttributes to stay absent, \
-                     got {definition}"
-                );
-                continue;
-            }
+            // Every revision requires the floor, whatever its features contribute, so it is
+            // the first entry of every row's list.
+            let expected: Vec<&str> = ::std::iter::once(DOCKER_1_21)
+                .chain(row.expected.iter().copied())
+                .collect();
             let actual: Vec<String> = list(&definition, "requiresAttributes", case)
                 .iter()
                 .map(|attribute| {
@@ -634,10 +635,9 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
                 })
                 .collect();
             assert_eq!(
-                actual, row.expected,
-                "case {case:?}: {source} expected requiresAttributes {:?}, got {actual:?} \
-                 in {definition}",
-                row.expected
+                actual, expected,
+                "case {case:?}: {source} expected requiresAttributes {expected:?}, got \
+                 {actual:?} in {definition}"
             );
         }
     }

@@ -12,7 +12,8 @@
 //!   to be essential": the registration RESOLVES the default and the stored revision reports
 //!   the resolved value, for every container of the list.
 //! * `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//!   your task") carries the Docker remote-API capability at EACH version a feature of the
+//!   your task") carries the agent API floor EVERY revision is placed under, and the Docker
+//!   remote-API capability at EACH version a feature of the
 //!   revision needs. The feature tabled here is the pair of `linuxParameters` members a
 //!   container runtime grew together — `tmpfs` ("maps to the `--tmpfs` option to docker
 //!   run") and `sharedMemorySize` ("maps to the `--shm-size` option") — which that runtime's
@@ -51,6 +52,9 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:1.27";
 /// publishes them.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const DOCKER_1_22: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.22";
+/// The agent API floor EVERY revision requires of a container instance, whatever features it
+/// declares: reported FIRST, so each row below tables only what its own features contribute.
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const DRIVER_SPLUNK: &str = "com.amazonaws.ecs.capability.logging-driver.splunk";
 
@@ -340,22 +344,17 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
         });
         let family = format!("mountcap{index}");
         for (source, definition) in register_and_read(&router, &family, request, case).await {
+            // Every revision requires the agent API floor, whatever its features contribute,
+            // so it is the first entry of every row's list.
+            let expected: Vec<&str> = ::std::iter::once(DOCKER_1_21)
+                .chain(row.expected.iter().copied())
+                .collect();
             let actual = required_attributes(&definition, case);
             assert_eq!(
-                actual, row.expected,
-                "case {case:?}: {source} expected requiresAttributes {:?}, got {actual:?} \
-                 in {definition}",
-                row.expected
+                actual, expected,
+                "case {case:?}: {source} expected requiresAttributes {expected:?}, got \
+                 {actual:?} in {definition}"
             );
-            if row.expected.is_empty() {
-                // "Absent" and "empty" are different answers: a revision that requires
-                // nothing carries no member at all.
-                assert!(
-                    definition.get("requiresAttributes").is_none(),
-                    "case {case:?}: {source} expected requiresAttributes to stay absent, \
-                     got {definition}"
-                );
-            }
         }
     }
 }
@@ -411,7 +410,7 @@ async fn a_named_port_mapping_withholds_the_external_launch_type() {
                     ),
                 ],
             }),
-            expected: vec!["EC2"],
+            expected: vec!["EC2", "MANAGED_INSTANCES"],
         },
         Row {
             case: "the SECOND container of a bridge revision names one",

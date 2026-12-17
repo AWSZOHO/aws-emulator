@@ -346,11 +346,13 @@ impl TaskDefinitionRecord {
     ///
     /// Two conditions, both read off the STORED revision:
     ///
-    /// * its task runs under `awsvpc` networking. A task on that capacity is allocated its
-    ///   own elastic network interface in the caller's VPC, which is what the mode is for
-    ///   ("If the network mode is `awsvpc`, the task is allocated an elastic network
-    ///   interface"), so a revision whose task runs in any other mode — the documented
-    ///   default, `bridge`, `host` or `none` — is not validated against it.
+    /// * its task runs on the EC2 network stack: `awsvpc`, where "the task is allocated an
+    ///   elastic network interface" of its own, or `host`. The `networkMode` doc names the
+    ///   pair together — "The `host` and `awsvpc` network modes offer the highest networking
+    ///   performance for containers because they use the EC2 network stack instead of the
+    ///   virtualized network stack provided by the `bridge` mode" — and RECORDED behaviour is
+    ///   that a revision running in either of them reports this launch type while one running
+    ///   in the documented default, `bridge` or `none` does not.
     /// * it asks for no storage only Fargate presents a task with. Task-level ephemeral
     ///   storage "is used to expand the total amount of ephemeral storage available,
     ///   beyond the default amount, for tasks hosted on Fargate", and its own doc names the
@@ -368,7 +370,18 @@ impl TaskDefinitionRecord {
     /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::holds_managed_instances_capacity`]
     /// is the different question of whether such capacity exists).
     pub fn admits_managed_instances(&self) -> bool {
-        self.runs_awsvpc() && self.ephemeral_storage.is_none()
+        self.runs_on_ec2_network_stack() && self.ephemeral_storage.is_none()
+    }
+
+    /// Whether the task this revision describes uses the EC2 network stack directly — the
+    /// `awsvpc` and `host` modes the `networkMode` doc names together, as against the
+    /// virtualized stack `bridge` gives a task and the connectivity `none` withholds
+    /// ([`uses_ec2_network_stack`], the one place the modes are compared).
+    ///
+    /// Read off the mode the task RUNS IN ([`TaskDefinitionRecord::runs_awsvpc`]), so a
+    /// revision that declared no mode is weighed as the documented default it runs under.
+    pub fn runs_on_ec2_network_stack(&self) -> bool {
+        uses_ec2_network_stack(&self.network_mode)
     }
 
     /// Whether an image this revision's containers run can be fetched only AS the task

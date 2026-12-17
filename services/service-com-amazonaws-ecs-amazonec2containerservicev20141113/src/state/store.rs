@@ -2781,8 +2781,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // controller that is not the ECS scheduler is where its tasks come from.
                 // Each is the projection the task-set operations answer with, `serviceArn`
                 // included: `TaskSet$serviceArn` is the ARN the task set STORES for the
-                // service it exists in ([`task_set_service_arn`] for a task set a controller
-                // placed, the service's own for the one Amazon ECS mints itself), so one
+                // service it exists in ([`task_set_service_arn`] for a task set a caller
+                // created, the service's own for the one Amazon ECS mints itself), so one
                 // stored task set reads the same through every operation that reports it.
                 Some(
                     self.service_task_sets(&service.cluster_name, &service.name)

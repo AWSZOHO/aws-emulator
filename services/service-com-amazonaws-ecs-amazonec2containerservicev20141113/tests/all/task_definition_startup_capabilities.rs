@@ -45,6 +45,9 @@ const CONTAINER_HEALTH_CHECK: &str = "ecs.capability.container-health-check";
 const CONTAINER_ORDERING: &str = "ecs.capability.container-ordering";
 const DOCKER_1_29: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.29";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
+/// The agent API floor EVERY revision requires of a container instance, whatever features it
+/// declares: reported FIRST, so each row below tables only what its own features contribute.
+const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// The launch types a revision may report, spelled out here: the members of the
@@ -229,12 +232,16 @@ async fn startup_capabilities_follow_the_members_the_containers_declare() {
         for (source, definition) in
             register_and_read(&router, &format!("startcap{index}"), request, case).await
         {
+            // Every revision requires the agent API floor, whatever its features contribute,
+            // so it is the first entry of every row's list.
+            let expected: Vec<&str> = ::std::iter::once(DOCKER_1_21)
+                .chain(row.expected.iter().copied())
+                .collect();
             let actual = required_attributes(&definition, case);
             assert_eq!(
-                actual, row.expected,
-                "case {case:?}: {source} expected requiresAttributes {:?}, got {actual:?} in \
-                 {definition}",
-                row.expected
+                actual, expected,
+                "case {case:?}: {source} expected requiresAttributes {expected:?}, got \
+                 {actual:?} in {definition}"
             );
         }
     }
@@ -249,6 +256,7 @@ async fn the_task_networking_capabilities_are_derived_beside_them() {
     let router = service();
     let case = "an awsvpc revision with a probed container and one that waits for it";
     let expected = [
+        DOCKER_1_21,
         CONTAINER_HEALTH_CHECK,
         CONTAINER_ORDERING,
         DOCKER_1_18,

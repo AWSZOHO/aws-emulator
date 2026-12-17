@@ -14,10 +14,13 @@
 //!   "For create service requests, when no value is specified for
 //!   AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
 //!   service requests, when no value is specified for AvailabilityZoneRebalancing, Amazon
-//!   ECS defaults to the existing service's AvailabilityZoneRebalancing value." So the value
-//!   is resolved once, by the create, and every later view of the service — the update's own
-//!   answer, the read after it, the delete's answer and the read of the deleted service —
-//!   reports that one value, whatever else the update changed.
+//!   ECS defaults to the existing service's AvailabilityZoneRebalancing value. If the service
+//!   never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
+//!   So the value a request SET is resolved once and every later view of the service — the
+//!   update's own answer, the read after it, the delete's answer and the read of the deleted
+//!   service — reports that one value, whatever else the update changed, while a service no
+//!   request ever set a value on is settled on `DISABLED` by the first update that names none
+//!   and reports that from then on.
 //! * the progress of the deployment the service was handed over to. `Deployment$rolloutState`
 //!   (`smithy_query(query="shape", shape="Deployment")`): "When a service deployment is
 //!   started, it begins in an IN_PROGRESS state. When the service reaches a steady state, the
@@ -83,11 +86,14 @@ struct Row {
     created_with: Option<&'static str>,
     /// The count the create asks the scheduler for.
     desired_count: i64,
-    /// What the update changes — it never names a rebalancing value, so the service keeps the
-    /// one the create resolved.
+    /// What the update changes — it never names a rebalancing value, so the service keeps a
+    /// value a request SET, and one that never had a value set settles on `DISABLED`.
     update: fn() -> Value,
-    /// The value the create, the update, both reads and the delete all have to report.
+    /// The value the create and the read before the update have to report.
     expect: &'static str,
+    /// The value the update, the read after it, the delete and the tombstone read have to
+    /// report.
+    expect_updated: &'static str,
 }
 
 /// An update that changes nothing about the service at all.
@@ -122,6 +128,7 @@ const ROWS: &[Row] = &[
         desired_count: 0,
         update: nothing,
         expect: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that names no value, the update forcing a new rollout",
@@ -129,6 +136,7 @@ const ROWS: &[Row] = &[
         desired_count: 0,
         update: forced_rollout,
         expect: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that names no value, the update moving it onto another revision",
@@ -136,6 +144,7 @@ const ROWS: &[Row] = &[
         desired_count: 0,
         update: other_revision,
         expect: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that asks for a task, given up by the update",
@@ -143,6 +152,7 @@ const ROWS: &[Row] = &[
         desired_count: 1,
         update: give_up_the_task,
         expect: ENABLED,
+        expect_updated: DISABLED,
     },
     Row {
         case: "a create that asks for rebalancing, the update changing the deployment",
@@ -150,6 +160,7 @@ const ROWS: &[Row] = &[
         desired_count: 0,
         update: deployment_configuration,
         expect: ENABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that asks for the off position, the update forcing a new rollout",
@@ -157,6 +168,7 @@ const ROWS: &[Row] = &[
         desired_count: 0,
         update: forced_rollout,
         expect: DISABLED,
+        expect_updated: DISABLED,
     },
 ];
 
@@ -242,15 +254,21 @@ async fn every_view_of_a_service_renders_the_record_the_create_resolved() {
         let updated = ok(&router, "UpdateService", patch, case).await;
         let on_update = rebalancing(&updated["service"], case);
         assert_eq!(
-            on_update, row.expect,
+            on_update, row.expect_updated,
             "case {case:?}: expected the update, which named no value, to report the \
-             availabilityZoneRebalancing the service carries ({:?}), got {on_update:?} in \
+             availabilityZoneRebalancing the service is left with ({:?}), got {on_update:?} in \
              {updated}",
-            row.expect
+            row.expect_updated
         );
 
-        let settled =
-            assert_settled(&router, &service_name, case, "the update's rollout", row.expect).await;
+        let settled = assert_settled(
+            &router,
+            &service_name,
+            case,
+            "the update's rollout",
+            row.expect_updated,
+        )
+        .await;
         let settled_arn = string(&settled, "serviceArn", case);
 
         // The last copy of the record a client is handed renders the same one: deleting a
@@ -267,7 +285,7 @@ async fn every_view_of_a_service_renders_the_record_the_create_resolved() {
                 rebalancing(&deleted["service"], case),
                 string(&deleted["service"], "serviceArn", case),
             ),
-            (row.expect.to_string(), settled_arn.clone()),
+            (row.expect_updated.to_string(), settled_arn.clone()),
             "case {case:?}: expected the delete to answer with the same record the read did, \
              got {deleted}"
         );
@@ -279,7 +297,7 @@ async fn every_view_of_a_service_renders_the_record_the_create_resolved() {
                 rebalancing(&tombstoned, case),
                 string(&tombstoned, "serviceArn", case),
             ),
-            (row.expect.to_string(), settled_arn),
+            (row.expect_updated.to_string(), settled_arn),
             "case {case:?}: expected the deleted service to still render the same record, got \
              {tombstoned}"
         );

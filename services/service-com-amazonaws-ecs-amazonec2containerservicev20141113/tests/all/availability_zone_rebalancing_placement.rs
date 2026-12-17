@@ -6,11 +6,14 @@
 //! create service requests, when no value is specified for AvailabilityZoneRebalancing,
 //! Amazon ECS defaults the value to ENABLED" — so every service a create that names no value
 //! leaves behind is REPORTED `ENABLED`, wherever its tasks are placed. `DISABLED` is the
-//! value of a service whose own request stated it. The create resolves a value for every
-//! service it makes, so that value is the service's from then on: what every later read
-//! reports and what an update that names none keeps ("For update service requests, when
-//! no value is specified ... Amazon ECS defaults to the existing service's
-//! AvailabilityZoneRebalancing value"), wherever the service is placed.
+//! value of a service whose own request stated it. The value a create REPORTS for a service
+//! no request named the member on is a default rather than a value the service HAD set, so the
+//! next update that names none settles that service on the off position the member's closing
+//! sentence names ("If the service never had an AvailabilityZoneRebalancing value set, Amazon
+//! ECS treats this as DISABLED"), while a value a request did set is the service's from then
+//! on: what every later read reports and what an update that names none keeps ("For update
+//! service requests, when no value is specified ... Amazon ECS defaults to the existing
+//! service's AvailabilityZoneRebalancing value"), wherever the service is placed.
 //!
 //! The rows differ along WHERE the service is placed, which is exactly what neither the
 //! create's default nor the update's depends on: a launch type the create names (the one
@@ -195,8 +198,9 @@ async fn create_and_assert(
     );
 
     // "For update service requests, when no value is specified ... Amazon ECS defaults
-    // to the existing service's AvailabilityZoneRebalancing value": an unrelated update
-    // keeps whatever the service reports, the create's own default included.
+    // to the existing service's AvailabilityZoneRebalancing value. If the service never had an
+    // AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED": an unrelated
+    // update keeps a value a request SET, and settles a service that never had one.
     let updated = ok(
         router,
         "UpdateService",
@@ -294,14 +298,15 @@ async fn a_create_that_names_no_rebalancing_enables_it_wherever_the_service_is_p
 
     for (index, row) in rows.iter().enumerate() {
         // A create that names NO value: the member's documented create default, whatever
-        // this row's placement is — and an update that names none keeps it.
+        // this row's placement is — and an update that names none settles the service that
+        // never had a value SET on the off position the member's closing sentence names.
         create_and_assert(
             &router,
             row,
             &format!("rebalance{index}"),
             None,
             ENABLED,
-            ENABLED,
+            DISABLED,
         )
         .await;
         // And a create that NAMES the other value of the enum keeps that one, so the row

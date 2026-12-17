@@ -12,7 +12,8 @@
 //! * "You must deregister a task definition revision before you delete it" — an entry
 //!   naming a revision that is still `ACTIVE` is a failure OF THAT ENTRY, reported in
 //!   `failures` beside the revisions the same call did delete, as is an entry that
-//!   resolves to no stored revision (`MISSING`).
+//!   resolves to no stored revision — which is reported with the identifier the REQUEST
+//!   carried, a revision that does not exist having no stored ARN to be named by.
 //! * "You must specify a revision" — an entry that names no ONE revision misses the
 //!   member's own constraint, so the request is refused whole and deletes nothing.
 //! * "A task definition revision will stay in `DELETE_IN_PROGRESS` status until all the
@@ -431,9 +432,10 @@ async fn an_entry_that_cannot_be_deleted_fails_on_its_own_and_changes_nothing() 
     // proves the failure is per entry and not a refusal of the request.
     deregister(&router, &format!("{family}:3"), case).await;
 
-    /// The `Failure$reason` for an entry that names nothing in this account: the ECS
-    /// "API failure reasons" list's `MISSING`.
-    const MISSING: &str = "MISSING";
+    /// The `Failure$reason` for an entry that names no revision this account holds: Amazon
+    /// ECS names the three parts of a revision's address a caller has to get right.
+    const NOT_FOUND: &str = "The specified task definition does not exist. Specify a valid \
+                             account, family, revision and try again.";
     /// The `Failure$reason` for an entry naming a revision that was never deregistered:
     /// Amazon ECS names the status that blocks the delete and the step that clears it.
     const NOT_INACTIVE: &str = "The specified task definition is still in ACTIVE status. \
@@ -441,7 +443,10 @@ async fn an_entry_that_cannot_be_deleted_fails_on_its_own_and_changes_nothing() 
 
     // The rows span the ways ONE entry can fail: a revision that is still ACTIVE (in
     // both reference forms), a revision number the family never minted, a revision of a
-    // family that was never registered, and the same by ARN.
+    // family that was never registered, and the same by ARN. An entry that resolves to no
+    // stored revision is echoed AS THE REQUEST SENT IT — a revision that does not exist has
+    // no stored ARN to be named by — while one that resolves to a stored revision is named by
+    // that revision's own ARN.
     let rows: [(&str, String, &str, String); 5] = [
         (
             "ACTIVE revision by family:revision",
@@ -458,19 +463,19 @@ async fn an_entry_that_cannot_be_deleted_fails_on_its_own_and_changes_nothing() 
         (
             "revision the family never minted",
             format!("{family}:9"),
-            MISSING,
-            definition_arn(family, 9),
+            NOT_FOUND,
+            format!("{family}:9"),
         ),
         (
             "revision of a family that was never registered",
             "neverregistered:1".to_string(),
-            MISSING,
-            definition_arn("neverregistered", 1),
+            NOT_FOUND,
+            "neverregistered:1".to_string(),
         ),
         (
             "ARN of a family that was never registered",
             definition_arn("neverregistered", 4),
-            MISSING,
+            NOT_FOUND,
             definition_arn("neverregistered", 4),
         ),
     ];
@@ -495,7 +500,7 @@ async fn an_entry_that_cannot_be_deleted_fails_on_its_own_and_changes_nothing() 
         assert_eq!(
             string(&failures[0], "arn", case),
             arn,
-            "case {case:?}: expected the failure to name the ARN the entry pointed at, \
+            "case {case:?}: expected the failure to name the revision the entry pointed at, \
              got {:?}",
             failures[0]
         );

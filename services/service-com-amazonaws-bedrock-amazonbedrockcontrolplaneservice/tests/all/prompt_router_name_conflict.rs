@@ -3,21 +3,21 @@
 //! What a `CreatePromptRouter` asking for a name the account already holds in the region is
 //! answered with, driven end to end over the same `MultiServiceRouter` the emulator boots.
 //!
-//! RULE under test: **a create that would duplicate a resource the account already holds is
-//! a CONFLICT with that resource — HTTP 400 `ConflictException`
+//! RULE under test: **a create asking for a name the account already holds in the region is
+//! refused with HTTP 400 `ValidationException`
 //! (`smithy_query(query="operation",operation="CreatePromptRouter")` declares the shape with
-//! `@httpError 400`) — and the sentence names BOTH the name the request asked for and the id
-//! of the router already holding it, so a caller is told which resource it collided with
-//! rather than only that it collided.** `promptRouterName` "must be unique within your Amazon
-//! Web Services account in the current region"
+//! `@httpError 400`), and the sentence names the name the request asked for** — the value of
+//! its own request the caller has to change. `promptRouterName` "must be unique within your
+//! Amazon Web Services account in the current region"
 //! (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-//! which is the rule the refusal reports.
+//! which is the rule the refusal reports; the class and the wording are the ones
+//! [`crate::prompt_router_name_collision_is_an_input_refusal`] holds over the whole shape of
+//! the member.
 //!
 //! The rows span what the rule generalises over: the FORM and LENGTH of the name (one word,
 //! a name carrying the separators the member's pattern admits, a single character), the
-//! router the name is held by (each row mints its own, so the id in the sentence differs per
-//! row and no row can pass against a hard-coded one), and the region the second create
-//! addresses — the same one (a conflict) and another (no conflict at all, since the name is
+//! router the name is held by (each row mints its own), and the region the second create
+//! addresses — the same one (a refusal) and another (no refusal at all, since the name is
 //! unique per region).
 
 use serde_json::{json, Value};
@@ -28,8 +28,8 @@ use crate::support::{emulator, error_code, label, Emulator, REGION};
 const MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-pro-v1:0";
 const FALLBACK_MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0";
 
-/// The class a create that collides with a resource the account holds is refused under.
-const CONFLICT: &str = "ConflictException";
+/// The class a create whose `promptRouterName` the account already holds is refused under.
+const REFUSAL: &str = "ValidationException";
 
 /// A create body carrying only the required members.
 fn create_body(name: &str) -> Value {
@@ -41,13 +41,13 @@ fn create_body(name: &str) -> Value {
     })
 }
 
-/// The router id inside `arn`: the resource half, which is what the refusal names.
+/// The router id inside `arn`: the resource half, which is what a read is taken by.
 fn router_id(arn: &str) -> String {
     arn.rsplit('/').next().unwrap_or_default().to_string()
 }
 
-/// RULE: the second create of one name conflicts with the router holding it, and the sentence
-/// names that router.
+/// RULE: the second create of one name is refused as the input it is, and the sentence names
+/// that name.
 #[tokio::test]
 async fn a_duplicate_name_conflicts_with_the_router_already_holding_it() {
     let emu = emulator();
@@ -62,6 +62,11 @@ async fn a_duplicate_name_conflicts_with_the_router_already_holding_it() {
             first.status, first.body
         );
         let held_by = router_id(&first.text("promptRouterArn"));
+        assert!(
+            !held_by.is_empty(),
+            "case {name:?}: the first create must mint a router id, got {:?}",
+            first.body
+        );
 
         let again = emu
             .call("POST", "/prompt-routers", Some(create_body(name)))
@@ -73,19 +78,21 @@ async fn a_duplicate_name_conflicts_with_the_router_already_holding_it() {
         );
         let code = error_code(again.error.as_deref().unwrap_or_default());
         assert_eq!(
-            code, CONFLICT,
-            "case {name:?}: expected {CONFLICT}, got {code:?} in {:?}",
+            code, REFUSAL,
+            "case {name:?}: expected {REFUSAL}, got {code:?} in {:?}",
             again.body
         );
-        let expected = format!("A router named {name} already exists: {held_by}.");
+        let expected = format!(
+            "Failed to create the resource because the prompt router with name {name} already \
+             exists."
+        );
         let stated = again.text("message");
         assert_eq!(
             stated, expected,
             "case {name:?}: expected {expected:?}, got {stated:?}"
         );
 
-        // The refused create changed nothing: the router holding the name still reads back,
-        // under the id the refusal named.
+        // The refused create changed nothing: the router holding the name still reads back.
         let read = read_back(&emu, &first.text("promptRouterArn")).await;
         assert_eq!(
             read.status, 200,
@@ -102,7 +109,7 @@ async fn a_duplicate_name_conflicts_with_the_router_already_holding_it() {
 }
 
 /// The CONTROL: the name is unique per REGION, so the same name in another region names
-/// another router and conflicts with nothing.
+/// another router and is refused nowhere.
 #[tokio::test]
 async fn the_same_name_in_another_region_is_no_conflict() {
     let emu = emulator();

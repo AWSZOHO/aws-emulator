@@ -281,15 +281,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The two members that SCOPE this read name different things to describe — "the
+        // short name or full Amazon Resource Name (ARN) of one or more capacity providers"
+        // and "the name of the cluster to describe capacity providers for" — and Amazon ECS
+        // answers a request carrying both by refusing it rather than by choosing one scope
+        // over the other ([`crate::state::EXCLUSIVE_CAPACITY_PROVIDER_SCOPE_MESSAGE`]). The
+        // cluster the request names is resolved first, as it is for every other operation
+        // that names one, so a cluster this account does not hold is what the caller hears
+        // about first.
+        if !requested.is_empty() && cluster_name.is_some() {
+            return Err(
+                DescribeCapacityProvidersErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(
+                            crate::state::EXCLUSIVE_CAPACITY_PROVIDER_SCOPE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A request that NAMES the providers to describe asks for those providers and not for
+        // a page of the account's: `maxResults` is "the maximum number of ... results returned
+        // by DescribeCapacityProviders in paginated output", and there is no paginated output
+        // to bound when the request already named what it wants. Amazon ECS answers that
+        // combination with a `ClientException` — the class a client action it refuses to
+        // perform earns, rather than a parameter whose own value is out of range
+        // ([`crate::state::PAGE_SIZE_WITH_NAMED_CAPACITY_PROVIDERS_MESSAGE`]).
+        if !requested.is_empty() && input.max_results.is_some() {
+            return Err(DescribeCapacityProvidersErrorModeled::ClientException(
+                ClientException {
+                    message: Some(
+                        crate::state::PAGE_SIZE_WITH_NAMED_CAPACITY_PROVIDERS_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         // "When specified, only capacity providers associated with this cluster are
         // returned, including Amazon ECS Managed Instances capacity providers" — the
         // providers `PutClusterCapacityProviders` associated with it, plus the
-        // managed-instances providers scoped to it, which are its by construction.
+        // managed-instances providers scoped to it, which are its by construction. The
+        // providers Amazon ECS RESERVES for every account
+        // ([`crate::state::MANAGED_CAPACITY_PROVIDERS`]) are reported for every cluster of
+        // the account too: nothing creates them and nothing associates them, so they belong
+        // to the account rather than to one cluster's association list, and a cluster-scoped
+        // read reports them beside whatever that cluster was associated with.
         let in_scope = |provider: &crate::state::CapacityProviderRecord| match associated.as_ref()
         {
             None => true,
             Some(associated) => {
                 associated.contains(&provider.name)
+                    || crate::state::MANAGED_CAPACITY_PROVIDERS.contains(&provider.name.as_str())
                     || (provider.cluster.is_some()
                         && provider.cluster.as_deref() == cluster_name.as_deref())
             }

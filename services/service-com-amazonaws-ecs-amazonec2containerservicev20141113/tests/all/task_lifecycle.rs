@@ -439,7 +439,7 @@ async fn task_definition_compatibilities_follow_network_mode_and_task_size() {
     // and memory are set ("For Amazon ECS tasks on Fargate, the awsvpc network mode is
     // required"; cpu/memory "required for Fargate"), with EXTERNAL only when the
     // network mode is not `awsvpc`, and with the managed-instances capacity Amazon ECS
-    // operates only when the network mode IS `awsvpc` (tabled in
+    // operates only when the task runs on the EC2 network stack (`awsvpc` or `host`; tabled in
     // [`crate::managed_instances_compatibility`], which also covers what a registration
     // that PINS its launch types reports).
     // The list is reported in the launch-type order ECS reports, EXTERNAL, EC2,
@@ -490,7 +490,7 @@ async fn task_definition_compatibilities_follow_network_mode_and_task_size() {
             network_mode: Some("host"),
             task_size: false,
             expected_mode: Some("host"),
-            expected: &["EXTERNAL", "EC2"],
+            expected: &["EXTERNAL", "EC2", "MANAGED_INSTANCES"],
         },
         Row {
             case: "none",

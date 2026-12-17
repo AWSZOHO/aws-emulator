@@ -426,6 +426,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "Enables fault injection and allows for fault injection requests to be accepted from
+        // the task's containers": those requests reach a container over the network stack its
+        // task is attached to, so Amazon ECS serves the feature only for the two modes that
+        // use the EC2 network stack — the `awsvpc` mode, where the task is "allocated an
+        // elastic network interface", and `host` — and refuses a registration that turns it on
+        // under the virtualized stack `bridge` gives a task or the connectivity `none`
+        // withholds ([`crate::state::FAULT_INJECTION_NETWORK_MODE_MESSAGE`]). The mode weighed
+        // is the one the task RUNS IN, so a registration that declared none is refused under
+        // the documented default it would run under.
+        if input.enable_fault_injection == Some(true)
+            && !crate::state::uses_ec2_network_stack(&network_mode)
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(crate::state::FAULT_INJECTION_NETWORK_MODE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // "Supported values are between 128 CPU units (0.125 vCPUs) and 196608 CPU units
         // (192 vCPUs)" — a task-level `cpu` outside that range names a task size Amazon ECS
         // runs on no launch type ([`crate::state::task_cpu_range_violation`]), so it is

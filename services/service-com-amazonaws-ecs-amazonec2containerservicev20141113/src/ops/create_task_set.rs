@@ -753,8 +753,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cluster_name: cluster_name.clone(),
             cluster_arn,
             service_name: service_name.clone(),
-            // The ARN this task set reports for its service, as a task set reports it
-            // (`crate::state::task_set_service_arn`).
+            // The ARN this task set reports for its service, as a task set STORES it
+            // ([`crate::state::task_set_service_arn`]).
             service_arn: crate::state::task_set_service_arn(&region, &service_name),
             external_id: input.external_id.clone(),
             // A created task set is not serving production traffic yet:
@@ -843,13 +843,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// service the task set was placed in as THAT SERVICE carries it
 /// (`Service$serviceArn`).
 ///
-/// Recorded behavior only, and the one place it is applied: the recorded create carries
-/// the service's own ARN — the replay cluster `ecs|CreateTaskSet|2xx->2xx|$.taskSet.serviceArn`
-/// matches with this form and diverges without it — while every later read of the same
-/// stored task set carries the ARN a task set stores for its service
-/// ([`crate::state::task_set_service_arn`]), which the projection clusters of the reads
-/// (`ecs|DeleteService|2xx->2xx|$.service.taskSets[*].serviceArn` among them) match only in
-/// that form. That is why the record stores the one and this response alone says otherwise.
+/// Recorded behavior only. The ARN a task set reports for the service it exists in is the
+/// service's own — cluster segment and all — in the create's own answer and in
+/// `DescribeServices`' projection of a service's task sets, and the cluster-less form the
+/// record stores ([`crate::state::task_set_service_arn`]) in the reads that report a task set
+/// on its own. `TaskSet$serviceArn` is documented as nothing more than "The Amazon Resource
+/// Name (ARN) of the service the task set exists in", so which form each surface carries is
+/// recorded behaviour, which is why the record stores the one and the surfaces that say
+/// otherwise say so in one place each.
 fn created_view(mut view: TaskSet, service_arn: &str) -> TaskSet {
     view.service_arn = Some(service_arn.to_string());
     view

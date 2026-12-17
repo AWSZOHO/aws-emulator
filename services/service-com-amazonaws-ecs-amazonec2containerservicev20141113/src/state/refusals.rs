@@ -214,6 +214,83 @@ pub const TASK_DEFINITION_ACTIVE_FAILURE_REASON: &str =
     "The specified task definition is still in ACTIVE status. Please deregister the target \
      and try again.";
 
+/// `Failure$reason` for a `taskDefinitions` entry that names no revision this account
+/// holds.
+///
+/// The task-definition surface states what went wrong in a sentence of its own rather than
+/// with the `MISSING` code the other batch reads answer ([`unresolved_failure`]): a revision
+/// is addressed by "the family and revision (`family:revision`) or full Amazon Resource Name
+/// (ARN)", and the sentence names the three parts of that address a caller has to get right.
+/// FIXED text, carrying nothing of the request — the identifier at fault is in the entry's
+/// own `arn` ([`missing_task_definition_failure`]).
+pub const TASK_DEFINITION_MISSING_MESSAGE: &str =
+    "The specified task definition does not exist. Specify a valid account, family, revision \
+     and try again.";
+
+/// The `Failure` a batch operation over task-definition revisions reports for an entry that
+/// resolves to no revision, naming the revision AS THE CALLER SENT IT.
+///
+/// A revision that does not exist has no stored ARN to name it by, so the entry echoes the
+/// reference the request carried — the only value a client can match its entry back to —
+/// beside the sentence that condition earns ([`TASK_DEFINITION_MISSING_MESSAGE`]).
+pub fn missing_task_definition_failure(reference: &str) -> Failure {
+    Failure {
+        arn: Some(reference.trim().to_string()),
+        reason: Some(TASK_DEFINITION_MISSING_MESSAGE.to_string()),
+        detail: None,
+    }
+}
+
+/// `InvalidParameterException$message` for a capacity-provider read that scopes itself BOTH
+/// ways at once — by naming providers and by naming a cluster.
+///
+/// `DescribeCapacityProviders$capacityProviders` and `$cluster` each say WHICH providers the
+/// read reports, so a request carrying both asks two different questions and Amazon ECS
+/// refuses it rather than answering one of them. Fixed text, naming neither the providers nor
+/// the cluster the request carried: the rule is which members may appear together, not which
+/// values they held.
+pub const EXCLUSIVE_CAPACITY_PROVIDER_SCOPE_MESSAGE: &str =
+    "Cannot specify both capacity providers and cluster in the same request. Provide either \
+     capacity provider names or cluster, but not both.";
+
+/// `ClientException$message` for a capacity-provider read that NAMES the providers to
+/// describe and bounds a page as well.
+///
+/// `DescribeCapacityProviders$maxResults` bounds "paginated output", which a request that
+/// already named the providers it wants has none of, so Amazon ECS refuses the pair rather
+/// than paging the names. Fixed text, naming neither the providers nor the page size the
+/// request carried.
+pub const PAGE_SIZE_WITH_NAMED_CAPACITY_PROVIDERS_MESSAGE: &str =
+    "MaxResults cannot be provided when CapacityProviders are included in the request.";
+
+/// `ClientException$message` for a registration that enables fault injection under a network
+/// mode Amazon ECS does not serve it on.
+///
+/// Fixed text, naming the two modes it IS served on and nothing of the request: which mode the
+/// registration declared is the thing the caller has to change, and the sentence states what
+/// it has to become ([`uses_ec2_network_stack`]).
+pub const FAULT_INJECTION_NETWORK_MODE_MESSAGE: &str =
+    "Only AWSVPC and HOST Network Modes are supported for enabling Fault Injection.";
+
+/// Whether a task running in `network_mode` is attached to the EC2 network stack: the two
+/// modes the `networkMode` doc names together — "The `host` and `awsvpc` network modes offer
+/// the highest networking performance for containers because they use the EC2 network stack
+/// instead of the virtualized network stack provided by the `bridge` mode" — as against
+/// `bridge` and the connectivity `none` withholds.
+///
+/// The ONE place that question is asked: it decides the launch types the capacity Amazon ECS
+/// provisions for a cluster validates a revision against
+/// ([`TaskDefinitionRecord::runs_on_ec2_network_stack`]), the API floor such a revision
+/// requires of a container instance, and whether a registration may enable fault injection
+/// ([`FAULT_INJECTION_NETWORK_MODE_MESSAGE`]).
+///
+/// `network_mode` is the mode the task RUNS IN, so a registration that declared none is
+/// weighed as the documented default it runs under ("If no network mode is specified, the
+/// default is `bridge`").
+pub fn uses_ec2_network_stack(network_mode: &str) -> bool {
+    network_mode == NETWORK_MODE_AWSVPC || network_mode == NETWORK_MODE_HOST
+}
+
 /// A `Failure` for an id that names nothing: `reason: "MISSING"`.
 pub fn missing_failure(arn: &str) -> Failure {
     Failure {
@@ -2518,14 +2595,17 @@ pub fn service_arn(region: &str, cluster_name: &str, service_name: &str) -> Stri
     )
 }
 
-/// The ARN a task set a DEPLOYMENT CONTROLLER created reports for the service it exists in:
+/// The ARN a task set STORES for the service it exists in:
 /// `arn:aws:ecs:<region>:<account>:service/<name>`.
 ///
 /// Recorded behavior only. `TaskSet$serviceArn` is documented as nothing more than "The
-/// Amazon Resource Name (ARN) of the service the task set exists in", and the recorded
-/// task sets of an externally deployed service carry the service ARN WITHOUT the cluster
-/// qualification their sibling `taskSetArn` and `clusterArn` carry — while the task set
-/// Amazon ECS mints for a service itself carries the service's own ARN
+/// Amazon Resource Name (ARN) of the service the task set exists in", and the recorded reads
+/// that report a task set a CALLER created on its own (`DescribeTaskSets`, and the task sets
+/// a service's own `DeleteService` answer projects) carry the service ARN WITHOUT the cluster
+/// qualification their sibling `taskSetArn` and `clusterArn` carry — while the create's own
+/// answer and `DescribeServices`' projection carry the service's own ARN ([`service_arn`],
+/// applied where each of those is built), as does the task set Amazon ECS mints for a service
+/// itself
 /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::add_controller_task_set`]).
 /// That is why a task set stores the ARN it reports rather than deriving it from the
 /// service's own.

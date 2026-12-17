@@ -124,7 +124,7 @@ async fn compatibilities_report_only_the_launch_types_the_revision_supports() {
             network_mode: Some("host"),
             task_size: true,
             requires: &[],
-            expected: &["EXTERNAL", "EC2"],
+            expected: &["EXTERNAL", "EC2", "MANAGED_INSTANCES"],
         },
         Row {
             case: "none",

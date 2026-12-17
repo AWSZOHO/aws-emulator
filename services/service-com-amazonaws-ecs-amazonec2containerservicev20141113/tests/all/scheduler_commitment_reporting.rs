@@ -316,12 +316,12 @@ struct RebalancingRow {
 /// existing service's AvailabilityZoneRebalancing value. If the service never had an
 /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." The create
 /// default carries no condition on it, so a create that names no value is answered ENABLED
-/// wherever its tasks are placed; the create resolves a value for every service it makes, so
-/// the closing sentence describes a service this API date never leaves behind and an update
-/// that names no value keeps what the service reports. The rows span which of
+/// wherever its tasks are placed; that answer is a DEFAULT and not a value the service had
+/// SET, so the closing sentence is what an update naming no value applies to such a service,
+/// while a value a request set is kept. The rows span which of
 /// the two calls names a value, each value of the enum
 /// (`smithy_query(query="shape", shape="AvailabilityZoneRebalancing")` = [ENABLED,
-/// DISABLED]), and where the service is placed — which the update's default does not depend
+/// DISABLED]), and where the service is placed — which neither default depends
 /// on.
 #[tokio::test]
 async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_update() {
@@ -332,7 +332,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "ENABLED",
+            expect_updated: "DISABLED",
         },
         RebalancingRow {
             case: "neither call names a value, on Fargate",
@@ -340,7 +340,7 @@ async fn availability_zone_rebalancing_defaults_on_a_create_and_resolves_on_an_u
             created_with: None,
             updated_with: None,
             expect_created: "ENABLED",
-            expect_updated: "ENABLED",
+            expect_updated: "DISABLED",
         },
         RebalancingRow {
             case: "the create sets it and the update names none",

@@ -132,7 +132,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "host",
             request: json!({ "networkMode": "host" }),
-            expected: &["EXTERNAL", "EC2"],
+            expected: &["EXTERNAL", "EC2", "MANAGED_INSTANCES"],
             requires: &[],
         },
         Row {

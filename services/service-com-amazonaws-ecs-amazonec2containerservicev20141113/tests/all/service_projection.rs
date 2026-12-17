@@ -27,7 +27,8 @@
 //! 5. The members Amazon ECS materialises into a service are resolved once, when the record
 //!    is written, so EVERY operation that answers with a `Service` renders that one record:
 //!    `availabilityZoneRebalancing` (`ENABLED` where the create named none, kept by an
-//!    update that names none), the resolved `platformVersion`, the long-ARN form the task
+//!    update that names none where a request SET it and settled on `DISABLED` where none
+//!    ever did), the resolved `platformVersion`, the long-ARN form the task
 //!    set Amazon ECS mints names its service by, and every instant the record carries,
 //!    encoded at no finer than millisecond resolution.
 //!
@@ -1038,12 +1039,12 @@ async fn a_service_deploying_through_a_task_set_reports_the_version_its_tasks_ru
         }
     }
 
-    // A task set reports the service ARN it STORES, whichever operation projects it: the
-    // `PRIMARY` one Amazon ECS minted for the service stores that service's own ARN, the
+    // A task set reports the service it exists in by the ARN the SERVICE carries wherever the
+    // service projects its own task sets: the `PRIMARY` one Amazon ECS minted for the service
+    // and the one a deployment controller created are both named by the
     // `service/<cluster>/<name>` form every operation that addresses a service by ARN takes,
-    // while the one a deployment controller created stores the cluster-less form — and the
-    // service's own projection reports each as it stands, exactly as the task-set operations
-    // do.
+    // whichever call placed them — which is what lets a client follow `taskSets[].serviceArn`
+    // back to the service.
     let case = "a controller's own task set beside the one Amazon ECS minted";
     let service_name = "setpinned";
     let created = ok(
@@ -1085,10 +1086,10 @@ async fn a_service_deploying_through_a_task_set_reports_the_version_its_tasks_ru
         (
             "ACTIVE".to_string(),
             "1.4.0".to_string(),
-            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:service/{service_name}"),
+            service_arn.clone(),
         ),
         "case {case:?}: a controller's own task set is reported through the service by the \
-         ARN it stores, got {read}"
+         service's own ARN, got {read}"
     );
     assert!(
         !controller_task_set_id.is_empty(),
@@ -1148,14 +1149,14 @@ fn reported_instants(service_view: &Value, case: &str) -> Vec<(String, Value)> {
 ///
 /// * `availabilityZoneRebalancing` — "For create service requests, when no value is
 ///   specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED",
-///   and an update that names none keeps the value the service reports;
+///   and an update that names none keeps the value a request SET on the service, settling a
+///   service that never had one on the off position the member's own closing sentence names;
 /// * `platformVersion` — the version the service's tasks are placed with, which for a
 ///   service whose tasks come from a task set is the concrete version the `LATEST` alias
 ///   resolves to for the revision's operating system, never the alias;
-/// * `taskSets[].serviceArn` — the ARN of the owning service as the task set STORES it, which
-///   for the task set Amazon ECS mints for a service is that service's own long-ARN form,
-///   cluster segment included, so it parses back into the (cluster, service) pair every
-///   operation addressing a service by ARN takes;
+/// * `taskSets[].serviceArn` — the ARN of the owning service as the SERVICE carries it: the
+///   long-ARN form, cluster segment included, so it parses back into the (cluster, service)
+///   pair every operation addressing a service by ARN takes;
 /// * every instant in the record — `Service$createdAt` and each deployment's and task set's
 ///   `createdAt`/`updatedAt` — encoded at no finer than millisecond resolution, which is
 ///   what this API's epoch-second timestamps carry.
@@ -1190,7 +1191,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "LATEST",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "ENABLED",
+            expect_rebalancing_after_update: "DISABLED",
         },
         ServiceRecordRow {
             case: "an ECS-controlled service that pinned a version and disabled rebalancing",
@@ -1212,7 +1213,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "1.4.0",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "ENABLED",
+            expect_rebalancing_after_update: "DISABLED",
         },
         ServiceRecordRow {
             case: "a CodeDeploy-controlled Windows service that named the alias",
