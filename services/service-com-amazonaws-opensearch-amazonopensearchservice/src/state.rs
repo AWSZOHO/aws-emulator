@@ -257,6 +257,9 @@ pub mod point_in_time;
 /// The rules the index-management operations share: whether a domain serves them, what a
 /// legal `IndexSchema` is, and how a read reports one.
 mod index_schema;
+/// Whether the domain a direct-query data-source call addresses runs software that serves
+/// those calls at all.
+mod data_source_support;
 /// The automatic semantic enrichment an index's mapped properties ask for: what the service
 /// settles for an enriched property and the pipelines it runs through.
 pub mod semantic_enrichment;
@@ -292,6 +295,7 @@ pub use application_id::*;
 pub use by_query_tasks::*;
 pub use application_ui::*;
 pub use capabilities::*;
+pub use data_source_support::*;
 pub use domains::*;
 pub use indexes::*;
 pub use index_refresh::*;

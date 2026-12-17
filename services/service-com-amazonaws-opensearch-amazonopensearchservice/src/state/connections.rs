@@ -13,7 +13,11 @@
 //!
 //! The `Filters` both reports take are judged here too
 //! ([`inapplicable_connection_filters`]): a filter a report cannot apply is a fact of the
-//! request rather than of any stored record, and both reports judge one the same way.
+//! request rather than of any stored record, and both reports judge one the same way. The
+//! id an operation RESOLVES a connection by is judged here as well
+//! ([`connection_id_refusal`]) — against the id's own surface and then against that same
+//! filter's value surface, because resolving by id is narrowing the account's connections by
+//! it.
 
 use super::*;
 
@@ -66,6 +70,115 @@ pub fn inapplicable_connection_filters(
         true => None,
         false => Some(invalid_input_filters()),
     }
+}
+
+/// The member every operation handed a connection id carries it at, as the MODEL spells it.
+const CONNECTION_ID_MEMBER: &str = "ConnectionId";
+
+/// The surface this model declares for a connection id
+/// (`smithy_query(query="shape",shape="ConnectionId")`: `@length(min: 10, max: 256)` and
+/// `@pattern("^[a-z][a-z0-9\\-]+$")`).
+///
+/// It is applied HERE rather than at the request boundary (`skip_validation` in
+/// `crate::ops::types`), for the one thing a handler has that the boundary does not: the
+/// whole value. The validating walk elides a long value before any clause is worded, while a
+/// clause stated here quotes the id the caller sent in full, which is how that caller tells
+/// which of its inputs was refused.
+const CONNECTION_ID_MIN_LENGTH: i64 = 10;
+/// See [`CONNECTION_ID_MIN_LENGTH`].
+const CONNECTION_ID_MAX_LENGTH: i64 = 256;
+/// See [`CONNECTION_ID_MIN_LENGTH`].
+const CONNECTION_ID_PATTERN: &str = r"^[a-z][a-z0-9\-]+$";
+
+/// Whether `value` is inside the expression a connection id satisfies: a leading lowercase
+/// letter followed by at least one more character, each a lowercase letter, a digit or a
+/// hyphen — [`CONNECTION_ID_PATTERN`] read as a pass over the value.
+fn inside_connection_id_expression(value: &str) -> bool {
+    let mut characters = value.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && characters.clone().next().is_some()
+        && characters.all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+        })
+}
+
+/// The member a connection id a caller SUPPLIES is narrowed by, as the validation walk spells
+/// one element of it.
+///
+/// An operation handed a `ConnectionId` resolves the connection the way a report does — by
+/// narrowing the connections of the account to the one whose id matches, which is the
+/// `connection-id` filter of [`inapplicable_connection_filters`]'s own properties — so the
+/// value a caller supplies is carried into the FIRST filter's `Values`, and a value that
+/// filter cannot carry is refused at that member rather than looked up.
+const CONNECTION_ID_FILTER_ELEMENT: &str = "filters.1.member.values.1.member";
+
+/// The longest value the filter a connection is resolved through can carry
+/// (`smithy_query(query="shape",shape="NonEmptyString")`: `@length(min: 1, max: 100)`, which
+/// `ValueStringList`'s element targets).
+///
+/// It is SHORTER than the id's own ceiling, which is why a value the id's own surface admits
+/// can still be one no filter carries. The two other requirements that shape declares — its
+/// minimum length and its character class — cannot be broken by a value the id's surface
+/// admits, since that surface bounds the same value at ten characters of a narrower class; a
+/// clause states the shape's whole set all the same, because that set is what every value of
+/// that member has to satisfy.
+pub const CONNECTION_ID_FILTER_VALUE_MAX_LENGTH: usize = 100;
+
+/// The refusal of a connection id this service cannot resolve a connection by, or `None` for
+/// one it can.
+///
+/// TWO surfaces, in the order a request meets them:
+///
+/// * the id's OWN ([`CONNECTION_ID_MIN_LENGTH`]), stated the way the request boundary states a
+///   constraint it enforces itself — ceiling, then expression, then floor, the order this
+///   service states one member's clauses in;
+/// * then the surface of the FILTER the connection is resolved through
+///   ([`CONNECTION_ID_FILTER_VALUE_MAX_LENGTH`]), which bounds the value lower than the id's
+///   own ceiling does, so an id the first surface admits can still be one no narrowing
+///   carries.
+///
+/// Either way the answer is about the REQUEST and is given before any connection is looked up:
+/// a caller is told to correct the id rather than told that the connection it names does not
+/// exist, which it could never be told differently however many times it retried.
+#[must_use]
+pub fn connection_id_refusal(connection_id: &str) -> Option<ValidationException> {
+    use ::aws_smithy_schema_server::ViolationKind;
+
+    let length = i64::try_from(connection_id.chars().count()).unwrap_or(i64::MAX);
+    // Ceiling, expression, floor: the order this front door states ONE member's clauses in
+    // (`crate::service::validation`'s `in_length_floor_last_order`), so a report stated here
+    // reads like one the boundary stated.
+    let mut broken: Vec<ViolationKind> = Vec::new();
+    if length > CONNECTION_ID_MAX_LENGTH {
+        broken.push(ViolationKind::MaxLength(CONNECTION_ID_MAX_LENGTH));
+    }
+    if !inside_connection_id_expression(connection_id) {
+        broken.push(ViolationKind::Pattern(CONNECTION_ID_PATTERN.to_string()));
+    }
+    if length < CONNECTION_ID_MIN_LENGTH {
+        broken.push(ViolationKind::MinLength(CONNECTION_ID_MIN_LENGTH));
+    }
+    if let Some(message) = crate::service::validation::member_constraints_report(
+        CONNECTION_ID_MEMBER,
+        connection_id,
+        broken,
+    ) {
+        return Some(ValidationException {
+            message: Some(message),
+        });
+    }
+
+    let filter_max = i64::try_from(CONNECTION_ID_FILTER_VALUE_MAX_LENGTH).unwrap_or(i64::MAX);
+    (length > filter_max).then(|| ValidationException {
+        message: Some(crate::service::validation::element_constraint_report(
+            CONNECTION_ID_FILTER_ELEMENT,
+            connection_id,
+            ViolationKind::MaxLength(filter_max),
+        )),
+    })
 }
 
 /// One cross-cluster connection between a source (local) domain and a destination

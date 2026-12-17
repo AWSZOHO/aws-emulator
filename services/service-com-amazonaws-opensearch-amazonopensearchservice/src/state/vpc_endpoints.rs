@@ -393,6 +393,36 @@ pub fn vpc_endpoint_domain_unavailable() -> ValidationException {
     }
 }
 
+/// How the service states that a create names no subnet an endpoint could be placed in: one
+/// fixed sentence, naming neither the domain nor any value of the request.
+///
+/// An interface VPC endpoint is reached through a network interface, and a network interface
+/// lives in a SUBNET — `VPCOptions$SubnetIds` is "a list of subnet IDs associated with the VPC
+/// endpoints" — so a request that names none describes no placement at all. The member is
+/// modelled optional because the one container carries the subnets and the security groups
+/// together, which is why this is the service's own rule rather than a constraint the request
+/// boundary can state.
+pub const SUBNET_ID_REQUIRED: &str = "The request does not contain a valid subnet Id.";
+
+/// The `ValidationException` payload for a create whose `VPCOptions` names no subnet, or
+/// `None` for one that names at least one.
+///
+/// Answered from the REQUEST alone, so it is stated before the domain the endpoint would
+/// serve is resolved: the placement is what is missing, and a caller told about the domain
+/// would go looking at a domain and at its permissions for a request that could not be served
+/// for any domain.
+#[must_use]
+pub fn subnet_id_required_refusal(subnet_ids: Option<&[String]>) -> Option<ValidationException> {
+    let named = subnet_ids.is_some_and(|subnet_ids| {
+        subnet_ids
+            .iter()
+            .any(|subnet_id| !subnet_id.trim().is_empty())
+    });
+    (!named).then(|| ValidationException {
+        message: Some(SUBNET_ID_REQUIRED.to_string()),
+    })
+}
+
 /// The `ValidationException` payload for a create whose subnets do not all belong to ONE
 /// VPC.
 ///

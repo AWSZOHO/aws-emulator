@@ -210,10 +210,14 @@ async fn deleting_a_connection_this_account_already_deleted_is_an_idempotent_no_
 async fn an_id_this_account_never_held_is_refused_by_both_deletes() {
     let emulator = Emulator::new();
 
-    // Well-formed ids addressing nothing — `ConnectionId` is `@length(min: 10, max:
-    // 256)` with pattern `^[a-z][a-z0-9\-]+$`, so the rows span that constraint: one
-    // at the published minimum length, one at the maximum, and two in between.
-    let longest = format!("cc-{}", "z".repeat(253));
+    // Well-formed ids addressing nothing, each a value the service can narrow its
+    // connections by — `ConnectionId` is `@length(min: 10, max: 256)` with pattern
+    // `^[a-z][a-z0-9\-]+$`, and the narrowing a connection is resolved through carries a
+    // value of at most 100 characters (`crate::state::CONNECTION_ID_FILTER_VALUE_MAX_LENGTH`,
+    // whose own refusal `refusal_class_and_ordering` pins) — so the rows span that band: one
+    // at the published minimum length, one at the narrowing's own maximum, and two in
+    // between.
+    let longest = format!("cc-{}", "z".repeat(97));
     let table: Vec<String> = vec![
         "cc-1234567".to_owned(),
         "cc-nosuchconnection".to_owned(),

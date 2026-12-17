@@ -101,8 +101,9 @@ use crate::state::vpc_network::{
     ResolvedSecurityGroups, ResolvedSubnets,
 };
 use crate::state::{
-    request_region, subnets_in_two_vpcs, vpc_endpoint_domain_unavailable, vpc_endpoint_host,
-    OwedStatus, VpcEndpointRecord, VPC_ENDPOINT_CHANGE, VPC_ENDPOINT_QUOTA,
+    request_region, subnet_id_required_refusal, subnets_in_two_vpcs,
+    vpc_endpoint_domain_unavailable, vpc_endpoint_host, OwedStatus, VpcEndpointRecord,
+    VPC_ENDPOINT_CHANGE, VPC_ENDPOINT_QUOTA,
     VPC_ENDPOINT_STATUS_ACTIVE,
     VPC_ENDPOINT_STATUS_CREATING,
 };
@@ -182,6 +183,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let state =
             crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
+
+        // The `DomainArn` member's own surface is applied here rather than at the request
+        // boundary (`skip_validation` in [`super::types::create_vpc_endpoint_types`]), so the
+        // clause about an over-long ARN quotes the value the caller sent in full: a value no
+        // domain ARN can be read out of earns the service's domain-ARN sentence, and one of
+        // that form past the member's ceiling earns that bound's clause
+        // ([`crate::service::validation::domain_arn_member_refusal`]). Stated FIRST, the place
+        // the boundary's own report would have been stated at, so the input's constraints are
+        // reported before any rule of this operation's own.
+        if let Some(message) =
+            crate::service::validation::domain_arn_member_refusal("DomainArn", &input.domain_arn)
+        {
+            return Err(CreateVpcEndpointErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // An endpoint is reached through a network interface, and a network interface lives
+        // in a SUBNET, so a request whose `VpcOptions` names none describes no placement at
+        // all ([`crate::state::subnet_id_required_refusal`]). Decided from the request alone,
+        // so it is stated before anything — the subnets, the groups, the domain the endpoint
+        // would serve — is resolved: what the caller has to fix is the placement it asked
+        // for.
+        if let Some(refusal) =
+            subnet_id_required_refusal(input.vpc_options.subnet_ids.as_deref())
+        {
+            return Err(CreateVpcEndpointErrorModeled::ValidationException(refusal).into());
+        }
 
         // The VPC and the Availability Zones this endpoint will report are DERIVED from
         // the subnets the request names, and a subnet is the resource of the service that

@@ -163,6 +163,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // ... and a domain whose engine serves no direct query serves none of these calls,
+        // so the operation is reported unavailable for the domain rather than answered about
+        // its data sources ([`crate::state::data_source_support_refusal`]) — the one gate all
+        // five data-source operations apply.
+        if let Some(refusal) = crate::state::data_source_support_refusal(domain) {
+            return Err(ListDataSourcesErrorModeled::DisabledOperationException(refusal).into());
+        }
+
         // `DataSources` is the whole listing: the model gives this operation no page
         // size and no token, so there is nothing to paginate by. What bounds the answer
         // instead is the store itself — a domain holds at most

@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-opensearch-amazonopensearchservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#CreateVpcEndpointRequest")]
+// `skip_validation = ["DomainArn"]`: the member's modelled constraints are applied by the
+// handler instead ([`crate::service::validation::domain_arn_member_refusal`]), for the one
+// thing a handler has that the request boundary does not — the WHOLE value, which the clause
+// about an over-long ARN quotes, where the validating walk elides it. `skip_validation` drops
+// only this member's constraint traits, so `ClientToken` keeps its own and the member is
+// still required.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.opensearch#CreateVpcEndpointRequest",
+    skip_validation = ["DomainArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateVpcEndpointInput {
     pub domain_arn: String,

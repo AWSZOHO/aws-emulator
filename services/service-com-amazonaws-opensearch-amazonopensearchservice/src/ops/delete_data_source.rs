@@ -158,6 +158,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // ... and a domain whose engine serves no direct query serves none of these calls, so
+        // the operation is reported unavailable for the domain before the name the request
+        // carries is resolved and before anything is released
+        // ([`crate::state::data_source_support_refusal`]) — the one gate all five data-source
+        // operations apply.
+        if let Some(refusal) = crate::state::data_source_support_refusal(domain) {
+            return Err(DeleteDataSourceErrorModeled::DisabledOperationException(refusal).into());
+        }
+
         // Resolving the name against the domain's own records is input validation:
         // a name no data source of this domain carries is refused with
         // `ValidationException` naming it, exactly as `GetDataSource` refuses it.

@@ -13,7 +13,11 @@
 //! the CROSS-CONTAINER rule: a request that would leave fine-grained access control
 //! switched on without one of those three asks for a domain the service does not
 //! provision, so it is refused with that prerequisite's own sentence and nothing is
-//! stored.
+//! stored. Which of them a request missing several is told about is the service's own
+//! order ([`prerequisites_refusal`]), and it is stated before anything about the master
+//! user the request names ([`master_user_refusal`]): the prerequisites are about the
+//! domain that configuration would leave behind, while the master user is about who it
+//! lets in.
 //!
 //! Two of the switches are also ONE-WAY. The service cannot take back a boundary a domain
 //! already runs behind, so an update asking for fine-grained access control or
@@ -36,17 +40,18 @@ use crate::ops::types::{
 };
 
 /// What the service answers a request that switches fine-grained access control on for a
-/// domain whose data is not encrypted at rest.
+/// domain whose node-to-node traffic is not encrypted — the FIRST prerequisite the service
+/// states, so a configuration missing this one and another is refused with this sentence.
 ///
 /// Fully FIXED text: it names the prerequisite that is missing, never the domain or any
 /// other value of the request.
-const ENCRYPTION_AT_REST_REQUIRED: &str =
-    "You must enable encryption at rest to use advanced security options.";
-
-/// What the service answers the same request for a domain whose node-to-node traffic is
-/// not encrypted — the next prerequisite, worded the same way.
 const NODE_TO_NODE_ENCRYPTION_REQUIRED: &str =
     "You must enable node-to-node encryption to use advanced security options.";
+
+/// What the service answers the same request for a domain whose data is not encrypted at
+/// rest — the next prerequisite, worded the same way.
+const ENCRYPTION_AT_REST_REQUIRED: &str =
+    "You must enable encryption at rest to use advanced security options.";
 
 /// What the service answers the same request for a domain that does not require HTTPS.
 ///
@@ -147,10 +152,12 @@ fn switched_on(enabled: Option<bool>) -> bool {
 /// access control, and the refusal naming the ONE prerequisite that is missing otherwise.
 ///
 /// `None` where the configuration does not switch the boundary on: the prerequisites are
-/// what fine-grained access control needs, so a domain without it needs none of them. The
-/// prerequisites are checked in the order the guide introduces them — encryption at rest,
-/// then node-to-node encryption, then HTTPS-only traffic — so a request that leaves out
-/// more than one is refused with the same sentence however it was built.
+/// what fine-grained access control needs, so a domain without it needs none of them. A
+/// request that leaves out more than one is refused with the sentence for the FIRST of them
+/// in the order below — node-to-node encryption, then encryption at rest, then HTTPS-only
+/// traffic, which is the order the service's own refusals show rather than the order the
+/// guide introduces them in — so such a request is refused the same way however it was
+/// built.
 ///
 /// Each container is the one the configuration would END UP with: the create path passes
 /// the containers the request carried, and the update path the merged record's, so an
@@ -167,12 +174,12 @@ pub fn prerequisites_refusal(
     }
     let prerequisites = [
         (
-            switched_on(encryption_at_rest.and_then(|options| options.enabled)),
-            ENCRYPTION_AT_REST_REQUIRED,
-        ),
-        (
             switched_on(node_to_node_encryption.and_then(|options| options.enabled)),
             NODE_TO_NODE_ENCRYPTION_REQUIRED,
+        ),
+        (
+            switched_on(encryption_at_rest.and_then(|options| options.enabled)),
+            ENCRYPTION_AT_REST_REQUIRED,
         ),
         (
             switched_on(domain_endpoint.and_then(|options| options.enforce_https)),

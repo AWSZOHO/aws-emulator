@@ -508,6 +508,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resources it is served by and a user pool that exists.
         if let Some(refusal) = [
             crate::state::master_user_password_refusal(input.advanced_security_options.as_ref()),
+            // Fine-grained access control is served by the domain's encryption and its
+            // HTTPS-only endpoint, so a create that switches it on without one of those
+            // prerequisites describes a domain the service does not provision. Judged on
+            // the containers the REQUEST carried, which are the whole of what a create
+            // would store, and by the same rule the update path applies. It is stated
+            // BEFORE the master user the request names: the prerequisites are about the
+            // domain the configuration would leave behind, so a caller that has not met
+            // them is told what is missing rather than sent to name a master user for a
+            // boundary the domain could not carry anyway.
+            crate::state::advanced_security::prerequisites_refusal(
+                crate::state::advanced_security::requested_enabled(
+                    input.advanced_security_options.as_ref(),
+                ),
+                encryption_at_rest_options.as_ref(),
+                input.node_to_node_encryption_options.as_ref(),
+                input.domain_endpoint_options.as_ref(),
+            ),
             // A domain reached through fine-grained access control has ONE master user,
             // and which kind it is follows from whether the internal user database is on:
             // a create that switches the boundary on without that master user, or that
@@ -516,19 +533,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the same rule the update path applies.
             crate::state::advanced_security::master_user_refusal(
                 input.advanced_security_options.as_ref(),
-            ),
-            // Fine-grained access control is served by the domain's encryption and its
-            // HTTPS-only endpoint, so a create that switches it on without one of those
-            // prerequisites describes a domain the service does not provision. Judged on
-            // the containers the REQUEST carried, which are the whole of what a create
-            // would store, and by the same rule the update path applies.
-            crate::state::advanced_security::prerequisites_refusal(
-                crate::state::advanced_security::requested_enabled(
-                    input.advanced_security_options.as_ref(),
-                ),
-                encryption_at_rest_options.as_ref(),
-                input.node_to_node_encryption_options.as_ref(),
-                input.domain_endpoint_options.as_ref(),
             ),
             // The master user is WHO that boundary grants everything to, so an ARN
             // naming anything other than an IAM identity names a principal no request

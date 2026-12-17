@@ -858,16 +858,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateDomainConfigErrorModeled::ValidationException(refusal).into());
         }
 
-        // And a change that switches fine-grained access control on names the ONE master
-        // user that boundary grants everything to, by the rule the create path applies
-        // ([`crate::state::advanced_security::master_user_refusal`]). Checked on the
-        // REQUEST for the same reason: the stored record keeps no `MasterUserOptions` at
-        // all, so what a call says about the master user is what it carried.
-        if let Some(refusal) =
-            crate::state::advanced_security::master_user_refusal(input.advanced_security_options.as_ref())
-        {
-            return Err(UpdateDomainConfigErrorModeled::ValidationException(refusal).into());
-        }
+        // A change that switches fine-grained access control on names the ONE master user
+        // that boundary grants everything to, by the rule the create path applies
+        // ([`crate::state::advanced_security::master_user_refusal`]). Read here, from the
+        // REQUEST — the stored record keeps no `MasterUserOptions` at all, so what a call
+        // says about the master user is what it carried — and stated with the merged
+        // record's rules below, behind the prerequisites of that boundary.
+        let master_user_refused =
+            crate::state::advanced_security::master_user_refusal(input.advanced_security_options.as_ref());
 
         // Fine-grained access control and node-to-node encryption are ONE-WAY: the
         // service cannot take back a boundary the domain already runs behind, so a
@@ -1090,6 +1088,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 merged.node_to_node_encryption_options.as_ref(),
                 merged.domain_endpoint_options.as_ref(),
             ),
+            // ... and the ONE master user that boundary grants everything to (read above,
+            // before the merge consumed the request): stated AFTER the prerequisites, the
+            // order the create path states the two in, so one request missing both is
+            // answered the same way whichever call it was sent to.
+            master_user_refused,
             crate::state::log_publishing_refusal(merged.log_publishing_options.iter()),
             // ... and the audit log records the decisions fine-grained access control
             // takes, so a change that would leave the domain publishing `AUDIT_LOGS`

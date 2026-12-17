@@ -109,12 +109,16 @@
 //! member ceiling, expression, floor ([`in_length_floor_last_order`]) — and two refusals
 //! that replace the report entirely —
 //! a request whose IAM role ARN cannot be read as one is answered with
-//! [`invalid_role_arn`], and one whose DOMAIN ARN cannot be read as one with
+//! [`invalid_role_arn`], and one whose DOMAIN ARN is not of the FORM a domain ARN has with
 //! [`invalid_domain_arn`], each with no constraint report at all, because both checks run
-//! before the input's constraints are reported on.
+//! before the input's constraints are reported on. A value OF that form, refused for its
+//! length alone, is a domain ARN — too long a one — so it keeps the clause stating the bound
+//! it broke ([`unreadable_domain_arn`]).
 //!
 //! Every refusal of this service is worded by ONE function, [`worded`] — the boundary's
-//! refusal, a constraint a HANDLER checks ([`constraint_report`]) and the input an
+//! refusal, a constraint a HANDLER checks ([`constraint_report`], and
+//! [`member_constraints_report`] for a member whose own constraints a handler applies
+//! because the clause has to quote the whole value) and the input an
 //! OPERATION validates for itself (`crate::service`'s seam over
 //! `crate::ops::start_migration`, through [`stated_report`]) all go through it — so none of
 //! them can word one constraint two ways. What differs between them is only where a
@@ -649,8 +653,15 @@ const DOMAIN_ARN_MEMBERS: &[&str] = &[
     "peerDomainArn",
 ];
 
-/// The domain ARN a request carried, when what the boundary refused is a VALUE one of
-/// those members held.
+/// The domain ARN a request carried, when what the boundary refused is that this value does
+/// not have the FORM of a domain ARN.
+///
+/// Only a value whose form is wrong: the service reads such a member AS a domain ARN, and
+/// what the model's `@pattern` for the shape describes IS that form, so a value the boundary
+/// reported outside the expression is one no domain ARN could be read out of. A value of the
+/// right form refused for its LENGTH alone is a domain ARN — too long a one — so it keeps the
+/// constraint clause that states the bound it broke, the way every other over-long member
+/// does.
 ///
 /// `None` where no such member offended, and where the member offended by being ABSENT:
 /// a violation carries no value for a member the request omitted
@@ -660,6 +671,7 @@ fn unreadable_domain_arn(violations: &[Violation]) -> Option<&str> {
     violations
         .iter()
         .filter(|violation| DOMAIN_ARN_MEMBERS.contains(&leaf_member(&violation.path)))
+        .filter(|violation| matches!(violation.kind, ViolationKind::Pattern(_)))
         .find_map(|violation| violation.value.as_deref())
 }
 
@@ -676,6 +688,70 @@ fn invalid_domain_arn(domain_arn: &str) -> String {
         "Invalid domain ARN format. Expected domain ARN (arn:aws*:*:*:*:domain/*) but \
          received: {domain_arn}. "
     )
+}
+
+/// The `@length` ceiling this model declares for a domain ARN
+/// (`smithy_query(query="shape",shape="DomainArn")`: `@length(min: 1, max: 512)`).
+const DOMAIN_ARN_MAX_LENGTH: i64 = 512;
+
+/// Whether `value` has the FORM of a domain ARN: six ARN fields, an AWS partition, a service
+/// namespace, a Region label, an account of digits, and a resource naming a domain — which is
+/// the form the sentence [`invalid_domain_arn`] states and what the expression this model
+/// declares for the shape describes
+/// (`^arn:aws[a-z\-]*:[a-z]+:[a-z0-9\-]+:[0-9]+:domain\/[a-z0-9\-]+$`).
+///
+/// Read off the value's own ARN fields through the fleet's ONE reading of an ARN
+/// ([`::service_common::arn::parse`]) rather than by a second split here.
+fn has_domain_arn_form(value: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse(value) else {
+        return false;
+    };
+    let Some(partition_tail) = arn.partition.strip_prefix("aws") else {
+        return false;
+    };
+    let Some(domain_name) = arn.resource.strip_prefix("domain/") else {
+        return false;
+    };
+    let label = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+    };
+    partition_tail
+        .chars()
+        .all(|ch| ch.is_ascii_lowercase() || ch == '-')
+        && !arn.vendor.is_empty()
+        && arn.vendor.chars().all(|ch| ch.is_ascii_lowercase())
+        && label(arn.region)
+        && !arn.account.is_empty()
+        && arn.account.chars().all(|ch| ch.is_ascii_digit())
+        && label(domain_name)
+}
+
+/// The refusal of a domain-ARN member whose WHOLE value a HANDLER holds, or `None` for a
+/// value the member admits.
+///
+/// Two answers, in the order a request meets them — the same two the boundary and this seam
+/// state between them for every other domain-ARN member:
+///
+/// * a value no domain ARN can be read out of earns the service's own domain-ARN sentence
+///   ([`invalid_domain_arn`]) and no constraint report at all;
+/// * a value OF that form, past the member's `@length` ceiling, keeps the constraint clause
+///   stating the bound it broke, with the value quoted in full
+///   ([`member_constraints_report`], which records why a handler states it).
+///
+/// `member` is the member's name as the MODEL spells it.
+pub(crate) fn domain_arn_member_refusal(member: &str, value: &str) -> Option<String> {
+    if !has_domain_arn_form(value) {
+        return Some(invalid_domain_arn(value));
+    }
+    let length = i64::try_from(value.chars().count()).unwrap_or(i64::MAX);
+    let broken = match length > DOMAIN_ARN_MAX_LENGTH {
+        true => vec![ViolationKind::MaxLength(DOMAIN_ARN_MAX_LENGTH)],
+        false => Vec::new(),
+    };
+    member_constraints_report(member, value, broken)
 }
 
 /// The `ValidationException` message for ONE constraint a HANDLER found broken — a
@@ -704,6 +780,52 @@ fn report_at(path: String, value: &str, kind: ViolationKind) -> String {
     stated_report(std::slice::from_ref(&violation))
         .map(|refused| refused.message)
         .unwrap_or_else(|| restated(&violation).message())
+}
+
+/// The `ValidationException` message for ONE constraint a HANDLER found broken on an
+/// ELEMENT of a collection the request never carried — a member the service fills in for
+/// itself while resolving the request.
+///
+/// `path` is the element's own validation path, as the walk would have spelled it had the
+/// caller sent that collection (`<collection>.1.member`), so the clause is reported at the
+/// collection member with the element shape's WHOLE constraint set nested inside it, exactly
+/// as a refusal of a collection the caller DID send is ([`envelope`] over
+/// [`element_constraint_set`]). Everything else is [`constraint_report`]'s: the envelope, the
+/// member spelling and the requirement sentences are the framework's.
+pub(crate) fn element_constraint_report(path: &str, value: &str, kind: ViolationKind) -> String {
+    report_at(path.to_owned(), value, kind)
+}
+
+/// The `ValidationException` message for the constraints a HANDLER found broken on ONE
+/// member whose own constraint traits are OFF the request boundary (`skip_validation` in
+/// `src/ops/types/`), in the order they are handed over.
+///
+/// The envelope, the clauses, the member path and the rule that states a member's clauses
+/// WITHOUT its value once there are several of them are the ones a boundary refusal states
+/// ([`stated_report`]), so a caller cannot tell the two apart. What a handler gains by
+/// applying a member's own constraints itself is the whole value: the validating walk elides
+/// a long value before a clause ever reaches this module, while a handler holds the value the
+/// caller sent and the clause quotes it in full. The message that quoting produces is bounded
+/// by the REQUEST — one clause per broken requirement of ONE member, each carrying that
+/// member's own value once, so nothing here multiplies what the caller sent. `member` is the
+/// member's name as the MODEL spells it; `None` when `kinds` is empty, which is a value the
+/// member's surface admits.
+pub(crate) fn member_constraints_report(
+    member: &str,
+    value: &str,
+    kinds: Vec<ViolationKind>,
+) -> Option<String> {
+    let path = constraints::path::member(member);
+    let violations: Vec<Violation> = kinds
+        .into_iter()
+        .map(|kind| Violation {
+            path: path.clone(),
+            kind,
+            value: Some(value.to_owned()),
+            sensitive: false,
+        })
+        .collect();
+    stated_report(&violations).map(|refused| refused.message)
 }
 
 /// The `ValidationException` message for a value outside an enumerated value SET this
@@ -1485,6 +1607,12 @@ fn nested_schemas() -> Vec<(&'static str, &'static Schema)> {
             "packageList.member",
             t::PACKAGE_DETAILS_FOR_ASSOCIATION_SCHEMA,
         ),
+        // One entry of a connection report's filter list (`Filter`, whose `Values` is a list
+        // of the service's own non-empty string), carried at the one member by
+        // `DescribeInboundConnections` and `DescribeOutboundConnections` — and the member a
+        // connection id is held to the filter value's surface at, since this service resolves
+        // a connection by filtering on its id (`crate::state::connection_id_filter_refusal`).
+        ("filters.member", t::FILTER_SCHEMA),
     ]
 }
 

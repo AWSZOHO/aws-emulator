@@ -56,10 +56,17 @@ pub fn peer_already_established(
 
 /// What it says of a domain named as its own peer: a relationship has two sides, and both of
 /// these would be one domain.
+///
+/// One FIXED sentence, naming neither domain: both sides of the refused relationship are the
+/// one domain the call was addressed to, so there is nothing the sentence could name that the
+/// caller does not already hold.
+pub const DOMAIN_CANNOT_REPLICATE_TO_ITSELF: &str = "A domain cannot replicate to itself.";
+
+/// That sentence as the refusal.
 #[must_use]
-pub fn peer_is_the_domain_itself(domain_arn: &str) -> ValidationException {
+pub fn peer_is_the_domain_itself() -> ValidationException {
     ValidationException {
-        message: Some(format!("Domain cannot replicate with itself: {domain_arn}")),
+        message: Some(DOMAIN_CANNOT_REPLICATE_TO_ITSELF.to_string()),
     }
 }
 

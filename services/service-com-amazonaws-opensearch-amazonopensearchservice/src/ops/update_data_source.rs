@@ -165,6 +165,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // ... and a domain whose engine serves no direct query serves none of these calls,
+        // so the operation is reported unavailable for the domain before the data source the
+        // request names is resolved ([`crate::state::data_source_support_refusal`]) — the one
+        // gate all five data-source operations apply.
+        if let Some(refusal) = crate::state::data_source_support_refusal(domain) {
+            return Err(UpdateDataSourceErrorModeled::DisabledOperationException(refusal).into());
+        }
+
         // "The name of the data source to modify": the domain exists, so a name it
         // holds no data source under is a bad request rather than a missing resource —
         // the same refusal the read path answers such a name with, so one reads like

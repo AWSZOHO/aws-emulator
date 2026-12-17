@@ -463,14 +463,23 @@ pub fn invalid_node_id() -> ResourceNotFoundException {
     }
 }
 
-/// The `ValidationException` payload for a maintenance request that names no node:
-/// the action is "the node maintenance process on the data node", so there is no
-/// action to start without one.
+/// The `ValidationException` payload for a maintenance request the service cannot act
+/// on the parameters of: the action is "the node maintenance process on the data node",
+/// so there is no action to start without the node it runs on.
+///
+/// One FIXED sentence, naming neither the member that is missing nor any value of the
+/// request: what it states is that the parameters the request carried are not ones this
+/// operation acts on. `NodeId` is modelled OPTIONAL (`@length(10..40)`), so naming it as
+/// required would contradict the model as well as the service's own wording.
 pub fn node_id_required() -> ValidationException {
     ValidationException {
-        message: Some("NodeId is required to start domain maintenance".to_string()),
+        message: Some(INVALID_PARAMETERS_IN_REQUEST.to_string()),
     }
 }
+
+/// How this service states that the parameters a request carried are not ones the
+/// operation acts on — the whole message, with no variable part.
+pub const INVALID_PARAMETERS_IN_REQUEST: &str = "Invalid parameters provided in request";
 
 /// The `ResourceNotFoundException` payload for a `MaintenanceId` a domain's history
 /// holds no maintenance action for.

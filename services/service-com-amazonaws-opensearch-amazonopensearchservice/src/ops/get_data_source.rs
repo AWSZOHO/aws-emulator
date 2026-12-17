@@ -163,6 +163,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.domain_name,
             ))
         })?;
+        // The domain exists; whether it SERVES this operation is a fact of the engine it
+        // runs, so it is answered before the data source the request names is resolved: a
+        // domain whose engine serves no direct query has no data source this call could be
+        // about, and the call stays unavailable until the domain is upgraded
+        // ([`crate::state::data_source_support_refusal`]) — the one gate all five
+        // data-source operations apply.
+        if let Some(refusal) = crate::state::data_source_support_refusal(domain) {
+            return Err(GetDataSourceErrorModeled::DisabledOperationException(refusal).into());
+        }
         // The domain exists; the name it carries does not name a data source OF it.
         // That is a bad request rather than a missing resource — the service answers
         // it with `ValidationException`, naming the member value that could not be

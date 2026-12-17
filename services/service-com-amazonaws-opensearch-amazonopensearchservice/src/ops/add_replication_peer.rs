@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if peer_name == input.domain_name {
             // A relationship has two sides, and both of these would be one domain.
             return Err(AddReplicationPeerErrorModeled::ValidationException(
-                crate::state::peer_is_the_domain_itself(&arn),
+                crate::state::peer_is_the_domain_itself(),
             )
             .into());
         }

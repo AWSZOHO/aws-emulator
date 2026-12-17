@@ -161,7 +161,7 @@ async fn an_absent_domain_is_refused_before_the_maintenance_start_requires_a_nod
     let emulator = Emulator::new();
     let held = "maintenance-precedence";
     created_domain(&emulator, held).await;
-    let node_required = "NodeId is required to start domain maintenance";
+    let node_required = "Invalid parameters provided in request";
 
     // One row per `MaintenanceType` the model publishes, so the rule is asserted over
     // the action as well as over the domain.

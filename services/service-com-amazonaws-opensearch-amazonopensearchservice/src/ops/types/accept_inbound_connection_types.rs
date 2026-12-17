@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-opensearch-amazonopensearchservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#AcceptInboundConnectionRequest")]
+// `skip_validation = ["ConnectionId"]`: the id's modelled constraints are applied by the
+// handler instead ([`crate::state::connection_id_refusal`]), for the one thing a handler has
+// that the request boundary does not — the WHOLE value, which a clause about an over-long id
+// quotes, where the validating walk elides it. The same surface then judges the id against
+// the narrowing this service resolves a connection through.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.opensearch#AcceptInboundConnectionRequest",
+    skip_validation = ["ConnectionId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct AcceptInboundConnectionInput {
     pub connection_id: String,

@@ -167,6 +167,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // A domain whose engine serves no direct query serves none of these calls, so the
+        // operation is reported unavailable for the domain before anything is created
+        // ([`crate::state::data_source_support_refusal`]) — the one gate all five
+        // data-source operations apply.
+        if let Some(refusal) = crate::state::data_source_support_refusal(domain) {
+            return Err(AddDataSourceErrorModeled::DisabledOperationException(refusal).into());
+        }
+
         // A data source's name identifies it within its domain, so a create cannot
         // land on a name the domain already holds: the existing record stays exactly
         // as it is and the call is refused. The model declares no "already exists"

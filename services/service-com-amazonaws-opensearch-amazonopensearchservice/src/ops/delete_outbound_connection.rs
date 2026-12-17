@@ -73,7 +73,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::connection_not_found;
+use crate::state::{connection_id_refusal, connection_not_found};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -86,11 +86,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-opensearch-amazonopense
 // here — hence the `DeleteOutboundConnectionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.opensearch#DeleteOutboundConnection")]
+// `ValidationException` is widened in through `extra_errors`, for the reason
+// `crate::ops::accept_inbound_connection` widens it: this SERVICE models it (`@error("client")
+// @httpError(400)`) while the model's `errors` list for DeleteOutboundConnection does not, and
+// it is what an id outside the surface a connection is resolved through is refused with
+// ([`connection_id_refusal`]).
+#[smithy_macros::operation_error(
+    "com.amazonaws.opensearch#DeleteOutboundConnection",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum DeleteOutboundConnectionErrorModeled {
     DisabledOperationException(DisabledOperationException),
     ResourceNotFoundException(ResourceNotFoundException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -145,6 +154,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+
+        // The id a connection is RESOLVED by is held to its own surface and then to the
+        // surface of the narrowing this service resolves it through, before any record is
+        // read ([`connection_id_refusal`]), by the rule every operation handed a connection
+        // id applies.
+        if let Some(refusal) = connection_id_refusal(&input.connection_id) {
+            return Err(
+                DeleteOutboundConnectionErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         let state =
             crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
 

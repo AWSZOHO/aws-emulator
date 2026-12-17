@@ -891,11 +891,7 @@ async fn add_peer_refuses_an_unresolvable_peer_alike_with_and_without_a_dry_run(
             error_code(&itself).as_str(),
             itself.body["message"].as_str(),
         ),
-        (
-            400,
-            VALIDATION,
-            Some(format!("Domain cannot replicate with itself: {local_arn}").as_str()),
-        ),
+        (400, VALIDATION, Some("A domain cannot replicate to itself.")),
         "case AddReplicationPeer(its own ARN): got {} with {:?}",
         itself.status,
         itself.body

@@ -29,7 +29,9 @@
 use serde_json::{json, Value};
 
 use super::control_plane_refusal_wording::message;
-use super::domain_lifecycle::{error_code, Emulator, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT};
+use super::domain_lifecycle::{
+    error_code, settled_domain, Emulator, RECORDED_NOT_FOUND_STATUS, SETTLE_WAIT,
+};
 
 /// The sentences the service states for the three prerequisites of fine-grained access
 /// control, as the fine-grained-access-control guide `AdvancedSecurityOptionsInput`'s
@@ -202,7 +204,7 @@ async fn advanced_security_without_one_of_its_prerequisites_is_refused_and_creat
                 ("NodeToNodeEncryptionOptions", None),
                 ("DomainEndpointOptions", None),
             ],
-            ENCRYPTION_AT_REST_REQUIRED,
+            NODE_TO_NODE_ENCRYPTION_REQUIRED,
         ),
     ];
 
@@ -470,8 +472,11 @@ async fn an_update_that_switches_advanced_security_on_is_judged_by_the_same_prer
             "case CreateDomain({name:?}): expected 200, got {} with {:?}",
             created.status, created.body
         );
+        // An update is judged against the record the domain comes to rest at, so each row
+        // waits for the CONDITION a client waits for — the domain reporting itself created
+        // with nothing in flight — rather than for the provisioning span to pass.
+        settled_domain(&emulator, name).await;
     }
-    tokio::time::sleep(SETTLE_WAIT).await;
 
     // The update is judged on the MERGED record, so the rows differ in which
     // prerequisites the request brings with it: none, one, two — each refused with the
@@ -480,15 +485,15 @@ async fn an_update_that_switches_advanced_security_on_is_judged_by_the_same_prer
         (
             "nothing but the switch",
             json!({ "AdvancedSecurityOptions": master_user(&iam_user_arn()) }),
-            ENCRYPTION_AT_REST_REQUIRED,
+            NODE_TO_NODE_ENCRYPTION_REQUIRED,
         ),
         (
-            "the switch with encryption at rest",
+            "the switch with node-to-node encryption",
             json!({
                 "AdvancedSecurityOptions": master_user(&iam_user_arn()),
-                "EncryptionAtRestOptions": { "Enabled": true },
+                "NodeToNodeEncryptionOptions": { "Enabled": true },
             }),
-            NODE_TO_NODE_ENCRYPTION_REQUIRED,
+            ENCRYPTION_AT_REST_REQUIRED,
         ),
         (
             "the switch with both encryptions",
