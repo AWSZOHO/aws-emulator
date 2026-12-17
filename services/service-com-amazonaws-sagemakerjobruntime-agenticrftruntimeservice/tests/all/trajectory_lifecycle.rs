@@ -66,9 +66,24 @@ async fn complete_rollout(
     status: Option<&str>,
     client_token: &str,
 ) -> Reply {
-    let mut body = json!({ "TrajectoryId": trajectory_id, "ClientToken": client_token });
+    complete_rollout_with(router, job_arn, trajectory_id, status, Some(client_token)).await
+}
+
+/// One `CompleteRollout` call; `status` and `client_token` are each omitted from the body
+/// when `None`, which is what a caller that provides neither sends.
+async fn complete_rollout_with(
+    router: &MultiServiceRouter,
+    job_arn: &str,
+    trajectory_id: &str,
+    status: Option<&str>,
+    client_token: Option<&str>,
+) -> Reply {
+    let mut body = json!({ "TrajectoryId": trajectory_id });
     if let Some(status) = status {
         body["Status"] = Value::String(status.to_string());
+    }
+    if let Some(client_token) = client_token {
+        body["ClientToken"] = Value::String(client_token.to_string());
     }
     send(
         router,
@@ -90,11 +105,25 @@ async fn update_reward(
     rewards: &[f64],
     client_token: &str,
 ) -> Reply {
-    let body = json!({
+    update_reward_with(router, job_arn, trajectory_id, rewards, Some(client_token)).await
+}
+
+/// One `UpdateReward` call whose `ClientToken` is omitted from the body when `None`,
+/// which is what a caller that provides no identifier sends.
+async fn update_reward_with(
+    router: &MultiServiceRouter,
+    job_arn: &str,
+    trajectory_id: &str,
+    rewards: &[f64],
+    client_token: Option<&str>,
+) -> Reply {
+    let mut body = json!({
         "TrajectoryId": trajectory_id,
         "Rewards": rewards,
-        "ClientToken": client_token,
     });
+    if let Some(client_token) = client_token {
+        body["ClientToken"] = Value::String(client_token.to_string());
+    }
     send(
         router,
         UPDATE_REWARD_PATH,
@@ -670,9 +699,12 @@ fn seal_refusal_sentence(trajectory_id: &str, target: &str, current: &str) -> St
 
 /// RULE: `CompleteRollout` seals the trajectory with its terminal status; that seal is
 /// the trajectory's status from then on, and because the lifecycle runs forwards once,
-/// EVERY later seal of it is refused `400 ValidationException` with the transition
-/// sentence — including one asking for the status it already holds — and no further turn
-/// can be appended either.
+/// every later seal of it made as a NEW call — one carrying an identifier the recorded
+/// seal was not made under — is refused `400 ValidationException` with the transition
+/// sentence, including one asking for the status it already holds, and no further turn
+/// can be appended either. (A later call repeating the recorded seal's own identifier is
+/// a RETRY of it rather than a later seal; see
+/// `a_retried_seal_is_answered_as_the_call_it_repeats`.)
 #[tokio::test]
 async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
     // Rows: the status the first call asks for (including the omitted form,
@@ -748,13 +780,12 @@ async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
             );
         }
 
-        // The lifecycle runs forwards once: the same request again, the same request with
-        // a fresh token, and a request that would move it to the other terminal status are
-        // all refused with the transition sentence.
+        // The lifecycle runs forwards once: a fresh call asking for the status the
+        // trajectory already holds and one that would move it to the other terminal status
+        // are both refused with the transition sentence.
         for (replay_case, token, target) in [
-            ("same token, same status", "tok-1", expected.as_str()),
             ("fresh token, same status", "tok-2", expected.as_str()),
-            ("the other terminal status", "tok-1", other),
+            ("fresh token, the other terminal status", "tok-3", other),
         ] {
             let asked = if target == other { Some(other) } else { requested };
             let replay = complete_rollout(&router, &arn, "traj-1", asked, token).await;
@@ -1378,8 +1409,11 @@ async fn update_reward_records_scores_only_on_a_ready_trajectory() {
             );
         }
 
-        // The reward is the whole transition: a replay of the SAME list and a different
-        // list are both refused by the status it established.
+        // The reward is the whole transition: a NEW submission — one carrying an
+        // identifier the recorded submission was not made under — is refused by the status
+        // it established, whether it repeats the recorded scores or carries others. (A
+        // submission repeating the recorded one's own identifier is a RETRY of it; see
+        // `a_retried_reward_submission_is_answered_as_the_call_it_repeats`.)
         let replayed_sentence = transition_sentence("traj-1", "reward_received", "reward_received");
         for (replay_case, submitted) in [("the same list", &rewards), ("a different list", &other)] {
             let reply = update_reward(&router, &arn, "traj-1", submitted, "tok-r2").await;
@@ -2085,6 +2119,496 @@ async fn one_store_bound_admits_or_refuses_every_creator_of_a_trajectory_alike()
                 if admitted { "created" } else { "absent" },
                 guard.trajectories.len(),
                 guard.trajectory(&arn, "fresh-pair"),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The RETRY of a lifecycle call
+// ---------------------------------------------------------------------------
+
+/// The identifier the recorded lifecycle call of a row is made under, which its retry is
+/// the call that repeats.
+const RECORDED_TOKEN: &str = "tok-recorded";
+
+/// An identifier no recorded call was made under, which is what makes a later call a NEW
+/// one rather than a retry.
+const FRESH_TOKEN: &str = "tok-fresh";
+
+/// What the stored trajectory holds, as the NEXT request would read it: its lifecycle
+/// status, how many turns it captured, the terminal status it was sealed with, the scores
+/// recorded for it, both recorded identifiers, and the instant it last changed — so a call
+/// that wrote ANYTHING at all shows up here.
+#[derive(Debug, Clone, PartialEq)]
+struct Recorded {
+    status: &'static str,
+    turns: usize,
+    completion_status: Option<&'static str>,
+    rewards: Option<Vec<f64>>,
+    sealing_token: Option<String>,
+    reward_token: Option<String>,
+    updated_at: std::time::SystemTime,
+}
+
+/// Read the stored trajectory the way the next request would.
+fn recorded(engine: &engine::InMemoryEngine, arn: &str, trajectory_id: &str) -> Recorded {
+    let store = engine.state::<ServiceState>();
+    let guard = store.lock();
+    let trajectory = guard
+        .trajectory(arn, trajectory_id)
+        .unwrap_or_else(|| panic!("expected the trajectory {trajectory_id:?} in state"));
+    Recorded {
+        status: trajectory.status.as_str(),
+        turns: trajectory.turns.len(),
+        completion_status: trajectory
+            .completion_status
+            .map(state::CompletionStatus::as_str),
+        rewards: trajectory.rewards.clone(),
+        sealing_token: trajectory.complete_rollout_token.clone(),
+        reward_token: trajectory.update_reward_token.clone(),
+        updated_at: trajectory.updated_at,
+    }
+}
+
+/// How often a later call is driven, so what a row pins is the answer to the call rather
+/// than the answer to the FIRST later call: a retry is re-answered however often it
+/// arrives, and a new call that is refused is refused however often it arrives.
+const LATER_ATTEMPTS: usize = 3;
+
+/// One row of the retried-seal table: a trajectory sealed once, and ONE later
+/// `CompleteRollout` driven against it.
+struct SealRetry {
+    case: &'static str,
+    trajectory_id: String,
+    /// Turns captured before the seal — a seal claiming the rollout completed
+    /// successfully is served only by a trajectory that exists, while the `failed` mark
+    /// establishes one.
+    turns: usize,
+    /// The `Status` the recorded seal asked for, omitted from its body when `None`.
+    sealed_with: Option<&'static str>,
+    /// The `ClientToken` the recorded seal was made under, omitted when `None`.
+    recorded_token: Option<&'static str>,
+    /// The `Status` the later call asks for, omitted from its body when `None`.
+    asks_for: Option<&'static str>,
+    /// The `ClientToken` the later call carries, omitted when `None`.
+    token: Option<&'static str>,
+    /// `None` when the later call is the retry of the recorded seal, so it is answered the
+    /// way that seal was answered; otherwise the `(target, current)` statuses the seal
+    /// refusal is worded from.
+    refused: Option<(&'static str, &'static str)>,
+}
+
+fn seal_retry_rows() -> Vec<SealRetry> {
+    // The trajectory id at its modelled 256-character maximum (`@length` 1..256).
+    let at_max_id = "s".repeat(256);
+    vec![
+        SealRetry {
+            case: "a failed mark retried under its own identifier",
+            trajectory_id: "traj-failed".to_string(),
+            turns: 0,
+            sealed_with: Some("failed"),
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: Some("failed"),
+            token: Some(RECORDED_TOKEN),
+            refused: None,
+        },
+        SealRetry {
+            case: "a ready seal retried under its own identifier",
+            trajectory_id: at_max_id,
+            turns: 2,
+            sealed_with: Some("ready"),
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: Some("ready"),
+            token: Some(RECORDED_TOKEN),
+            refused: None,
+        },
+        SealRetry {
+            case: "a retry that omits the Status the recorded seal spelled",
+            trajectory_id: "t".to_string(),
+            turns: 1,
+            sealed_with: Some("ready"),
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: None,
+            token: Some(RECORDED_TOKEN),
+            refused: None,
+        },
+        SealRetry {
+            case: "a retry that spells the Status the recorded seal omitted",
+            trajectory_id: "traj-default".to_string(),
+            turns: 3,
+            sealed_with: None,
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: Some("ready"),
+            token: Some(RECORDED_TOKEN),
+            refused: None,
+        },
+        SealRetry {
+            case: "a seal under a fresh identifier",
+            trajectory_id: "traj-fresh".to_string(),
+            turns: 1,
+            sealed_with: Some("ready"),
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: Some("ready"),
+            token: Some(FRESH_TOKEN),
+            refused: Some(("ready", "ready")),
+        },
+        SealRetry {
+            case: "a seal whose identifier differs only in case",
+            trajectory_id: "traj-case".to_string(),
+            turns: 1,
+            sealed_with: Some("ready"),
+            recorded_token: Some("tok-recorded"),
+            asks_for: Some("ready"),
+            token: Some("TOK-RECORDED"),
+            refused: Some(("ready", "ready")),
+        },
+        SealRetry {
+            case: "a seal carrying no identifier at all",
+            trajectory_id: "traj-tokenless".to_string(),
+            turns: 1,
+            sealed_with: Some("failed"),
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: Some("failed"),
+            token: None,
+            refused: Some(("failed", "failed")),
+        },
+        SealRetry {
+            case: "a repeat of a seal that carried no identifier either",
+            trajectory_id: "traj-neither".to_string(),
+            turns: 1,
+            sealed_with: Some("failed"),
+            recorded_token: None,
+            asks_for: Some("failed"),
+            token: None,
+            refused: Some(("failed", "failed")),
+        },
+        SealRetry {
+            case: "the recorded identifier asking for the other terminal status",
+            trajectory_id: "traj-other".to_string(),
+            turns: 2,
+            sealed_with: Some("ready"),
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: Some("failed"),
+            token: Some(RECORDED_TOKEN),
+            refused: Some(("failed", "ready")),
+        },
+        SealRetry {
+            case: "the recorded identifier asking to revive a platform-failed rollout",
+            trajectory_id: "traj-revive".to_string(),
+            turns: 1,
+            sealed_with: Some("failed"),
+            recorded_token: Some(RECORDED_TOKEN),
+            asks_for: Some("ready"),
+            token: Some(RECORDED_TOKEN),
+            refused: Some(("ready", "failed")),
+        },
+    ]
+}
+
+/// RULE: `CompleteRollout` is `@idempotent` and binds a `@idempotencyToken` `ClientToken`,
+/// "a unique, case-sensitive identifier that you provide to ensure the idempotency of the
+/// request", so the identifier a call carries is what says whether it is a NEW seal or the
+/// same one arriving again: a call repeating the identifier the recorded seal was made
+/// under, for the terminal status it sealed, is that call and is answered the way it was
+/// answered then, writing nothing; every other later call is a new seal, refused by the
+/// transition the recorded one took.
+///
+/// Rows span what the rule generalises over: the terminal status sealed with (both
+/// modelled values and the omitted form), whether the rollout was sampled and how many
+/// turns it captured, the trajectory id's length (both modelled bounds), whether each call
+/// carries an identifier at all, and how the later call's identifier and `Status` relate to
+/// the recorded ones — equal, equal but for case, fresh, absent, or asking for the other
+/// terminal status.
+#[tokio::test]
+async fn a_retried_seal_is_answered_as_the_call_it_repeats() {
+    for row in seal_retry_rows() {
+        let case = row.case;
+        let (engine, router) = mounted_service();
+        let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "retry-run");
+        create_job(&engine, &arn);
+        for turn in 0..row.turns {
+            assert_eq!(
+                sample(&router, &arn, &row.trajectory_id, &chat_payload("go"), false)
+                    .await
+                    .status,
+                200,
+                "case {case:?}: expected the seeding Sample {turn} to answer 200"
+            );
+        }
+
+        let sealed = complete_rollout_with(
+            &router,
+            &arn,
+            &row.trajectory_id,
+            row.sealed_with,
+            row.recorded_token,
+        )
+        .await;
+        assert_eq!(
+            (sealed.status, sealed.error_code().as_str()),
+            (200, ""),
+            "case {case:?}: expected the recorded seal to answer 200, got {} {:?} / {}",
+            sealed.status,
+            sealed.error_type,
+            sealed.text()
+        );
+        let before = recorded(&engine, &arn, &row.trajectory_id);
+
+        for attempt in 1..=LATER_ATTEMPTS {
+            let reply =
+                complete_rollout_with(&router, &arn, &row.trajectory_id, row.asks_for, row.token)
+                    .await;
+            let expected = match row.refused {
+                None => (200, "", String::new()),
+                Some((target, current)) => (
+                    400,
+                    "ValidationException",
+                    seal_refusal_sentence(&row.trajectory_id, target, current),
+                ),
+            };
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code().as_str(),
+                    reply.message().as_str()
+                ),
+                (expected.0, expected.1, expected.2.as_str()),
+                "case {case:?} (attempt {attempt}): expected {} {:?} {:?}, got {} {:?} / {}",
+                expected.0,
+                expected.1,
+                expected.2,
+                reply.status,
+                reply.error_type,
+                reply.text()
+            );
+
+            // Neither the retry nor the refused seal wrote anything: the trajectory the
+            // next caller reads is the one the recorded seal left.
+            let after = recorded(&engine, &arn, &row.trajectory_id);
+            assert_eq!(
+                after, before,
+                "case {case:?} (attempt {attempt}): expected the store to still hold \
+                 {before:?}, got {after:?}"
+            );
+        }
+    }
+}
+
+/// One row of the retried-reward table: a trajectory sealed `ready` and scored once, and
+/// ONE later `UpdateReward` driven against it.
+struct RewardRetry {
+    case: &'static str,
+    trajectory_id: String,
+    /// The scores the recorded submission carried — one per captured turn, which is how
+    /// many turns the row samples.
+    recorded_rewards: Vec<f64>,
+    /// The `ClientToken` the recorded submission was made under, omitted when `None`.
+    recorded_token: Option<&'static str>,
+    /// The scores the later submission carries.
+    submits: Vec<f64>,
+    /// The `ClientToken` the later submission carries, omitted when `None`.
+    token: Option<&'static str>,
+    /// Whether the later submission is a NEW one, refused by the transition the recorded
+    /// one took, rather than its retry.
+    refused: bool,
+}
+
+fn reward_retry_rows() -> Vec<RewardRetry> {
+    // The trajectory id at its modelled 256-character maximum (`@length` 1..256).
+    let at_max_id = "r".repeat(256);
+    vec![
+        RewardRetry {
+            case: "one score retried under its own identifier",
+            trajectory_id: "t".to_string(),
+            recorded_rewards: vec![0.5],
+            recorded_token: Some(RECORDED_TOKEN),
+            submits: vec![0.5],
+            token: Some(RECORDED_TOKEN),
+            refused: false,
+        },
+        RewardRetry {
+            case: "three scores, a zero and a negative among them, retried",
+            trajectory_id: at_max_id,
+            recorded_rewards: vec![0.0, -1.5, 2.25],
+            recorded_token: Some(RECORDED_TOKEN),
+            submits: vec![0.0, -1.5, 2.25],
+            token: Some(RECORDED_TOKEN),
+            refused: false,
+        },
+        RewardRetry {
+            case: "five whole-numbered scores retried",
+            trajectory_id: "traj-whole".to_string(),
+            recorded_rewards: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+            recorded_token: Some(RECORDED_TOKEN),
+            submits: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+            token: Some(RECORDED_TOKEN),
+            refused: false,
+        },
+        RewardRetry {
+            case: "the same scores under a fresh identifier",
+            trajectory_id: "traj-fresh".to_string(),
+            recorded_rewards: vec![0.1, -0.2, 7.5],
+            recorded_token: Some(RECORDED_TOKEN),
+            submits: vec![0.1, -0.2, 7.5],
+            token: Some(FRESH_TOKEN),
+            refused: true,
+        },
+        RewardRetry {
+            case: "the same scores under an identifier differing only in case",
+            trajectory_id: "traj-case".to_string(),
+            recorded_rewards: vec![0.25, 0.75],
+            recorded_token: Some("tok-recorded"),
+            submits: vec![0.25, 0.75],
+            token: Some("TOK-RECORDED"),
+            refused: true,
+        },
+        RewardRetry {
+            case: "the same scores carrying no identifier at all",
+            trajectory_id: "traj-tokenless".to_string(),
+            recorded_rewards: vec![3.5],
+            recorded_token: Some(RECORDED_TOKEN),
+            submits: vec![3.5],
+            token: None,
+            refused: true,
+        },
+        RewardRetry {
+            case: "a repeat of a submission that carried no identifier either",
+            trajectory_id: "traj-neither".to_string(),
+            recorded_rewards: vec![3.5],
+            recorded_token: None,
+            submits: vec![3.5],
+            token: None,
+            refused: true,
+        },
+        RewardRetry {
+            case: "the recorded identifier with the scores in another order",
+            trajectory_id: "traj-order".to_string(),
+            recorded_rewards: vec![0.1, -0.2, 7.5],
+            recorded_token: Some(RECORDED_TOKEN),
+            submits: vec![7.5, 0.1, -0.2],
+            token: Some(RECORDED_TOKEN),
+            refused: true,
+        },
+        RewardRetry {
+            case: "the recorded identifier with one score changed",
+            trajectory_id: "traj-changed".to_string(),
+            recorded_rewards: vec![1.0, 1.0],
+            recorded_token: Some(RECORDED_TOKEN),
+            submits: vec![1.0, 2.0],
+            token: Some(RECORDED_TOKEN),
+            refused: true,
+        },
+        RewardRetry {
+            case: "the recorded identifier with fewer scores than it recorded",
+            trajectory_id: "traj-shorter".to_string(),
+            recorded_rewards: vec![0.1, -0.2, 7.5],
+            recorded_token: Some(RECORDED_TOKEN),
+            submits: vec![0.1, -0.2],
+            token: Some(RECORDED_TOKEN),
+            refused: true,
+        },
+    ]
+}
+
+/// RULE: `UpdateReward` is `@idempotent` and binds a `@idempotencyToken` `ClientToken`,
+/// "a unique, case-sensitive identifier that you provide to ensure the idempotency of the
+/// request", so the identifier a submission carries is what says whether it is a NEW
+/// submission or the same one arriving again: a submission repeating the identifier the
+/// recorded submission was made under, for the scores it recorded, is that submission and
+/// is answered the way it was answered then, writing nothing; every other later submission
+/// is a new one, refused by the transition the recorded one took.
+///
+/// Rows span what the rule generalises over: how many scores the submission carries and
+/// their values (whole, fractional, zero, negative), the trajectory id's length (both
+/// modelled bounds), whether each call carries an identifier at all, and how the later
+/// submission's identifier and scores relate to the recorded ones — equal, equal but for
+/// case, fresh, absent, reordered, changed, or fewer.
+#[tokio::test]
+async fn a_retried_reward_submission_is_answered_as_the_call_it_repeats() {
+    for row in reward_retry_rows() {
+        let case = row.case;
+        let (engine, router) = mounted_service();
+        let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "retry-run");
+        create_job(&engine, &arn);
+
+        // One captured turn per recorded score, so the recorded submission carries one
+        // reward value per turn in the trajectory, and a seal that makes it eligible.
+        for turn in 0..row.recorded_rewards.len() {
+            assert_eq!(
+                sample(&router, &arn, &row.trajectory_id, &chat_payload("go"), false)
+                    .await
+                    .status,
+                200,
+                "case {case:?}: expected the seeding Sample {turn} to answer 200"
+            );
+        }
+        assert_eq!(
+            complete_rollout(&router, &arn, &row.trajectory_id, Some("ready"), "tok-seal")
+                .await
+                .status,
+            200,
+            "case {case:?}: expected the seeding CompleteRollout to answer 200"
+        );
+        let scored = update_reward_with(
+            &router,
+            &arn,
+            &row.trajectory_id,
+            &row.recorded_rewards,
+            row.recorded_token,
+        )
+        .await;
+        assert_eq!(
+            (scored.status, scored.error_code().as_str()),
+            (200, ""),
+            "case {case:?}: expected the recorded submission to answer 200, got {} {:?} / {}",
+            scored.status,
+            scored.error_type,
+            scored.text()
+        );
+        let before = recorded(&engine, &arn, &row.trajectory_id);
+
+        for attempt in 1..=LATER_ATTEMPTS {
+            let reply = update_reward_with(
+                &router,
+                &arn,
+                &row.trajectory_id,
+                &row.submits,
+                row.token,
+            )
+            .await;
+            let expected = if row.refused {
+                (
+                    400,
+                    "ValidationException",
+                    transition_sentence(&row.trajectory_id, "reward_received", "reward_received"),
+                )
+            } else {
+                (200, "", String::new())
+            };
+            assert_eq!(
+                (
+                    reply.status,
+                    reply.error_code().as_str(),
+                    reply.message().as_str()
+                ),
+                (expected.0, expected.1, expected.2.as_str()),
+                "case {case:?} (attempt {attempt}): expected {} {:?} {:?}, got {} {:?} / {}",
+                expected.0,
+                expected.1,
+                expected.2,
+                reply.status,
+                reply.error_type,
+                reply.text()
+            );
+
+            // Neither the retry nor the refused submission wrote anything: the scores the
+            // next caller reads are the recorded ones.
+            let after = recorded(&engine, &arn, &row.trajectory_id);
+            assert_eq!(
+                after, before,
+                "case {case:?} (attempt {attempt}): expected the store to still hold \
+                 {before:?}, got {after:?}"
             );
         }
     }

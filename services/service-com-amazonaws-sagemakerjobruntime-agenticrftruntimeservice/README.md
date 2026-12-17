@@ -226,7 +226,13 @@ the last two is ONE transition of the stored trajectory, admitted only from a st
 that allows it (`state::TrajectoryStatus::admits`) and otherwise refused
 `400 ValidationException` with the one sentence the lifecycle words such a refusal with
 (`state::transition_message`) — including a seal asking for the status the trajectory
-already holds, and a reward submission replaying the scores already recorded. A seal
+already holds, and a reward submission under a new `ClientToken` for a trajectory whose
+scores are already recorded. Both operations are `@idempotent` and bind a
+`@idempotencyToken` `ClientToken`, which is recorded with the transition it took and
+compared with the one a later call carries (`state::Trajectory::is_seal_retry`,
+`state::Trajectory::is_reward_retry`): a call repeating that identifier for what the
+trajectory already holds is the SAME call arriving again, so it is answered the way it
+was answered then and writes nothing. A seal
 that would make a trajectory the platform already FAILED eligible for reward submission
 again is answered by naming that termination instead
 (`state::platform_termination_message`, chosen between the two by

@@ -16,9 +16,10 @@
 //! sampled gets, naming the trajectory and the ACCOUNT the call is served for.
 //!
 //! What this suite pins: EVERY answer this operation owes from the trajectory's own state
-//! — the conflict of an unsealed or `failed` trajectory, the conflict of scores already
-//! recorded, the per-turn cardinality refusal, the pair that names no trajectory, the
-//! scoreless submission its own request check refuses, and the successful recording itself
+//! — the conflict of an unsealed or `failed` trajectory, the RETRY of the submission whose
+//! scores are already recorded, the conflict of a new submission against them, the per-turn
+//! cardinality refusal, the pair that names no trajectory, the scoreless submission its own
+//! request check refuses, and the successful recording itself
 //! — is the SAME whether the job the ARN names is still held or the control plane has taken
 //! it away. Each row is therefore driven twice, on two engines, and the two answers are
 //! compared to each other as well as to what the row expects.
@@ -283,7 +284,11 @@ fn rows() -> Vec<Row> {
             answer: Expect::served(),
         },
         Row {
-            case: "a replay of the scores already recorded",
+            // Every call of this suite carries the one `ClientToken` below, so a probe
+            // repeating the scores a seeding submission recorded under it is a RETRY of
+            // that submission — `@idempotent`, `@idempotencyToken` — and is answered the
+            // way it was answered then.
+            case: "a retry of the submission already recorded",
             category: EVALUATION_CATEGORY,
             job_name: "eval-run",
             arn: job_arn(
@@ -293,16 +298,12 @@ fn rows() -> Vec<Row> {
                 EVALUATION_CATEGORY,
                 "eval-run",
             ),
-            trajectory_id: at_max_id.clone(),
+            trajectory_id: at_max_id,
             turns: 3,
             seal: Some("ready"),
             prior_rewards: Some(vec![0.1, -0.2, 7.5]),
             rewards: vec![0.1, -0.2, 7.5],
-            answer: Expect::refused(
-                400,
-                "ValidationException",
-                transition_sentence(&at_max_id, "reward_received"),
-            ),
+            answer: Expect::served(),
         },
         Row {
             case: "scores that would replace the ones already recorded",

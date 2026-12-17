@@ -116,6 +116,33 @@ async fn call(
     }
 }
 
+/// One `CompleteRollout` call carrying `client_token`, for a row that needs an identifier
+/// of its own rather than the one every [`call`] carries.
+async fn seal_under_token(
+    router: &MultiServiceRouter,
+    job_arn: &str,
+    trajectory_id: &str,
+    status: &str,
+    client_token: &str,
+) -> Reply {
+    let body = json!({
+        "TrajectoryId": trajectory_id,
+        "Status": status,
+        "ClientToken": client_token,
+    });
+    send_in_region(
+        router,
+        REGION,
+        COMPLETE_ROLLOUT_PATH,
+        &[
+            (JOB_ARN_HEADER, job_arn),
+            ("content-type", "application/json"),
+        ],
+        serde_json::to_vec(&body).expect("a serializable body"),
+    )
+    .await
+}
+
 /// The four operations this model binds, in the order the service digest lists them.
 const OPERATIONS: [&str; 4] = [
     "Sample",
@@ -575,7 +602,18 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
             );
         }
 
-        let refused = call(&router, "CompleteRollout", REGION, &arn, "traj-1", target).await;
+        let refused = seal_under_token(
+            &router,
+            &arn,
+            "traj-1",
+            target,
+            // A LATER seal, not a retry of the recorded one: the recorded seal was made
+            // under the identifier `call` carries, and a call repeating that identifier
+            // for the status it sealed is answered as that seal rather than refused
+            // (`trajectory_lifecycle::a_retried_seal_is_answered_as_the_call_it_repeats`).
+            "tok-later",
+        )
+        .await;
         let expected = if (current, target) == ("failed", "ready") {
             platform_sentence("traj-1")
         } else {

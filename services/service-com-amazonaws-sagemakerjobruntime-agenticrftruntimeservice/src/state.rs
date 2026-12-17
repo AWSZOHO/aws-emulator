@@ -18,7 +18,10 @@
 //!
 //! Each of the last two is ONE transition of the stored trajectory, admitted only
 //! from a status that allows it ([`TrajectoryStatus::admits`]) and refused with one
-//! sentence when it is not ([`seal_refusal_message`], [`transition_message`]). A
+//! sentence when it is not ([`seal_refusal_message`], [`transition_message`]) — unless
+//! the call is a RETRY of the very call that took the transition, which is re-answered
+//! rather than refused ([`Trajectory::is_seal_retry`],
+//! [`Trajectory::is_reward_retry`]). A
 //! captured turn is no precondition of marking a rollout FAILED: a rollout that failed
 //! before it issued any inference call is the normal case of it, so that mark is what
 //! establishes the trajectory and its terminal status, under the same lock that applies
@@ -159,6 +162,10 @@ impl TrajectoryStatus {
     /// the status it already holds. Every rollout-lifecycle call of this service is
     /// admitted by this one predicate ([`transition_message`] words the refusal), so
     /// `CompleteRollout` and `UpdateReward` cannot come to model two lifecycles.
+    ///
+    /// A RETRY of the call that took a transition asks for no further transition at all,
+    /// so it is answered before this predicate is reached rather than refused by it
+    /// ([`Trajectory::is_seal_retry`], [`Trajectory::is_reward_retry`]).
     #[must_use]
     pub const fn admits(self, target: Self) -> bool {
         matches!(
@@ -222,6 +229,36 @@ pub fn seal_refusal_message(
     } else {
         transition_message(trajectory_id, target, current)
     }
+}
+
+/// Whether a call carrying `submitted` as its `ClientToken` is a RETRY of the call whose
+/// `ClientToken` was `recorded`.
+///
+/// The two rollout-lifecycle operations are `@idempotent` and each binds a
+/// `@idempotencyToken` member, "a unique, case-sensitive identifier that you provide to
+/// ensure the idempotency of the request"
+/// (`smithy_query(query="doc",shape="UpdateRewardRequest",member="ClientToken")`), so the
+/// identifier a call carries is what says whether it is a NEW call or the same one
+/// arriving again — a retry after a timeout or a retried server error — and the answer a
+/// call already got is the answer its retry gets. The comparison is exact and
+/// case-sensitive, as the member documents; a call carrying no identifier identifies no
+/// earlier call, so it is never a retry of one, and neither is one made against a
+/// transition that was taken without an identifier.
+#[must_use]
+pub fn is_retry_of(recorded: Option<&str>, submitted: Option<&str>) -> bool {
+    matches!((recorded, submitted), (Some(recorded), Some(submitted)) if recorded == submitted)
+}
+
+/// Whether two reward submissions carry the same scores.
+///
+/// Compared VALUE by value over the bits of each score, so two lists match only when
+/// they are the same scores in the same order — the retry of one submission — and a
+/// value the `DoubleList` admits but equality does not relate to itself (a NaN score)
+/// matches its own retry rather than refusing to.
+#[must_use]
+pub fn same_rewards(recorded: &[f64], submitted: &[f64]) -> bool {
+    recorded.len() == submitted.len()
+        && ::std::iter::zip(recorded, submitted).all(|(a, b)| a.to_bits() == b.to_bits())
 }
 
 /// The terminal status `CompleteRollout` seals a trajectory with.
@@ -311,9 +348,13 @@ pub struct Trajectory {
     pub completion_status: Option<CompletionStatus>,
     /// The reward scores `UpdateReward` recorded, once recorded.
     pub rewards: Option<Vec<f64>>,
-    /// The `ClientToken` of the `CompleteRollout` call that sealed it.
+    /// The `ClientToken` of the `CompleteRollout` call that sealed it, which is what a
+    /// later call of that operation is recognised as a RETRY of the seal by
+    /// ([`Self::is_seal_retry`]).
     pub complete_rollout_token: Option<String>,
-    /// The `ClientToken` of the `UpdateReward` call that rewarded it.
+    /// The `ClientToken` of the `UpdateReward` call that rewarded it, which is what a
+    /// later call of that operation is recognised as a RETRY of the submission by
+    /// ([`Self::is_reward_retry`]).
     pub update_reward_token: Option<String>,
     /// When the first turn created the trajectory.
     pub created_at: SystemTime,
@@ -322,6 +363,37 @@ pub struct Trajectory {
 }
 
 impl Trajectory {
+    /// Whether a `CompleteRollout` sealing with `status` under `client_token` is a RETRY
+    /// of the seal this trajectory already carries, rather than a new one.
+    ///
+    /// The retry is the whole point of the identifier the call carries: the trajectory
+    /// still holds exactly what that seal wrote — the terminal status it asked for and
+    /// the identifier it was made under — so answering it again states the same fact
+    /// about the same rollout ([`is_retry_of`]).
+    #[must_use]
+    pub fn is_seal_retry(&self, status: CompletionStatus, client_token: Option<&str>) -> bool {
+        self.status == status.lifecycle_status()
+            && self.completion_status == Some(status)
+            && is_retry_of(self.complete_rollout_token.as_deref(), client_token)
+    }
+
+    /// Whether an `UpdateReward` submitting `rewards` under `client_token` is a RETRY of
+    /// the submission this trajectory already carries, rather than a new one.
+    ///
+    /// The trajectory still holds exactly what that submission wrote — the
+    /// reward-received status, the scores it recorded ([`same_rewards`]) and the
+    /// identifier it was made under ([`is_retry_of`]) — so answering it again records the
+    /// same scores on the same trajectory.
+    #[must_use]
+    pub fn is_reward_retry(&self, rewards: &[f64], client_token: Option<&str>) -> bool {
+        self.status == TrajectoryStatus::RewardReceived
+            && self
+                .rewards
+                .as_deref()
+                .is_some_and(|recorded| same_rewards(recorded, rewards))
+            && is_retry_of(self.update_reward_token.as_deref(), client_token)
+    }
+
     /// A fresh, empty, in-progress trajectory for `job_arn` / `trajectory_id`.
     #[must_use]
     pub fn new(job_arn: &str, trajectory_id: &str, now: SystemTime) -> Self {
@@ -2132,6 +2204,118 @@ mod tests {
                      write nothing, got {held} trajectory/ies"
                 );
             }
+        }
+    }
+
+    /// RULE: a lifecycle call is the RETRY of the one that took a transition when it
+    /// repeats that call's `ClientToken` exactly — the identifier is "unique,
+    /// case-sensitive" — and asks for what the trajectory already holds; anything else is
+    /// a new call.
+    ///
+    /// Rows span what the rule generalises over: whether each side carries an identifier
+    /// at all, how the two identifiers differ (equal, case, prefix, surrounding space,
+    /// empty), the terminal status sealed with, and the scores recorded — including the
+    /// lengths and values a wire test cannot submit.
+    #[test]
+    fn a_retry_repeats_the_recorded_identifier_and_what_it_recorded() {
+        // (case, recorded identifier, submitted identifier, whether it is a retry)
+        for (case, recorded, submitted, retry) in [
+            ("the identifier repeated", Some("tok-1"), Some("tok-1"), true),
+            ("the empty identifier repeated", Some(""), Some(""), true),
+            ("another identifier", Some("tok-1"), Some("tok-2"), false),
+            ("the same letters in another case", Some("tok-1"), Some("TOK-1"), false),
+            ("the identifier with a space around it", Some("tok-1"), Some(" tok-1"), false),
+            ("the identifier as a prefix", Some("tok-1"), Some("tok-10"), false),
+            ("no identifier submitted", Some("tok-1"), None, false),
+            ("no identifier recorded", None, Some("tok-1"), false),
+            ("no identifier on either side", None, None, false),
+        ] {
+            assert_eq!(
+                super::is_retry_of(recorded, submitted),
+                retry,
+                "case {case:?}: expected is_retry_of({recorded:?}, {submitted:?}) to be {retry}"
+            );
+        }
+
+        // (case, recorded scores, submitted scores, whether they are the same submission)
+        for (case, recorded, submitted, same) in [
+            ("one score repeated", vec![0.5], vec![0.5], true),
+            ("no score on either side", vec![], vec![], true),
+            (
+                "three scores repeated, a zero and a negative among them",
+                vec![0.0, -1.5, 2.25],
+                vec![0.0, -1.5, 2.25],
+                true,
+            ),
+            (
+                "a score equality does not relate to itself, repeated",
+                vec![f64::NAN, 1.0],
+                vec![f64::NAN, 1.0],
+                true,
+            ),
+            ("one score changed", vec![1.0, 1.0], vec![1.0, 2.0], false),
+            (
+                "the same scores in another order",
+                vec![0.1, -0.2, 7.5],
+                vec![7.5, 0.1, -0.2],
+                false,
+            ),
+            ("a score dropped", vec![0.1, -0.2], vec![0.1], false),
+            ("a score added", vec![0.1], vec![0.1, -0.2], false),
+            ("the sign of a zero", vec![0.0], vec![-0.0], false),
+        ] {
+            assert_eq!(
+                super::same_rewards(&recorded, &submitted),
+                same,
+                "case {case:?}: expected same_rewards({recorded:?}, {submitted:?}) to be {same}"
+            );
+        }
+
+        // And the two together, on the trajectory each predicate reads: the retry is
+        // recognised only while the trajectory still holds what the recorded call left.
+        let now = SystemTime::now();
+        let mut trajectory =
+            super::Trajectory::new(&job_arn(ACCOUNT, ROLLOUT_CATEGORY, "run-1"), "traj-1", now);
+        assert!(
+            !trajectory.is_seal_retry(CompletionStatus::Ready, Some("tok-1")),
+            "case \"an unsealed trajectory\": expected no seal to be a retry, got {trajectory:?}"
+        );
+        trajectory.status = TrajectoryStatus::Ready;
+        trajectory.completion_status = Some(CompletionStatus::Ready);
+        trajectory.complete_rollout_token = Some("tok-1".to_string());
+        for (case, status, token, retry) in [
+            ("the recorded seal", CompletionStatus::Ready, Some("tok-1"), true),
+            ("the other terminal status", CompletionStatus::Failed, Some("tok-1"), false),
+            ("another identifier", CompletionStatus::Ready, Some("tok-2"), false),
+        ] {
+            assert_eq!(
+                trajectory.is_seal_retry(status, token),
+                retry,
+                "case {case:?}: expected is_seal_retry({status:?}, {token:?}) to be {retry}, got \
+                 {trajectory:?}"
+            );
+        }
+
+        assert!(
+            !trajectory.is_reward_retry(&[0.5], Some("tok-r")),
+            "case \"a trajectory holding no scores\": expected no submission to be a retry, got \
+             {trajectory:?}"
+        );
+        trajectory.status = TrajectoryStatus::RewardReceived;
+        trajectory.rewards = Some(vec![0.5]);
+        trajectory.update_reward_token = Some("tok-r".to_string());
+        for (case, rewards, token, retry) in [
+            ("the recorded submission", vec![0.5], Some("tok-r"), true),
+            ("other scores", vec![0.75], Some("tok-r"), false),
+            ("another identifier", vec![0.5], Some("tok-r2"), false),
+            ("no identifier", vec![0.5], None, false),
+        ] {
+            assert_eq!(
+                trajectory.is_reward_retry(&rewards, token),
+                retry,
+                "case {case:?}: expected is_reward_retry({rewards:?}, {token:?}) to be {retry}, \
+                 got {trajectory:?}"
+            );
         }
     }
 }

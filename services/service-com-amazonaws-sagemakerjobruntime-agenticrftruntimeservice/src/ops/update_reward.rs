@@ -83,11 +83,15 @@
 //! the one sentence a transition the current status does not admit is worded with
 //! ([`crate::state::transition_message`]).
 //!
-//! That holds for a REPLAY of the scores already recorded too, which `@idempotent` does not
-//! make succeed: the recorded service answers a repeat of the other lifecycle transition —
-//! a `CompleteRollout` asking for the status the trajectory already holds — with that same
-//! 400 `ValidationException` transition sentence, so a transition already taken is refused
-//! rather than repeated, and the `ClientToken` of the call that took it is recorded instead.
+//! A RETRY of the submission that recorded the scores is not such a transition at all: the
+//! operation is `@idempotent` and binds `ClientToken`, "a unique, case-sensitive identifier
+//! that you provide to ensure the idempotency of the request", which is recorded with the
+//! scores and compared with the one a later submission carries
+//! ([`crate::state::Trajectory::is_reward_retry`]) — a call repeating that identifier for
+//! the scores already recorded is the SAME call arriving again, so it is answered the way it
+//! was answered then and writes nothing, while a submission under any other identifier, or
+//! one carrying other scores, asks for a transition the trajectory has already taken and is
+//! refused with the lifecycle's sentence.
 //! Unlike the `failed` mark of `CompleteRollout`, this operation only SCORES a trajectory,
 //! so a pair this emulator holds no trajectory under names nothing to score and is reported
 //! absent for the account ([`crate::state::MissingTrajectory::Refuse`]). Nothing in this
@@ -266,10 +270,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "Transitions it to reward-received status": one lifecycle, one
                 // predicate — only a trajectory `CompleteRollout` sealed eligible for
                 // reward submission admits this transition, so a rollout that was never
-                // sealed, one sealed terminal, and one already rewarded are all refused
-                // with the sentence the lifecycle words a transition it does not admit
-                // with.
+                // sealed, one sealed terminal, and one already rewarded by another
+                // submission are all refused with the sentence the lifecycle words a
+                // transition it does not admit with.
                 let target = crate::state::TrajectoryStatus::RewardReceived;
+
+                // "A unique, case-sensitive identifier that you provide to ensure the
+                // idempotency of the request": a submission arriving again under the
+                // identifier the recorded submission carried, for the scores it recorded,
+                // is that same submission — the case the identifier exists for, a retry
+                // after a timeout or a retried server error — so it is answered as it was
+                // answered then instead of being refused as a transition already taken,
+                // and writes nothing, the recorded scores being the submitted ones
+                // already.
+                if trajectory.is_reward_retry(&input.rewards, input.client_token.as_deref()) {
+                    return Ok(UpdateRewardOutput {});
+                }
+
                 if !trajectory.status.admits(target) {
                     return Err(validation(crate::state::transition_message(
                         &input.trajectory_id,
