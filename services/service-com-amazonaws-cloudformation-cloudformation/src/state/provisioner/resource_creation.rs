@@ -1360,6 +1360,20 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 create_braket_spending_limit(ctx, region, resource, propagated).await
             }
+            // Both Agent Registry types publish `Tags` as the MAP their creates' own `tags`
+            // member takes, so a registry and a record a stack creates each carry the tags
+            // CloudFormation gives it beside the ones its declaration asks for. Boxed, as the
+            // arms that reach a service through another of this emulator's own are, so neither
+            // arm's future widens the one every create is polled through.
+            Self::AgentRegistryRegistry => {
+                Box::pin(create_agent_registry(ctx, region, resource, propagated)).await
+            }
+            Self::AgentRegistryRegistryRecord => {
+                Box::pin(create_agent_registry_record(
+                    ctx, region, resource, propagated,
+                ))
+                .await
+            }
             // The three taggable Amazon Managed Service for Prometheus types each publish `Tags`
             // as the MAP their creates' own `tags` member takes, so each resource a stack creates
             // carries the tags CloudFormation gives it beside the ones its declaration asks for.

@@ -146,6 +146,18 @@ pub fn registry_not_found_message(registry_identifier: &str) -> String {
     format!("Registry with ARN {registry_identifier} not found.")
 }
 
+/// How this service states that the registry a record is being CREATED IN is not there.
+///
+/// Recorded behaviour: the operation that writes a record into a registry names that registry
+/// by its ID, where the operations that address the registry ITSELF name it by its ARN
+/// ([`registry_not_found_message`]) — the same sentence otherwise, and the identifier is
+/// likewise the one the request supplied, `RegistryIdentifier` admitting either form. The ONE
+/// place this sentence is written, so the create's two lookup-miss paths cannot word the same
+/// error class differently.
+pub fn parent_registry_not_found_message(registry_identifier: &str) -> String {
+    format!("Registry with ID {registry_identifier} not found.")
+}
+
 /// How this service states that the REGISTRY RECORD an identifier named is not there, in
 /// the same form as [`registry_not_found_message`] and for the same reason. Its one
 /// variable part is the record's ID — the sentence says so — which is what a
@@ -1378,6 +1390,11 @@ pub const PUBLISHERS_PAGE_SCOPE: &str = "publishers";
 /// The scope [`encode_page_token`] names a page of `ListPublisherAssociations` with, for the
 /// same reason as [`PUBLISHERS_PAGE_SCOPE`].
 pub const ASSOCIATIONS_PAGE_SCOPE: &str = "associations";
+
+/// The scope [`encode_page_token`] names a page of `ListRegistries` with, for the same reason
+/// as [`PUBLISHERS_PAGE_SCOPE`]: it is no registry id, so a token issued for one list cannot
+/// resume another's.
+pub const REGISTRIES_PAGE_SCOPE: &str = "registries";
 
 /// The cursor a page token resumes after, or `None` when the token is not one this
 /// service issued for `scope` — which is a refusal, not an implicit first page.

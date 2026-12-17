@@ -1043,6 +1043,56 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
 /// ([`in_process_calls::call_rest_json_named`]), which is what says which of the services
 /// sharing the name was called.
 const SDK_SHARED_NAME_SERVICES: &[(&str, &str, &str, SdkDiagnostic)] = &[
+    // The Amazon Web Services Agent Registry CONTROL plane, which shares the signing name
+    // `agent-registry` with that family's DATA plane, named by that model's own `sdkId`
+    // VERBATIM, the spaces included (`Agent Registry Control`,
+    // `smithy_query(query="service_info")` on that service's model), wording its diagnostic with
+    // the refused OPERATION and that service's error code in it — read from the recorded
+    // `ResourceStatusReason` of an `AWS::AgentRegistry::RegistryRecord` declared in a registry
+    // that does not exist (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `agent-registry-control__cloudformation.deploy-agent-registry-record-nonexistent-\
+    // registry-rejected`, whose handler reason reads `<the service's sentence> (Service: Agent
+    // Registry Control; Operation: CreateRegistryRecord; Status Code: 404; Error Code:
+    // ResourceNotFoundException; Request ID: …)`). One row per call the arms that provision that
+    // family's two types make ([`provisioner::agent_registry_resources`]), so the data plane
+    // gains no diagnostic from one of them; the rows beside the record's create word the shape
+    // it words, a recording of one of them being what would correct them.
+    (
+        AGENT_REGISTRY_SIGNING_NAME,
+        "CreateRegistry",
+        AGENT_REGISTRY_CONTROL_SDK_NAME,
+        SdkDiagnostic::Operation,
+    ),
+    (
+        AGENT_REGISTRY_SIGNING_NAME,
+        "GetRegistry",
+        AGENT_REGISTRY_CONTROL_SDK_NAME,
+        SdkDiagnostic::Operation,
+    ),
+    (
+        AGENT_REGISTRY_SIGNING_NAME,
+        "DeleteRegistry",
+        AGENT_REGISTRY_CONTROL_SDK_NAME,
+        SdkDiagnostic::Operation,
+    ),
+    (
+        AGENT_REGISTRY_SIGNING_NAME,
+        "CreateRegistryRecord",
+        AGENT_REGISTRY_CONTROL_SDK_NAME,
+        SdkDiagnostic::Operation,
+    ),
+    (
+        AGENT_REGISTRY_SIGNING_NAME,
+        "GetRegistryRecord",
+        AGENT_REGISTRY_CONTROL_SDK_NAME,
+        SdkDiagnostic::Operation,
+    ),
+    (
+        AGENT_REGISTRY_SIGNING_NAME,
+        "DeleteRegistryRecord",
+        AGENT_REGISTRY_CONTROL_SDK_NAME,
+        SdkDiagnostic::Operation,
+    ),
     // The Bedrock Agent RUNTIME plane, named by that model's own `sdkId` VERBATIM, the spaces
     // included (`Bedrock Agent Runtime`, `smithy_query(query="service_info")` on that
     // service's model), wording its diagnostic with the refused OPERATION and that service's
@@ -1668,6 +1718,13 @@ const BEDROCK_AGENT_SDK_NAME: &str = "BedrockAgent";
 /// The name the SDK of Amazon Bedrock's OWN control plane states for it, written once so the
 /// rows above cannot spell it differently: `Bedrock`, that model's own `sdkId`.
 const BEDROCK_SDK_NAME: &str = "Bedrock";
+
+/// The signing name the two Amazon Web Services Agent Registry planes SHARE, and the name the
+/// SDK of its CONTROL plane states for it — that model's own `sdkId` verbatim, the spaces
+/// included. Both written once so the rows above cannot spell either differently.
+const AGENT_REGISTRY_SIGNING_NAME: &str =
+    crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_SIGNING_NAME;
+const AGENT_REGISTRY_CONTROL_SDK_NAME: &str = "Agent Registry Control";
 
 /// The service name and shape a call of `operation` on a SHARED signing name takes
 /// ([`SDK_SHARED_NAME_SERVICES`]).

@@ -79,6 +79,9 @@
 //! template is admitted, and its resources are recorded as declared.
 
 use super::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE;
+use super::provisioner::agent_registry_resources::{
+    AGENT_REGISTRY_REGISTRY, AGENT_REGISTRY_REGISTRY_RECORD,
+};
 use super::provisioner::apigatewayv2_managed_overrides::APIGATEWAYV2_MANAGED_OVERRIDES;
 use super::provisioner::apigatewayv2_portal_products::APIGATEWAYV2_PORTAL_PRODUCT;
 use super::provisioner::appflow_flows::APPFLOW_FLOW;
@@ -304,6 +307,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // service's own `CreateInvestigationGroup` makes, which `super::provisioner` creates
     // there.
     AIOPS_INVESTIGATION_GROUP,
+    // Amazon Web Services Agent Registry. A registry is the catalog that service's own
+    // `CreateRegistry` makes, and a registry record the entry inside one its
+    // `CreateRegistryRecord` makes; both are created there (`super::provisioner`).
+    AGENT_REGISTRY_REGISTRY,
+    AGENT_REGISTRY_REGISTRY_RECORD,
     // Amazon MQ
     "AWS::AmazonMQ::Broker",
     "AWS::AmazonMQ::Configuration",

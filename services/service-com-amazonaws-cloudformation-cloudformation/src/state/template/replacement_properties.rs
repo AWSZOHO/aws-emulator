@@ -564,6 +564,23 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // declaration restating it asks for a DIFFERENT group. (Its `Name` is in that same
         // position through [`name_is_create_only`], that call taking no name either.)
         AIOPS_INVESTIGATION_GROUP => &["RetentionInDays"],
+        // An Agent Registry REGISTRY keeps the key its content is encrypted with:
+        // `encryptionConfiguration` is a member of `CreateRegistry` and of no member of
+        // `UpdateRegistry` — which takes the registry's name, description, discovery, approval,
+        // schema, auto-detection and record-visibility configuration and nothing else
+        // (`smithy_query(query="operation",operation="UpdateRegistry")`) — so a declaration
+        // restating it asks for a DIFFERENT registry.
+        crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY => {
+            &["EncryptionConfiguration"]
+        }
+        // A RECORD keeps the REGISTRY it lives in: every call on a record binds the registry
+        // beside the record's own id, so a declaration naming another registry asks for a
+        // different record. Every other property of the type is a member of
+        // `UpdateRegistryRecord`, which takes the record's name, display name, description,
+        // type, descriptors, skill package, version, custom metadata and provenance.
+        crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
+            &["RegistryId"]
+        }
         // A custom game build keeps what its create made it with: the operating system its
         // binaries run on, the server SDK version they were integrated with and the Amazon S3
         // location the files were read from are members of `CreateBuild` and of no member of

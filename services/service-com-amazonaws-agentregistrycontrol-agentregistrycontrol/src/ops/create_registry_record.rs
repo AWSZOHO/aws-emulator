@@ -254,7 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(registry) = state.registries.get(&registry_id) else {
                 return Err(CreateRegistryRecordErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::registry_not_found_message(
+                        message: Some(crate::state::parent_registry_not_found_message(
                             &input.registry_id,
                         )),
                     },
@@ -380,7 +380,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // if it never had, stated with the identifier the caller sent.
                 return Err(CreateRegistryRecordErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::registry_not_found_message(
+                        message: Some(crate::state::parent_registry_not_found_message(
                             &input.registry_id,
                         )),
                     },

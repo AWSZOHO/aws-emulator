@@ -1107,6 +1107,20 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 delete_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // Each Agent Registry delete addresses the resource by the identifiers the ARN that
+            // is this resource's physical id carries: the registry's own id, and — for a record
+            // — that registry's id beside the record's.
+            Self::AgentRegistryRegistry => {
+                Box::pin(delete_agent_registry(ctx, region, physical_resource_id)).await
+            }
+            Self::AgentRegistryRegistryRecord => {
+                Box::pin(delete_agent_registry_record(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each delete addresses the resource by what this resource's physical id carries: the
             // workspace's own id, the workspace and the detector or the namespace beneath it, or —
             // for the policy — the workspace it is attached to ([`aps_resources`]). Boxed, as the

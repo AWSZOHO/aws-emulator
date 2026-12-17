@@ -1806,6 +1806,21 @@ pub(super) enum Provisioner {
     /// the `spendingLimitArn` the type publishes — the handle every spending-limit API takes
     /// — so it is read off that create's own answer and is the identity a `Ref` resolves to.
     BraketSpendingLimit,
+    /// `AWS::AgentRegistry::Registry`: the catalog of the Amazon Web Services Agent Registry
+    /// control plane that "organizes registry records and defines their discovery
+    /// authorization", which `CreateRegistry` makes and `DeleteRegistry` removes. That service
+    /// MINTS the `registryArn` the type publishes — one of the two forms every
+    /// `RegistryIdentifier` of that service accepts — so it is read off the create's own answer
+    /// and is the identity a `Ref` resolves to. Its creation is asynchronous, so the resource is
+    /// held open until that service reports the registry `READY`
+    /// ([`agent_registry_resources`]).
+    AgentRegistryRegistry,
+    /// `AWS::AgentRegistry::RegistryRecord`: the record inside such a registry that "describes a
+    /// discoverable resource", which `CreateRegistryRecord` makes in the registry the
+    /// declaration names and `DeleteRegistryRecord` removes. That service MINTS the `recordArn`
+    /// the type publishes, which nests the record's own id under its registry's path, and its
+    /// creation is asynchronous the same way.
+    AgentRegistryRegistryRecord,
     /// `AWS::APS::Workspace`: the Amazon Managed Service for Prometheus workspace metrics are
     /// ingested into and queried from, which `CreateWorkspace` makes, `UpdateWorkspaceAlias`
     /// renames and `DeleteWorkspace` removes. That service MINTS the `workspaceId` the ARN this
@@ -2651,6 +2666,16 @@ mod bedrock_inference_profiles;
 /// the return-value catalogue key their entries for those types by.
 pub(crate) mod sagemaker_resources;
 mod braket_spending_limits;
+/// The Amazon Web Services Agent Registry CONTROL-plane arms: the registry an
+/// `AWS::AgentRegistry::Registry` declares and the record inside one an
+/// `AWS::AgentRegistry::RegistryRecord` declares, each created in the service that owns it so a
+/// client's own `GetRegistry`, `ListRegistries`, `GetRegistryRecord` and `ListRegistryRecords`
+/// resolve the ARNs the stack publishes. Visible to the rest of this service's state because
+/// the type NAMES, the ARN forms and the attributes it owns are what the naming rules, the
+/// return-value catalogue and the recognised-type catalogue key their entries for those types
+/// by.
+pub(in crate::state) mod agent_registry_resources;
+pub(in crate::state) use agent_registry_resources::*;
 /// The Amazon Managed Service for Prometheus arms: the workspace an `AWS::APS::Workspace`
 /// declares and the anomaly detector, the resource policy and the rule groups namespace that
 /// live on one, each created in the service that owns it so a client's own `DescribeWorkspace`,

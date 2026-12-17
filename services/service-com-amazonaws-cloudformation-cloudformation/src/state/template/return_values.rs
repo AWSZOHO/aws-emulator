@@ -87,6 +87,13 @@ pub(super) use crate::state::provisioner::appintegrations_resources;
 // cannot name the same attribute differently.
 pub(in crate::state) use crate::state::provisioner::access_analyzer;
 
+// The two Amazon Web Services Agent Registry types: their own NAMES, the ARN forms they
+// publish, the identifier lengths inside those ARNs and the attributes each publishes live
+// beside the arms that provision them
+// ([`crate::state::provisioner::agent_registry_resources`]), so this catalogue and the
+// provisioner cannot name the same attribute differently.
+pub(in crate::state) use crate::state::provisioner::agent_registry_resources;
+
 // The three Amazon EFS types: their own NAMES and the names of the attributes each publishes
 // live beside the arms that provision them
 // ([`crate::state::provisioning::efs_resources`]), for the same reason.
@@ -697,6 +704,17 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // its clock reach the resource off that service's own report of the group rather than
         // from here, exactly as a spending limit's `CreatedAt` does.
         AIOPS_INVESTIGATION_GROUP => &["Arn"],
+        // The Agent Registry registry and the record inside one, each publishing the values that
+        // control plane reports for it: the ARN it minted, the id inside that ARN — and, for a
+        // record, the ARN of the registry holding it — beside the status it reports the resource
+        // in and the two instants of its clock
+        // ([`crate::state::provisioner::agent_registry_resources`]).
+        crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY => {
+            crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_ATTRIBUTES
+        }
+        crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
+            crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_RECORD_ATTRIBUTES
+        }
         BRAKET_SPENDING_LIMIT => &["SpendingLimitArn"],
         // An Amazon Polly lexicon publishes the one read-only value its type carries, which
         // is the handle the lexicon is read back by — its ARN, which that service reports for
@@ -1953,6 +1971,18 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // That ARN is what the type's `Ref` returns and the `identifier` every later call on
         // the group takes, so the identity in force is the one it answered.
         || resource_type == AIOPS_INVESTIGATION_GROUP
+        // The Agent Registry REGISTRY and the RECORD inside one are two more: `CreateRegistry`
+        // takes the registry's name and its configuration and no identifier at all, answering the
+        // `registryArn` that service minted — whose resource path carries the 12-to-16 character
+        // `RegistryId` it assigned — and `CreateRegistryRecord` answers the `recordArn` nesting
+        // the 12-character record id under that registry's path. Each ARN is what the type's
+        // `Ref` returns and one of the two forms every identifier member of that service accepts,
+        // so no name CloudFormation decides is either and the identity in force is the one it
+        // answered.
+        || resource_type
+            == crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY
+        || resource_type
+            == crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD
         // The Amazon Kinesis Data Streams CHANNEL and registered CONSUMER are two more:
         // `CreateChannel` and `RegisterStreamConsumer` each take the name the declaration
         // states and answer the ARN that service minted — a consumer's carrying the instant of

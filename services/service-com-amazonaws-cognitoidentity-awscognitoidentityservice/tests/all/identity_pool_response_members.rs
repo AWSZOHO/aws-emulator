@@ -277,18 +277,50 @@ async fn every_pool_answer_carries_the_arn_the_instants_and_the_tag_set() {
             );
 
             // The listing entry is the pool's id and name plus the same ARN and instants its
-            // own readers report, and nothing else.
+            // own readers report, and nothing else. Each member is compared as the VALUE it is
+            // — the two instants numerically — rather than as the JSON number that carries it:
+            // an instant whose fraction is zero goes onto the wire as `1797462609` where one
+            // with a fraction goes as `1797462609.25`, and the two are the same instant.
             let listed = listed_pool(&emulator, region, &identity_pool_id).await;
-            let expected_entry = json!({
-                "IdentityPoolId": identity_pool_id,
-                "IdentityPoolName": created["IdentityPoolName"].clone(),
-                "IdentityPoolArn": arn,
-                "CreationDate": creation,
-                "LastModifiedDate": modified,
-            });
+            let entry = listed
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: a listing entry is an object: {listed}"));
+            let mut members: Vec<&str> = entry.keys().map(String::as_str).collect();
+            members.sort_unstable();
             assert_eq!(
-                listed, expected_entry,
-                "case {case:?}: the listing entry {listed} expected {expected_entry}"
+                members,
+                vec![
+                    "CreationDate",
+                    "IdentityPoolArn",
+                    "IdentityPoolId",
+                    "IdentityPoolName",
+                    "LastModifiedDate",
+                ],
+                "case {case:?}: the listing entry {listed} carries exactly the pool's id, name, \
+                 ARN and two instants"
+            );
+            assert_eq!(
+                (
+                    listed["IdentityPoolId"].as_str(),
+                    listed["IdentityPoolName"].as_str(),
+                    listed["IdentityPoolArn"].as_str(),
+                ),
+                (
+                    Some(identity_pool_id.as_str()),
+                    created["IdentityPoolName"].as_str(),
+                    Some(arn.as_str()),
+                ),
+                "case {case:?}: the listing entry {listed} expected the pool's own id, name and \
+                 ARN"
+            );
+            assert_eq!(
+                (
+                    instant(case, "ListIdentityPools", &listed, "CreationDate"),
+                    instant(case, "ListIdentityPools", &listed, "LastModifiedDate"),
+                ),
+                (creation, modified),
+                "case {case:?}: the listing entry {listed} expected the instants the pool's own \
+                 readers report"
             );
         }
     }

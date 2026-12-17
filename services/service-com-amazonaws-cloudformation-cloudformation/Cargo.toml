@@ -123,6 +123,12 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# The Amazon Web Services Agent Registry CONTROL plane, which OWNS the
+# `AWS::AgentRegistry::Registry` and `AWS::AgentRegistry::RegistryRecord` a stack really creates
+# there (`state::provisioner::agent_registry_resources`). It is mounted by ONE suite's own router
+# (`agent_registry_provisioning`), which reads both resources back through that service's own
+# wire — deliberately NOT by the shared harness, which no other suite needs it in.
+service-com-amazonaws-agentregistrycontrol-agentregistrycontrol = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` from the single `all` test target's root
 # (`tests/all/main.rs`), so a new suite is a new file and nothing lists it.
 automod = { workspace = true }

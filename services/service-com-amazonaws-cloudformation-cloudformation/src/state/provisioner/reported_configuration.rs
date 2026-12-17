@@ -1077,6 +1077,20 @@ impl Provisioner {
             Self::BraketSpendingLimit => {
                 describe_braket_spending_limit(ctx, region, physical_resource_id).await
             }
+            // The Agent Registry control plane's own reads of the two resources a stack declares
+            // in it: the registry by the id its ARN carries, and the record by that id beside
+            // its own.
+            Self::AgentRegistryRegistry => {
+                Box::pin(describe_agent_registry(ctx, region, physical_resource_id)).await
+            }
+            Self::AgentRegistryRegistryRecord => {
+                Box::pin(describe_agent_registry_record(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // That service's own read of the resource this physical id names: the workspace, the
             // detector or the namespace beneath one, or the policy attached to one
             // ([`aps_resources`]). Boxed, as the arms that reach a service through another of this

@@ -12,6 +12,10 @@ use super::*;
 /// holds a file to.
 mod appintegrations;
 use appintegrations::*;
+/// The Amazon Web Services Agent Registry family's stand-in return values, carried in a file of
+/// their own for the same reason.
+mod agent_registry;
+use agent_registry::*;
 
 // The four Clean Rooms COLLABORATION-CONTENT type names, under a short alias: the rows they
 // take live in a file of their own beside this one ([`super::cleanrooms_tables`]), whose own
@@ -2704,6 +2708,16 @@ pub(crate) fn return_values(
             );
             attributes.insert("SpendingLimitArn".to_string(), arn.clone());
             (arn, attributes)
+        }
+        // The Amazon Web Services Agent Registry control plane: the registry an
+        // `AWS::AgentRegistry::Registry` declares and the record inside one an
+        // `AWS::AgentRegistry::RegistryRecord` declares. Each type's `Ref` returns the ARN that
+        // service minted (its primary identifier), and the stand-ins of both ARNs and of the
+        // attributes beside them are computed off this match's own frame
+        // ([`agent_registry_stand_in`] says what each type publishes).
+        agent_registry_resources::AGENT_REGISTRY_REGISTRY
+        | agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
+            agent_registry_stand_in(resource_type, name, region, attributes)
         }
         // Amazon Polly's own control plane: the pronunciation lexicon an
         // `AWS::Polly::Lexicon` declares. "Ref returns the lexicon ARN" (the type's primary

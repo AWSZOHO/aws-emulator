@@ -704,6 +704,23 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The Agent Registry control plane's creates are both asynchronous: a created
+            // registry is `CREATING`, in which that service refuses to create a record in it, and
+            // a created record is `CREATING` while its descriptors are processed. So each
+            // resource is held open until that service reports it settled
+            // ([`agent_registry_resources`]). Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::AgentRegistryRegistry => {
+                Box::pin(agent_registry_readiness(ctx, region, physical_resource_id)).await
+            }
+            Self::AgentRegistryRegistryRecord => {
+                Box::pin(agent_registry_record_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
@@ -1043,6 +1060,27 @@ impl Provisioner {
             // ([`aps_resources::aps_workspace_ready_attributes`]).
             Self::ApsWorkspace => {
                 Box::pin(aps_workspace_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // Each Agent Registry resource publishes the STATUS its own asynchronous creation
+            // settles at and the instant of the last change — a registry the create answered for
+            // is `CREATING` and a record `CREATING` — so each type's attributes are read off that
+            // service's own report of the resource once it reports it settled
+            // ([`agent_registry_resources`]).
+            Self::AgentRegistryRegistry => {
+                Box::pin(agent_registry_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::AgentRegistryRegistryRecord => {
+                Box::pin(agent_registry_record_ready_attributes(
                     ctx,
                     region,
                     physical_resource_id,
@@ -1429,6 +1467,13 @@ impl Provisioner {
             // published still gets a live, mutable record.
             Self::GrafanaWorkspace => {
                 Box::pin(grafana_workspace_removal(ctx, region, physical_resource_id)).await
+            }
+            // `DeleteRegistry` answers the registry `DELETING` and that service removes it after,
+            // so the deletion is finished once it no longer holds the registry. (A record's
+            // delete takes the record away when it answers, so that type answers `Gone` through
+            // the fallback below.)
+            Self::AgentRegistryRegistry => {
+                Box::pin(agent_registry_removal(ctx, region, physical_resource_id)).await
             }
             _ => Ok(Removal::Gone),
         }

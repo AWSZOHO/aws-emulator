@@ -270,6 +270,17 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // investigation-group API takes; its own `Name` is only what the group is called, and
         // no ARN a template states could be it.
         AIOPS_INVESTIGATION_GROUP => "Arn",
+        // An Agent Registry registry and the record inside one, each identified by the ARN that
+        // control plane minted for it ("Ref returns the registry ARN" / "the record ARN") — one
+        // of the two forms every `RegistryIdentifier` and `RecordIdentifier` of that service
+        // accepts. Each resource's own `Name` is only what it is called, and no ARN a template
+        // states could be either identity.
+        crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY => {
+            crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_ARN_ATTRIBUTE
+        }
+        crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD => {
+            crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_RECORD_ARN_ATTRIBUTE
+        }
         // An Amazon Kinesis Data Streams delivery channel and a registered consumer, each
         // identified by the ARN that service minted for it ("Ref returns the channel ARN" /
         // "the consumer ARN") — the `ChannelARN`/`ConsumerARN` every later call on one takes.

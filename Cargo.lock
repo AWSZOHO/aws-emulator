@@ -13464,6 +13464,7 @@ dependencies = [
  "serde",
  "serde_json",
  "service-com-amazonaws-accessanalyzer-accessanalyzer",
+ "service-com-amazonaws-agentregistrycontrol-agentregistrycontrol",
  "service-com-amazonaws-amp-amazonprometheusservice",
  "service-com-amazonaws-amplify-amplify",
  "service-com-amazonaws-apigateway-backplanecontrolservice",

@@ -294,10 +294,18 @@ async fn a_registry_an_identifier_names_nothing_for_is_stated_in_one_sentence() 
     ];
 
     for (case, identifier) in identifiers {
-        let expected = format!("Registry with ARN {identifier} not found.");
         for (operation, method, path, body) in
             registry_addressed_calls(&identifier, "aaaa11112222")
         {
+            // The sentence names the identifier KIND the operation's own refusal names: the
+            // one operation that writes a record INTO a registry names that registry by its
+            // ID, and every operation that addresses the registry itself names it by its ARN
+            // (both recorded). The identifier is the one the request supplied either way.
+            let expected = if operation == "CreateRegistryRecord" {
+                format!("Registry with ID {identifier} not found.")
+            } else {
+                format!("Registry with ARN {identifier} not found.")
+            };
             let reply = call(&router, method, &path, body).await;
             assert_eq!(
                 reply.status, 404,

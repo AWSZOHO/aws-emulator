@@ -3407,6 +3407,11 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
     // Detective draws for it, which is also what its `Ref` resolves to.
     DETECTIVE_GRAPH,
+    // The Agent Registry registry and the record inside one, each publishing the ARN that
+    // control plane mints for it — the value its `Ref` resolves to — beside the id inside that
+    // ARN, the status it reports the resource in and the two instants of its clock.
+    crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY,
+    crate::state::provisioner::agent_registry_resources::AGENT_REGISTRY_REGISTRY_RECORD,
     // The Amazon Polly PRONUNCIATION LEXICON, publishing the one read-only value its type
     // carries: the `Id` a client reads the lexicon back by, which is the lexicon's ARN — the
     // value its `Ref` returns too.
