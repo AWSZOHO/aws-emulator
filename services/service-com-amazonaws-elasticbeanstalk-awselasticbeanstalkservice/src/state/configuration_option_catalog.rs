@@ -325,13 +325,36 @@ pub(super) const OPTION_CUSTOM_AVAILABILITY_ZONES: &str = "Custom Availability Z
 /// See [`OPTION_CUSTOM_AVAILABILITY_ZONES`].
 pub(super) const OPTION_IMAGE_ID: &str = "ImageId";
 
-/// The two namespaces of the classic load balancer an environment sits behind:
-/// the check it makes on an instance, and the balancer itself. Both configure
-/// the one load-balancer resource of the environment stack (see
-/// [`RESOURCE_BOUND_OPTION_NAMESPACES`]).
+/// The namespaces of the classic load balancer an environment sits behind: the
+/// check it makes on an instance, the balancer itself, the LISTENER it serves
+/// the environment on, and the policies that listener's connections are handled
+/// under. All of them configure the one load-balancer resource of the
+/// environment stack (see [`RESOURCE_BOUND_OPTION_NAMESPACES`]).
 pub(super) const NAMESPACE_ELB_HEALTH_CHECK: &str = "aws:elb:healthcheck";
 /// See [`NAMESPACE_ELB_HEALTH_CHECK`].
 pub(super) const NAMESPACE_ELB_LOAD_BALANCER: &str = "aws:elb:loadbalancer";
+/// See [`NAMESPACE_ELB_HEALTH_CHECK`]. The option reference names a classic
+/// balancer's listener namespace after the PORT that listener serves
+/// (`aws:elb:listener:<port>`), so the namespace a configuration set carries is
+/// the one of the port the balancer an environment is created with listens on —
+/// [`NAMESPACE_ELB_LOAD_BALANCER`] / `LoadBalancerHTTPPort`'s documented default,
+/// the only listener that balancer serves until a configuration adds another.
+pub(super) const NAMESPACE_ELB_DEFAULT_LISTENER: &str = "aws:elb:listener:80";
+/// See [`NAMESPACE_ELB_HEALTH_CHECK`].
+pub(super) const NAMESPACE_ELB_POLICIES: &str = "aws:elb:policies";
+
+/// The port [`NAMESPACE_ELB_DEFAULT_LISTENER`] is named after, which is also
+/// `LoadBalancerHTTPPort`'s documented default and the port the balancer
+/// forwards to on the instances ([`DEFAULT_INSTANCE_PORT`]): named here so the
+/// listener's own `InstancePort` and the namespace it is written in cannot name
+/// two different ports.
+pub(super) const DEFAULT_LISTENER_PORT: &str = "80";
+
+/// The protocol the classic balancer's default listener speaks, and forwards in,
+/// as the option reference states both defaults: the plain HTTP the environment's
+/// proxy serves, which is also what `LoadBalancerPortProtocol` publishes for the
+/// same port.
+pub(super) const LISTENER_PROTOCOL_HTTP: &str = "HTTP";
 
 /// The option naming the security groups a resource is reached through, which
 /// the instance-launch namespace and the load balancer's namespace each define
@@ -404,6 +427,26 @@ pub(super) const OPTION_PROXY_SERVER: &str = "ProxyServer";
 /// The namespace holding the options that say how an application version is
 /// deployed to an environment's instances.
 pub(super) const NAMESPACE_COMMAND: &str = "aws:elasticbeanstalk:command";
+
+/// The namespace holding the options that say how an environment's instances are
+/// LAUNCHED, as the published option reference names it.
+pub(super) const NAMESPACE_CONTROL: &str = "aws:elasticbeanstalk:control";
+
+/// The namespace of the DEFAULT process an environment's load balancer forwards
+/// requests to. The reference names a process namespace after the process
+/// (`aws:elasticbeanstalk:environment:process:<name>`), and every environment
+/// defines the default one, which is the process its balancer serves until a
+/// configuration adds another.
+pub(super) const NAMESPACE_DEFAULT_PROCESS: &str =
+    "aws:elasticbeanstalk:environment:process:default";
+
+/// The option of that namespace naming the port the process listens on, which is
+/// the port the balancer forwards to ([`DEFAULT_INSTANCE_PORT`]).
+pub(super) const OPTION_PORT: &str = "Port";
+
+/// The namespace holding the options of a traffic-splitting deployment, as the
+/// reference names it.
+pub(super) const NAMESPACE_TRAFFIC_SPLITTING: &str = "aws:elasticbeanstalk:trafficsplitting";
 /// The option in that namespace giving the "percentage or fixed number of
 /// Amazon EC2 instances in the Auto Scaling group on which to simultaneously
 /// perform deployments".
@@ -1134,7 +1177,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         NAMESPACE_ELB_LOAD_BALANCER,
         "LoadBalancerHTTPPort",
         CHANGE_SEVERITY_NO_INTERRUPTION,
-        "80",
+        DEFAULT_LISTENER_PORT,
     ),
     ConfigurationOption::new(
         NAMESPACE_ELB_LOAD_BALANCER,
@@ -1169,6 +1212,218 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         OPTION_SSL_CERTIFICATE_ID,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
+    ),
+    // The LISTENER that balancer serves the environment on, in the namespace of
+    // the port it listens on ([`NAMESPACE_ELB_DEFAULT_LISTENER`]): what it
+    // speaks, which port and protocol it forwards to on the instances, whether
+    // it is serving at all, the policies its connections are handled under and
+    // the certificate it presents. The option names and the defaults are the
+    // same published reference's `aws:elb:listener` table; the two options it
+    // states no default for name a resource of the caller's own (a policy, a
+    // certificate), so a configuration that names none puts none in force.
+    ConfigurationOption::new(
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        OPTION_INSTANCE_PORT,
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        DEFAULT_INSTANCE_PORT,
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        "InstanceProtocol",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        LISTENER_PROTOCOL_HTTP,
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        "ListenerEnabled",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        BOOLEAN_TRUE,
+    )
+    .boolean(),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        "ListenerProtocol",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        LISTENER_PROTOCOL_HTTP,
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        "PolicyNames",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        OPTION_SSL_CERTIFICATE_ID,
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    ),
+    // The policies the balancer's connections are handled under: whether it
+    // drains a connection to an instance it is taking out of service and for how
+    // long, how long it holds an idle connection open, and the session affinity
+    // it offers. Same source, the reference's `aws:elb:policies` table; the
+    // ports a policy applies to are the caller's to name, so that one carries no
+    // default.
+    ConfigurationOption::new(
+        NAMESPACE_ELB_POLICIES,
+        "ConnectionDrainingEnabled",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        BOOLEAN_FALSE,
+    )
+    .boolean(),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_POLICIES,
+        "ConnectionDrainingTimeout",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "20",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_POLICIES,
+        "ConnectionSettingIdleTimeout",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "60",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_POLICIES,
+        "LoadBalancerPorts",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_POLICIES,
+        "Stickiness Cookie Expiration",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "0",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_ELB_POLICIES,
+        "Stickiness Policy",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        BOOLEAN_FALSE,
+    )
+    .boolean(),
+    // aws:elasticbeanstalk:control — how the environment's instances are
+    // LAUNCHED: the port the platform opens for shell access, how long a launch
+    // may take, whether a new launch migrates the old instances' work, and
+    // whether a launch that fails is rolled back.
+    ConfigurationOption::new(
+        NAMESPACE_CONTROL,
+        "DefaultSSHPort",
+        CHANGE_SEVERITY_RESTART_ENVIRONMENT,
+        "22",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_CONTROL,
+        "LaunchTimeout",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "0",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_CONTROL,
+        "LaunchType",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "Migration",
+    )
+    .with_values(&["Migration", "Scheduled"]),
+    ConfigurationOption::new(
+        NAMESPACE_CONTROL,
+        "RollbackLaunchOnFailure",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        BOOLEAN_FALSE,
+    )
+    .boolean(),
+    // aws:elasticbeanstalk:environment:process:default — the PROCESS the
+    // environment's load balancer forwards requests to, which every environment
+    // defines one of: the port and protocol it listens on, the check the
+    // balancer makes on it, how long a de-registering instance keeps serving,
+    // and the session affinity it offers.
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "DeregistrationDelay",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "20",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "HealthCheckInterval",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "15",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "HealthCheckPath",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "/",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "HealthCheckTimeout",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "5",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "HealthyThresholdCount",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "3",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "MatcherHTTPCode",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "200",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        OPTION_PORT,
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        DEFAULT_INSTANCE_PORT,
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "Protocol",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        LISTENER_PROTOCOL_HTTP,
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "StickinessEnabled",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        BOOLEAN_FALSE,
+    )
+    .boolean(),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "StickinessLBCookieDuration",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "86400",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "StickinessType",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "lb_cookie",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_DEFAULT_PROCESS,
+        "UnhealthyThresholdCount",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "5",
+    ),
+    // aws:elasticbeanstalk:trafficsplitting — how a traffic-splitting deployment
+    // shifts requests onto the new version: the share it starts with and how
+    // long that share is watched before the rest follows.
+    ConfigurationOption::new(
+        NAMESPACE_TRAFFIC_SPLITTING,
+        "NewVersionPercent",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "10",
+    ),
+    ConfigurationOption::new(
+        NAMESPACE_TRAFFIC_SPLITTING,
+        "EvaluationTime",
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        "10",
     ),
 ];
 
@@ -1909,9 +2164,68 @@ fn in_force_option_settings(
             value: stated(option.default_value),
         })
         .collect();
-    let mut resolved = merge_option_settings(&merge_option_settings(&supplied, &defaults), written);
+    let named_resources = named_resource_option_settings(written);
+    let mut resolved = merge_option_settings(
+        &merge_option_settings(&merge_option_settings(&supplied, &defaults), &named_resources),
+        written,
+    );
     supplied_option_values(&mut resolved);
     resolved
+}
+
+/// The options the configuration holds for the NAMED RESOURCES it configures:
+/// for every resource a setting of a resource-scoped namespace names, every
+/// option the platform defines for such a resource
+/// ([`RESOURCE_SCOPED_CONFIGURATION_OPTIONS`]), scoped to that name.
+///
+/// A resource-scoped option belongs to a configuration only where that
+/// configuration NAMES the resource — there is no single setting of it, and no
+/// default to put in force, for a configuration that names none, which is why
+/// the catalog a set resolves against carries none of them
+/// ([`published_configuration_options`]). Once a configuration names one, that
+/// resource is part of the configuration and the platform defines the whole
+/// option set FOR it: the configuration's own settings are in force for the
+/// options it wrote, and the published default stands behind the rest, exactly
+/// as for the options of the environment as a whole.
+///
+/// So a scheduled scaling action a configuration schedules is reported as the
+/// whole action — the recurrence and the sizes it was given beside the options
+/// of it nobody set — rather than as the two or three settings the request
+/// happened to carry.
+fn named_resource_option_settings(
+    written: &[ConfigurationOptionSetting],
+) -> Vec<ConfigurationOptionSetting> {
+    // The resources named, in the order the configuration names them, so the
+    // set a read reports does not depend on a map's iteration order. Each name
+    // is remembered ONCE, in a set, so a caller-chosen list of settings cannot
+    // turn into quadratic work inside the store's critical section.
+    let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
+    let mut named: Vec<(&str, &str)> = Vec::new();
+    for setting in written {
+        let namespace = setting.namespace.as_deref().unwrap_or_default();
+        let option_name = setting.option_name.as_deref().unwrap_or_default();
+        let resource = setting.resource_name.as_deref().unwrap_or_default();
+        if !resource.is_empty()
+            && option_scoped_to_a_named_resource(namespace, option_name)
+            && seen.insert((namespace, resource))
+        {
+            named.push((namespace, resource));
+        }
+    }
+    named
+        .iter()
+        .flat_map(|(namespace, resource)| {
+            RESOURCE_SCOPED_CONFIGURATION_OPTIONS
+                .iter()
+                .filter(move |option| option.namespace == *namespace)
+                .map(move |option| ConfigurationOptionSetting {
+                    resource_name: Some((*resource).to_string()),
+                    namespace: Some(option.namespace.to_string()),
+                    option_name: Some(option.name.to_string()),
+                    value: stated(option.default_value),
+                })
+        })
+        .collect()
 }
 
 /// Put the values the SERVICE itself derives for the options it supplies in
@@ -2158,6 +2472,11 @@ const RESOURCE_BOUND_OPTION_NAMESPACES: &[(&str, &str)] = &[
     (NAMESPACE_ROLLING_UPDATE, STACK_RESOURCE_AUTO_SCALING_GROUP),
     (NAMESPACE_ELB_HEALTH_CHECK, STACK_RESOURCE_LOAD_BALANCER),
     (NAMESPACE_ELB_LOAD_BALANCER, STACK_RESOURCE_LOAD_BALANCER),
+    // The listener the balancer serves on and the policies its connections are
+    // handled under are attributes OF that balancer rather than resources of
+    // their own, so their options configure the balancer too.
+    (NAMESPACE_ELB_DEFAULT_LISTENER, STACK_RESOURCE_LOAD_BALANCER),
+    (NAMESPACE_ELB_POLICIES, STACK_RESOURCE_LOAD_BALANCER),
 ];
 
 /// The resource ONE option configures, where its namespace's options are spread
@@ -2310,7 +2629,25 @@ pub fn resolved_option_setting_details(
             let option_name = setting.option_name.as_deref().unwrap_or_default();
             let service_filled = service_filled_option(supplied, namespace, option_name)
                 || service_resolved_option(namespace, option_name);
-            let source = if held_by_the_set.contains(&option_setting_key(setting)) {
+            // An option set on a resource the configuration NAMES configures a
+            // resource the SERVICE creates for the environment — a scheduled
+            // scaling action of its Auto Scaling group — so whatever value
+            // stands behind it, the service is the layer that put it there, and
+            // an option of that resource nothing has put a value behind is owed
+            // to no layer at all.
+            //
+            // RECORDED BEHAVIOUR, same source as [`OPTION_SOURCE_SERVICE`]: the
+            // recorded answers report the options of a named scheduled action as
+            // the service's, the ones the request that named the action supplied
+            // included.
+            let on_a_named_resource = setting
+                .resource_name
+                .as_deref()
+                .is_some_and(|resource| !resource.is_empty())
+                && option_scoped_to_a_named_resource(namespace, option_name);
+            let source = if held_by_the_set.contains(&option_setting_key(setting))
+                && !on_a_named_resource
+            {
                 Some(held_by.clone())
             } else if setting.value.is_some() || service_filled {
                 Some(ConfigurationSettingSource::service())

@@ -43,10 +43,10 @@ use super::*;
 /// Each entry is a namespace whose options are the caller's OWN names (the
 /// environment properties and the template parameters passed to the
 /// application), or belong to a resource this emulator provisions no behaviour
-/// for (the database instance, the proxy's static files, the traffic split of an
-/// immutable deployment, and the load balancers' listeners and policies). The
-/// platform resolves a specification naming one of them, so this service does
-/// too.
+/// for (the database instance, the proxy's static files, the application load
+/// balancer, and the classic balancer's listener on a port other than the one it
+/// is created with). The platform resolves a specification naming one of them,
+/// so this service does too.
 ///
 /// A namespace whose options are scoped to a resource of their OWN is not one of
 /// them: the platform states those option names itself, so the catalog
@@ -56,9 +56,7 @@ pub const UNDESCRIBED_CONFIGURATION_NAMESPACES: &[&str] = &[
     "aws:cloudformation:template:parameter",
     "aws:elasticbeanstalk:application:environment",
     "aws:elasticbeanstalk:environment:proxy:staticfiles",
-    "aws:elasticbeanstalk:trafficsplitting",
     "aws:elb:listener",
-    "aws:elb:policies",
     "aws:elbv2:loadbalancer",
     "aws:rds:dbinstance",
 ];

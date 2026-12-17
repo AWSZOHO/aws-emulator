@@ -95,11 +95,12 @@ fn borrowed(settings: &[Setting]) -> Vec<(&str, &str, &str, &str)> {
 /// is the value in force for it: none.
 ///
 /// The options a configuration sets on a NAMED resource of the environment are
-/// left out: the catalogue describes them, but one of them belongs to a
-/// configuration only where that configuration names the resource it is set on,
-/// so a set that names none has no default of it in force. WHICH they are is
-/// read from the service (`eb::state::option_scoped_to_a_named_resource`)
-/// rather than listed here.
+/// in this map too: the catalogue describes them, and one of them belongs to a
+/// configuration exactly where that configuration names the resource it is set
+/// on — so [`expected_resolved`] puts them in force for the resources a
+/// configuration names and leaves them out of a set that names none. WHICH they
+/// are is read from the service
+/// (`eb::state::option_scoped_to_a_named_resource`) rather than listed here.
 ///
 /// This is the catalogue a configuration set for that platform version resolves
 /// against, read from the operation that owns it rather than from a list written
@@ -116,9 +117,6 @@ async fn published_defaults(
     .await;
     option_descriptions(&answer)
         .into_iter()
-        .filter(|option| {
-            !eb::state::option_scoped_to_a_named_resource(&option.namespace, &option.name)
-        })
         .map(|option| {
             (
                 (option.namespace, option.name),
@@ -206,16 +204,49 @@ fn expected_resolved(
                 )
             })
             .collect();
-    resolved.extend(defaults.iter().map(|((namespace, option_name), value)| {
-        (
-            (
-                namespace.clone(),
-                option_name.clone(),
-                bound_resource(namespace, option_name, set),
-            ),
-            value.clone(),
-        )
-    }));
+    resolved.extend(
+        defaults
+            .iter()
+            // An option set on a NAMED resource is in force for the resources
+            // this configuration names, below, not for the set as a whole.
+            .filter(|((namespace, option_name), _)| {
+                !eb::state::option_scoped_to_a_named_resource(namespace, option_name)
+            })
+            .map(|((namespace, option_name), value)| {
+                (
+                    (
+                        namespace.clone(),
+                        option_name.clone(),
+                        bound_resource(namespace, option_name, set),
+                    ),
+                    value.clone(),
+                )
+            }),
+    );
+    // Naming a resource puts the WHOLE option set the platform defines for such
+    // a resource in the configuration, scoped to that name: the written
+    // settings below are in force over those defaults.
+    for (namespace, option_name, _, resource_name) in written {
+        if resource_name.is_empty()
+            || !eb::state::option_scoped_to_a_named_resource(namespace, option_name)
+        {
+            continue;
+        }
+        for ((scoped_namespace, scoped_name), value) in defaults {
+            if scoped_namespace == namespace
+                && eb::state::option_scoped_to_a_named_resource(scoped_namespace, scoped_name)
+            {
+                resolved.insert(
+                    (
+                        scoped_namespace.clone(),
+                        scoped_name.clone(),
+                        resource_name.clone(),
+                    ),
+                    value.clone(),
+                );
+            }
+        }
+    }
     for (namespace, option_name, value, resource_name) in written {
         let on = if resource_name.is_empty() {
             bound_resource(namespace, option_name, set)

@@ -525,15 +525,24 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
                 ((*namespace).to_string(), (*option_name).to_string())
             })
             .collect();
-        for ((_, namespace, option_name, identifier, origin), (_, _, _, carries_a_value)) in
+        for ((resource_name, namespace, option_name, identifier, origin), (_, _, _, carries_a_value)) in
             details.iter().zip(reported_settings(&read))
         {
+            // An option the configuration sets on a resource it NAMES
+            // configures a resource the SERVICE creates for the environment (a
+            // scheduled scaling action of its Auto Scaling group), so the layer
+            // behind its value is the service rather than the set that named it
+            // — RECORDED BEHAVIOUR, same source as the rest of this suite.
+            let on_a_named_resource = !resource_name.is_empty()
+                && eb::state::option_scoped_to_a_named_resource(namespace, option_name);
             // The layer that HOLDS a setting the configuration set carries is
             // the saved configuration itself where the set is a template —
             // identified by that template's own name — and the API where a
             // request wrote the setting onto a running environment.
             let (expected_origin, expected_identifier) =
-                if written.contains(&(namespace.clone(), option_name.clone())) {
+                if written.contains(&(namespace.clone(), option_name.clone()))
+                    && !on_a_named_resource
+                {
                     if case.template {
                         (eb::state::OPTION_SOURCE_SAVED_CONFIG, name)
                     } else {

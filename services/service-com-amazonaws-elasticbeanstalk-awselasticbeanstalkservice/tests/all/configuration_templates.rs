@@ -188,10 +188,10 @@ pub(crate) fn expected_options(
 /// not the inherited default, rather than restating a catalogue of a hundred
 /// options in every row. An option the catalogue does not define (an application
 /// environment variable the caller names) is never a default, so it always
-/// counts as an override, and neither is a setting that names a `ResourceName`
-/// of its OWN — one that is not the resource of the environment stack the option
-/// is set on anyway (`eb::state::bound_stack_resource`), which every reported
-/// setting for such an option carries whether a caller wrote it or not.
+/// counts as an override; an option the configuration sets on a resource it
+/// NAMES is one exactly where its value is not that option's published default,
+/// because naming the resource puts the whole option set of it in the
+/// configuration at those defaults.
 ///
 /// WHICH catalogue is read is taken from the description itself: every
 /// configuration set reports the platform version it is for, so a row that moves
@@ -207,28 +207,27 @@ pub(crate) fn overridden_options(answer: &Answer) -> Vec<(String, String, String
     let stack = answer
         .value("SolutionStackName")
         .and_then(eb::state::solution_stack_named);
-    // Worker-tier options included, so an option is recognised at its default
-    // whichever tier the configuration set is for.
-    let catalog = eb::state::published_configuration_options(stack, true);
+    // Worker-tier options included, and the options a configuration sets on a
+    // resource it NAMES too, so an option is recognised at its default whichever
+    // tier the configuration set is for and whether it is set on the environment
+    // as a whole or on one resource of it.
+    let catalog = eb::state::described_configuration_options(stack, true);
     let supplied = eb::state::platform_supplied_options(stack);
     let mut overrides: Vec<(String, String, String, String)> = reported_options(answer)
         .into_iter()
-        .filter(|(namespace, option_name, value, resource_name)| {
+        .filter(|(namespace, option_name, value, _)| {
             let supplied_by_the_platform = supplied
                 .iter()
                 .any(|(supplied_namespace, supplied_name)| {
                     *supplied_namespace == namespace.as_str()
                         && *supplied_name == option_name.as_str()
                 });
-            let on_a_resource_of_its_own = !resource_name.is_empty()
-                && !eb::state::names_the_bound_stack_resource(namespace, option_name, resource_name);
             !supplied_by_the_platform
-                && (on_a_resource_of_its_own
-                    || !catalog.iter().any(|option| {
-                        option.namespace == namespace.as_str()
-                            && option.name == option_name.as_str()
-                            && option.default_value == value.as_str()
-                    }))
+                && !catalog.iter().any(|option| {
+                    option.namespace == namespace.as_str()
+                        && option.name == option_name.as_str()
+                        && option.default_value == value.as_str()
+                })
         })
         .collect();
     overrides.sort();

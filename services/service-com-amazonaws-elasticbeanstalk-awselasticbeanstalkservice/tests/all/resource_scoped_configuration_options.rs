@@ -19,7 +19,9 @@
 //! Such an option belongs to the resource the configuration names rather than to
 //! the configuration set as a whole, which is the other half of the rule: a read
 //! of a set that names no such resource reports no setting of it, and a set that
-//! names one reports that setting on that resource.
+//! names one reports the whole option set of that resource on it — the settings
+//! the configuration holds for it beside the published default of every other
+//! option of the same resource.
 //!
 //! The resource a specification names is resolved against what a resource of the
 //! environment's stack can be CALLED: a `ResourceName` longer than a stack
@@ -561,22 +563,39 @@ async fn an_option_of_a_named_resource_is_in_a_configuration_only_where_it_names
             .filter(|(namespace, _, _, _)| namespace == SCHEDULED)
             .collect();
         reported.sort();
-        let mut expected: Vec<(String, String, String, String)> = written
-            .iter()
-            .map(|(namespace, option_name, value, resource_name)| {
-                (
-                    (*namespace).to_string(),
-                    (*option_name).to_string(),
-                    (*value).to_string(),
+        // A configuration that NAMES one of those resources holds the WHOLE
+        // option set of it: the settings the configuration was written with, and
+        // the published default behind every other option of that resource.
+        let mut named: Vec<&str> = Vec::new();
+        for (_, _, _, resource_name) in &written {
+            if !named.contains(resource_name) {
+                named.push(resource_name);
+            }
+        }
+        let mut expected: Vec<(String, String, String, String)> = Vec::new();
+        for resource_name in &named {
+            for option in SCHEDULED_OPTIONS {
+                let value = written
+                    .iter()
+                    .find(|(_, option_name, _, named_resource)| {
+                        (*option_name, *named_resource) == (option.name, *resource_name)
+                    })
+                    .map(|(_, _, value, _)| (*value).to_string())
+                    .or_else(|| option.default_value.map(str::to_string))
+                    .unwrap_or_default();
+                expected.push((
+                    SCHEDULED.to_string(),
+                    option.name.to_string(),
+                    value,
                     (*resource_name).to_string(),
-                )
-            })
-            .collect();
+                ));
+            }
+        }
         expected.sort();
         assert_eq!(
             reported, expected,
-            "case {case:?}: expected the set to hold exactly the scheduled settings it was \
-             written with, got {reported:?}"
+            "case {case:?}: expected the set to hold the whole option set of every action it \
+             schedules and nothing of an action it names none of, got {reported:?}"
         );
 
         // The catalogue describes the namespace's options whatever the set

@@ -755,6 +755,163 @@ pub(super) const OPTION_DESCRIPTIONS: &[OptionDescription] = &[
         "SSLCertificateId",
         "ARN of the certificate the load balancer presents on its HTTPS listener.",
     ),
+    (
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        OPTION_INSTANCE_PORT,
+        "Port the load balancer's listener forwards the requests it accepts to on the \
+         environment's instances.",
+    ),
+    (
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        "InstanceProtocol",
+        "Protocol the load balancer's listener speaks to the environment's instances.",
+    ),
+    (
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        "ListenerEnabled",
+        "Whether the load balancer serves this listener's port at all.",
+    ),
+    (
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        "ListenerProtocol",
+        "Protocol the load balancer's listener accepts connections in.",
+    ),
+    (
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        "PolicyNames",
+        "Policies of the load balancer that apply to this listener.",
+    ),
+    (
+        NAMESPACE_ELB_DEFAULT_LISTENER,
+        OPTION_SSL_CERTIFICATE_ID,
+        "ARN of the certificate the load balancer presents on this listener.",
+    ),
+    (
+        NAMESPACE_ELB_POLICIES,
+        "ConnectionDrainingEnabled",
+        "Whether the load balancer lets an in-flight request finish on an instance it is \
+         taking out of service.",
+    ),
+    (
+        NAMESPACE_ELB_POLICIES,
+        "ConnectionDrainingTimeout",
+        "Seconds the load balancer keeps draining connections to an instance it is taking out \
+         of service.",
+    ),
+    (
+        NAMESPACE_ELB_POLICIES,
+        "ConnectionSettingIdleTimeout",
+        "Seconds the load balancer holds an idle connection open before closing it.",
+    ),
+    (
+        NAMESPACE_ELB_POLICIES,
+        "LoadBalancerPorts",
+        "Load balancer ports the policies of this namespace apply to.",
+    ),
+    (
+        NAMESPACE_ELB_POLICIES,
+        "Stickiness Cookie Expiration",
+        "Seconds a session affinity cookie the load balancer issues stays valid for.",
+    ),
+    (
+        NAMESPACE_ELB_POLICIES,
+        "Stickiness Policy",
+        "Whether the load balancer binds a session to the instance that first served it.",
+    ),
+    (
+        NAMESPACE_CONTROL,
+        "DefaultSSHPort",
+        "Port the environment's instances accept shell connections on.",
+    ),
+    (
+        NAMESPACE_CONTROL,
+        "LaunchTimeout",
+        "Seconds to wait for a launch to finish before it is considered failed, or 0 for the \
+         platform's own limit.",
+    ),
+    (
+        NAMESPACE_CONTROL,
+        "LaunchType",
+        "How the environment's instances are launched and replaced.",
+    ),
+    (
+        NAMESPACE_CONTROL,
+        "RollbackLaunchOnFailure",
+        "Whether a launch that fails is rolled back to the configuration it started from.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "DeregistrationDelay",
+        "Seconds an instance being taken out of service keeps serving the requests already \
+         sent to it.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "HealthCheckInterval",
+        "Seconds between two health checks of this process.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "HealthCheckPath",
+        "Path the health check of this process requests.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "HealthCheckTimeout",
+        "Seconds a health check of this process may take before it counts as failed.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "HealthyThresholdCount",
+        "Consecutive successful health checks after which this process counts as healthy.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "MatcherHTTPCode",
+        "HTTP status codes a health check of this process accepts as successful.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        OPTION_PORT,
+        "Port this process listens for the requests the load balancer forwards on.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "Protocol",
+        "Protocol this process speaks on its port.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "StickinessEnabled",
+        "Whether the load balancer binds a session to one instance of this process.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "StickinessLBCookieDuration",
+        "Seconds a session affinity cookie for this process stays valid for.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "StickinessType",
+        "Which cookie the load balancer binds a session to this process with.",
+    ),
+    (
+        NAMESPACE_DEFAULT_PROCESS,
+        "UnhealthyThresholdCount",
+        "Consecutive failed health checks after which this process counts as unhealthy.",
+    ),
+    (
+        NAMESPACE_TRAFFIC_SPLITTING,
+        "NewVersionPercent",
+        "Share of the environment's incoming requests a traffic-splitting deployment sends to \
+         the new version first.",
+    ),
+    (
+        NAMESPACE_TRAFFIC_SPLITTING,
+        "EvaluationTime",
+        "Minutes a traffic-splitting deployment watches that share of requests before shifting \
+         the rest.",
+    ),
 ];
 
 /// The description the option reference states for the option
