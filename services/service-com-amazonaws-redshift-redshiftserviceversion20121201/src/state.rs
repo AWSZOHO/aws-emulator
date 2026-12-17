@@ -2002,14 +2002,41 @@ pub const EVENT_SUBSCRIPTION_QUOTA: usize = 10_000;
 /// released by `DeleteAuthenticationProfile`.
 pub const AUTHENTICATION_PROFILE_QUOTA: usize = 10_000;
 
-/// Why a request naming no authentication profile is refused.
+/// Which sentence an `AuthenticationProfileNotFoundFault` is worded with.
 ///
-/// Shared by every operation that looks one up — the read, the modify and the
-/// delete — so a client sees one message for one condition. The sentence has NO
-/// variable part: it names neither the profile the request asked about nor
-/// anything else about the request, and tells the caller what to check instead.
-pub const AUTHENTICATION_PROFILE_NOT_FOUND: &str =
-    "The authentication profile does not exist. Check the name and try the operation again.";
+/// The same split as [`SnapshotCopyGrantNotFoundWording`]: the fault's status
+/// (404) and awsQuery code (`AuthenticationProfileNotFoundFault`) are what the
+/// model fixes, while the fixed text is an attribute of the OPERATION. Neither
+/// sentence has a variable part — neither names the profile the request asked
+/// about — and both tell the caller what to check instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthenticationProfileNotFoundWording {
+    /// `The authentication profile does not exist. Check the name and try the
+    /// operation again.` — what the operations whose TARGET is the profile
+    /// answer: `DeleteAuthenticationProfile` and `ModifyAuthenticationProfile`.
+    CheckTheName,
+    /// `The authentication profile does not exist. Check the name of the
+    /// authentication profile and try the operation again.` — what the READ,
+    /// `DescribeAuthenticationProfiles`, answers: the sentence names WHICH name
+    /// to check, because a read may be asked about a profile the caller never
+    /// held.
+    CheckTheProfileName,
+}
+
+/// The `AuthenticationProfileNotFoundFault` message `wording` words.
+pub fn authentication_profile_not_found_message(
+    wording: AuthenticationProfileNotFoundWording,
+) -> &'static str {
+    match wording {
+        AuthenticationProfileNotFoundWording::CheckTheName => {
+            "The authentication profile does not exist. Check the name and try the operation again."
+        }
+        AuthenticationProfileNotFoundWording::CheckTheProfileName => {
+            "The authentication profile does not exist. \
+             Check the name of the authentication profile and try the operation again."
+        }
+    }
+}
 
 /// Why a create under a name the account already holds a profile under is
 /// refused, naming that profile.
@@ -3902,6 +3929,23 @@ pub const MAX_RECORDS_WINDOW: MaxRecordsWindow = MaxRecordsWindow {
     min: MAX_RECORDS_MIN,
     max: MAX_RECORDS_MAX,
     above_maximum: AboveWindowMaximum::Served,
+};
+
+/// `DescribeSnapshotCopyGrants`'s own `MaxRecords` window.
+///
+/// The same two bounds the `Describe*` family publishes
+/// (`smithy_query(query="doc", shape="DescribeSnapshotCopyGrantsMessage",
+/// member="MaxRecords")` — "Default: 100 … Constraints: minimum 20, maximum
+/// 100"), but this operation ENFORCES both of them: a page size above the
+/// maximum is recorded refused with the out-of-window sentence naming the two
+/// bounds, rather than served clamped the way the rest of the family serves it
+/// ([`MAX_RECORDS_WINDOW`]). Which of the two a window means is an attribute of
+/// the window rather than of the pager, so this operation pages under its own.
+pub const SNAPSHOT_COPY_GRANT_MAX_RECORDS_WINDOW: MaxRecordsWindow = MaxRecordsWindow {
+    default: MAX_RECORDS_DEFAULT,
+    min: MAX_RECORDS_MIN,
+    max: MAX_RECORDS_MAX,
+    above_maximum: AboveWindowMaximum::Refused,
 };
 
 /// `DescribeTags`'s own `MaxRecords` window.

@@ -380,6 +380,123 @@ async fn a_schedule_of_a_published_type_that_states_no_schedule_is_refused_as_in
     }
 }
 
+/// A scheduled action's schedule must leave at least an hour between two
+/// invocations ([`state::MIN_SCHEDULED_ACTION_INTERVAL`]): a schedule stating a
+/// faster cadence is refused `InvalidSchedule` with the service's fixed
+/// sentence, by the create and by the modify alike, and the stored action keeps
+/// the schedule it had.
+///
+/// The rows span the cadence the expression STATES rather than one spelling of
+/// it: the step forms a sub-hourly cron is written in, the bound itself, and the
+/// slower schedules on the other side of it — including the one-time `at`
+/// expression, which has no interval between invocations at all.
+#[tokio::test]
+async fn a_schedule_firing_more_often_than_once_an_hour_is_refused() {
+    let emulator = Emulator::new();
+    available_cluster(&emulator, "interval-cluster").await;
+
+    // The sentence this class of refusal carries: entirely fixed text, naming
+    // neither the expression the caller sent nor the action it was for.
+    let refusal = "The time interval between schedule times must be at least one hour.";
+
+    // Each row: the case, the schedule, and whether the service takes it.
+    for (case, schedule, served) in [
+        ("a cron firing every half hour", "cron(0/30 * * * ? *)", false),
+        ("a cron firing every minute", "cron(* * * * ? *)", false),
+        ("a cron firing every five minutes", "cron(0/5 * * * ? *)", false),
+        ("a cron firing at two minutes of each hour", "cron(0,30 * * * ? *)", false),
+        ("a cron firing on the hour", "cron(0 * * * ? *)", true),
+        ("a cron firing once a day", "cron(30 2 * * ? *)", true),
+        ("a cron firing once a week", WEEKLY_CRON, true),
+        ("a one-time at expression", "at(2099-03-04T17:27:00)", true),
+    ] {
+        let name = "interval-action";
+        let answer = create_pause_action(&emulator, name, "interval-cluster", schedule).await;
+        if served {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected the schedule served with 200, got {} with body {}",
+                answer.status, answer.body
+            );
+            let deleted = emulator
+                .call("DeleteScheduledAction", &[("ScheduledActionName", name)])
+                .await;
+            assert_eq!(
+                deleted.status, 200,
+                "case {case:?}: expected the action released, got {} with body {}",
+                deleted.status, deleted.body
+            );
+        } else {
+            assert_eq!(
+                (answer.status, answer.error_code().as_deref()),
+                (400, Some("InvalidSchedule")),
+                "case {case:?}: expected 400 InvalidSchedule, got {} / {:?} with body {}",
+                answer.status,
+                answer.error_code(),
+                answer.body
+            );
+            assert_eq!(
+                answer.text("Message").as_deref(),
+                Some(refusal),
+                "case {case:?}: expected the message {refusal:?}, got {:?}",
+                answer.text("Message")
+            );
+            let read = describe_one(&emulator, name).await;
+            assert_eq!(
+                read.error_code().as_deref(),
+                Some("ScheduledActionNotFound"),
+                "case {case:?}: expected the refused create to store nothing, got body {}",
+                read.body
+            );
+        }
+    }
+
+    // The CHANGE path holds a schedule to the same rule, and the action keeps the
+    // schedule it was created with.
+    let created =
+        create_pause_action(&emulator, "interval-held", "interval-cluster", WEEKLY_CRON).await;
+    assert_eq!(
+        created.status, 200,
+        "case seed the action a modify changes: expected 200, got {} with body {}",
+        created.status, created.body
+    );
+    for (case, schedule) in [
+        ("a modify to a half-hourly cron", "cron(0/30 * * * ? *)"),
+        ("a modify to a minutely cron", "cron(* * * * ? *)"),
+    ] {
+        let answer = emulator
+            .call(
+                "ModifyScheduledAction",
+                &[
+                    ("ScheduledActionName", "interval-held"),
+                    ("Schedule", schedule),
+                ],
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_deref()),
+            (400, Some("InvalidSchedule")),
+            "case {case:?}: expected 400 InvalidSchedule, got {} / {:?} with body {}",
+            answer.status,
+            answer.error_code(),
+            answer.body
+        );
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some(refusal),
+            "case {case:?}: expected the message {refusal:?}, got {:?}",
+            answer.text("Message")
+        );
+        let read = describe_one(&emulator, "interval-held").await;
+        assert_eq!(
+            read.text("Schedule").as_deref(),
+            Some(WEEKLY_CRON),
+            "case {case:?}: expected the action to keep {WEEKLY_CRON:?}, got {:?}",
+            read.text("Schedule")
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_action_this_account_does_not_hold_is_not_found_for_every_operation_naming_one() {
     let emulator = Emulator::new();

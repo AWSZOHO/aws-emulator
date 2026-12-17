@@ -58,16 +58,31 @@ pub const MAX_SCHEDULE_DEFINITIONS: usize = 100;
 /// for every expression type a schedule may be written in.
 pub const MIN_SCHEDULE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// How many consecutive invocations of a CALENDAR definition are compared to
+/// How many consecutive invocations of a CALENDAR schedule are compared to
 /// find the shortest interval it fires at (see
-/// [`SnapshotScheduleDefinition::shortest_interval`]).
+/// [`SnapshotScheduleDefinition::shortest_interval`] and
+/// [`super::scheduled_actions::ScheduledActionSchedule::shortest_interval`]).
 ///
 /// A rate expression states its interval outright; a cron one names calendar
 /// instants, so the interval it states is the smallest gap between the instants
 /// it names. A day's worth of consecutive invocations covers every pattern the
 /// minute and hour fields can repeat within a day, and bounds the walk one
 /// definition can ask for.
-const CRON_INTERVAL_SAMPLE: usize = 24;
+pub(crate) const CRON_INTERVAL_SAMPLE: usize = 24;
+
+/// The smallest gap between two consecutive instants of `sample`, and `None`
+/// when it holds fewer than two.
+///
+/// ONE reading of "how often does this fire" for both schedule families (see
+/// [`CRON_INTERVAL_SAMPLE`]), so the floor each of them enforces is decided the
+/// same way. An instant pair this cannot subtract contributes no gap rather
+/// than failing the walk.
+pub(crate) fn shortest_gap(sample: &[SystemTime]) -> Option<Duration> {
+    sample
+        .windows(2)
+        .filter_map(|pair| pair[1].duration_since(pair[0]).ok())
+        .min()
+}
 
 /// How long after the `ModifySnapshotSchedule` call that starts it the change to
 /// a schedule a cluster is associated with falls due.
@@ -201,6 +216,19 @@ const RATE_UNITS: [(&str, Duration); 6] = [
     ("days", Duration::from_secs(24 * 60 * 60)),
 ];
 
+/// How many fields a snapshot schedule's cron DEFINITION carries: the minute,
+/// the hour and the day-of-month, and no more.
+///
+/// Source: `smithy_query(query="doc", shape="CreateSnapshotScheduleMessage",
+/// member="ScheduleDefinitions")` — "for example \"cron(30 12 *)\"", the
+/// service's only published example of a definition, and the recorded refusal of
+/// a definition carrying any other count, which states the expected count
+/// outright ([`schedule_definition_field_count_message`]). A snapshot schedule
+/// therefore reads a NARROWER cron expression than a scheduled action, whose own
+/// member documents the whole six-field format
+/// ([`CRON_FIELDS_WITH_YEAR`]).
+pub const CRON_FIELDS_IN_DEFINITION: usize = CRON_FIELDS_MINIMUM;
+
 /// How many fields the SHORTEST cron expression this service reads carries:
 /// the minute, the hour and the day-of-month.
 ///
@@ -281,17 +309,13 @@ impl SnapshotScheduleDefinition {
     ///
     /// A rate expression states the interval outright. A cron one names
     /// calendar instants, so the interval it states is the smallest gap between
-    /// consecutive instants it names, taken over a bounded sample of them
-    /// ([`CRON_INTERVAL_SAMPLE`]) from `after`.
+    /// consecutive instants it names ([`shortest_gap`]), taken over a bounded
+    /// sample of them ([`CRON_INTERVAL_SAMPLE`]) from `after`.
     #[must_use]
     pub fn shortest_interval(&self, after: SystemTime) -> Option<Duration> {
         match self {
             Self::Rate(interval) => Some(*interval),
-            Self::Cron(_) => self
-                .upcoming(after, CRON_INTERVAL_SAMPLE)
-                .windows(2)
-                .filter_map(|pair| pair[1].duration_since(pair[0]).ok())
-                .min(),
+            Self::Cron(_) => shortest_gap(&self.upcoming(after, CRON_INTERVAL_SAMPLE)),
         }
     }
 }
@@ -342,8 +366,8 @@ pub(crate) fn expression_body<'a>(expression: &'a str, kind: &str) -> Option<&'a
 /// those two expression types are the ones a schedule is read from and any other
 /// is [`ScheduleDefinitionRefusal::Unsupported`]. A rate expression names a
 /// positive interval; a cron expression names the calendar instants of the
-/// documented AWS cron format, whole or down to its leading fields (see
-/// [`CRON_FIELDS_MINIMUM`]), read in UTC.
+/// documented AWS cron format, in exactly the three fields a definition carries
+/// (see [`CRON_FIELDS_IN_DEFINITION`]), read in UTC.
 pub fn parse_schedule_definition(
     definition: &str,
 ) -> Result<SnapshotScheduleDefinition, ScheduleDefinitionRefusal> {
@@ -419,16 +443,39 @@ fn parse_rate_expression(
 
 /// A `cron(...)` body as the schedule it states.
 ///
-/// A field the expression omits stands for every value of it (see
-/// [`CRON_FIELDS_MINIMUM`]), so the trailing fields are filled with the `*` that
-/// spells exactly that before the whole expression is read.
+/// A definition carries exactly [`CRON_FIELDS_IN_DEFINITION`] fields, and one
+/// carrying another count is refused for that count alone
+/// ([`schedule_definition_field_count_message`]) — before the expression is read
+/// as a schedule at all, so the refusal is about the shape of the definition and
+/// not about the instants it would have named.
 fn parse_cron_expression(
     definition: &str,
     body: &str,
 ) -> Result<SnapshotScheduleDefinition, ScheduleDefinitionRefusal> {
+    let fields = body.split_whitespace().count();
+    if fields != CRON_FIELDS_IN_DEFINITION {
+        return Err(ScheduleDefinitionRefusal::Invalid(
+            schedule_definition_field_count_message(definition, fields),
+        ));
+    }
     let schedule = parse_cron_body(body)
         .ok_or_else(|| ScheduleDefinitionRefusal::Invalid(invalid_schedule_message(definition)))?;
     Ok(SnapshotScheduleDefinition::Cron(Box::new(schedule)))
+}
+
+/// Why a cron definition carrying other than [`CRON_FIELDS_IN_DEFINITION`]
+/// fields is refused, naming the definition and the count it carried.
+///
+/// Recorded Amazon Redshift wording: the whole request's definitions are
+/// validated and the failures reported together, so the sentence is the fixed
+/// text `Schedule definitions failed validation: [Definition `, ` failed due to
+/// Invalid field count `, ` provided. Expecting 3 fields in definition `, `]`,
+/// with the offending definition and its field count as the variable parts. Only
+/// the definitions that failed are named, and no schedule is stored.
+pub fn schedule_definition_field_count_message(definition: &str, fields: usize) -> String {
+    format!(
+        "Schedule definitions failed validation: [Definition {definition} failed due to Invalid field count {fields} provided. Expecting {CRON_FIELDS_IN_DEFINITION} fields in definition {definition}]"
+    )
 }
 
 /// The body of a `cron(...)` expression — what stands inside its brackets — as

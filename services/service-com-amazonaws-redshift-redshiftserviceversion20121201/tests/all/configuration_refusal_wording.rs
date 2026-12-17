@@ -18,9 +18,10 @@
 //! same missing identifier can answer differently, and one operation's sentence
 //! does not change with the identifier's shape.
 //!
-//! The authentication profile family shows the same split one step further: a
-//! name that identifies no profile is answered with one fixed sentence naming
-//! no profile, while a write whose profile map the service cannot read — no
+//! The authentication profile family shows the same split one step further:
+//! the sentence belongs to the operation even where it carries no variable part
+//! at all — the READ names which name to check and the two WRITE paths say only
+//! "the name" — while a write whose profile map the service cannot read — no
 //! JSON document, no map, or a map with no setting in it — is answered with the
 //! profile-map sentence instead.
 //!
@@ -567,11 +568,16 @@ async fn a_grant_name_already_taken_is_refused_naming_the_requested_identifier()
 
 // ------------------------------------------------------- authentication profiles
 
-/// The one sentence every authentication profile LOOKUP answers when the name
+/// The sentence the authentication profile WRITE paths answer when the name
 /// identifies no profile. It carries NO variable part: the profile the request
 /// asked about is not named.
-const PROFILE_NOT_FOUND: &str =
+const PROFILE_NOT_FOUND_ON_WRITE: &str =
     "The authentication profile does not exist. Check the name and try the operation again.";
+
+/// The sentence the READ answers for the same condition: the operation's own,
+/// naming WHICH name to check and no profile. Fixed text too.
+const PROFILE_NOT_FOUND_ON_READ: &str = "The authentication profile does not exist. \
+     Check the name of the authentication profile and try the operation again.";
 
 /// The one sentence the service answers when the profile map a write carries is
 /// not one it can read: the content is no JSON document, no map, or a map with
@@ -607,7 +613,7 @@ async fn modify_profile(emulator: &Emulator, name: &str, content: &str) -> Answe
 }
 
 #[tokio::test]
-async fn every_authentication_profile_lookup_answers_one_sentence_naming_no_profile() {
+async fn every_authentication_profile_lookup_answers_its_operations_sentence_naming_no_profile() {
     let emulator = Emulator::new();
 
     let present = create_profile(&emulator, "ap-present", r#"{"Present":"1"}"#).await;
@@ -645,9 +651,9 @@ async fn every_authentication_profile_lookup_answers_one_sentence_naming_no_prof
         ),
     ] {
         // The read, the modify and the delete all answer the not-found fault,
-        // worded with one fixed sentence that names no profile — whatever
-        // profile map the modify carried.
-        for (action, answer) in [
+        // each worded with its OWN fixed sentence — and neither sentence names
+        // the profile, whatever profile map the modify carried.
+        for (action, answer, expected) in [
             (
                 "DescribeAuthenticationProfiles",
                 emulator
@@ -656,14 +662,17 @@ async fn every_authentication_profile_lookup_answers_one_sentence_naming_no_prof
                         &[("AuthenticationProfileName", name)],
                     )
                     .await,
+                PROFILE_NOT_FOUND_ON_READ,
             ),
             (
                 "ModifyAuthenticationProfile",
                 modify_profile(&emulator, name, r#"{"AllowDBUserOverride":"1"}"#).await,
+                PROFILE_NOT_FOUND_ON_WRITE,
             ),
             (
                 "ModifyAuthenticationProfile with a nested document",
                 modify_profile(&emulator, name, r#"{"Profile":{"Region":"eu-west-1"}}"#).await,
+                PROFILE_NOT_FOUND_ON_WRITE,
             ),
             (
                 "DeleteAuthenticationProfile",
@@ -673,6 +682,7 @@ async fn every_authentication_profile_lookup_answers_one_sentence_naming_no_prof
                         &[("AuthenticationProfileName", name)],
                     )
                     .await,
+                PROFILE_NOT_FOUND_ON_WRITE,
             ),
         ] {
             let lookup_case = format!("{action} on {case}");
@@ -682,7 +692,7 @@ async fn every_authentication_profile_lookup_answers_one_sentence_naming_no_prof
                 404,
                 "AuthenticationProfileNotFoundFault",
             );
-            assert_message(&lookup_case, &answer, PROFILE_NOT_FOUND);
+            assert_message(&lookup_case, &answer, expected);
             let message = answer.text("Message").unwrap_or_default();
             assert!(
                 !message.contains(name),

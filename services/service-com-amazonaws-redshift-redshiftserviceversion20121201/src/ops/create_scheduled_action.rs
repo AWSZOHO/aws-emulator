@@ -245,7 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`InvalidParameterValue`, the code Amazon Redshift answers such a
         // request with), while one of a published type that states no schedule
         // is the fault the model words for exactly that.
-        match st::parse_scheduled_action_schedule(&input.schedule) {
+        match st::check_scheduled_action_schedule(&input.schedule, ::std::time::SystemTime::now()) {
             Ok(_) => {}
             Err(st::ScheduleDefinitionRefusal::Unsupported(message)) => {
                 return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(

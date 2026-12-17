@@ -278,6 +278,43 @@ pub fn reboot_requires_available_cluster_message(cluster_identifier: &str) -> St
     format!("Cluster {cluster_identifier} is not in {STATUS_AVAILABLE} state to reboot.")
 }
 
+/// Why a `ModifyClusterMaintenance` cannot be served as the cluster stands,
+/// naming the state the cluster is in and the cluster the request named.
+///
+/// Recorded Amazon Redshift wording for this operation's
+/// `InvalidClusterStateFault` (awsQuery code `InvalidClusterState`): the fixed
+/// text is `You can't modify the cluster maintenance for `, ` clusters. Retry
+/// when the cluster ` and ` is ACTIVE.`, so the sentence names the operation's
+/// own remediation — wait for the cluster to serve again, then retry — rather
+/// than the shared precondition [`invalid_cluster_state_message`] states. The
+/// variable parts are the state the cluster is in and the identifier the request
+/// carried.
+///
+/// The state is named the way this family of sentences names a cluster's states:
+/// in upper case, with the serving state called `ACTIVE`, which is the name the
+/// pause and resume refusals use for it too ([`PAUSE_REQUIRES_ACTIVE_CLUSTER`],
+/// [`RESUME_REQUIRES_PAUSED_CLUSTER`]) rather than the `ClusterStatus` spelling
+/// a read reports.
+pub fn maintenance_requires_active_cluster_message(
+    cluster_identifier: &str,
+    status: &str,
+) -> String {
+    format!(
+        "You can't modify the cluster maintenance for {} clusters. Retry when the cluster {cluster_identifier} is {}.",
+        cluster_state_name(status),
+        cluster_state_name(STATUS_AVAILABLE),
+    )
+}
+
+/// The name a cluster's `ClusterStatus` is called by in a refusal sentence of
+/// the family above: upper case, and `ACTIVE` for the state a cluster serves in.
+fn cluster_state_name(status: &str) -> String {
+    if status == STATUS_AVAILABLE {
+        return "ACTIVE".to_string();
+    }
+    status.to_uppercase()
+}
+
 /// The IAM role associations a cluster reports for `arns`, each at `apply_status`.
 ///
 /// One rule for every path that puts roles on a cluster (`CreateCluster`,

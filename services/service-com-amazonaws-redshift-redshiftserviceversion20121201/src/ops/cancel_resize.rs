@@ -191,7 +191,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// Only a resize that is STILL RUNNING can be given up: a cluster that has
     /// never been resized, and one whose last resize has already finished, have no
     /// resize operation to cancel, which is what the modelled `ResizeNotFoundFault`
-    /// reports.
+    /// reports. And only an ELASTIC resize can be given up at all — a classic one
+    /// runs to the end, so it answers the modelled `UnsupportedOperationFault`
+    /// ([`crate::state::CLASSIC_RESIZE_CANNOT_BE_CANCELLED`]) and nothing about it
+    /// changes.
     async fn handle(
         &self,
         input: Self::Input,
@@ -237,6 +240,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CancelResizeErrorModeled::ResizeNotFoundFault(
                 ResizeNotFoundFault {
                     message: Some(st::resize_not_found_message(&input.cluster_identifier)),
+                },
+            )
+            .into());
+        }
+        // Only an ELASTIC resize can be given up: a classic one rebuilds the
+        // cluster on new nodes and runs to the end, so the cancel is refused and
+        // the resize is left exactly as it stands — it goes on to complete (see
+        // [`st::CLASSIC_RESIZE_CANNOT_BE_CANCELLED`]).
+        if store.clusters[position]
+            .resize
+            .as_ref()
+            .is_some_and(|resize| resize.resize_type == st::RESIZE_TYPE_CLASSIC)
+        {
+            return Err(CancelResizeErrorModeled::UnsupportedOperationFault(
+                UnsupportedOperationFault {
+                    message: Some(st::CLASSIC_RESIZE_CANNOT_BE_CANCELLED.to_string()),
                 },
             )
             .into());

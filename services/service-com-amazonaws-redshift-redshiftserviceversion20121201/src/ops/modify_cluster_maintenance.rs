@@ -239,7 +239,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ModifyClusterMaintenanceErrorModeled::InvalidClusterStateFault(
                     InvalidClusterStateFault {
-                        message: Some(st::invalid_cluster_state_message(
+                        // This operation's OWN sentence, which states its own
+                        // remediation rather than the shared precondition every
+                        // operation that needs a serving cluster states — see
+                        // [`st::maintenance_requires_active_cluster_message`].
+                        message: Some(st::maintenance_requires_active_cluster_message(
                             &input.cluster_identifier,
                             &status,
                         )),

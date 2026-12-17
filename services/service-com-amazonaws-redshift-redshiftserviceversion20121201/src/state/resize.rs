@@ -228,3 +228,13 @@ fn seconds_between(from: Instant, to: Instant) -> i64 {
 pub fn resize_not_found_message(cluster_identifier: &str) -> String {
     format!("No Resize found for Cluster {cluster_identifier}")
 }
+
+/// Why giving up a resize that moves the cluster onto new nodes is refused.
+///
+/// A classic resize rebuilds the cluster on new nodes and runs asynchronously to
+/// the end: only the elastic kind can be given up, so `CancelResize` answers a
+/// classic one with the modelled `UnsupportedOperationFault` (awsQuery code
+/// `UnsupportedOperation`) and the resize goes on. Recorded Amazon Redshift
+/// wording: entirely fixed text, naming neither the cluster nor the resize.
+pub const CLASSIC_RESIZE_CANNOT_BE_CANCELLED: &str =
+    "You cannot cancel resize request for Async Classic resize.";

@@ -29,7 +29,10 @@
 
 use super::*;
 
-use super::snapshot_schedules::{expression_body, parse_cron_body, system_time, utc_datetime};
+use super::snapshot_schedules::{
+    expression_body, parse_cron_body, shortest_gap, system_time, utc_datetime,
+    CRON_INTERVAL_SAMPLE,
+};
 use crate::ops::types::{CreateScheduledActionOutput, ScheduledActionType};
 
 /// The most scheduled actions this store holds, past which
@@ -153,6 +156,79 @@ impl ScheduledActionSchedule {
             }
         }
     }
+
+    /// The shortest interval between two consecutive invocations of this
+    /// schedule, and `None` when it fires too rarely — or too few times — for
+    /// the sample to see two of them.
+    ///
+    /// A one-time schedule fires once, so there is no interval between its
+    /// invocations at all. A cron one names calendar instants, so the interval
+    /// it states is the smallest gap between consecutive instants it names,
+    /// taken over a bounded sample of them from `after` — the same reading, and
+    /// the same sample, a snapshot schedule's definitions are held to
+    /// ([`super::snapshot_schedules::shortest_gap`]).
+    #[must_use]
+    pub fn shortest_interval(&self, after: SystemTime) -> Option<Duration> {
+        match self {
+            Self::At(_) => None,
+            Self::Cron(_) => shortest_gap(&self.upcoming(after, CRON_INTERVAL_SAMPLE)),
+        }
+    }
+}
+
+/// The shortest interval a scheduled action's schedule may fire at.
+///
+/// A scheduled action "triggers some Amazon Redshift API operations on a
+/// schedule", and the schedule times it triggers at must be at least an hour
+/// apart: a schedule stating invocations closer together than this is refused
+/// with the modelled `InvalidScheduleFault` and the action keeps the schedule it
+/// had. The model bounds `Schedule` nowhere (a plain string with no `@length`
+/// and no `@pattern`), so the floor is enforced here, on the interval the
+/// expression STATES rather than on its spelling — which is why it holds for
+/// every expression type a schedule may be written in.
+///
+/// Its own constant rather than the snapshot-schedule family's
+/// ([`super::snapshot_schedules::MIN_SCHEDULE_INTERVAL`]), which the two
+/// families happen to share the value of: each floor follows from its own
+/// family's contract, and they are refused with different sentences, so neither
+/// is the other's.
+pub const MIN_SCHEDULED_ACTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Why a schedule firing more often than [`MIN_SCHEDULED_ACTION_INTERVAL`] is
+/// refused.
+///
+/// Recorded Amazon Redshift wording for this class of `InvalidSchedule`:
+/// entirely fixed text stating the rule, with no part of the request in it —
+/// neither the expression the caller sent nor the action it was for.
+pub const SCHEDULE_INTERVAL_UNDER_AN_HOUR: &str =
+    "The time interval between schedule times must be at least one hour.";
+
+/// One `Schedule` of a scheduled action as the schedule it states, accepted only
+/// when that schedule is one the scheduler triggers on.
+///
+/// What every path that ACCEPTS a schedule reads it through, so the create path
+/// and the modify path hold a schedule to the same rule: it is read as the
+/// schedule it states ([`parse_scheduled_action_schedule`]), and one whose
+/// invocations are closer together than [`MIN_SCHEDULED_ACTION_INTERVAL`] states
+/// a cadence no scheduled action triggers at, which is
+/// [`ScheduleDefinitionRefusal::Invalid`].
+///
+/// `now` is the instant the calendar sample of a cron schedule starts from (see
+/// [`ScheduledActionSchedule::shortest_interval`]).
+pub fn check_scheduled_action_schedule(
+    schedule: &str,
+    now: SystemTime,
+) -> Result<ScheduledActionSchedule, ScheduleDefinitionRefusal> {
+    let parsed = parse_scheduled_action_schedule(schedule)?;
+    if parsed
+        .shortest_interval(now)
+        .is_some_and(|interval| interval < MIN_SCHEDULED_ACTION_INTERVAL)
+    {
+        return Err(ScheduleDefinitionRefusal::Invalid(
+            SCHEDULE_INTERVAL_UNDER_AN_HOUR.to_string(),
+        ));
+    }
+    Ok(parsed)
 }
 
 /// One `Schedule` of a scheduled action, read as the schedule it states, or why

@@ -58,27 +58,27 @@ const MODIFY_CASES: &[ModifyCase] = &[
     ModifyCase {
         case: "a rate replaced by a calendar expression",
         created: &["rate(1 day)"],
-        modified: &["cron(0 12 * * ? *)"],
+        modified: &["cron(0 12 *)"],
     },
     ModifyCase {
         case: "a calendar expression replaced by a rate",
-        created: &["cron(15 * * * ?)"],
+        created: &["cron(15 * *)"],
         modified: &["rate(90 minutes)"],
     },
     ModifyCase {
         case: "one definition replaced by three",
         created: &["rate(12 hours)"],
-        modified: &["rate(12 hours)", "cron(0 0 * * ? *)", "rate(100 minutes)"],
+        modified: &["rate(12 hours)", "cron(0 0 *)", "rate(100 minutes)"],
     },
     ModifyCase {
         case: "three definitions replaced by one",
-        created: &["rate(12 hours)", "cron(0 0 * * ? *)", "rate(100 minutes)"],
+        created: &["rate(12 hours)", "cron(0 0 *)", "rate(100 minutes)"],
         modified: &["cron(30 12 *)"],
     },
     ModifyCase {
         case: "the definitions reordered",
-        created: &["rate(12 hours)", "cron(0 0 * * ? *)"],
-        modified: &["cron(0 0 * * ? *)", "rate(12 hours)"],
+        created: &["rate(12 hours)", "cron(0 0 *)"],
+        modified: &["cron(0 0 *)", "rate(12 hours)"],
     },
     ModifyCase {
         case: "the same definitions again",
@@ -429,7 +429,7 @@ async fn a_definition_no_schedule_follows_from_leaves_the_schedule_as_it_was() {
         ("a rate whose value is not a number", vec!["rate(twelve hours)"]),
         ("a cron expression of too few fields", vec!["cron(30 12)"]),
         ("a cron expression of too many fields", vec!["cron(0 0 12 * * ? *)"]),
-        ("a cron field outside its range", vec!["cron(99 12 * * ? *)"]),
+        ("a cron field outside its range", vec!["cron(99 12 *)"]),
         (
             "one good definition and one bad one",
             vec!["rate(6 hours)", "rate(12 fortnights)"],
@@ -728,12 +728,12 @@ async fn a_change_to_a_definition_under_the_minimum_interval_is_refused() {
         ("half the bound", owned(&["rate(30 minutes)"]), Some(0)),
         (
             "a calendar definition firing every minute",
-            owned(&["cron(* * * * ?)"]),
+            owned(&["cron(* * *)"]),
             Some(0),
         ),
         (
             "a calendar definition firing twice an hour",
-            owned(&["cron(0,30 * * * ?)"]),
+            owned(&["cron(0,30 * *)"]),
             Some(0),
         ),
         (
@@ -745,7 +745,7 @@ async fn a_change_to_a_definition_under_the_minimum_interval_is_refused() {
         ("the bound stated in hours", owned(&["rate(1 hour)"]), None),
         (
             "a calendar definition firing once an hour",
-            owned(&["cron(15 * * * ?)"]),
+            owned(&["cron(15 * *)"]),
             None,
         ),
     ];

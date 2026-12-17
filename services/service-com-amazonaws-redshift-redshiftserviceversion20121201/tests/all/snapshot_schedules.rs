@@ -87,18 +87,18 @@ const CREATE_CASES: &[CreateCase] = &[
         invocation_suffix: None,
     },
     CreateCase {
-        case: "a cron expression with the year field",
+        case: "a cron expression at a fixed hour of every day",
         identifier: "schedule-cron-daily",
-        definitions: &["cron(0 12 * * ? *)"],
+        definitions: &["cron(0 12 *)"],
         description: Some("every day at noon UTC"),
         tags: &[],
         period_seconds: Some(24 * 60 * 60),
         invocation_suffix: Some("T12:00:00Z"),
     },
     CreateCase {
-        case: "a cron expression without the year field",
+        case: "a cron expression firing every hour",
         identifier: "schedule-cron-hourly",
-        definitions: &["cron(15 * * * ?)"],
+        definitions: &["cron(15 * *)"],
         description: None,
         tags: &[],
         period_seconds: Some(60 * 60),
@@ -119,7 +119,7 @@ const CREATE_CASES: &[CreateCase] = &[
     CreateCase {
         case: "two definitions of different types",
         identifier: "schedule-two-definitions",
-        definitions: &["rate(12 hours)", "cron(0 0 * * ? *)"],
+        definitions: &["rate(12 hours)", "cron(0 0 *)"],
         description: Some("twice a day and at midnight"),
         tags: &[("owner", "admin")],
         period_seconds: None,
@@ -533,6 +533,152 @@ async fn the_number_of_reported_invocations_is_the_number_asked_for() {
     }
 }
 
+/// A snapshot schedule's cron definition carries exactly the three fields the
+/// service's own published example is written in
+/// (`state::CRON_FIELDS_IN_DEFINITION`): the minute, the hour and the
+/// day-of-month. A definition carrying any other count refuses the WHOLE request
+/// — naming that definition and the count it carried — and nothing is stored,
+/// whether the request creates the schedule or changes one.
+///
+/// The rows span the field count on either side of the three the rule admits,
+/// from none at all to one past the longest cron format this service reads
+/// anywhere, and one row puts the offending definition beside a valid one.
+#[tokio::test]
+async fn a_cron_definition_carries_exactly_the_documented_field_count() {
+    let emulator = Emulator::new();
+    let expected_count = state::CRON_FIELDS_IN_DEFINITION;
+    // The sentence one offending definition earns, as Amazon Redshift words it.
+    let refusal = |definition: &str, fields: usize| {
+        format!(
+            "Schedule definitions failed validation: [Definition {definition} failed due to \
+             Invalid field count {fields} provided. Expecting {expected_count} fields in \
+             definition {definition}]"
+        )
+    };
+
+    // Each row: the case, the definitions the create carries, and the offending
+    // definition with its field count — `None` for a request the service serves.
+    for (case, definitions, offending) in [
+        ("no field at all", vec!["cron()"], Some(("cron()", 0))),
+        ("the minute alone", vec!["cron(30)"], Some(("cron(30)", 1))),
+        (
+            "the minute and the hour",
+            vec!["cron(30 12)"],
+            Some(("cron(30 12)", 2)),
+        ),
+        ("the three documented fields", vec!["cron(30 12 *)"], None),
+        (
+            "a fourth field",
+            vec!["cron(30 12 * *)"],
+            Some(("cron(30 12 * *)", 4)),
+        ),
+        (
+            "a fifth field",
+            vec!["cron(30 12 * * ?)"],
+            Some(("cron(30 12 * * ?)", 5)),
+        ),
+        (
+            "the six-field format a scheduled action is written in",
+            vec!["cron(30 18 * * ? *)"],
+            Some(("cron(30 18 * * ? *)", 6)),
+        ),
+        (
+            "a seventh field",
+            vec!["cron(0 0 12 * * ? *)"],
+            Some(("cron(0 0 12 * * ? *)", 7)),
+        ),
+        (
+            "a valid definition beside one of six fields",
+            vec!["cron(10 6 *)", "cron(30 18 * * ? *)"],
+            Some(("cron(30 18 * * ? *)", 6)),
+        ),
+        (
+            "two valid definitions",
+            vec!["cron(10 6 *)", "rate(12 hours)"],
+            None,
+        ),
+    ] {
+        let identifier = "schedule-field-count";
+        let params = create_params(Some(identifier), &definitions, None, &[], None, None);
+        let answer = call_with(&emulator, "CreateSnapshotSchedule", &params).await;
+        match offending {
+            None => {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case}: expected {definitions:?} served with 200, got {} with body {}",
+                    answer.status, answer.body
+                );
+                // Freed again, so the next row names the same identifier.
+                let deleted = emulator
+                    .call(
+                        "DeleteSnapshotSchedule",
+                        &[("ScheduleIdentifier", identifier)],
+                    )
+                    .await;
+                assert_eq!(
+                    deleted.status, 200,
+                    "case {case}: expected the schedule released, got {} with body {}",
+                    deleted.status, deleted.body
+                );
+            }
+            Some((definition, fields)) => {
+                assert_refused(case, &answer, 400, "InvalidSchedule");
+                assert_text(
+                    case,
+                    &answer,
+                    "Message",
+                    Some(&refusal(definition, fields)),
+                );
+                assert_eq!(
+                    stored_definitions(&emulator, identifier),
+                    None,
+                    "case {case}: the refused create stored a schedule"
+                );
+            }
+        }
+        assert_eq!(
+            stored_count(&emulator),
+            0,
+            "case {case}: expected the store left empty, got {} schedules",
+            stored_count(&emulator)
+        );
+    }
+
+    // The CHANGE path reads a definition through the same rule, and the schedule
+    // keeps the definitions it had.
+    let held = vec!["cron(10 6 *)"];
+    let created = call_with(
+        &emulator,
+        "CreateSnapshotSchedule",
+        &create_params(Some("schedule-field-count-held"), &held, None, &[], None, None),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "case seed the schedule a modify changes: expected 200, got {} with body {}",
+        created.status, created.body
+    );
+    for (case, definition, fields) in [
+        ("a modify to a six-field definition", "cron(30 18 * * ? *)", 6),
+        ("a modify to a two-field definition", "cron(30 12)", 2),
+    ] {
+        let answer = call_with(
+            &emulator,
+            "ModifySnapshotSchedule",
+            &modify_params("schedule-field-count-held", &[definition]),
+        )
+        .await;
+        assert_refused(case, &answer, 400, "InvalidSchedule");
+        assert_text(case, &answer, "Message", Some(&refusal(definition, fields)));
+        assert_eq!(
+            stored_definitions(&emulator, "schedule-field-count-held").as_deref(),
+            Some(["cron(10 6 *)".to_string()].as_slice()),
+            "case {case}: expected the schedule to keep its definition, got {:?}",
+            stored_definitions(&emulator, "schedule-field-count-held")
+        );
+    }
+}
+
 /// A definition the service reads no schedule from is refused with the fault the
 /// model declares for it, and nothing is stored: an expression TYPE the service
 /// does not offer is `ScheduleDefinitionTypeUnsupported`, and an offered type
@@ -598,7 +744,7 @@ async fn a_definition_no_schedule_follows_from_is_refused_with_nothing_stored() 
         ),
         (
             "a cron field outside its range",
-            vec!["cron(99 12 * * ? *)"],
+            vec!["cron(99 12 *)"],
             "InvalidSchedule",
         ),
         (
@@ -762,7 +908,7 @@ async fn the_identifier_is_what_snapshot_schedules_are_unique_on() {
         (
             "different definitions under the same identifier",
             "schedule-rate-hours",
-            vec!["cron(0 3 * * ? *)"],
+            vec!["cron(0 3 *)"],
         ),
     ] {
         let answer = call_with(
@@ -1296,17 +1442,17 @@ async fn a_definition_under_the_minimum_interval_is_refused_with_nothing_stored(
         // instants it names, so the same bound decides it.
         (
             "a calendar definition firing once an hour",
-            owned(&["cron(15 * * * ?)"]),
+            owned(&["cron(15 * *)"]),
             None,
         ),
         (
             "a calendar definition firing every minute",
-            owned(&["cron(* * * * ?)"]),
+            owned(&["cron(* * *)"]),
             Some(0),
         ),
         (
             "a calendar definition firing twice an hour",
-            owned(&["cron(0,30 * * * ?)"]),
+            owned(&["cron(0,30 * *)"]),
             Some(0),
         ),
         (

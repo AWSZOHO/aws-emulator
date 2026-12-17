@@ -204,7 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ModifyAuthenticationProfileErrorModeled::AuthenticationProfileNotFoundFault(
                     AuthenticationProfileNotFoundFault {
-                        message: Some(st::AUTHENTICATION_PROFILE_NOT_FOUND.to_string()),
+                        message: Some(
+                            st::authentication_profile_not_found_message(
+                                st::AuthenticationProfileNotFoundWording::CheckTheName,
+                            )
+                            .to_string(),
+                        ),
                     },
                 )
                 .into(),

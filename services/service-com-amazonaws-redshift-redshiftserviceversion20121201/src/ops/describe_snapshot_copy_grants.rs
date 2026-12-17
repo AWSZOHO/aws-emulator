@@ -188,10 +188,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Constraints: You can specify either the SnapshotCopyGrantName
-        // parameter or the Marker parameter, but not both."
+        // parameter or the Marker parameter, but not both." Amazon Redshift's
+        // own wording for this combination: entirely fixed text naming the two
+        // members, with nothing of the request in it.
         if input.snapshot_copy_grant_name.is_some() && input.marker.is_some() {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
-                "You can specify either the SnapshotCopyGrantName parameter or the Marker parameter, but not both.",
+                "SnapshotCopyGrantName and Marker cannot both be provided.",
             ));
         }
 
@@ -239,11 +241,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        let (start, end, next_marker) =
-            match st::page_bounds(input.marker.as_deref(), input.max_records, matched.len()) {
-                Ok(page) => page,
-                Err(message) => return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message)),
-            };
+        // This operation enforces BOTH bounds of the page-size window it
+        // publishes, so it pages under its own window rather than the family's
+        // (`st::SNAPSHOT_COPY_GRANT_MAX_RECORDS_WINDOW`).
+        let (start, end, next_marker) = match st::page_bounds_within(
+            st::SNAPSHOT_COPY_GRANT_MAX_RECORDS_WINDOW,
+            input.marker.as_deref(),
+            input.max_records,
+            matched.len(),
+        ) {
+            Ok(page) => page,
+            Err(message) => return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(message)),
+        };
 
         Ok(DescribeSnapshotCopyGrantsOutput {
             snapshot_copy_grants: Some(

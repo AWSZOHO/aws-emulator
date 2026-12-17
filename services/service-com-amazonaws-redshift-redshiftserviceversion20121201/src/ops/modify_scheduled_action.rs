@@ -260,12 +260,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The SCHEDULE a request carries is judged on the request alone, exactly
         // as the create judges it: the two paths cannot admit a different
-        // schedule.
+        // schedule — including the floor under the interval between two
+        // invocations, which the stored action keeps its own schedule when the
+        // request breaks.
         match input
             .schedule
             .as_deref()
-            .map(st::parse_scheduled_action_schedule)
-        {
+            .map(|schedule| {
+                st::check_scheduled_action_schedule(schedule, ::std::time::SystemTime::now())
+            }) {
             None | Some(Ok(_)) => {}
             Some(Err(st::ScheduleDefinitionRefusal::Unsupported(message))) => {
                 return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(

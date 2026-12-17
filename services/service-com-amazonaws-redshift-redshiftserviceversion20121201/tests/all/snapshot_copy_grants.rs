@@ -438,10 +438,12 @@ async fn reading_a_name_that_identifies_no_grant_is_refused() {
     );
 
     // "You can specify either the SnapshotCopyGrantName parameter or the Marker
-    // parameter, but not both."
+    // parameter, but not both." The refusal's sentence is Amazon Redshift's own
+    // fixed text naming the two members, whatever either of them carried.
     for (case, name, cursor) in [
         ("a stored name with a cursor", "grant-present", "0.deadbeef"),
         ("an unknown name with a cursor", "grant-absent", "0.deadbeef"),
+        ("a stored name with a cursor of another form", "grant-present", "nonsense"),
     ] {
         let answer = emulator
             .call(
@@ -450,6 +452,13 @@ async fn reading_a_name_that_identifies_no_grant_is_refused() {
             )
             .await;
         assert_refused(case, &answer, 400, "InvalidParameterCombination");
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some("SnapshotCopyGrantName and Marker cannot both be provided."),
+            "case {case}: expected the fixed combination sentence, got {:?} with body {}",
+            answer.text("Message"),
+            answer.body
+        );
     }
 }
 
@@ -556,19 +565,22 @@ async fn the_tag_filter_selects_whole_grants() {
     );
 }
 
-/// `DescribeSnapshotCopyGrants` hands out one page of the service's documented
-/// `MaxRecords` window at a time, with a `Marker` cursor a later call resumes the
-/// same sequence from.
+/// `DescribeSnapshotCopyGrants` hands out one page of the window it publishes at
+/// a time, with a `Marker` cursor a later call resumes the same sequence from,
+/// and REFUSES a page size outside that window.
 ///
-/// The window is the one every paginated `Describe*` of this service shares
-/// (`state::MAX_RECORDS_MIN` ..= `state::MAX_RECORDS_MAX`, applied by
-/// `state::page_bounds`), tested on each bound and one past it.
+/// The window is this operation's own
+/// (`state::SNAPSHOT_COPY_GRANT_MAX_RECORDS_WINDOW`, the documented 20..100 with
+/// BOTH bounds enforced), tested on each bound and one past each of them. The
+/// refusal's sentence is fixed text naming the two bounds and nothing of the
+/// request.
 #[tokio::test]
 async fn grants_are_paginated_over_the_documented_window() {
     let emulator = Emulator::new();
 
-    let minimum = state::MAX_RECORDS_MIN;
-    let maximum = state::MAX_RECORDS_MAX;
+    let window = state::SNAPSHOT_COPY_GRANT_MAX_RECORDS_WINDOW;
+    let minimum = window.min;
+    let maximum = window.max;
     let total = minimum as usize + 1;
     for ordinal in 0..total {
         let name = format!("grant-page-{ordinal:03}");
@@ -580,13 +592,18 @@ async fn grants_are_paginated_over_the_documented_window() {
         );
     }
 
+    // The sentence every out-of-window page size earns: the bounds the operation
+    // publishes, with no echo of the value the request named.
+    let out_of_window = format!("Invalid value for max records. Must be between {minimum} and {maximum}");
     for (case, max_records, accepted) in [
         ("one below the window", (minimum - 1).to_string(), false),
         ("at the window's minimum", minimum.to_string(), true),
         ("inside the window", ((minimum + maximum) / 2).to_string(), true),
         ("at the window's maximum", maximum.to_string(), true),
-        ("one past the window, which is served", (maximum + 1).to_string(), true),
+        ("one past the window", (maximum + 1).to_string(), false),
+        ("far past the window", (maximum * 10).to_string(), false),
         ("zero", "0".to_string(), false),
+        ("a negative page size", "-1".to_string(), false),
     ] {
         let answer = call_with(
             &emulator,
@@ -602,6 +619,13 @@ async fn grants_are_paginated_over_the_documented_window() {
             );
         } else {
             assert_refused(case, &answer, 400, "InvalidParameterValue");
+            assert_eq!(
+                answer.text("Message").as_deref(),
+                Some(out_of_window.as_str()),
+                "case {case}: expected the message {out_of_window:?}, got {:?} with body {}",
+                answer.text("Message"),
+                answer.body
+            );
         }
     }
 

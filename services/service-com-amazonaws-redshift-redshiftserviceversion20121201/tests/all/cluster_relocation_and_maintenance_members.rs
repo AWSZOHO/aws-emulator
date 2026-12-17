@@ -315,6 +315,127 @@ async fn a_deferral_deactivates_the_maintenance_window_for_the_span_it_covers() 
     );
 }
 
+/// `ModifyClusterMaintenance` takes a change only from a cluster that is
+/// SERVING: on any other state it is refused `InvalidClusterState` with this
+/// operation's own sentence — naming the state the cluster is in and the cluster
+/// the request named, and telling the caller to retry once it is serving again —
+/// and nothing of the request is persisted.
+///
+/// The rows span the state rather than one of them: a cluster whose compute is
+/// suspended and one the service is still provisioning, with a serving cluster as
+/// the control that the refusal is not blanket.
+#[tokio::test]
+async fn a_maintenance_change_is_refused_on_a_cluster_that_is_not_serving() {
+    let emulator = Emulator::new();
+    let identifier = "maintenance-state-cluster";
+
+    let created = emulator.create_minimal(identifier).await;
+    assert_eq!(
+        created.status, 200,
+        "case seed the cluster: expected CreateCluster served, got {} with body {}",
+        created.status, created.body
+    );
+    emulator
+        .poll_until(
+            "seed the cluster",
+            "DescribeClusters",
+            &[("ClusterIdentifier", identifier)],
+            |answer| answer.text("ClusterStatus").as_deref() == Some(state::STATUS_AVAILABLE),
+        )
+        .await;
+
+    // The control: a serving cluster takes the change, so the refusals below are
+    // about the STATE and not about the request.
+    let served = emulator
+        .call(
+            "ModifyClusterMaintenance",
+            &[
+                ("ClusterIdentifier", identifier),
+                ("DeferMaintenance", "false"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "case a serving cluster: expected the change served, got {} with body {}",
+        served.status, served.body
+    );
+
+    let paused = emulator
+        .call("PauseCluster", &[("ClusterIdentifier", identifier)])
+        .await;
+    assert_eq!(
+        paused.status, 200,
+        "case pause the cluster: expected PauseCluster served, got {} with body {}",
+        paused.status, paused.body
+    );
+    emulator
+        .poll_until(
+            "pause the cluster",
+            "DescribeClusters",
+            &[("ClusterIdentifier", identifier)],
+            |answer| answer.text("ClusterStatus").as_deref() == Some(state::STATUS_PAUSED),
+        )
+        .await;
+
+    // A cluster the service is still provisioning. The clock is stopped where it
+    // stands, so that state stays open however long the host takes over the calls
+    // inside it.
+    let provisioning = "maintenance-creating-cluster";
+    emulator.stop_clock();
+    let creating = emulator.create_minimal(provisioning).await;
+    assert_eq!(
+        creating.status, 200,
+        "case seed the provisioning cluster: expected CreateCluster served, got {} with body {}",
+        creating.status, creating.body
+    );
+
+    for (case, cluster, state_name) in [
+        ("a paused cluster", identifier, "PAUSED"),
+        ("a cluster still being provisioned", provisioning, "CREATING"),
+    ] {
+        let answer = emulator
+            .call(
+                "ModifyClusterMaintenance",
+                &[
+                    ("ClusterIdentifier", cluster),
+                    ("DeferMaintenance", "true"),
+                    ("DeferMaintenanceDuration", "7"),
+                ],
+            )
+            .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_deref()),
+            (400, Some("InvalidClusterState")),
+            "case {case}: expected 400 InvalidClusterState, got {} / {:?} with body {}",
+            answer.status,
+            answer.error_code(),
+            answer.body
+        );
+        let expected = format!(
+            "You can't modify the cluster maintenance for {state_name} clusters. \
+             Retry when the cluster {cluster} is ACTIVE."
+        );
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some(expected.as_str()),
+            "case {case}: expected the message {expected:?}, got {:?}",
+            answer.text("Message")
+        );
+        // Nothing of the refused request reached the cluster: it carries no
+        // deferral.
+        let described = emulator
+            .call("DescribeClusters", &[("ClusterIdentifier", cluster)])
+            .await;
+        assert_eq!(
+            member(&described, "DeferMaintenanceIdentifier"),
+            None,
+            "case {case}: expected the refused change to persist no deferral, got body {}",
+            described.body
+        );
+    }
+}
+
 /// One shape declaration out of a model file, as JSON.
 fn shapes_of(path: &str) -> serde_json::Map<String, serde_json::Value> {
     let text = std::fs::read_to_string(format!("{}/{path}", env!("CARGO_MANIFEST_DIR")))

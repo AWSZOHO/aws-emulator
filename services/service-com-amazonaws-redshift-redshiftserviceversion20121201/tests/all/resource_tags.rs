@@ -703,6 +703,108 @@ async fn one_resource_carries_no_more_tags_than_the_quota() {
     );
 }
 
+/// The sentence a tag write past the per-resource limit is refused with: fixed
+/// text naming the limit, then the TOTAL the resource would then carry — the
+/// distinct keys it already holds plus the keys of the request it does not, so
+/// overwriting a stored key adds nothing to the total.
+///
+/// The rows differ along what the total is computed from: how many tags the
+/// resource already carries, how many new keys the request adds, and how many of
+/// its keys the resource already holds. The last row carries the whole tag set in
+/// ONE request, where the resource holds nothing at all.
+#[tokio::test]
+async fn the_tag_limit_refusal_names_the_limit_and_the_requested_total() {
+    let emulator = Emulator::new();
+    let quota = state::TAGS_PER_RESOURCE_QUOTA;
+
+    // Each row: the case, how many tags to seed on its own resource, the keys the
+    // refused request carries (some of which the resource may already hold), and
+    // the total the sentence must name.
+    let rows: Vec<(&str, usize, Vec<String>, usize)> = vec![
+        (
+            "one new key on a resource at the limit",
+            quota,
+            vec!["extra-0".to_string()],
+            quota + 1,
+        ),
+        (
+            "three new keys on a resource at the limit",
+            quota,
+            (0..3).map(|n| format!("extra-{n}")).collect(),
+            quota + 3,
+        ),
+        (
+            "two new keys beside one the resource already holds",
+            quota,
+            vec![
+                "key-00".to_string(),
+                "extra-0".to_string(),
+                "extra-1".to_string(),
+            ],
+            quota + 2,
+        ),
+        (
+            "three new keys on a resource two short of the limit",
+            quota - 2,
+            (0..3).map(|n| format!("extra-{n}")).collect(),
+            quota + 1,
+        ),
+        (
+            "the whole set in one request on an untagged resource",
+            0,
+            (0..=quota).map(|n| format!("bulk-{n:02}")).collect(),
+            quota + 1,
+        ),
+    ];
+
+    for (index, (case, seeded, requested, total)) in rows.iter().enumerate() {
+        let identifier = format!("tag-limit-cluster-{index}");
+        let arn = seeded_cluster(&emulator, &identifier).await;
+        let stored: Vec<(String, String)> = (0..*seeded)
+            .map(|n| (format!("key-{n:02}"), format!("value-{n:02}")))
+            .collect();
+        if !stored.is_empty() {
+            let pairs: Vec<(&str, &str)> = stored
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let seed = create_tags(&emulator, &arn, &pairs).await;
+            assert_eq!(
+                seed.status, 200,
+                "case {case}: expected the {seeded} seeded tags served with 200, got {} with body {}",
+                seed.status, seed.body
+            );
+        }
+
+        let pairs: Vec<(&str, &str)> = requested.iter().map(|key| (key.as_str(), "x")).collect();
+        let answer = create_tags(&emulator, &arn, &pairs).await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_deref()),
+            (400, Some("TagLimitExceededFault")),
+            "case {case}: expected 400 TagLimitExceededFault, got {} / {:?} with body {}",
+            answer.status,
+            answer.error_code(),
+            answer.body
+        );
+        let expected =
+            format!("Maximum of {quota} tags are allowed per resource. The requested total will be {total}");
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some(expected.as_str()),
+            "case {case}: expected the message {expected:?}, got {:?}",
+            answer.text("Message")
+        );
+        // The refused attempt "will fail" as a whole: nothing of it is persisted,
+        // not even the keys the resource had room for.
+        let after = tags_in(&describe_tags_of(&emulator, &arn).await.body);
+        assert_eq!(
+            after.len(),
+            *seeded,
+            "case {case}: expected the resource to still carry {seeded} tags, got {after:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn deleting_tags_removes_only_the_named_keys() {
     let emulator = Emulator::new();

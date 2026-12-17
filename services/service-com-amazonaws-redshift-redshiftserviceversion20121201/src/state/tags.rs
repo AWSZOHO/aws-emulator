@@ -331,18 +331,28 @@ pub fn tags_with(
         .enumerate()
         .filter_map(|(position, tag)| tag.key.clone().map(|key| (key, position)))
         .collect();
+    // What the resource would then carry: the keys it already holds plus the
+    // DISTINCT keys of the request it does not — overwriting a stored key adds
+    // none, and one key named twice in a request still describes one tag.
+    // Counted BEFORE anything is merged, so the refusal names the total the
+    // whole request asked for rather than the entry the walk stopped on, and a
+    // request that must fail does none of the work of one that would have
+    // succeeded.
+    let added: BTreeSet<&str> = incoming
+        .iter()
+        .map(|tag| tag.key.as_deref().unwrap_or_default())
+        .filter(|key| !positions.contains_key(*key))
+        .collect();
+    let requested_total = merged.len() + added.len();
+    if requested_total > TAGS_PER_RESOURCE_QUOTA {
+        return Err(tag_quota_message(requested_total));
+    }
     for tag in incoming {
         let key = tag.key.clone().unwrap_or_default();
         let value = Some(tag.value.clone().unwrap_or_default());
         match positions.get(&key) {
             Some(&position) => merged[position].value = value,
             None => {
-                // Checked as the list GROWS, before the entry past the quota is
-                // allocated, so a request that must fail cannot first do the
-                // work of one that would have succeeded.
-                if merged.len() == TAGS_PER_RESOURCE_QUOTA {
-                    return Err(tag_quota_message(merged.len() + 1));
-                }
                 positions.insert(key.clone(), merged.len());
                 merged.push(crate::ops::types::Tag {
                     key: Some(key),
@@ -354,11 +364,15 @@ pub fn tags_with(
     Ok(merged)
 }
 
-/// Why a request past [`TAGS_PER_RESOURCE_QUOTA`] is refused, naming the count
-/// the resource would have carried.
-pub fn tag_quota_message(would_carry: usize) -> String {
+/// Why a request past [`TAGS_PER_RESOURCE_QUOTA`] is refused.
+///
+/// Amazon Redshift's own wording for this error class: the fixed text is
+/// `Maximum of `, ` tags are allowed per resource. The requested total will be `,
+/// with no trailing period; the variable parts are the limit itself and
+/// `requested_total`, the number of tags the resource would then carry.
+pub fn tag_quota_message(requested_total: usize) -> String {
     format!(
-        "The request would exceed the allowed number of tags for one resource ({TAGS_PER_RESOURCE_QUOTA}); the resource would carry {would_carry}."
+        "Maximum of {TAGS_PER_RESOURCE_QUOTA} tags are allowed per resource. The requested total will be {requested_total}"
     )
 }
 
@@ -430,4 +444,105 @@ pub fn tags_match(
     tag_values: Option<&[String]>,
 ) -> bool {
     TagFilter::new(tag_keys, tag_values).matches(tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tags` as the `Tag` list a request or a record carries.
+    fn tags(pairs: &[(&str, &str)]) -> Vec<crate::ops::types::Tag> {
+        pairs
+            .iter()
+            .map(|(key, value)| crate::ops::types::Tag {
+                key: Some((*key).to_string()),
+                value: Some((*value).to_string()),
+            })
+            .collect()
+    }
+
+    /// `n` stored tags under distinct keys.
+    fn stored(n: usize) -> Vec<crate::ops::types::Tag> {
+        (0..n)
+            .map(|index| crate::ops::types::Tag {
+                key: Some(format!("key-{index:02}")),
+                value: Some(format!("value-{index:02}")),
+            })
+            .collect()
+    }
+
+    /// One row of the table below: the case, how many tags are stored, the
+    /// request's tags, and either the count the merge yields (`Ok`) or the
+    /// total the refusal names (`Err`).
+    type TotalCase = (&'static str, usize, Vec<(&'static str, &'static str)>, Result<usize, usize>);
+
+    /// The total the limit refusal names counts the DISTINCT keys the resource
+    /// would then carry: the keys it already holds plus the request's keys it
+    /// does not, each once however often the request names it.
+    ///
+    /// The rows differ along what the request adds: new keys, keys the resource
+    /// already holds, one key repeated, and the mixtures of those — on a
+    /// resource at the limit and on one just under it.
+    #[test]
+    fn the_merged_total_counts_distinct_keys() {
+        let quota = TAGS_PER_RESOURCE_QUOTA;
+        let rows: Vec<TotalCase> = vec![
+            ("one new key under the limit", quota - 1, vec![("new", "1")], Ok(quota)),
+            ("one new key at the limit", quota, vec![("new", "1")], Err(quota + 1)),
+            (
+                "three new keys at the limit",
+                quota,
+                vec![("a", "1"), ("b", "2"), ("c", "3")],
+                Err(quota + 3),
+            ),
+            (
+                "a stored key overwritten at the limit",
+                quota,
+                vec![("key-00", "replaced")],
+                Ok(quota),
+            ),
+            (
+                "one new key beside a stored one at the limit",
+                quota,
+                vec![("key-00", "replaced"), ("new", "1")],
+                Err(quota + 1),
+            ),
+            (
+                "one key named twice, two short of the limit",
+                quota - 2,
+                vec![("new", "1"), ("new", "2")],
+                Ok(quota - 1),
+            ),
+            (
+                "one key named twice at the limit",
+                quota,
+                vec![("new", "1"), ("new", "2")],
+                Err(quota + 1),
+            ),
+        ];
+
+        for (case, held, incoming, expected) in rows {
+            let outcome = tags_with(&stored(held), &tags(&incoming));
+            match (expected, outcome) {
+                (Ok(count), Ok(merged)) => assert_eq!(
+                    merged.len(),
+                    count,
+                    "case {case}: expected {count} tags merged, got {}",
+                    merged.len()
+                ),
+                (Err(total), Err(message)) => assert_eq!(
+                    message,
+                    tag_quota_message(total),
+                    "case {case}: expected the refusal to name the total {total}, got {message:?}"
+                ),
+                (Ok(count), Err(message)) => {
+                    panic!("case {case}: expected {count} tags merged, got the refusal {message:?}")
+                }
+                (Err(total), Ok(merged)) => panic!(
+                    "case {case}: expected a refusal naming {total}, got {} tags merged",
+                    merged.len()
+                ),
+            }
+        }
+    }
 }

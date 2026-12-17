@@ -585,3 +585,136 @@ async fn only_a_running_resize_can_be_cancelled() {
         progress.text("Status")
     );
 }
+
+/// Only an ELASTIC resize can be given up: a resize that rebuilds the cluster on
+/// new nodes runs to the end, so `CancelResize` answers it with the modelled
+/// `UnsupportedOperationFault` and its fixed sentence, nothing about the resize
+/// changes, and it goes on to succeed.
+///
+/// The rows span HOW the classic resize was asked for — the resize call with
+/// `Classic`, and the modify that changes the cluster's node type — with the
+/// elastic resize as the control that the refusal is not blanket. Each row gets
+/// its own emulator, so one row's stopped clock cannot decide another's.
+#[tokio::test]
+async fn only_an_elastic_resize_can_be_given_up() {
+    // Each row: the case, the call that starts the resize, its parameters beside
+    // the cluster, the `ResizeType` the record reports and whether the cancel is
+    // served.
+    let rows: Vec<(&str, &str, Params, &str, bool)> = vec![
+        (
+            "a classic resize asked for by the resize call",
+            "ResizeCluster",
+            vec![
+                ("Classic", "true"),
+                ("NodeType", "ra3.4xlarge"),
+                ("NumberOfNodes", "3"),
+            ],
+            state::RESIZE_TYPE_CLASSIC,
+            false,
+        ),
+        (
+            "a classic resize asked for by a modify of the node type",
+            "ModifyCluster",
+            vec![("NodeType", "ra3.4xlarge")],
+            state::RESIZE_TYPE_CLASSIC,
+            false,
+        ),
+        (
+            "an elastic resize",
+            "ResizeCluster",
+            vec![("NumberOfNodes", "4")],
+            state::RESIZE_TYPE_ELASTIC,
+            true,
+        ),
+    ];
+
+    for (case, action, parameters, resize_type, cancellable) in rows {
+        let emulator = Emulator::new();
+        let identifier = "resize-cancel-cluster";
+        create(
+            &emulator,
+            case,
+            identifier,
+            &[("ClusterType", "multi-node"), ("NumberOfNodes", "2")],
+        )
+        .await;
+        await_status(&emulator, case, identifier, state::STATUS_AVAILABLE).await;
+
+        // The clock is STOPPED while the resize is in flight, so it is still
+        // running when the cancel reaches it however long the host takes.
+        emulator.stop_clock();
+        let mut params: Vec<(&str, &str)> = vec![("ClusterIdentifier", identifier)];
+        params.extend(parameters.iter().copied());
+        let started = emulator.call(action, &params).await;
+        assert_eq!(
+            started.status, 200,
+            "case {case}: expected {action} served, got {} with body {}",
+            started.status, started.body
+        );
+        let running = emulator
+            .call("DescribeResize", &[("ClusterIdentifier", identifier)])
+            .await;
+        assert_eq!(
+            (
+                running.text("ResizeType").as_deref(),
+                running.text("Status").as_deref()
+            ),
+            (Some(resize_type), Some(state::RESIZE_STATUS_IN_PROGRESS)),
+            "case {case}: expected a running {resize_type}, got body {}",
+            running.body
+        );
+
+        let answer = emulator
+            .call("CancelResize", &[("ClusterIdentifier", identifier)])
+            .await;
+        if cancellable {
+            assert_eq!(
+                answer.status, 200,
+                "case {case}: expected the cancel served, got {} with body {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.text("Status").as_deref(),
+                Some(state::RESIZE_STATUS_CANCELLING),
+                "case {case}: expected Status={}, got {:?}",
+                state::RESIZE_STATUS_CANCELLING,
+                answer.text("Status")
+            );
+            continue;
+        }
+
+        assert_refused(case, &answer, 400, "UnsupportedOperation");
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some("You cannot cancel resize request for Async Classic resize."),
+            "case {case}: expected the fixed classic-resize sentence, got {:?}",
+            answer.text("Message")
+        );
+        // The refused cancel changed nothing: the resize is still running, and it
+        // goes on to succeed once its own span falls due.
+        let after = emulator
+            .call("DescribeResize", &[("ClusterIdentifier", identifier)])
+            .await;
+        assert_eq!(
+            after.text("Status").as_deref(),
+            Some(state::RESIZE_STATUS_IN_PROGRESS),
+            "case {case}: expected the resize still running, got {:?}",
+            after.text("Status")
+        );
+        emulator.advance_clock(state::PROVISIONING_SPAN);
+        let (finished, _) = emulator
+            .poll_until(
+                case,
+                "DescribeResize",
+                &[("ClusterIdentifier", identifier)],
+                |answer| answer.text("Status").as_deref() == Some(state::RESIZE_STATUS_SUCCEEDED),
+            )
+            .await;
+        assert_eq!(
+            finished.text("Status").as_deref(),
+            Some(state::RESIZE_STATUS_SUCCEEDED),
+            "case {case}: expected the resize to succeed, got {:?}",
+            finished.text("Status")
+        );
+    }
+}
