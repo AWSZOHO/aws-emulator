@@ -248,9 +248,9 @@ fn environment_answering(emulator: &Emulator, address: &str) -> Option<String> {
 }
 
 /// INVARIANT: whatever prefix a launch takes, in whatever Region, and whatever
-/// the environment is made of, each member it publishes is a bare host this
-/// emulator answers for exactly that environment, and no two of them are one
-/// value.
+/// the environment is made of, each member it publishes is an address of this
+/// machine that this emulator answers for exactly that environment, and no two of
+/// them are one value.
 #[tokio::test]
 async fn every_drawn_launch_publishes_hosts_that_name_it_alone() {
     let launches = drawn_launches();

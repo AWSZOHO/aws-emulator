@@ -33,6 +33,14 @@ pub use network_migration_code_generation_jobs::*;
 mod network_migration_mapping_update_jobs;
 pub use network_migration_mapping_update_jobs::*;
 
+/// The network-migration DEPLOYER job concern: the deployment job
+/// `StartNetworkMigrationDeployment` records against an execution to build the target
+/// network from the templates its code-generation run produced, which
+/// `ListNetworkMigrationDeployments` reports. Re-exported like every other part of this
+/// state.
+mod network_migration_deployer_jobs;
+pub use network_migration_deployer_jobs::*;
+
 /// The network-migration CODE-GENERATION SEGMENT concern: the components a code-generation
 /// run turns into code, which `ListNetworkMigrationCodeGenerationSegments` reports.
 /// Re-exported like every other part of this state.
@@ -136,6 +144,7 @@ use crate::ops::types::{
     NetworkMigrationMappingUpdateJobDetails, OperationUnion, SegmentOperation,
     StartNetworkMigrationMappingUpdateConstruct, StartNetworkMigrationMappingUpdateSegment,
     CodeGenerationOutputFormatStatusDetails, NetworkMigrationCodeGenerationJobDetails,
+    NetworkMigrationDeployerJobDetails,
     RemoteSourceAction as RemoteSourceActionShape,
     RemoteSourceActionInvocation as RemoteSourceActionInvocationShape,
     RemoteSourceActionInvocationResult, RemoteSourceActionJob as RemoteSourceActionJobShape,
@@ -319,6 +328,16 @@ pub const EXECUTION_STAGE_CODE_GENERATION: &str = "CODE_GENERATION";
 /// [`EXECUTION_ACTIVITY_MAPPING`]).
 pub const EXECUTION_ACTIVITY_CODE_GENERATION: &str = "CODE_GENERATION";
 
+/// The `ExecutionStage` value an execution carries once its deployment run is the stage in
+/// flight: the pipeline's deployment stage (one of the `ExecutionStage` values listed on
+/// [`EXECUTION_STAGE_MAPPING`]).
+pub const EXECUTION_STAGE_DEPLOY: &str = "DEPLOY";
+
+/// The `ExecutionStageActivity` value an execution carries while its deployment run is the
+/// work in flight (one of the `ExecutionStageActivity` values listed on
+/// [`EXECUTION_ACTIVITY_MAPPING`]).
+pub const EXECUTION_ACTIVITY_DEPLOY: &str = "DEPLOY";
+
 /// The most network migration executions this store holds at a time — per account AND
 /// in total.
 ///
@@ -459,6 +478,11 @@ pub struct ComAmazonawsMgnApplicationmigrationserviceState {
     /// The `jobID`s in creation order, so a listing pages in a stable order and the
     /// job a retry replays is the last one started.
     pub network_migration_code_generation_job_order: Vec<String>,
+    /// Every network migration deployer job, by `jobID`.
+    pub network_migration_deployer_jobs: HashMap<String, NetworkMigrationDeployerJob>,
+    /// The `jobID`s in creation order, so a listing pages in a stable order and the
+    /// job a retry replays is the last one started.
+    pub network_migration_deployer_job_order: Vec<String>,
     /// Every wave, by `waveID`.
     pub waves: HashMap<String, Wave>,
     /// The `waveID`s in creation order, so `ListWaves` pages in a stable order and a
@@ -919,6 +943,8 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         self.remove_network_migration_mapping_update_jobs_of(account_id, definition_id);
 
         self.remove_network_migration_code_generation_jobs_of(account_id, definition_id);
+
+        self.remove_network_migration_deployer_jobs_of(account_id, definition_id);
 
         let executions: Vec<String> = self
             .network_migration_executions

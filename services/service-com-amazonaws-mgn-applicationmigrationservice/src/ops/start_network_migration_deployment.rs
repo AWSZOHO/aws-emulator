@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartNetworkMigrationDeployment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartNetworkMigrationDeployment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartNetworkMigrationDeployment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts the deployment run of ONE execution of ONE network migration definition of the
+//! caller's account: it records a deployer job, moves that execution onto the deployment
+//! stage, and answers the job's minted `jobID`. A definition or an execution the account
+//! holds no record of is refused with 404 `ResourceNotFoundException` rather than starting
+//! work on a resource that does not exist. `@idempotent` and carrying nothing but those two
+//! ids, so a repeat of the request while that job is still running answers the job it
+//! started instead of recording a second one, and a start whose execution is running
+//! another stage's job is refused with 409 `ConflictException`: one execution runs one job
+//! at a time. An execution whose previous stage has not completed successfully is refused
+//! with 409 too: a deployment builds the target network from the templates that execution's
+//! code-generation run produced, so there is nothing to deploy until that stage's run has
+//! succeeded.
 //!
 //! ## Shape of an operation
 //!
@@ -93,9 +96,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `StartNetworkMigrationDeploymentError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#StartNetworkMigrationDeployment")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#StartNetworkMigrationDeployment",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum StartNetworkMigrationDeploymentErrorModeled {
+    InternalServerException(InternalServerException),
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
@@ -155,18 +165,186 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartNetworkMigrationDeployment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartNetworkMigrationDeploymentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartNetworkMigrationDeployment"))
+        // IAM decides authorization ahead of this service's own state, so it is decided
+        // first, against the definition ARN the request's own id names: an identity whose
+        // policies do not allow this action is refused rather than told whether that
+        // definition exists, and starts nothing.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::network_migration_definition_arn(
+                &crate::state::request_region(ctx.parts()),
+                &input.network_migration_definition_id,
+            ),
+        )
+        .map_err(StartNetworkMigrationDeploymentErrorModeled::AccessDeniedException)?;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartNetworkMigrationDeploymentErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        // The operation models no `accountID` member, so it acts only on the records of
+        // the account the request is signed for — the same account key every other
+        // network-migration operation uses.
+        let account = crate::state::account_key(None);
+        let definition_id = input.network_migration_definition_id;
+        let execution_id = input.network_migration_execution_id;
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+
+        // The deployment is a run OF an execution OF a definition: a request naming either
+        // one the account holds no record of asked for work on a resource that does not
+        // exist, which is a refusal rather than a job nothing can be read back from. The
+        // definition is checked first, because the execution is only addressable within
+        // it.
+        if store
+            .network_migration_definition_of(&account, &definition_id)
+            .is_none()
+        {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &definition_id,
+                "refused: ResourceNotFoundException",
+            );
+            return Err(
+                StartNetworkMigrationDeploymentErrorModeled::ResourceNotFoundException(
+                    crate::state::network_migration_definition_not_found(&definition_id),
+                )
+                .into(),
+            );
+        }
+        if store
+            .network_migration_execution_of(&account, &definition_id, &execution_id)
+            .is_none()
+        {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &execution_id,
+                "refused: ResourceNotFoundException",
+            );
+            return Err(
+                StartNetworkMigrationDeploymentErrorModeled::ResourceNotFoundException(
+                    crate::state::network_migration_execution_not_found(&execution_id),
+                )
+                .into(),
+            );
+        }
+
+        // `@idempotent` with no idempotency token: the request carries nothing but the
+        // definition and the execution, so the same request again while this execution's
+        // deployer job is running is the retry of the call that started it, and answers
+        // that job's id rather than recording a second one.
+        if let Some(running) = store.running_network_migration_deployer_job(
+            &account,
+            &definition_id,
+            &execution_id,
+            now,
+        ) {
+            let job_id = running.job_id.clone();
+            crate::state::audit(ctx.parts(), Self::NAME, &account, &job_id, "replayed");
+            return Ok(StartNetworkMigrationDeploymentOutput {
+                job_id: Some(job_id),
+            });
+        }
+        // A job of ANOTHER stage of the same execution is work in flight too: this start
+        // is the retry of nothing, and one execution does not run two jobs at once.
+        if store
+            .running_network_migration_job(&account, &definition_id, &execution_id, now)
+            .is_some()
+        {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &execution_id,
+                "refused: ConflictException",
+            );
+            return Err(
+                StartNetworkMigrationDeploymentErrorModeled::ConflictException(
+                    crate::state::network_migration_job_in_progress(&execution_id),
+                )
+                .into(),
+            );
+        }
+
+        // What a deployment builds is built FROM the execution's generated templates, so
+        // the stage the execution is at has to have completed successfully before a
+        // deployment can start. Checked after the work-in-flight refusals above, which
+        // word the narrower condition of a job that is still running.
+        if store
+            .network_migration_execution_of(&account, &definition_id, &execution_id)
+            .and_then(|execution| execution.reported_status(now))
+            .as_deref()
+            != Some(crate::state::EXECUTION_STATUS_SUCCEEDED)
+        {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &execution_id,
+                "refused: ConflictException",
+            );
+            return Err(
+                StartNetworkMigrationDeploymentErrorModeled::ConflictException(
+                    crate::state::network_migration_previous_stage_incomplete(&execution_id),
+                )
+                .into(),
+            );
+        }
+
+        // The job store is bounded per account AND in total: see
+        // `crate::state::NETWORK_MIGRATION_DEPLOYER_JOB_QUOTA`.
+        if store.network_migration_deployer_job_store_is_full(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &execution_id,
+                "refused: ServiceQuotaExceededException",
+            );
+            return Err(
+                StartNetworkMigrationDeploymentErrorModeled::ServiceQuotaExceededException(
+                    crate::state::network_migration_deployer_job_quota_exceeded(&account),
+                )
+                .into(),
+            );
+        }
+
+        let job_id = store.mint_network_migration_job_id();
+        let stored = store.insert_network_migration_deployer_job(
+            crate::state::NetworkMigrationDeployerJob::started(
+                job_id.clone(),
+                &definition_id,
+                &execution_id,
+                &account,
+                now,
+            ),
+        );
+        debug_assert!(stored, "the store bound is checked above this insert");
+        // The execution is now running the deployment stage, so what a later read of it
+        // reports is the work this call started rather than the stage the previous one
+        // left — and reports it as having succeeded once that work is due to have
+        // finished.
+        if let Some(execution) =
+            store.network_migration_execution_of_mut(&account, &definition_id, &execution_id)
+        {
+            execution.start_stage(
+                crate::state::EXECUTION_STAGE_DEPLOY,
+                crate::state::EXECUTION_ACTIVITY_DEPLOY,
+                now,
+                now + crate::state::DEPLOYER_JOB_DURATION,
+            );
+        }
+        crate::state::audit(ctx.parts(), Self::NAME, &account, &job_id, "started");
+
+        Ok(StartNetworkMigrationDeploymentOutput {
+            job_id: Some(job_id),
+        })
     }
 }

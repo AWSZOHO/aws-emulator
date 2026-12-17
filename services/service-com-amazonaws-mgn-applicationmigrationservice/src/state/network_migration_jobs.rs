@@ -467,6 +467,14 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                 job_id: job.job_id.clone(),
             });
         }
+        if let Some(job) =
+            self.running_network_migration_deployer_job(account_id, definition_id, execution_id, now)
+        {
+            return Some(JobInFlight {
+                kind: DEPLOYER_JOB_KIND,
+                job_id: job.job_id.clone(),
+            });
+        }
         self.running_network_migration_analysis_job(account_id, definition_id, execution_id, now)
             .map(|job| JobInFlight {
                 kind: ANALYSIS_JOB_KIND,
@@ -489,6 +497,9 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                     .contains_key(&candidate)
                 && !self
                     .network_migration_code_generation_jobs
+                    .contains_key(&candidate)
+                && !self
+                    .network_migration_deployer_jobs
                     .contains_key(&candidate)
             {
                 return candidate;
