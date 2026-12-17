@@ -2149,8 +2149,10 @@ async fn a_crawl_listing_the_service_cannot_serve_is_refused() {
 ///
 /// DynamoDB is mounted because a crawl of a `DynamoDBTarget` READS that table: it reaches it
 /// over the emulator's own in-process callback, so the items a test writes with `PutItem` are
-/// the items the crawl classifies.
-fn emulator_with_dynamodb() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+/// the items the crawl classifies. Shared with the suite about how a crawler WRITE resolves
+/// such a target ([`crate::crawler_dynamodb_target_resolution`]), so both mount the pair the
+/// one way.
+pub(crate) fn emulator_with_dynamodb() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -2166,11 +2168,18 @@ fn emulator_with_dynamodb() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
 /// An Amazon DynamoDB client over this emulator's own in-process callback — the seam a crawl
 /// of a `DynamoDBTarget` reads through, so what a test writes here is what the crawl reads.
 fn dynamodb(router: &MultiServiceRouter) -> aws_sdk_dynamodb::Client {
+    dynamodb_in(router, REGION)
+}
+
+/// The same client, addressed to `region` — the Region whose tables a crawler write resolves
+/// its targets in, which a suite about that resolution varies
+/// ([`crate::crawler_dynamodb_target_resolution`]).
+pub(crate) fn dynamodb_in(router: &MultiServiceRouter, region: &str) -> aws_sdk_dynamodb::Client {
     let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
     let config = aws_sdk_dynamodb::Config::builder()
         .behavior_version(aws_sdk_dynamodb::config::BehaviorVersion::latest())
-        .region(aws_sdk_dynamodb::config::Region::new(REGION))
-        .endpoint_url(format!("https://dynamodb.{REGION}.amazonaws.com"))
+        .region(aws_sdk_dynamodb::config::Region::new(region.to_string()))
+        .endpoint_url(format!("https://dynamodb.{region}.amazonaws.com"))
         .credentials_provider(callback.aws_credentials_provider())
         .http_client(callback.http_client())
         .retry_config(aws_sdk_dynamodb::config::retry::RetryConfig::disabled())
@@ -2193,7 +2202,7 @@ const TABLE_READY_DEADLINE: Duration = Duration::from_secs(120);
 /// Create the DynamoDB table `name` with the key schema `keys` — `(attribute, key type,
 /// attribute type)` — and return once it reports `ACTIVE`, which is the only status its data
 /// plane serves a write on.
-async fn given_dynamodb_table(
+pub(crate) async fn given_dynamodb_table(
     client: &aws_sdk_dynamodb::Client,
     name: &str,
     keys: &[(&str, KeyType, ScalarAttributeType)],
@@ -2245,6 +2254,43 @@ async fn given_dynamodb_table(
             "the table {name} must reach ACTIVE, last reported {status:?}"
         );
         ::tokio::task::yield_now().await;
+    }
+}
+
+/// Delete the DynamoDB table `name` through that service's own API, and return once the store
+/// no longer resolves it at all — the condition a crawl of a target naming it then meets.
+///
+/// The wait is for that CONDITION, looked at again until `DescribeTable` answers that the table
+/// is gone or the same generous deadline a create waits under passes; a delete is asynchronous
+/// ("the specified table is in the DELETING state until DynamoDB completes the deletion"), so the
+/// table answers reads until the store has really dropped it.
+async fn drop_dynamodb_table(client: &aws_sdk_dynamodb::Client, name: &str) {
+    use aws_smithy_types::error::metadata::ProvideErrorMetadata;
+
+    client
+        .delete_table()
+        .table_name(name)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("the table {name} must be deleted, got {error:?}"));
+
+    let deadline = Instant::now() + TABLE_READY_DEADLINE;
+    loop {
+        let described = client.describe_table().table_name(name).send().await;
+        let Err(error) = described else {
+            assert!(
+                Instant::now() < deadline,
+                "the table {name} must stop being resolved by the store"
+            );
+            ::tokio::task::yield_now().await;
+            continue;
+        };
+        assert_eq!(
+            error.code(),
+            Some("ResourceNotFoundException"),
+            "the table {name} must be gone rather than unreadable, got {error:?}"
+        );
+        return;
     }
 }
 
@@ -2431,7 +2477,9 @@ async fn a_crawl_of_a_dynamodb_target_writes_the_items_it_scanned() {
                 ("user_id", "string"),
                 ("started_at", "bigint"),
                 ("ip", "string"),
-                ("tags", "array<string>"),
+                // A string SET types as the set of its element type, which is what tells it
+                // from the list below.
+                ("tags", "set<string>"),
             ],
             record_count: 2,
         },
@@ -2465,10 +2513,13 @@ async fn a_crawl_of_a_dynamodb_target_writes_the_items_it_scanned() {
             columns: vec![
                 ("id", "string"),
                 ("blob", "binary"),
-                ("blobs", "array<binary>"),
+                // The three SET types each carry the set of their element type, while the LIST
+                // beside them carries the array of its element type: a set and a list are
+                // different attribute types, so the columns typed from them differ too.
+                ("blobs", "set<binary>"),
                 ("flags", "array<boolean>"),
                 ("missing", "string"),
-                ("numbers", "array<bigint>"),
+                ("numbers", "set<bigint>"),
                 ("profile", "struct<city:string,zip:bigint>"),
             ],
             record_count: 1,
@@ -2623,11 +2674,24 @@ async fn a_crawl_of_a_dynamodb_target_writes_the_items_it_scanned() {
 }
 
 /// One row of the table below: what the case is, the table the target names, how many items
-/// the store holds it with (`None` for a table the store does not hold at all), and the status
-/// and reason the crawl of it must report.
-type UnreadableTarget = (&'static str, &'static str, Option<usize>, &'static str, Option<String>);
+/// the store holds it with, whether the table is DROPPED once the crawler has been created, and
+/// the status and reason the crawl of it must report.
+///
+/// The table is always created: a crawler whose DynamoDB target names a table the store does not
+/// hold is refused by the write itself
+/// ([`crate::crawler_dynamodb_target_resolution`]), so a crawl of such a target is reached by
+/// dropping the table AFTER the crawler was defined — which is how a target stops resolving
+/// while a crawler names it.
+type UnreadableTarget = (
+    &'static str,
+    &'static str,
+    usize,
+    bool,
+    &'static str,
+    Option<String>,
+);
 
-/// A crawl of a DynamoDB target whose table the store does not serve is a crawl that FAILED,
+/// A crawl of a DynamoDB target whose table the store no longer serves is a crawl that FAILED,
 /// reporting why and writing no table; a target holding more items than one crawl scans is a
 /// crawl that failed too, reporting THAT instead, because the two are different conditions —
 /// and a target whose table holds no item is a crawl that succeeded and wrote none, because
@@ -2636,45 +2700,49 @@ type UnreadableTarget = (&'static str, &'static str, Option<usize>, &'static str
 async fn a_dynamodb_target_nothing_can_be_read_from_writes_no_table() {
     let rows: Vec<UnreadableTarget> = vec![
         (
-            "a table the store does not hold",
+            "a table the store no longer holds",
             "ddb_absent",
-            None,
+            1,
+            true,
             LAST_CRAWL_STATUS_FAILED,
             Some(crawl_target_unreadable("ddb_absent")),
         ),
         (
             "a table holding no item",
             "ddb_empty",
-            Some(0),
+            0,
+            false,
             LAST_CRAWL_STATUS_SUCCEEDED,
             None,
         ),
         (
             "a table holding one item more than a crawl scans",
             "ddb_past_the_ceiling",
-            Some(MAX_CRAWLED_ITEMS + 1),
+            MAX_CRAWLED_ITEMS + 1,
+            false,
             LAST_CRAWL_STATUS_FAILED,
             Some(crawl_target_past_the_item_ceiling("ddb_past_the_ceiling")),
         ),
     ];
 
-    for (case, table, held, status, reason) in rows {
+    for (case, table, held, dropped, status, reason) in rows {
         let (router, engine) = emulator_with_dynamodb();
-        if let Some(count) = held {
-            let client = dynamodb(&router);
-            given_dynamodb_table(
-                &client,
-                table,
-                &[("id", KeyType::Hash, ScalarAttributeType::S)],
-            )
-            .await;
-            let items: Vec<HashMap<String, AttributeValue>> = (0..count)
-                .map(|index| item(vec![("id", text(&format!("item-{index}")))]))
-                .collect();
-            put_items(&client, table, &items).await;
-        }
+        let client = dynamodb(&router);
+        given_dynamodb_table(
+            &client,
+            table,
+            &[("id", KeyType::Hash, ScalarAttributeType::S)],
+        )
+        .await;
+        let items: Vec<HashMap<String, AttributeValue>> = (0..held)
+            .map(|index| item(vec![("id", text(&format!("item-{index}")))]))
+            .collect();
+        put_items(&client, table, &items).await;
         given_database(&router, DATABASE).await;
         given_dynamodb_crawler(&router, "crawler", json!({ "Path": table }), json!({})).await;
+        if dropped {
+            drop_dynamodb_table(&client, table).await;
+        }
 
         crawl(&router, &engine, "crawler").await;
 

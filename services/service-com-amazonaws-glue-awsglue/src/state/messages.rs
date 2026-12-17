@@ -773,6 +773,17 @@ pub fn dynamodb_target_read_denied(
     )
 }
 
+/// A crawler-definition write for a DynamoDB target whose `Path` the table store resolves to no
+/// table at all ([`super::unresolved_dynamodb_target`]).
+///
+/// RECORDED template: Glue states its OWN sentence about a target it could not resolve — it
+/// names the target KIND, the path as the request supplied it, and that no such target is there
+/// — rather than relaying the sentence the store answered the read with, so the refusal reads
+/// the same whatever that store worded. The one variable part is that path.
+pub fn dynamodb_target_does_not_exist(path: &str) -> String {
+    format!("DynamoDB target {path} does not exist.")
+}
+
 /// The component a RELAYED clause names for an answer the Amazon DynamoDB table service gave:
 /// the name its own SDK client carries, which is neither its endpoint prefix nor its `sdkId`.
 /// As recorded.

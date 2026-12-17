@@ -74,12 +74,18 @@ pub const CLASSIFICATION_DYNAMODB: &str = "dynamodb";
 pub const BINARY_TYPE: &str = "binary";
 
 /// `Column$Type` of an attribute holding a SET (`AttributeValue$SS`, `$NS`, `$BS`): a set is a
-/// collection of one scalar type, which Hive spells as the array of that type.
+/// collection of one scalar type whose members are unordered and distinct, which the catalog
+/// types as the SET of that type.
+///
+/// A set is NOT a list: a DynamoDB set and a DynamoDB list are different attribute types, so a
+/// column typed from one has to be told from a column typed from the other — a reader of the
+/// cataloged table that sees an array where the data holds a set reads the wrong type for the
+/// attribute. Only a LIST (`AttributeValue$L`) types as the array of its element type.
 ///
 /// The element type is the set's own — text, the number type its first member reads as, or
 /// binary.
 fn set_type(element: &str) -> String {
-    format!("array<{element}>")
+    format!("set<{element}>")
 }
 
 /// `LastCrawlInfo$ErrorMessage` of a crawl whose DynamoDB target holds more items than one
@@ -418,10 +424,11 @@ fn columns_of(items: &[ScannedItem], key_attributes: &[String]) -> Vec<Column> {
 
 /// The `Column$Type` one attribute's value reads as.
 ///
-/// Each DynamoDB attribute type is rendered as the Hive type that holds it: text, the number
+/// Each DynamoDB attribute type is rendered as the catalog type that holds it: text, the number
 /// type its text reads as (which is the reading a delimited cell's number gets), a boolean,
-/// binary, the array of a list's or a set's element type, and the struct of a map's members —
-/// each spelled the way Hive spells a nested type. A value nothing can be inferred from —
+/// binary, the ARRAY of a list's element type, the SET of a set's element type ([`set_type`],
+/// which is what keeps a set and a list apart), and the struct of a map's members — each spelled
+/// the way a nested type is spelled. A value nothing can be inferred from —
 /// DynamoDB's own null, an empty list or map — reads as text, and so does everything past
 /// [`MAX_JSON_TYPE_DEPTH`] levels of nesting, which bounds how deep a caller-written document
 /// is rendered.
@@ -576,6 +583,70 @@ pub async fn dynamodb_table_policies(
         }
     }
     policies
+}
+
+/// The error code the store that owns a table answers a call naming a table it does not hold
+/// under, which is the one answer that says the target resolves to nothing.
+///
+/// Its own API's `ResourceNotFoundException` — "the operation tried to access a nonexistent
+/// table" — so a target is refused for the answer that says exactly that and never for a
+/// throttle, a refused call or a store that is not there.
+const TABLE_ABSENT_CODE: &str = "ResourceNotFoundException";
+
+/// Why a crawler-definition write cannot RESOLVE one of the Amazon DynamoDB targets naming
+/// `tables`, or `None` when the store answers for every one of them.
+///
+/// `DynamoDBTarget$Path` is "the name of the DynamoDB table to crawl", so a write that names one
+/// resolves it where the table lives: the store's own `DescribeTable` over the in-process
+/// callback ([`dynamodb_client`]), which is the first read a crawl of such a target makes. A
+/// store that answers it does not hold the table has resolved the target to nothing, so the
+/// write is refused rather than stored for a crawl that could never read it.
+///
+/// Only THAT answer refuses, and only the first table it was given about: a client-error answer
+/// carrying the store's own code for an absent table ([`TABLE_ABSENT_CODE`]). An answer that
+/// came back under any other code, carried no response at all (no such store is mounted beside
+/// this service) or reports on the store rather than on the table states nothing about whether
+/// the table is there, and refuses nothing — the reading every cross-service check in this
+/// crate makes: only what another service ANSWERED is refused.
+///
+/// WHAT the refusal says is Glue's own sentence about a target it could not resolve
+/// ([`messages::dynamodb_target_does_not_exist`]), naming the path the request supplied: the
+/// store's answer settles WHETHER the target is there, and this service words what it makes of
+/// it — unlike the refusal of a target the crawl's session may not READ, which is the answer
+/// that read itself came back with ([`messages::dynamodb_target_read_denied`]).
+///
+/// The number of reads is the number of DISTINCT tables the request named, which
+/// [`MAX_CHECKED_DYNAMODB_TARGETS`] bounds.
+pub async fn unresolved_dynamodb_target(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    tables: &[String],
+) -> Option<String> {
+    if tables.is_empty() {
+        return None;
+    }
+    let client = dynamodb_client(ctx, region);
+    for table in tables {
+        let Err(error) = client.describe_table().table_name(table).send().await else {
+            continue;
+        };
+        // The ANSWER the store gave, when it gave one: a failure carrying no response is
+        // evidence of nothing about the table, and neither is one answered under another code
+        // or outside the client-error statuses.
+        let Some(response) = error.raw_response() else {
+            ::tracing::debug!(
+                table = ?table,
+                "the store that owns a Glue crawl target answered nothing about it"
+            );
+            continue;
+        };
+        let code = ProvideErrorMetadata::code(&error).unwrap_or_default();
+        if !response.status().is_client_error() || !code.eq_ignore_ascii_case(TABLE_ABSENT_CODE) {
+            continue;
+        }
+        return Some(messages::dynamodb_target_does_not_exist(table));
+    }
+    None
 }
 
 /// An Amazon DynamoDB client over the in-process callback into this same emulator.

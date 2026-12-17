@@ -12,6 +12,11 @@
 //! `CrawlerRunningException`. Its `VersionMismatchException` is not reachable: the
 //! request carries no version for the service to compare against the stored one.
 //!
+//! A `Targets` this update would leave behind is held to the same resolution the create
+//! applies to the one it stores: a `DynamoDBTarget$Path` is "the name of the DynamoDB table to
+//! crawl", so each one is resolved in the store that owns it and a path resolving to no table
+//! refuses the write with nothing changed (see [`crate::state::unresolved_dynamodb_target`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -255,6 +260,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource this service owns, and this operation states no precondition that the bucket
         // behind such a path be one any object store this emulator holds serves. A request that
         // names no `Targets` keeps the stored ones.
+        //
+        // A `DynamoDBTarget$Path` is different in kind: it is "the name of the DynamoDB table to
+        // crawl", a table in the store that OWNS it, so a write that replaces the targets
+        // resolves each one there exactly as the create does, and a path the store resolves to
+        // no table refuses the write with nothing changed. Only what that store ANSWERED
+        // refuses, so an emulator with no such store beside this service refuses nothing, and
+        // the reads are bounded by the number of DISTINCT tables the request named. Awaited
+        // before the store is locked.
+        if let Some(targets) = input.targets.as_ref() {
+            let tables = crate::state::crawl_dynamodb_tables(targets);
+            if tables.len() > crate::state::MAX_CHECKED_DYNAMODB_TARGETS {
+                return Err(invalid_input(format!(
+                    "Targets name {} DynamoDB tables, more than the {} this crawler write \
+                     resolves",
+                    tables.len(),
+                    crate::state::MAX_CHECKED_DYNAMODB_TARGETS
+                )));
+            }
+            let region = crate::state::request_region(ctx.parts());
+            if let Some(message) =
+                crate::state::unresolved_dynamodb_target(ctx, &region, &tables).await
+            {
+                return Err(invalid_input(message));
+            }
+        }
 
         // `Role` is "the IAM role or Amazon Resource Name (ARN) of an IAM role that is
         // used by the crawler to access customer resources" and is required on the

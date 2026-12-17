@@ -28,6 +28,12 @@
 //! sentence, status, error code and request id — rather than anything Glue worded (see
 //! [`crate::state::messages::dynamodb_target_read_denied`]).
 //!
+//! A `DynamoDBTarget$Path` is RESOLVED by this create: it is "the name of the DynamoDB table to
+//! crawl", a table in the store that owns it, so the create makes that store's own read of it
+//! and a path the store resolves to no table refuses the create with nothing persisted. WHAT
+//! that refusal says is Glue's own sentence about a target it could not resolve, naming the path
+//! the request supplied (see [`crate::state::unresolved_dynamodb_target`]).
+//!
 //! An S3 target's `Path` names the data a LATER crawl walks rather than a resource this
 //! service owns, so it is persisted as written: this operation states no precondition that the
 //! bucket behind such a path be one this emulator's own object store serves — a crawler is
@@ -361,6 +367,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // `DynamoDBTarget$Path` is "the name of the DynamoDB table to crawl", a table in the
+        // store that OWNS it — so the create RESOLVES each one there before the crawler is
+        // stored, through that store's own read, and a path resolving to no table refuses the
+        // create with nothing persisted. It is the same read the grant decision above is about,
+        // made after it in the order the store itself answers in: a session whose read the
+        // account's records withhold is told that, and only a read those records admit reaches
+        // the question of whether the table is there at all.
+        //
+        // Only what that store ANSWERED refuses (see
+        // `crate::state::unresolved_dynamodb_target`), so an emulator with no such store beside
+        // this service refuses nothing; the work is bounded by the number of DISTINCT tables the
+        // request named, which is checked above. Awaited before the store is locked.
+        if let Some(message) =
+            crate::state::unresolved_dynamodb_target(ctx, &region, &dynamodb_tables).await
+        {
+            return Err(CreateCrawlerErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                    from_federation_source: None,
+                },
+            )
+            .into());
         }
 
         // `S3Target$Path` is the Amazon S3 path a LATER crawl of this crawler would walk, not a
