@@ -157,6 +157,11 @@ const REVISED_OPERATIONS: &[&str] = &[
 pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
     ("AddLayerVersionPermission", CallKind::Mutating, "20181031"),
     ("AddPermission", CallKind::Mutating, "20150331"),
+    (
+        "CancelDurableExecutionJob",
+        CallKind::Mutating,
+        "20251201",
+    ),
     ("CheckpointDurableExecution", CallKind::Mutating, "20251201"),
     ("CreateAlias", CallKind::Mutating, "20150331"),
     ("CreateCapacityProvider", CallKind::Mutating, "20251130"),
@@ -197,6 +202,7 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
     ("GetCodeSigningConfig", CallKind::Reporting, "20200422"),
     ("GetDurableExecution", CallKind::Reporting, "20251201"),
     ("GetDurableExecutionHistory", CallKind::Reporting, "20251201"),
+    ("GetDurableExecutionJob", CallKind::Reporting, "20251201"),
     ("GetDurableExecutionState", CallKind::Reporting, "20251201"),
     ("GetEventSourceMapping", CallKind::Reporting, "20150331"),
     ("GetFunction", CallKind::Reporting, "20150331"),
@@ -230,6 +236,11 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
     ("ListAliases", CallKind::Reporting, "20150331"),
     ("ListCapacityProviders", CallKind::Reporting, "20251130"),
     ("ListCodeSigningConfigs", CallKind::Reporting, "20200422"),
+    (
+        "ListDurableExecutionJobs",
+        CallKind::Reporting,
+        "20251201",
+    ),
     (
         "ListDurableExecutionsByFunction",
         CallKind::Reporting,
@@ -308,6 +319,11 @@ pub const MANAGEMENT_EVENT_OPERATIONS: &[(&str, CallKind, &str)] = &[
         "20251201",
     ),
     ("StopDurableExecution", CallKind::Mutating, "20251201"),
+    (
+        "StopDurableExecutionsByFunction",
+        CallKind::Mutating,
+        "20251201",
+    ),
     ("TagResource", CallKind::Mutating, "20170331"),
     ("UntagResource", CallKind::Mutating, "20170331"),
     ("UpdateAlias", CallKind::Mutating, "20150331"),

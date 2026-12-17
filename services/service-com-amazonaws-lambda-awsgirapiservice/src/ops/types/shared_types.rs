@@ -307,6 +307,13 @@ pub struct ChainedInvokeDetails {
     pub error: Option<ErrorObject>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.lambda#ServiceQuotaExceededException")]
+#[derive(Debug, Clone, Default)]
+pub struct ServiceQuotaExceededException {
+    pub r#type: Option<String>,
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#FilterCriteria")]
 #[derive(Debug, Clone, Default)]
 pub struct FilterCriteria {
@@ -633,12 +640,10 @@ pub struct TracingConfigResponse {
     pub mode: Option<String>,
 }
 
-/// Declared from this crate's overlay model (`smithy-model/local-additions.json`), which
-/// restates the published members and adds the one every answer about a mounted layer
-/// carries that the snapshot does not declare: the archive's size once expanded.
-/// Re-exported here, so every module rendered against the snapshot resolves it through
-/// `types/mod.rs` exactly as it resolves a shape declared here.
-pub use crate::service::types_local::layer_archive_size_wire::Layer;
+// `Layer` is declared in `types/layer_archive_size_wire.rs` instead, from the overlay model
+// beside the snapshot: it carries the expanded-size member AWS answers it with, which the
+// snapshot this module is bound to does not declare. Declaring it here as well would export
+// the shape twice through `types/mod.rs`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#ImageConfigResponse")]
 #[derive(Debug, Clone, Default)]
@@ -855,13 +860,6 @@ pub struct S3FilesMountTimeoutException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lambda#ServiceQuotaExceededException")]
-#[derive(Debug, Clone, Default)]
-pub struct ServiceQuotaExceededException {
-    pub r#type: Option<String>,
-    pub message: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#SnapStartException")]
 #[derive(Debug, Clone, Default)]
 pub struct SnapStartException {
@@ -940,9 +938,10 @@ pub struct GetLayerVersionOutput {
     pub license_info: Option<String>,
 }
 
-/// Declared from this crate's overlay model, for the same reason [`Layer`] is: a layer
-/// version's archive carries the expanded size too.
-pub use crate::service::types_local::layer_archive_size_wire::LayerVersionContentOutput;
+// `LayerVersionContentOutput` is declared in `types/layer_archive_size_wire.rs` instead, from
+// the overlay model beside the snapshot: it carries the expanded-size member AWS answers it
+// with, which the snapshot this module is bound to does not declare. Declaring it here as well
+// would export the shape twice through `types/mod.rs`.
 
 /// The values `ApplicationLogLevel` accepts on the wire.
 pub const APPLICATION_LOG_LEVEL_VALUES: &[&str] = &["DEBUG", "ERROR", "FATAL", "INFO", "TRACE", "WARN"];
@@ -970,6 +969,14 @@ pub const CODE_SIGNING_POLICY_VALUES: &[&str] = &["Enforce", "Warn"];
 
 /// The values `DirectS3Read` accepts on the wire.
 pub const DIRECT_S3_READ_VALUES: &[&str] = &["AUTO", "DISABLED", "ENABLED"];
+
+
+/// The values `DurableExecutionJobStatus` accepts on the wire.
+pub const DURABLE_EXECUTION_JOB_STATUS_VALUES: &[&str] = &["CANCELLED", "CANCELLING", "COMPLETED", "FAILED", "IN_PROGRESS", "TIMED_OUT"];
+
+
+/// The values `DurableExecutionJobType` accepts on the wire.
+pub const DURABLE_EXECUTION_JOB_TYPE_VALUES: &[&str] = &["StopDurableExecutionsByFunction"];
 
 
 /// The values `EndPointType` accepts on the wire.
@@ -1128,6 +1135,10 @@ pub const STATE_VALUES: &[&str] = &["Active", "ActiveNonInvocable", "Deactivated
 pub const STATE_REASON_CODE_VALUES: &[&str] = &["CapacityProviderScalingLimitExceeded", "Creating", "DependencyError", "DisabledKMSKey", "DisallowedByVpcEncryptionControl", "DrainingDurableExecutions", "EC2RequestLimitExceeded", "EFSIOError", "EFSMountConnectivityError", "EFSMountFailure", "EFSMountTimeout", "EniLimitExceeded", "FunctionError", "FunctionError.ExtensionInitError", "FunctionError.InitResourceExhausted", "FunctionError.InitTimeout", "FunctionError.InvalidEntryPoint", "FunctionError.InvalidWorkingDirectory", "FunctionError.PermissionDenied", "FunctionError.RuntimeInitError", "FunctionError.TooManyExtensions", "Idle", "ImageAccessDenied", "ImageDeleted", "IncompatibleAcceleratorInstanceTypes", "InsufficientCapacity", "InsufficientRolePermissions", "InternalError", "InvalidConfiguration", "InvalidImage", "InvalidRuntime", "InvalidSecurityGroup", "InvalidStateKMSKey", "InvalidSubnet", "InvalidZipFileException", "KMSKeyAccessDenied", "KMSKeyNotFound", "Restoring", "ServiceQuotaExceededException", "SubnetOutOfIPAddresses", "VcpuLimitExceeded"];
 
 
+/// The values `StopDurableExecutionsByFunctionStatusFilter` accepts on the wire.
+pub const STOP_DURABLE_EXECUTIONS_BY_FUNCTION_STATUS_FILTER_VALUES: &[&str] = &["PAUSED", "RUNNING"];
+
+
 /// The values `SystemLogLevel` accepts on the wire.
 pub const SYSTEM_LOG_LEVEL_VALUES: &[&str] = &["DEBUG", "INFO", "WARN"];
 
@@ -1137,7 +1148,7 @@ pub const TENANT_ISOLATION_MODE_VALUES: &[&str] = &["PER_TENANT"];
 
 
 /// The values `ThrottleReason` accepts on the wire.
-pub const THROTTLE_REASON_VALUES: &[&str] = &["CallerRateLimitExceeded", "ConcurrentInvocationLimitExceeded", "ConcurrentSnapshotCreateLimitExceeded", "FunctionInvocationRateLimitExceeded", "ReservedFunctionConcurrentInvocationLimitExceeded", "ReservedFunctionInvocationRateLimitExceeded"];
+pub const THROTTLE_REASON_VALUES: &[&str] = &["CallerRateLimitExceeded", "ConcurrentInvocationLimitExceeded", "ConcurrentJobLimitExceeded", "ConcurrentSnapshotCreateLimitExceeded", "FunctionInvocationRateLimitExceeded", "ReservedFunctionConcurrentInvocationLimitExceeded", "ReservedFunctionInvocationRateLimitExceeded"];
 
 
 /// The values `TracingMode` accepts on the wire.

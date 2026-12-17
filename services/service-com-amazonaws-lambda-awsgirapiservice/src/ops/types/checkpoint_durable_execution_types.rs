@@ -68,6 +68,7 @@ pub struct CallbackOptions {
 pub struct ChainedInvokeOptions {
     pub function_name: String,
     pub tenant_id: Option<String>,
+    pub client_context: Option<String>,
     pub x_amzn_trace_id: Option<String>,
 }
 

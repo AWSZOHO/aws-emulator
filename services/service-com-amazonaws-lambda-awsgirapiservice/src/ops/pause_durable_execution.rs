@@ -102,6 +102,7 @@
 //! * `ResourceNotFoundException` (HTTP 404) — The resource specified in the request does not
 //!   exist.
 //! * `ServiceException` (HTTP 500) — The Lambda service encountered an internal error.
+//! * `ServiceQuotaExceededException` (HTTP 402) — The request would exceed a service quota.
 //! * `TooManyRequestsException` (HTTP 429) — The request throughput limit was exceeded. For
 //!   more information, see Lambda quotas.
 
@@ -130,6 +131,7 @@ pub enum PauseDurableExecutionErrorModeled {
     ResourceConflictException(ResourceConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceException(ServiceException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
     TooManyRequestsException(TooManyRequestsException),
 }
 

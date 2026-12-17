@@ -13,7 +13,8 @@
 //! rendered, so a refresh drops every hand-authored module's `mod` line from it and the crate
 //! stops building. The `mod` line lives here instead, in a module the generator does not
 //! write, declared from `src/service.rs`: the one file this crate's scaffold emits once and
-//! never regenerates.
+//! never regenerates. `types/mod.rs` re-exports this module through a `use` of that
+//! declaration, so the file below is declared exactly ONCE across the crate.
 //!
 //! The module keeps its file where it is (a file at a generated path without the `@generated`
 //! marker is hand-written, and an update neither overwrites nor deletes one), so the `#[path]`

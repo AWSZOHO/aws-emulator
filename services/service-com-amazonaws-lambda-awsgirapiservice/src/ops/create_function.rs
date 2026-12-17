@@ -1170,6 +1170,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             request_chains: ::std::collections::VecDeque::new(),
             // ... and no durable execution until an invocation starts one.
             durable_executions: ::std::collections::BTreeMap::new(),
+            // ... and no durable execution job until `StopDurableExecutionsByFunction`
+            // starts one over those executions.
+            durable_execution_jobs: ::std::collections::BTreeMap::new(),
             // ... and no stored runtime management configuration until
             // `PutRuntimeManagementConfig` stores one, so every version reports the
             // documented `Auto` default until then.

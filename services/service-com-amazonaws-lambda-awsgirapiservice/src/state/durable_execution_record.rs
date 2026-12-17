@@ -226,9 +226,14 @@ impl DurableExecutionRecord {
     /// it stopped.
     ///
     /// "Stops a running durable execution. The execution transitions to STOPPED status and
-    /// cannot be resumed. Any in-progress operations are terminated" — so a RUNNING
-    /// execution becomes [`EXECUTION_STATUS_STOPPED`], ends at `now`, keeps the error the
-    /// caller gave as the reason it ended, and owes no timeout any more.
+    /// cannot be resumed. Any in-progress operations are terminated" — so an execution that
+    /// has not ended becomes [`EXECUTION_STATUS_STOPPED`], ends at `now`, keeps the error the
+    /// caller gave as the reason it ended, and owes no timeout any more. Every status an
+    /// execution has not ended in is one the stop is admitted from ([`Self::is_live`]): a
+    /// PAUSED execution is one a bulk stop stops ("specify RUNNING, PAUSED, or both […] the
+    /// job stops each execution by calling StopDurableExecution as you",
+    /// `StopDurableExecutionsByFunction`), and a pause that has not taken effect yet is one of
+    /// the "in-progress operations" this stop terminates.
     ///
     /// An execution already in a terminal status is NOT moved and nothing is appended: it
     /// cannot be resumed, so it cannot be stopped a second time, and the model declares no
@@ -240,7 +245,7 @@ impl DurableExecutionRecord {
         // ([`execution_instant`]): the `StopTimestamp` answered here and the end instant
         // the `STOPPED` status-change event carries are one instant.
         let now = execution_instant(now);
-        if self.status != EXECUTION_STATUS_RUNNING {
+        if !self.is_live() {
             return self.ended.unwrap_or(now);
         }
         self.status = EXECUTION_STATUS_STOPPED.to_string();

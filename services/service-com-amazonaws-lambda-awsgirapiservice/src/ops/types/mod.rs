@@ -16,6 +16,7 @@
 
 pub mod add_layer_version_permission_types;
 pub mod add_permission_types;
+pub mod cancel_durable_execution_job_types;
 pub mod checkpoint_durable_execution_types;
 pub mod create_alias_types;
 pub mod create_capacity_provider_types;
@@ -43,6 +44,7 @@ pub mod get_alias_types;
 pub mod get_capacity_provider_types;
 pub mod get_code_signing_config_types;
 pub mod get_durable_execution_history_types;
+pub mod get_durable_execution_job_types;
 pub mod get_durable_execution_state_types;
 pub mod get_durable_execution_types;
 pub mod get_event_source_mapping_types;
@@ -67,6 +69,7 @@ pub mod invoke_types;
 pub mod list_aliases_types;
 pub mod list_capacity_providers_types;
 pub mod list_code_signing_configs_types;
+pub mod list_durable_execution_jobs_types;
 pub mod list_durable_executions_by_function_types;
 pub mod list_event_source_mappings_types;
 pub mod list_function_event_invoke_configs_types;
@@ -98,6 +101,7 @@ pub mod send_durable_execution_callback_heartbeat_types;
 pub mod send_durable_execution_callback_success_types;
 pub mod shared_types;
 pub mod stop_durable_execution_types;
+pub mod stop_durable_executions_by_function_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_alias_types;
@@ -114,6 +118,8 @@ pub mod update_layer_types;
 pub use add_layer_version_permission_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_permission_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use cancel_durable_execution_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use checkpoint_durable_execution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -169,6 +175,8 @@ pub use get_code_signing_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_durable_execution_history_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_durable_execution_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_durable_execution_state_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_durable_execution_types::*;
@@ -216,6 +224,8 @@ pub use list_aliases_types::*;
 pub use list_capacity_providers_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_code_signing_configs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_durable_execution_jobs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_durable_executions_by_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -279,6 +289,8 @@ pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use stop_durable_execution_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use stop_durable_executions_by_function_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
@@ -301,3 +313,11 @@ pub use update_function_url_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_layer_types::*;
 
+
+// Hand-written types live in `types_local/`, which nothing generates, so a
+// re-render never touches them. The module is DECLARED from `src/service.rs` (the one
+// file this crate's scaffold emits once and never regenerates, see
+// `src/ops/types_local/mod.rs`), so it is reached here by a `use` of that declaration
+// rather than declared a second time, and re-exported like every generated module.
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use crate::service::types_local::*;

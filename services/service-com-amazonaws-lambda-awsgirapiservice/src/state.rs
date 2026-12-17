@@ -4909,3 +4909,10 @@ pub use durable_function_defaults::{
 /// distinct signing profile versions it was given; see the module's own header.
 mod allowed_publishers;
 pub use allowed_publishers::distinct_signing_profile_version_arns;
+
+/// The DURABLE EXECUTION JOB — the bulk stop of a function's executions a caller starts, what
+/// it stops and the statuses the clock moves it between — lives in [`durable_jobs`]; see the
+/// module's own header. Every item is re-exported here, so a handler names them as
+/// `crate::state::…`.
+pub mod durable_jobs;
+pub use durable_jobs::*;

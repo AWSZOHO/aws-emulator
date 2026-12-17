@@ -27,9 +27,9 @@
 //! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
 //! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a model update
 //! rewrites it from the model and lists only the modules the generator rendered — which drops
-//! a hand-authored module's `mod` line from it and stops the crate building. The generated
-//! `shared_types.rs` re-exports both types below, so `use super::types::*` in a handler
-//! resolves each exactly as it resolves a rendered shape.
+//! a hand-authored module's `mod` line from it and stops the crate building. That file
+//! re-exports this one through a `use` of the declaration instead, so `use super::types::*` in
+//! a handler resolves both types below exactly as it resolves a rendered shape.
 #![allow(unused_imports)]
 
 // The shapes these ones' members target are the MODELLED ones, rendered from the snapshot

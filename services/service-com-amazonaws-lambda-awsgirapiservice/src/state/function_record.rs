@@ -28,6 +28,7 @@ use super::{
     mint_durable_execution_id, mint_revision_id, resolved_image_uri, runtime_version_arn,
     service_managed_function_scaling_config, AliasRecord, AsyncInvocationOutcome,
     AsyncInvocationRecord, CapacityProviderVersion, CodeRecord, DurableExecutionRecord,
+    DurableExecutionJobRecord,
     DurableExecutionStart, EventInvokeConfigRecord, FunctionConfig, FunctionScalingConfigRecord,
     FunctionUrlConfigRecord,
     FunctionVersionRecord, PolicyRecord, ProvisionedConcurrencyRecord, RequestChainRecord,
@@ -227,6 +228,13 @@ pub struct FunctionRecord {
     /// execution however it is addressed, and the map's order is stable. Bounded by
     /// [`MAX_DURABLE_EXECUTIONS`].
     pub durable_executions: BTreeMap<String, DurableExecutionRecord>,
+    /// The durable execution JOBS of this function, keyed by the id this emulator minted for
+    /// each — the id every operation on a job addresses it by — so the map's order is stable.
+    /// A job is a resource OF the function (`ListDurableExecutionJobs` "returns the jobs for a
+    /// Lambda durable function"), and it outlives the work it did: "Lambda keeps a job for at
+    /// least 90 days after it finishes". Bounded by
+    /// [`crate::state::MAX_DURABLE_EXECUTION_JOBS`]; see [`crate::state::durable_jobs`].
+    pub durable_execution_jobs: BTreeMap<String, DurableExecutionJobRecord>,
     /// The runtime management configuration of each version that has had one stored,
     /// keyed by the version label it belongs to — [`VERSION_LATEST`] or a published
     /// version number. A version with no entry carries
@@ -351,6 +359,13 @@ impl FunctionRecord {
         for execution in self.durable_executions.values_mut() {
             execution.materialize(now);
         }
+        // And the work a durable execution JOB of this function owes: a job whose work the
+        // clock has already made due has stopped the executions it selects, and one whose
+        // accepted cancellation has fallen due is cancelled
+        // ([`crate::state::durable_jobs`]). It runs HERE, beside the executions it moves, so
+        // every reader that brings this function's executions up to the clock reads the
+        // statuses that job left — the status-change publication included.
+        self.materialize_durable_execution_jobs(now);
         // And the deletion a caller accepted: "the execution has `DELETING` status until the
         // deletion finishes", so an execution whose removal the clock has already made due is
         // no longer held and every read of it is the not-found it now is
