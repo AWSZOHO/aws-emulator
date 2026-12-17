@@ -6,8 +6,8 @@
 //! configure notifications has to name, in those same parameters, the role those notifications
 //! are published with — so a write (the register or the update) that would leave the task's
 //! `TaskInvocationParameters.RunCommand` asking for notifications while naming no
-//! `ServiceRoleArn` there is refused 400 `InvalidNotificationConfig`, naming that member, and
-//! nothing is written.**
+//! `ServiceRoleArn` there is refused 400 `ValidationException`, in the one sentence the service
+//! states that cross-member rule in, and nothing is written.**
 //!
 //! Why those parameters and that member: "the parameters for a `RUN_COMMAND` task type"
 //! (`MaintenanceWindowRunCommandParameters`) are the members of the `SendCommand` one dispatch
@@ -50,13 +50,15 @@ use crate::parameter_store::{call_in_region, error_code, error_message, router, 
 const TASK_ARN: &str = "AWS-RunShellScript";
 
 /// What a write refuses a notification configuration that names no role to publish with: the
-/// shape this service answers a notification configuration missing a member the publishing needs
-/// with, and the one sentence it words that refusal in — naming the member and nothing else of
-/// the request.
-const REFUSAL_CODE: &str = "InvalidNotificationConfig";
+/// rule is a cross-member one over the stated structure, which the service models no error for,
+/// so it is the shape it answers a request whose members cannot hold together with — the same
+/// one the structure's other refusals carry.
+const REFUSAL_CODE: &str = "ValidationException";
 
-/// See [`REFUSAL_CODE`].
-const ROLE_IS_REQUIRED: &str = "ServiceRoleArn is a required parameter to enable notification.";
+/// The one sentence the service states that cross-member rule in: fixed text naming the member
+/// the block has to carry, the structure it belongs to and the member whose presence requires it.
+const ROLE_IS_REQUIRED: &str = "ServiceRoleArn of RunCommandInvocationParameter is required if \
+                               NotificationConfig is specified";
 
 /// The topic a configuration publishes to, in this account and the Region the calls reach.
 fn topic_arn() -> String {
@@ -115,7 +117,7 @@ fn register_body(window_id: &str, block: &Value, task_role: Option<&str>) -> Val
     body
 }
 
-/// Assert `operation` refuses `body` with 400 `InvalidNotificationConfig` and the sentence above.
+/// Assert `operation` refuses `body` with 400 [`REFUSAL_CODE`] and the sentence above.
 async fn assert_refused(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) {
     let (status, response) = call_in_region(router, REGION, operation, body).await;
     assert_eq!(
@@ -468,12 +470,14 @@ async fn an_update_may_not_leave_notifications_without_the_role_that_publishes_t
     );
 }
 
-/// RULE as the TEXT a client branches on: the refusal names the member the configuration needs
-/// and carries no other part of the request — not the window, not the task, not the topic — and
-/// it is neither the code nor the sentence these writes answer for the OTHER fault of the same
-/// structure.
+/// RULE as the TEXT a client branches on: the refusal states the cross-member rule — the member
+/// the configuration needs, the structure that member belongs to and the member whose presence
+/// requires it — and carries no VALUE of the request: not the window, not the task, not the
+/// topic, not either role. It is not the sentence these writes answer for the OTHER fault of the
+/// same structure, and it is not the shape this service answers an unservable notification
+/// TARGET with on a send.
 #[tokio::test]
-async fn the_refusal_names_the_member_and_no_part_of_the_request() {
+async fn the_refusal_states_the_rule_and_carries_no_value_of_the_request() {
     let router = router();
     let case = "the refusal-text case";
     let window_id = window(&router, case, "notification-role-text").await;
@@ -487,27 +491,32 @@ async fn the_refusal_names_the_member_and_no_part_of_the_request() {
     );
     assert_refused(&router, case, "RegisterTaskWithMaintenanceWindow", &body).await;
 
-    assert!(
-        ROLE_IS_REQUIRED.contains("ServiceRoleArn"),
-        "case {case:?}: expected the refusal to name the member, got {ROLE_IS_REQUIRED:?}"
-    );
+    // The names the sentence does carry are names of the MODEL the rule is about, not values of
+    // this request.
+    for name in ["ServiceRoleArn", "NotificationConfig"] {
+        assert!(
+            ROLE_IS_REQUIRED.contains(name),
+            "case {name:?}: expected the refusal to state the rule's members, got \
+             {ROLE_IS_REQUIRED:?}"
+        );
+    }
     for part in [
         window_id.as_str(),
         topic_arn().as_str(),
         TASK_ARN,
         "RUN_COMMAND",
-        "RunCommand",
         "NotificationArn",
+        role_arn("MaintenanceWindowRole").as_str(),
     ] {
         assert!(
             !ROLE_IS_REQUIRED.contains(part),
-            "case {part:?}: expected the refusal to carry no other part of the request, got \
+            "case {part:?}: expected the refusal to carry no value of the request, got \
              {ROLE_IS_REQUIRED:?}"
         );
     }
 
     // And it is not the sentence these writes answer for a structure whose blocks do not match
-    // the task's type, so a client can tell the two apart by code and by text.
+    // the task's type, so a client reading the text can tell the two apart.
     const MISMATCH_MESSAGE: &str = "Task Invocation Parameters must contain an entry only for \
                                     the Task Type specified in the Window Task.";
     assert_ne!(
@@ -537,6 +546,37 @@ async fn the_refusal_names_the_member_and_no_part_of_the_request() {
         ),
         (400, "ValidationException", MISMATCH_MESSAGE.to_string()),
         "case {case:?}: expected the OTHER fault of this structure to keep its own code and \
+         sentence, got {status} {response}"
+    );
+
+    // A SEND whose notification configuration names no topic to publish to is a different fault
+    // — an unservable notification TARGET rather than a task the window could not dispatch — so
+    // it keeps the shape and the sentence this service answers that with, and the
+    // maintenance-window refusal above is neither.
+    let case = "a send whose configuration names no topic";
+    let (status, response) = call_in_region(
+        &router,
+        REGION,
+        "SendCommand",
+        &json!({
+            "DocumentName": "AWS-RunShellScript",
+            "InstanceIds": ["i-0123456789abcdef0"],
+            "NotificationConfig": { "NotificationEvents": ["All"] },
+        }),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            error_code(&response).as_str(),
+            error_message(&response)
+        ),
+        (
+            400,
+            "InvalidNotificationConfig",
+            "NotificationArn is a required parameter to enable notification.".to_string()
+        ),
+        "case {case:?}: expected the unservable notification target to keep its own code and \
          sentence, got {status} {response}"
     );
 }

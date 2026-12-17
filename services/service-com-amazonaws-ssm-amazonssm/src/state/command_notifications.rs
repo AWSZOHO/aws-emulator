@@ -17,13 +17,13 @@
 //!   ([`configures_notifications`]); one that states none of the three asks for nothing, so a
 //!   write carrying it is a write that configured no notification.
 //! * A configuration that DOES configure notifications needs every member the publishing takes.
-//!   A member that is missing is refused in the one sentence this service words such a
+//!   On a SEND, a member that is missing is refused in the one sentence this service words such a
 //!   configuration in ([`required_to_enable_notification_message`]), which names the member and
-//!   nothing else of the request: the topic the notifications go to
-//!   ([`NOTIFICATION_ARN_MEMBER`]) and the role the notifications are published with
-//!   ([`SERVICE_ROLE_ARN_MEMBER`]) are each stated beside the configuration, and a write whose
-//!   configuration asks for notifications without the member the publishing needs is refused
-//!   for the member that is missing
+//!   nothing else of the request — the topic the notifications go to
+//!   ([`NOTIFICATION_ARN_MEMBER`]) is stated beside the configuration there. A
+//!   maintenance-window task write reads the same configuration but words its own refusal of the
+//!   missing publishing role ([`SERVICE_ROLE_ARN_MEMBER`]) as the cross-member rule over the
+//!   task's invocation parameters that it is
 //!   ([`super::maintenance_window_task_parameters::notification_role_violation`]).
 
 use crate::ops::types::NotificationConfig;
@@ -63,10 +63,8 @@ pub fn configures_notifications(config: &NotificationConfig) -> bool {
 /// carrying a member the publishing needs: fixed text naming the member the configuration needs
 /// to enable what it asked for, with nothing else of the request in it.
 ///
-/// The one sentence the service answers for this error class, whichever member is missing — the
-/// topic a send has to name ([`NOTIFICATION_ARN_MEMBER`]) or the role a maintenance-window
-/// task's Run Command parameters have to name ([`SERVICE_ROLE_ARN_MEMBER`]) — so the member is
-/// its only variable part.
+/// The one sentence a SEND answers for this error class, whichever member is missing — the topic
+/// it has to name ([`NOTIFICATION_ARN_MEMBER`]) — so the member is its only variable part.
 #[must_use]
 pub fn required_to_enable_notification_message(member: &str) -> String {
     format!("{member} is a required parameter to enable notification.")

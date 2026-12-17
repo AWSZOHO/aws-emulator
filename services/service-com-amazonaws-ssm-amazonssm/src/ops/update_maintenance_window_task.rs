@@ -243,9 +243,11 @@
 //! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
 //!   requester doesn't have permissions to perform the requested operation: what a caller IAM
 //!   does not allow to pass the stated `ServiceRoleArn` is refused with.
-//! * `InvalidNotificationConfig` (HTTP 400, widened in from the service's own errors) — One or
-//!   more configuration items isn't valid: what an update leaving a `RUN_COMMAND` block asking
-//!   for notifications without the `ServiceRoleArn` that publishes them is refused with.
+//! * `ValidationException` (HTTP 400, unmodelled) — what an update whose members cannot hold
+//!   together is refused with: a replacement missing a member the register requires, a
+//!   `TaskInvocationParameters` structure stating a block of another task type or a JSON member
+//!   whose text is no document, and an update leaving a `RUN_COMMAND` block asking for
+//!   notifications without the `ServiceRoleArn` that publishes them.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -280,20 +282,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
 // requester doesn't have permissions to perform the requested operation") and this
 // operation's own `errors` list omits it, so the refusal a caller holding no `iam:PassRole`
-// grant gets is that shape rather than some other status. `InvalidNotificationConfig` is
-// widened in the same way: it is the shape this SERVICE answers a notification configuration
-// missing a member the publishing needs with, which is what an update leaving a `RUN_COMMAND`
-// block asking for notifications without the role that publishes them would store.
+// grant gets is that shape rather than some other status.
 #[smithy_macros::operation_error(
     "com.amazonaws.ssm#UpdateMaintenanceWindowTask",
-    extra_errors = ["AccessDeniedException", "InvalidNotificationConfig"]
+    extra_errors = ["AccessDeniedException"]
 )]
 #[derive(Debug)]
 pub enum UpdateMaintenanceWindowTaskErrorModeled {
     AccessDeniedException(AccessDeniedException),
     DoesNotExistException(DoesNotExistException),
     InternalServerError(InternalServerError),
-    InvalidNotificationConfig(InvalidNotificationConfig),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -507,19 +505,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rule is read against THAT: a `RUN_COMMAND` block asking for notifications while naming
         // no role to publish them with is parameters no dispatch could ever carry, whether the
         // update supplied the configuration, dropped the role beside it, or replaced the task
-        // with either. Refused here, before anything of the task is written
+        // with either. Refused here, before anything of the task is written — as the same 400
+        // `ValidationException` the structure's other refusals are, the model declaring no error
+        // of this update for a cross-member rule over the parameters
         // ([`crate::state::maintenance_window_task_parameters::notification_role_violation`]).
         if let Some(why) =
             crate::state::maintenance_window_task_parameters::notification_role_violation(
                 record.task_invocation_parameters.as_ref(),
             )
         {
-            return Err(
-                UpdateMaintenanceWindowTaskErrorModeled::InvalidNotificationConfig(
-                    InvalidNotificationConfig { message: Some(why) },
-                )
-                .into(),
-            );
+            return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 
         // "The updated task ARN value", "the updated parameter values", "the updated

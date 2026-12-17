@@ -195,13 +195,14 @@
 //!   is retried and the parameters don't match the original call to the API with the same
 //!   idempotency token.
 //! * `InternalServerError` (HTTP 500) — An error occurred on the server side.
-//! * `InvalidNotificationConfig` (HTTP 400, widened in from the service's own errors) — One or
-//!   more configuration items isn't valid: what a `RUN_COMMAND` block asking for notifications
-//!   without the `ServiceRoleArn` that publishes them is refused with.
 //! * `ResourceLimitExceededException` (HTTP 400) — Error returned when the caller has
 //!   exceeded the default resource quotas. For example, too many maintenance windows or patch
 //!   baselines have been created. For information about resource quotas in Systems Manager,
 //!   see Systems Manager service quotas in the Amazon Web Services General Reference.
+//! * `ValidationException` (HTTP 400, unmodelled) — what a request whose members cannot hold
+//!   together is refused with: a `TaskInvocationParameters` structure stating a block of
+//!   another task type or a JSON member whose text is no document, and a `RUN_COMMAND` block
+//!   asking for notifications without the `ServiceRoleArn` that publishes them.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -220,14 +221,10 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
 // requester doesn't have permissions to perform the requested operation") and this
 // operation's own `errors` list omits it, so the refusal a caller holding no `iam:PassRole`
-// grant gets is that shape rather than some other status. `InvalidNotificationConfig` is
-// widened in the same way and for the same reason: it is the shape this SERVICE answers a
-// notification configuration missing a member the publishing needs with ("one or more
-// configuration items isn't valid"), which is what a `RUN_COMMAND` block asking for
-// notifications without the role that publishes them is.
+// grant gets is that shape rather than some other status.
 #[smithy_macros::operation_error(
     "com.amazonaws.ssm#RegisterTaskWithMaintenanceWindow",
-    extra_errors = ["AccessDeniedException", "InvalidNotificationConfig"]
+    extra_errors = ["AccessDeniedException"]
 )]
 #[derive(Debug)]
 pub enum RegisterTaskWithMaintenanceWindowErrorModeled {
@@ -236,7 +233,6 @@ pub enum RegisterTaskWithMaintenanceWindowErrorModeled {
     FeatureNotAvailableException(FeatureNotAvailableException),
     IdempotentParameterMismatch(IdempotentParameterMismatch),
     InternalServerError(InternalServerError),
-    InvalidNotificationConfig(InvalidNotificationConfig),
     ResourceLimitExceededException(ResourceLimitExceededException),
 }
 
@@ -350,9 +346,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Service (Amazon SNS) notifications for Run Command commands" — it "must provide the
         // `sns:Publish` permission for your notification topic". A register whose block asks
         // for notifications while naming no such role asked for notifications nothing could
-        // ever publish, so it is refused with the shape this service answers a notification
-        // configuration missing a member the publishing needs with, in the one sentence it
-        // words that refusal in
+        // ever publish, so it is refused rather than stored. The rule is a cross-member one over
+        // the stated structure, which the model declares no error of this register for, so it is
+        // the same 400 `ValidationException` the structure's other refusals are, worded in the
+        // one sentence the service states that rule in
         // ([`crate::state::maintenance_window_task_parameters::notification_role_violation`]).
         // Read with the rest of the structure — before the window is resolved and before the
         // idempotency token is read — because it is a property of the REQUEST.
@@ -361,12 +358,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.task_invocation_parameters.as_ref(),
             )
         {
-            return Err(
-                RegisterTaskWithMaintenanceWindowErrorModeled::InvalidNotificationConfig(
-                    InvalidNotificationConfig { message: Some(why) },
-                )
-                .into(),
-            );
+            return Err(crate::scaffolded::Scaffolded::validation(why));
         }
 
         // A window and its tasks live in the Region its endpoint names, which is the signed

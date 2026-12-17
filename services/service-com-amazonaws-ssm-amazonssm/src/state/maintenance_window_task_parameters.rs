@@ -36,12 +36,11 @@
 //! notifications without that role asked for notifications nothing could publish — the task's
 //! own `ServiceRoleArn` is the identity Systems Manager runs the task AS, not the one the
 //! command publishes its per-node notifications with — and the write that stated it is refused
-//! rather than stored. That one is answered with `InvalidNotificationConfig`, the shape this
-//! service answers a notification configuration missing a member the publishing needs with, in
-//! the sentence it words that refusal in
-//! ([`super::command_notifications::required_to_enable_notification_message`]).
+//! rather than stored, in the one sentence the service words that cross-member rule in
+//! ([`NOTIFICATION_ROLE_REQUIRED`]).
 //!
-//! The other two refusals are no modelled error of either write, so both are stated as the
+//! None of the three refusals is a modelled error of either write — a cross-member rule over the
+//! structure is a rule the model cannot state — so all three are stated as the
 //! service's 400 `ValidationException` (`crate::scaffolded::Scaffolded::validation`), the way this
 //! crate's other unmodelled refusals of a request that cannot hold together are. The JSON
 //! refusal names the member and the task type it was stated for, in the PRODUCT words the
@@ -61,7 +60,6 @@ use ::service_common::json_document::is_json_document;
 
 use crate::ops::types::MaintenanceWindowTaskInvocationParameters;
 
-use super::command_notifications;
 use super::maintenance_window_dispatch::{
     TASK_TYPE_AUTOMATION, TASK_TYPE_LAMBDA, TASK_TYPE_RUN_COMMAND, TASK_TYPE_STEP_FUNCTIONS,
 };
@@ -205,6 +203,18 @@ pub fn invocation_parameters_violation(
     None
 }
 
+/// How a write reports a `RUN_COMMAND` block that configures notifications while naming no role
+/// to publish them with: the one sentence the service answers that cross-member rule in.
+///
+/// Fixed text with no variable part. Every name in it is a name of the model the rule is about —
+/// the member the block has to carry beside the configuration
+/// (`MaintenanceWindowRunCommandParameters$ServiceRoleArn`), the structure that member belongs
+/// to, and the member whose presence requires it
+/// (`MaintenanceWindowRunCommandParameters$NotificationConfig`) — and nothing of the request is
+/// interpolated into it: not the window, not the task, not the topic, not either role.
+pub const NOTIFICATION_ROLE_REQUIRED: &str = "ServiceRoleArn of RunCommandInvocationParameter is \
+                                             required if NotificationConfig is specified";
+
 /// Why `parameters` are parameters whose Run Command notifications could never be published, or
 /// `None` where they could.
 ///
@@ -219,18 +229,14 @@ pub fn notification_role_violation(
     if !run_command
         .notification_config
         .as_ref()
-        .is_some_and(command_notifications::configures_notifications)
+        .is_some_and(super::command_notifications::configures_notifications)
     {
         return None;
     }
     if super::non_empty(run_command.service_role_arn.as_deref()).is_some() {
         return None;
     }
-    Some(
-        command_notifications::required_to_enable_notification_message(
-            command_notifications::SERVICE_ROLE_ARN_MEMBER,
-        ),
-    )
+    Some(NOTIFICATION_ROLE_REQUIRED.to_string())
 }
 
 #[cfg(test)]
@@ -363,11 +369,7 @@ mod tests {
     fn notifications_are_refused_where_the_run_command_block_names_no_role() {
         const TOPIC: &str = "arn:aws:sns:us-west-2:123456789012:command-status";
         const ROLE: &str = "arn:aws:iam::123456789012:role/SSMNotificationRole";
-        let expected = Some(
-            command_notifications::required_to_enable_notification_message(
-                command_notifications::SERVICE_ROLE_ARN_MEMBER,
-            ),
-        );
+        let expected = Some(NOTIFICATION_ROLE_REQUIRED.to_string());
         // (case, the stated structure, whether it is refused)
         let rows: Vec<(&str, MaintenanceWindowTaskInvocationParameters, bool)> = vec![
             (
@@ -468,6 +470,13 @@ mod tests {
              in the Window Task.",
             "the mismatch refusal states the structure's own rule, with no value of the request \
              in it"
+        );
+        assert_eq!(
+            NOTIFICATION_ROLE_REQUIRED,
+            "ServiceRoleArn of RunCommandInvocationParameter is required if NotificationConfig \
+             is specified",
+            "the notification-role refusal states the cross-member rule, naming the member, the \
+             structure it belongs to and the member that requires it"
         );
     }
 }
