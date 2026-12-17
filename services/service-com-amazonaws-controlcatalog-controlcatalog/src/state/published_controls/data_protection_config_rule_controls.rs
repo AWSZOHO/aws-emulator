@@ -65,7 +65,7 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::ACMPCA::CertificateAuthority"],
         governed_providers: AWS,
-        implements: "certificate-lifecycle-management",
+        implements: "key-and-certificate-management-and-documentation",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     // --- encryption at rest, across the services that hold data ---------------

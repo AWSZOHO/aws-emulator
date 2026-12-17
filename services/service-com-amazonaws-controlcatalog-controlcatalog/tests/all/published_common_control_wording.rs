@@ -26,8 +26,8 @@
 //! The key-management rows live here rather than in
 //! `published_catalog_identity::PUBLISHED_ENTRIES`, which is where a recorded entry's
 //! published text otherwise belongs: a common-control row of that table is cross-checked
-//! against the WHOLE published set of its objective, naming every record in it, and the
-//! library's name for two of this objective's seven records is not held by this crate.
+//! against the WHOLE published set of its objective, naming every record in it, and these
+//! rows are read back one identifier at a time.
 
 use std::collections::BTreeSet;
 
@@ -78,11 +78,10 @@ const PUBLISHED_WORDING: &[PublishedWording] = &[
                       encryption protocols based on data sensitivity, security \
                       requirements, and implementation considerations.",
     },
-    // Five of the seven the catalog publishes under the cryptographic-key-management
-    // objective, in the order the key lifecycle runs: the five records of that set whose
-    // published name AND paragraph a recorded page for the objective quotes, each keyed to
-    // the identifier that page carries it under — a record is never read under a
-    // neighbouring record's identifier.
+    // All seven the catalog publishes under the cryptographic-key-management objective, in
+    // the order the key lifecycle runs: each keyed to the identifier a recorded page for
+    // the objective carries it under — a record is never read under a neighbouring
+    // record's identifier.
     PublishedWording {
         identifier: "c2h49as2hqd6saatmiba3zle8",
         name: "Key generation",
@@ -120,6 +119,21 @@ const PUBLISHED_WORDING: &[PublishedWording] = &[
                       needed, or have been compromised. Implement appropriate key \
                       destruction methods, such as physical destruction or cryptographic \
                       erasure.",
+    },
+    PublishedWording {
+        identifier: "2yc35ur3imug41z6r0vzz6oap",
+        name: "Key and certificate management and documentation",
+        description: "Implement key and certificate management policies and procedures \
+                      including inventory tracking, protection, handling, generation, \
+                      distribution, substitution, storage, rotation, destruction, \
+                      recovery, usage and sharing of cryptographic keys. Outline custodian \
+                      responsibilities and acknowledgement requirements.",
+    },
+    PublishedWording {
+        identifier: "e3f0gb7mtp8fs0b81vqx882w1",
+        name: "Key recovery",
+        description: "Define, document, and implement procedures for recovering \
+                      cryptographic keys that have been lost or compromised.",
     },
     // Two entries of the same domain under other objectives, and one of the asset
     // management domain: the rule is the library's, not these three objectives'.
@@ -200,6 +214,11 @@ const PUBLISHED_KEY_MANAGEMENT_NAMES: &[(&str, &str)] = &[
     ("415gx5sriza6sq2jtmxdkby1u", "Key storage"),
     ("6t8w2wjlti9bo06g9ouomz7al", "Key rotation"),
     ("avq8a325v0wcin32ggdolysoc", "Key destruction"),
+    (
+        "2yc35ur3imug41z6r0vzz6oap",
+        "Key and certificate management and documentation",
+    ),
+    ("e3f0gb7mtp8fs0b81vqx882w1", "Key recovery"),
 ];
 
 /// Every page size a set is walked with: the whole set at once, one entry at a time (so
@@ -338,6 +357,51 @@ async fn the_named_key_management_records_carry_their_published_names() {
             at_path(entry, &["Description"]).is_some_and(|text| !text.is_empty()),
             "case {case}: a published common control carries its paragraph, got {:?}",
             at_path(entry, &["Description"])
+        );
+    }
+}
+
+/// A published record's name and paragraph are served under EXACTLY the identifier the
+/// catalog publishes that record under, and under no other.
+///
+/// This is the half of the rule a per-ARN read cannot show on its own: a page whose ARNs,
+/// element count and envelope are all right still mislabels the library when a record's
+/// text sits on a neighbouring record's ARN, and that shift is only visible by asking
+/// which ARN carries a given published name. Each recorded row is one case, so the whole
+/// table above — seven key-management records, the encryption and the backup and retention
+/// records, and an asset-management one — is checked for it.
+#[tokio::test]
+async fn a_published_name_and_paragraph_identify_exactly_one_common_control() {
+    let emulator = Emulator::new();
+    let whole = drain(&emulator, "/common-controls", "CommonControls", None, "{}").await;
+
+    for row in PUBLISHED_WORDING {
+        let arn = catalog_kind_arn(COMMON_CONTROL, row.identifier);
+        let case = format!("common control {}", row.identifier);
+
+        let carrying_the_name: Vec<&str> = whole
+            .iter()
+            .filter(|item| at_path(item, &["Name"]) == Some(row.name))
+            .filter_map(|item| at_path(item, &["Arn"]))
+            .collect();
+        assert_eq!(
+            carrying_the_name,
+            vec![arn.as_str()],
+            "case {case}: the published name {:?} belongs to {arn} alone, got {:?}",
+            row.name,
+            carrying_the_name
+        );
+
+        let carrying_the_paragraph: Vec<&str> = whole
+            .iter()
+            .filter(|item| at_path(item, &["Description"]) == Some(row.description))
+            .filter_map(|item| at_path(item, &["Arn"]))
+            .collect();
+        assert_eq!(
+            carrying_the_paragraph,
+            vec![arn.as_str()],
+            "case {case}: the published paragraph of {arn} belongs to it alone, got {:?}",
+            carrying_the_paragraph
         );
     }
 }

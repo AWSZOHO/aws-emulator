@@ -1561,7 +1561,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::CertificateManager::Certificate"],
         governed_providers: AWS,
-        implements: "certificate-lifecycle-management",
+        implements: "key-and-certificate-management-and-documentation",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     ControlSeed {
@@ -1590,7 +1590,7 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         // The key length of the certificate an endpoint presents is a property of that
         // certificate, so the control implements the same objective as the catalog's other
         // control over ACM-managed certificates.
-        implements: "certificate-lifecycle-management",
+        implements: "key-and-certificate-management-and-documentation",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     ControlSeed {
@@ -3679,7 +3679,7 @@ pub(super) const OBJECTIVE_FRAMEWORKS: &[(&str, &[FrameworkItem])] = &[
         ],
     ),
     (
-        "certificate-lifecycle-management",
+        "key-and-certificate-management-and-documentation",
         &[
             // "Public key infrastructure certificates".
             (NIST_SP_800_53_R5, "SC-17"),

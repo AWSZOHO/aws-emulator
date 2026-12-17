@@ -485,29 +485,21 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // Its published common-control set is the seven records below, each served
             // under the identifier the library names it by (recorded in
             // PUBLISHED_CATALOG_IDENTIFIERS below) — the stages the objective's paragraph
-            // enumerates, from the creation of key material to its destruction, and the
-            // certificates that carry it. No record of this table's own making is served
-            // here: a minted identifier would hand a client a reference no other call of
-            // this catalog resolves.
+            // enumerates, from the creation of key material to its destruction, the
+            // management and documentation of the keys and the certificates that carry them,
+            // and the recovery of key material that was lost or compromised. No record of
+            // this table's own making is served here: a minted identifier would hand a
+            // client a reference no other call of this catalog resolves.
             //
-            // A recorded `ListCommonControls` page narrowed to this objective publishes the
-            // key generation, distribution, storage, rotation and destruction records, and
-            // each of those five carries the library's own name and paragraph for it, byte
-            // for byte, under the identifier that page keys THAT record to — a record is
-            // never served under a neighbouring record's identifier, and its paragraph is
-            // never re-worded. The library's wording for the two records below them this
-            // crate does not hold, so those two carry the library's subject written in this
-            // table's voice, which is all a record whose published wording this crate does
-            // not hold can be served with; they take the two identifiers the five leave.
-            // WHICH of those two identifiers each of them takes is NOT recorded: no page
-            // this crate holds names either record, so the pairing of those two slugs with
-            // those two identifiers (in PUBLISHED_CATALOG_IDENTIFIERS below) is this table's
-            // arrangement and not a published fact. Whoever comes to hold the library's name
-            // and paragraph for them must take the pairing from that page rather than from
-            // here, and may find it the other way round — what the open report
-            // `issues/things-that-do-not-work/\
-            // 20261212T120000Z-controlcatalog-listcommoncontrols-two-key-management-records-carry-unpublished-name-and-description.md`
-            // asks for.
+            // A recorded `ListCommonControls` page narrowed to this objective publishes all
+            // seven records below, and each of them carries the library's own name and
+            // paragraph for it, byte for byte, under the identifier that page keys THAT
+            // record to — a record is never served under a neighbouring record's identifier,
+            // and its paragraph is never re-worded. Beside the five stages of the key
+            // lifecycle the page names the record that covers key and certificate management
+            // and its documentation, and the record that covers recovering lost or
+            // compromised key material; the identifier each of those two is published under
+            // is that page's, recorded in PUBLISHED_CATALOG_IDENTIFIERS below.
             (
                 "cryptographic-key-management",
                 "Cryptographic key management",
@@ -534,9 +526,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Replace old or expired cryptographic keys with new ones to prevent unauthorized data access or compromise. Establish key rotation policies and procedures and selecting appropriate key rotation methods and schedule.",
                     ),
                     (
-                        "key-backup-and-recovery",
-                        "Key backup and recovery",
-                        "Keep protected copies of cryptographic keys so that the data they protect can be recovered, and restrict the recovery of key material to the parties authorized to perform it.",
+                        "key-and-certificate-management-and-documentation",
+                        "Key and certificate management and documentation",
+                        "Implement key and certificate management policies and procedures including inventory tracking, protection, handling, generation, distribution, substitution, storage, rotation, destruction, recovery, usage and sharing of cryptographic keys. Outline custodian responsibilities and acknowledgement requirements.",
                     ),
                     (
                         "key-destruction",
@@ -544,9 +536,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Securely destroy cryptographic keys when they are expired, no longer needed, or have been compromised. Implement appropriate key destruction methods, such as physical destruction or cryptographic erasure.",
                     ),
                     (
-                        "certificate-lifecycle-management",
-                        "Certificate lifecycle management",
-                        "Issue, renew, and revoke the certificates that carry public key material, and track their validity so that an expired or revoked certificate is replaced.",
+                        "key-recovery",
+                        "Key recovery",
+                        "Define, document, and implement procedures for recovering cryptographic keys that have been lost or compromised.",
                     ),
                 ],
             ),
@@ -2045,14 +2037,11 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     // The seven common controls the library publishes under the
     // `cryptographic-key-management` objective: a recorded `ListCommonControls` page
     // filtered to that objective carries these seven identifiers, and names the records
-    // served under five of them "Key generation", "Key distribution", "Key storage", "Key
-    // rotation" and "Key destruction". Each of those five is recorded against the
-    // identifier that page keys THAT record to, rotation included — the record a client
-    // reads under an identifier is the one the library publishes under it, so a record may
-    // not be served under a neighbouring record's identifier. The library's own name for
-    // the remaining two records this crate does not hold (see the objective's entry above),
-    // and they take the two identifiers those five leave — which of the two each takes is
-    // this table's arrangement rather than a recorded fact, as that entry's comment says.
+    // served under them "Key generation", "Key distribution", "Key storage", "Key
+    // rotation", "Key destruction", "Key and certificate management and documentation" and
+    // "Key recovery". Each is recorded against the identifier that page keys THAT record
+    // to — the record a client reads under an identifier is the one the library publishes
+    // under it, so a record may not be served under a neighbouring record's identifier.
     (COMMON_CONTROL, "key-generation", "c2h49as2hqd6saatmiba3zle8"),
     (
         COMMON_CONTROL,
@@ -2068,14 +2057,10 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     ),
     (
         COMMON_CONTROL,
-        "key-backup-and-recovery",
+        "key-and-certificate-management-and-documentation",
         "2yc35ur3imug41z6r0vzz6oap",
     ),
-    (
-        COMMON_CONTROL,
-        "certificate-lifecycle-management",
-        "e3f0gb7mtp8fs0b81vqx882w1",
-    ),
+    (COMMON_CONTROL, "key-recovery", "e3f0gb7mtp8fs0b81vqx882w1"),
     // The two common controls the library publishes under the `data-backup-and-recovery`
     // objective: a recorded `ListCommonControls` page filtered to that objective carries
     // these two identifiers, and quotes the name and the paragraph of each in full.

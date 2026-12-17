@@ -73,7 +73,7 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         parameters: NO_PARAMETERS,
         governed_resources: &["AWS::CertificateManager::Certificate"],
         governed_providers: AWS,
-        implements: "certificate-lifecycle-management",
+        implements: "key-and-certificate-management-and-documentation",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
     // --- encryption at rest, across the services that store data ------------
