@@ -64,6 +64,12 @@ mod multicast_downlink;
 /// refusal the same way.
 mod associations;
 pub use associations::*;
+/// The resource a caller-supplied `ResourceArn` names and the tags that resource carries:
+/// the one resolution of such an ARN, and the two ways resolving one fails. One concern, so
+/// every tag operation addresses the same resource by the same ARN and refuses one the store
+/// cannot resolve the same way.
+mod tags;
+pub use tags::*;
 pub use downlink_queue::*;
 pub use multicast_downlink::*;
 pub use instants::*;
@@ -87,38 +93,66 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 }
 
 /// `arn:aws:iotwireless:<region>:<account>:Destination/<name>`.
+///
+/// The kind segment comes from the constant the ARN READER resolves it by
+/// ([`DESTINATION_RESOURCE_TYPE`]), so the minted ARN and the resolution of one cannot spell
+/// a kind differently; every minter below does the same.
 pub fn destination_arn(region: &str, name: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("Destination/{name}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{DESTINATION_RESOURCE_TYPE}/{name}"),
+    )
 }
 
 /// `arn:aws:iotwireless:<region>:<account>:WirelessDevice/<id>`.
 pub fn wireless_device_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("WirelessDevice/{id}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{WIRELESS_DEVICE_RESOURCE_TYPE}/{id}"),
+    )
 }
 
 /// `arn:aws:iotwireless:<region>:<account>:DeviceProfile/<id>`.
 pub fn device_profile_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("DeviceProfile/{id}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{DEVICE_PROFILE_RESOURCE_TYPE}/{id}"),
+    )
 }
 
 /// `arn:aws:iotwireless:<region>:<account>:ServiceProfile/<id>`.
 pub fn service_profile_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("ServiceProfile/{id}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{SERVICE_PROFILE_RESOURCE_TYPE}/{id}"),
+    )
 }
 
 /// `arn:aws:iotwireless:<region>:<account>:MulticastGroup/<id>`.
 pub fn multicast_group_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("MulticastGroup/{id}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{MULTICAST_GROUP_RESOURCE_TYPE}/{id}"),
+    )
 }
 
 /// `arn:aws:iotwireless:<region>:<account>:FuotaTask/<id>`.
 pub fn fuota_task_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("FuotaTask/{id}"))
+    ::engine::emulator_arn(ARN_SERVICE, region, &format!("{FUOTA_TASK_RESOURCE_TYPE}/{id}"))
 }
 
 /// `arn:aws:iotwireless:<region>:<account>:WirelessGateway/<id>`.
 pub fn wireless_gateway_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn(ARN_SERVICE, region, &format!("WirelessGateway/{id}"))
+    ::engine::emulator_arn(
+        ARN_SERVICE,
+        region,
+        &format!("{WIRELESS_GATEWAY_RESOURCE_TYPE}/{id}"),
+    )
 }
 
 /// `arn:aws:iotwireless:<region>:<account>:WirelessGatewayTaskDefinition/<id>`.
@@ -126,7 +160,7 @@ pub fn wireless_gateway_task_definition_arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
         region,
-        &format!("WirelessGatewayTaskDefinition/{id}"),
+        &format!("{WIRELESS_GATEWAY_TASK_DEFINITION_RESOURCE_TYPE}/{id}"),
     )
 }
 
@@ -135,7 +169,7 @@ pub fn network_analyzer_configuration_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
         region,
-        &format!("NetworkAnalyzerConfiguration/{name}"),
+        &format!("{NETWORK_ANALYZER_CONFIGURATION_RESOURCE_TYPE}/{name}"),
     )
 }
 

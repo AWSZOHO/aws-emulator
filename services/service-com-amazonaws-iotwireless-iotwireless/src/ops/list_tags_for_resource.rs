@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTagsForResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTagsForResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTagsForResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the tags the resource a `ResourceArn` names carries, read off that
+//! one stored record. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -145,20 +138,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTagsForResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTagsForResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTagsForResourceError::from(
+                ListTagsForResourceErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the iotwireless store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        let store = state.lock();
+        // Which resource the ARN names, and the tags that one record carries: one call, so
+        // the resolution and the read share a single borrow of the store. Which resource an
+        // ARN names is `crate::state`'s one resolution of a caller-supplied `ResourceArn`,
+        // so this read addresses exactly the resource a tag write addresses: a value that is
+        // no ARN of this service is refused as bad input, and an ARN of this service naming
+        // no stored record is refused in the words that resource kind's own reader refuses a
+        // missing one with.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTagsForResource"))
+        // The tags reported are the ones the record itself carries — the ones its create
+        // recorded — in the order they were recorded. A resource carrying none reports the
+        // empty list: "no tags" is a list of zero, which is what the modelled `TagList`
+        // (length 0..200) admits.
+        let tags = store
+            .tags_for_resource_arn(&input.resource_arn)
+            .map_err(|refusal| match refusal {
+                crate::state::UnreachableTaggedResource::Invalid(invalid) => {
+                    ListTagsForResourceErrorModeled::ValidationException(invalid)
+                }
+                crate::state::UnreachableTaggedResource::NotFound(missing) => {
+                    ListTagsForResourceErrorModeled::ResourceNotFoundException(missing)
+                }
+            })?;
+
+        Ok(ListTagsForResourceOutput {
+            tags: Some(tags.to_vec()),
+        })
     }
 }
+
