@@ -17,13 +17,14 @@
 //!   for its whole class (a route response, a product page, a product REST endpoint
 //!   page), and one ACCOUNT-QUALIFIED (a portal product, which is addressed within an
 //!   account rather than within another resource).
-//! * **An operation addressed at a PRODUCT, or at one of its collections, resolves the
+//! * **An operation addressed at a PRODUCT, or at a record under it, resolves the
 //!   PRODUCT**: reading it, patching it, reading, replacing or clearing its sharing
-//!   policy, creating a page under it, listing its REST endpoint pages and deleting a page
-//!   under it all name the product
+//!   policy, creating a page under it and deleting a page under it all name the product
 //!   that resolved to nothing — even when the page id they carry is one this account did
 //!   mint, under another product. The readers and writers of ONE page name that page's
-//!   kind instead.
+//!   kind instead. A LISTING is not among them: a collection read reports the members that
+//!   resolve under the identifier its path names, so it answers an empty page rather than a
+//!   refusal and has no sentence of its own.
 //! * **A refused lookup writes nothing**: after every row the fixture's resources still
 //!   read back as they were created.
 //!
@@ -322,7 +323,7 @@ fn response_rows(fixture: &Fixture, id: &str) -> Vec<Row> {
     ]
 }
 
-/// Every operation addressed at a PRODUCT or at one of its collections, with `id` in
+/// Every operation addressed at a PRODUCT, or at a record under it, with `id` in
 /// place of the `PortalProductId`.
 fn product_rows(fixture: &Fixture, id: &str) -> Vec<Row> {
     let product = format!("{PRODUCTS}/{id}");
@@ -389,13 +390,6 @@ fn product_rows(fixture: &Fixture, id: &str) -> Vec<Row> {
                     }
                 }
             })),
-            expected: expected.clone(),
-        },
-        Row {
-            operation: "ListProductRestEndpointPages",
-            method: "GET",
-            uri: format!("{product}/productrestendpointpages"),
-            body: None,
             expected: expected.clone(),
         },
         // A delete under an unresolvable product names the PRODUCT, not the child — and

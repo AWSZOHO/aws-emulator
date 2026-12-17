@@ -4,7 +4,9 @@
 //! IMPLEMENTED: reports one page of the
 //! [`crate::state::ProductRestEndpointPage`] records the portal product the URI names owns,
 //! oldest first, bounded by the page size the request asked for and resumed through the
-//! `NextToken` it carries. A report, not a write. This is the ONLY file to touch for this
+//! `NextToken` it carries. A portal product that resolves to nothing addresses an EMPTY
+//! collection, not a missing resource, so this reader never answers 404.
+//! A report, not a write. This is the ONLY file to touch for this
 //! operation.
 //!
 //! ## Shape of an operation
@@ -201,36 +203,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .is_some_and(|owner| owner != ::engine::emulator_account_id());
 
-        // The pages are reached only UNDER the product the URI names, so a product nothing
-        // minted holds no collection to report: 404 `NotFoundException` ("The resource
-        // specified in the request was not found"), the wording every other portal-product
-        // reader refuses an unknown id with.
-        let product = if owner_is_elsewhere {
-            ::std::option::Option::None
-        } else {
-            store.portal_products.get(&input.portal_product_id)
-        };
-        let Some(product) = product else {
-            return Err(
-                ListProductRestEndpointPagesErrorModeled::NotFoundException(NotFoundException {
-                    message: Some(crate::state::portal_product_not_found_message(
-                        &input.portal_product_id,
-                    )),
-                    resource_type: ::std::option::Option::None,
-                })
-                .into(),
-            );
+        // A listing REPORTS the members that resolve under the identifier its path names; it
+        // does not take that identifier's record as a precondition. So an id nothing minted,
+        // and an owner whose products this account does not hold, address a collection with
+        // no member in it rather than a resource that is missing: the modelled 200 with
+        // `items` empty, not the 404 the readers, writers and deletes of ONE record answer.
+        let no_pages = ::std::collections::BTreeMap::new();
+        let pages = match store.portal_products.get(&input.portal_product_id) {
+            Some(product) if !owner_is_elsewhere => &product.product_rest_endpoint_pages,
+            _ => &no_pages,
         };
 
         // Oldest first: a product's pages are reported in the order it created them, which a
         // minted `ProductRestEndpointPageId` does not carry (see
         // `crate::state::CreatedInOrder`).
-        let (page, next_token) = crate::state::page_in_creation_order(
-            &product.product_rest_endpoint_pages,
-            &scope,
-            position,
-            max_results,
-        );
+        let (page, next_token) =
+            crate::state::page_in_creation_order(pages, &scope, position, max_results);
         Ok(ListProductRestEndpointPagesOutput {
             items: Some(
                 page.into_iter()

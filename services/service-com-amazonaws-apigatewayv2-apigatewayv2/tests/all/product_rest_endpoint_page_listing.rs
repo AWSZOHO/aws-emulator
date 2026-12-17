@@ -11,13 +11,16 @@
 //! > and the operation name that NAME the endpoint kept.
 //! > The page is bounded server-side and resumed through an opaque `NextToken`, so a walk
 //! > reports every page of the product exactly once; a `MaxResults` that is no page size and a
-//! > position this reader did not issue are refused rather than interpreted. A product the
-//! > account does not hold has no collection to report (404), and a product that holds no page
-//! > reports an empty collection.
+//! > position this reader did not issue are refused rather than interpreted. A listing REPORTS
+//! > the pages that resolve under the identifier its path names and never takes that product's
+//! > record as a precondition, so a product holding no page, a product id that resolves to
+//! > nothing and an owner account whose products this one does not hold all answer the modelled
+//! > 200 with an empty `items` and nothing to resume.
 //!
 //! The rows vary what the rules generalise over: how many pages the product holds, the page
 //! size the request asks for (one, several, exactly the collection, more than it), the try-it
-//! state and the endpoint each page documents, whose product is addressed, and the forms a
+//! state and the endpoint each page documents, whose product is addressed, the form of a
+//! product id that resolves to nothing, and the forms a
 //! `MaxResults` or a `NextToken` the service never issued can arrive in.
 
 use serde_json::{json, Value};
@@ -277,48 +280,113 @@ async fn a_listing_refuses_a_page_size_or_a_position_it_did_not_issue() {
 }
 
 #[tokio::test]
-async fn a_collection_is_listed_only_under_a_product_the_account_holds() {
+async fn a_listing_that_resolves_to_no_member_reports_an_empty_collection() {
     let emulator = emulator_with_rest_apis();
-    let (product_id, _) = product_with_pages(&emulator, "Addressed pages", 1).await;
 
-    // A product that holds no page reports an empty collection, which is a collection all the
-    // same: there is nothing to resume either.
-    let empty_product_id = product(&emulator, "Pageless").await;
-    let case = "a product holding no page";
-    let (status, empty) = call(&emulator, "GET", &pages_of(&empty_product_id), None).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected 200 from ListProductRestEndpointPages, got {status} {empty}"
-    );
-    assert!(
-        items(case, &empty).is_empty(),
-        "case {case:?}: expected no summaries, got {empty}"
-    );
-    assert!(
-        carries_nothing(&empty, "nextToken"),
-        "case {case:?}: expected nothing to resume, got {empty}"
-    );
+    // A product the account holds, so the rows that address ANOTHER owner of it, or its
+    // collection after every page has been deleted, are collections of a product that does
+    // resolve.
+    let (held_product_id, held_pages) = product_with_pages(&emulator, "Addressed pages", 2).await;
+    let emptied_product_id = {
+        let (id, pages) = product_with_pages(&emulator, "Emptied pages", 2).await;
+        for page_id in pages {
+            let (status, body) = call(
+                &emulator,
+                "DELETE",
+                &format!("{}/{page_id}", pages_of(&id)),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 204,
+                "expected 204 from DeleteProductRestEndpointPage, got {status} {body}"
+            );
+        }
+        id
+    };
+    // A product that was deleted: its id was minted by this account and resolves to nothing
+    // now, which is the same answer as an id nothing ever minted.
+    let deleted_product_id = {
+        let id = product(&emulator, "Deleted").await;
+        let (status, body) = call(&emulator, "DELETE", &format!("/v2/portalproducts/{id}"), None).await;
+        assert_eq!(
+            status, 204,
+            "expected 204 from DeletePortalProduct, got {status} {body}"
+        );
+        id
+    };
+    let pageless_product_id = product(&emulator, "Pageless").await;
 
-    // A product nothing minted, and the product of another account, both name no collection.
-    for (case, uri) in [
+    // The rows span what the rule generalises over: whether the product resolves at all, the
+    // FORM of an id that resolves to nothing (a short one, a single character, the longest any
+    // id member of this model admits — `__stringMin10Max30PatternAZ09`, len 10..30 — and a
+    // mixed-case one), whether the collection is empty because the product holds no page or
+    // because every page was deleted, whose account is named as the resource owner, and the
+    // page size the request asks for.
+    let rows: Vec<(String, String)> = vec![
         (
-            "a product id nothing minted",
+            "a product holding no page".to_string(),
+            pages_of(&pageless_product_id),
+        ),
+        (
+            "a product whose pages were all deleted".to_string(),
+            format!("{}?maxResults=10", pages_of(&emptied_product_id)),
+        ),
+        (
+            "a product id nothing minted".to_string(),
             format!("{}?maxResults=10", pages_of("nosuchproduct")),
         ),
         (
-            "another account's product",
-            format!("{}?resourceOwnerAccountId=210987654321", pages_of(&product_id)),
+            "a single-character product id".to_string(),
+            pages_of("z"),
         ),
-    ] {
+        (
+            "the longest product id the model admits".to_string(),
+            format!("{}?maxResults=1", pages_of(&"9".repeat(30))),
+        ),
+        (
+            "a mixed-case product id".to_string(),
+            pages_of("MixedCase1"),
+        ),
+        (
+            "a product this account deleted".to_string(),
+            pages_of(&deleted_product_id),
+        ),
+        (
+            "another account named as the resource owner".to_string(),
+            format!(
+                "{}?resourceOwnerAccountId=210987654321",
+                pages_of(&held_product_id)
+            ),
+        ),
+    ];
+
+    for (case, uri) in rows {
         let (status, body) = call(&emulator, "GET", &uri, None).await;
         assert_eq!(
-            status, 404,
-            "case {case:?}: expected 404 from ListProductRestEndpointPages, got {status} {body}"
+            status, 200,
+            "case {case:?}: expected 200 from ListProductRestEndpointPages, got {status} {body}"
         );
-        assert_eq!(
-            error_code(&body),
-            "NotFoundException",
-            "case {case:?}: expected NotFoundException, got {body}"
+        assert!(
+            items(&case, &body).is_empty(),
+            "case {case:?}: expected no summaries, got {body}"
+        );
+        assert!(
+            carries_nothing(&body, "nextToken"),
+            "case {case:?}: expected nothing to resume, got {body}"
         );
     }
+
+    // None of those listings disturbed the collection that does hold pages.
+    let case = "the product that holds pages";
+    let (status, listed) = call(&emulator, "GET", &pages_of(&held_product_id), None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from ListProductRestEndpointPages, got {status} {listed}"
+    );
+    assert_eq!(
+        listed_ids(case, &listed),
+        held_pages,
+        "case {case:?}: expected the product's own pages, got {listed}"
+    );
 }
