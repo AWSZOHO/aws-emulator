@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TestConnection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TestConnection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TestConnection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: persists the connection between the replication instance and the endpoint
+//! the request names and answers with it in the status a running test carries, which the
+//! clock then carries to the status the test settled on. `DescribeConnections` reports it
+//! from then on. The notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +143,139 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TestConnection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TestConnectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TestConnection"))
+        // Every value this operation needs comes from the request and the store, so `ctx`
+        // carries nothing it reads: the connection is held under the two ARNs the request
+        // names, neither of which this operation mints.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(invalid_state(
+                "the dms emulator is mounted on an engine that holds no state for it"
+                    .to_string(),
+            ));
+        };
+
+        // Both members are documented as the ARN of a resource and targeted at a bare
+        // `String`, so the ARN FORM is read here: text that is not written as an ARN of
+        // this service names nothing the store could be searched for.
+        crate::state::check_arn_member("EndpointArn", &input.endpoint_arn)?;
+        crate::state::check_arn_member(
+            "ReplicationInstanceArn",
+            &input.replication_instance_arn,
+        )?;
+
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // A connection is between an endpoint and a replication instance: both have to be
+        // resources the account holds, or there is no pairing to test.
+        if !store.endpoints.contains_key(&input.endpoint_arn) {
+            return Err(not_found(crate::state::endpoint_not_found_message(
+                &input.endpoint_arn,
+            )));
+        }
+        let Some(instance) = store
+            .replication_instances
+            .get(&input.replication_instance_arn)
+        else {
+            return Err(not_found(
+                crate::state::replication_instance_not_found_message(
+                    &input.replication_instance_arn,
+                ),
+            ));
+        };
+        // The replication instance is what performs the test — it is the host that opens
+        // the connection to the endpoint — so an instance that is still provisioning, or
+        // applying a change that needs an outage, cannot run one yet.
+        if instance.status != crate::state::INSTANCE_AVAILABLE {
+            return Err(invalid_state(format!(
+                "replication instance {} is {} and must be {} to test a connection",
+                instance.arn,
+                instance.status,
+                crate::state::INSTANCE_AVAILABLE
+            )));
+        }
+
+        // A connection is the record of ONE pairing, so a second test of the same endpoint
+        // from the same replication instance re-tests the connection the account already
+        // holds: it keeps that connection's place in the report rather than appearing as a
+        // second connection between the same two resources.
+        let key = crate::state::connection_key(
+            &input.endpoint_arn,
+            &input.replication_instance_arn,
+        );
+        let sequence = match store.connections.get(&key) {
+            Some(existing) => existing.sequence,
+            None => {
+                // The emulator keeps every connection in memory for the life of the
+                // process and this is the only operation that adds one, so the store keeps
+                // a ceiling on itself.
+                if store.connections.len() >= crate::state::MAX_CONNECTIONS {
+                    return Err(quota_exceeded(format!(
+                        "this emulator already holds the maximum of {} connections",
+                        crate::state::MAX_CONNECTIONS
+                    )));
+                }
+                store.next_sequence()
+            }
+        };
+
+        let record = crate::state::ConnectionRecord {
+            key: key.clone(),
+            endpoint_arn: input.endpoint_arn,
+            replication_instance_arn: input.replication_instance_arn,
+            // The call STARTS the test; it does not finish it. `testing` is not terminal,
+            // so the connection is owed the status the test settles on and a caller that
+            // reads it straight away still sees the test running.
+            status: crate::state::CONNECTION_TESTING.to_string(),
+            // A running test has not failed: the message of an earlier one is not a
+            // message about this one.
+            last_failure_message: None,
+            // What the emulator can establish about reaching the endpoint from the
+            // instance is what it holds about the two of them — both are resources of this
+            // account and the instance that runs the test is provisioned, which the
+            // refusals above are the only other outcomes of — so the test settles
+            // successful.
+            pending: Some(crate::state::Pending::after(
+                now,
+                crate::state::Owed::ToStatus(crate::state::CONNECTION_SUCCESSFUL),
+            )),
+            sequence,
+        };
+
+        store.connections.insert(key, record.clone());
+
+        Ok(TestConnectionOutput {
+            connection: Some(store.connection_shape(&record)),
+        })
     }
+}
+
+/// A resource the request named that the account does not hold: the endpoint the connection
+/// would be to, or the replication instance it would be from.
+fn not_found(message: String) -> TestConnectionError {
+    TestConnectionErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// A resource the request named that is in a state no connection test can be run from. The
+/// unreachable "no store" branch answers with it too rather than a 501, which would claim
+/// the operation is unimplemented.
+fn invalid_state(message: String) -> TestConnectionError {
+    TestConnectionErrorModeled::InvalidResourceStateFault(InvalidResourceStateFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store's own ceiling on how many connections this emulator holds, reported as the
+/// quota this operation models.
+fn quota_exceeded(message: String) -> TestConnectionError {
+    TestConnectionErrorModeled::ResourceQuotaExceededFault(ResourceQuotaExceededFault {
+        message: Some(message),
+    })
+    .into()
 }

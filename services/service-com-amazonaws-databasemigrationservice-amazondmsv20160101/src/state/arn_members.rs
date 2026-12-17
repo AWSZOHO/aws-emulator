@@ -49,6 +49,18 @@ pub fn replication_task_not_found_message(arn: &str) -> String {
     format!("Replication Task ARN:{arn} does not exist")
 }
 
+/// What DMS answers a replication-instance ARN that is written as one but names no
+/// replication instance of the account, naming the member that carried it and the ARN the
+/// request sent, exactly as sent.
+///
+/// One wording for the one fact, so every operation addressed by a replication-instance ARN
+/// — `DeleteReplicationInstance`, `CreateReplicationTask`, which resolves the instance a
+/// task is to run on, and `TestConnection`, which resolves the instance a connection is
+/// tested from — reports it identically rather than each stating its own sentence.
+pub fn replication_instance_not_found_message(arn: &str) -> String {
+    format!("ReplicationInstanceArn {arn} does not name a replication instance in this account")
+}
+
 /// Refuse `value` when it is not written as an ARN of this service at all, so an
 /// operation's store lookup is only ever reached by a value that could name one of its
 /// resources.

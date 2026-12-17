@@ -23,6 +23,11 @@ pub mod arn_members;
 /// outside that set is answered with.
 pub mod connection_attributes;
 
+/// The connections between a replication instance and an endpoint: the record
+/// `TestConnection` persists and `DescribeConnections` reports, which is about the PAIR it
+/// names rather than a resource of its own.
+pub mod connections;
+
 /// The `Filters` guard every DMS `Describe*` that takes a `FilterList` shares: which
 /// filter names a report accepts, and the one refusal an unrecognized name is answered
 /// with.
@@ -97,8 +102,8 @@ pub mod task_run;
 pub mod task_settings;
 
 pub use arn_members::{
-    check_arn_member, invalid_arn_value_message, replication_task_not_found_message, ARN_VENDOR,
-    REPLICATION_TASK_ARN_MEMBER,
+    check_arn_member, invalid_arn_value_message, replication_instance_not_found_message,
+    replication_task_not_found_message, ARN_VENDOR, REPLICATION_TASK_ARN_MEMBER,
 };
 pub use assessment_runs::{
     assessment_run_name_in_use_message, no_individual_assessments_message,
@@ -120,6 +125,10 @@ pub use certificates::{
 pub use connection_attributes::{
     check_connection_attributes, connection_attribute_names, endpoint_setting_names,
     unsupported_connection_attribute_message,
+};
+pub use connections::{
+    connection_key, ConnectionRecord, CONNECTION_FILTERS, CONNECTION_SUCCESSFUL,
+    CONNECTION_TESTING, MAX_CONNECTIONS,
 };
 pub use data_migrations::{
     data_migration_absent_message, data_migration_label, data_migration_name_in_use_message,
@@ -1333,6 +1342,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// `DeleteCertificate` the one that takes one off the account, so every operation that
     /// resolves a `CertificateArn` reads the one place certificates are held.
     pub certificates: BTreeMap<String, CertificateRecord>,
+    /// Every connection this emulator holds, keyed by the endpoint and replication instance
+    /// it is between ([`connection_key`]), which is the only handle a connection has:
+    /// `TestConnection` is the operation that persists one and `DescribeConnections` the one
+    /// that reports them.
+    pub connections: BTreeMap<String, ConnectionRecord>,
     /// Every premigration assessment run this emulator holds, keyed by ARN.
     /// `StartReplicationTaskAssessmentRun` is the operation that persists one and
     /// `DescribeReplicationTaskAssessmentRuns` the one that reports them, so every
@@ -1457,6 +1471,11 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
             // it arrives at on its own.
             task.settle_run(now);
         }
+
+        // A connection is about an endpoint and a replication instance, both of which have
+        // now left the store if their removal had fallen due, and the test it records
+        // settles on a status of its own.
+        self.settle_connections(now);
 
         // A premigration assessment run answered in its `starting` status is owed the
         // status it completes in, and completing it completes the individual assessments
@@ -2055,7 +2074,7 @@ pub fn instance_identifier_in_use_message(identifier: &str, existing_arn: &str) 
 /// resolve two — reports it identically. The sentence says nothing about WHICH member
 /// carried the ARN: a source and a target that name nothing are refused with the same
 /// sentence.
-fn endpoint_not_found_message(arn: &str) -> String {
+pub fn endpoint_not_found_message(arn: &str) -> String {
     format!("Endpoint ARN:{arn} does not exist")
 }
 

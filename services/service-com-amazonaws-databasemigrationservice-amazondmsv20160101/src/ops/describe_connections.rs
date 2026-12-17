@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeConnections
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeConnections`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeConnections::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the connections persisted in [`crate::state`] — the pairings
+//! `TestConnection` created — narrowed by the documented `Filters` and paged with an opaque
+//! `Marker`. Filters that narrow the answer to nothing are served as an empty list, as the
+//! recorded service serves them. The notes below are the scaffold's, kept for the next
+//! reader.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +142,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeConnections` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeConnectionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeConnections"))
+        // Reporting only: every answer comes from the store, so `ctx` carries nothing this
+        // operation needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(not_found(
+                "the dms emulator is mounted on an engine that holds no state for it"
+                    .to_string(),
+            ));
+        };
+
+        let filters = input.filters.unwrap_or_default();
+        crate::state::check_filter_names(&filters, crate::state::CONNECTION_FILTERS)?;
+        let size = crate::state::page_size(input.max_records)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        let mut store = state.lock();
+        // A read reports what the clock has already made due — the status a running test
+        // has settled on, and the departure of a connection whose endpoint or replication
+        // instance has left the account — so a read and a later read agree even when such
+        // a change fell between them.
+        store.settle(::std::time::SystemTime::now());
+
+        let matching: Vec<&crate::state::ConnectionRecord> = store
+            .ordered_connections()
+            .into_iter()
+            .filter(|record| matches_filters(record, &filters))
+            .collect();
+
+        // A filtered report that narrows to nothing is answered with an EMPTY list rather
+        // than the absent-resource refusal several other reports of this service answer
+        // there: the recorded service serves a report narrowed to an endpoint it holds no
+        // connection for, which is exactly how a client asks whether an endpoint has been
+        // tested at all. The filters are read against the connections the account holds;
+        // whether the resource a filter names exists is not this report's verdict to give.
+        let (page, marker) =
+            crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
+                record.key.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeConnectionsOutput {
+            connections: Some(
+                matching[page]
+                    .iter()
+                    .map(|record| store.connection_shape(record))
+                    .collect(),
+            ),
+            marker,
+        })
     }
+}
+
+/// The one error this operation models. The DMS model declares no server-side fault for it,
+/// so the unreachable "no store" branch uses it too rather than a 501, which would claim the
+/// operation is unimplemented.
+fn not_found(message: String) -> DescribeConnectionsError {
+    DescribeConnectionsErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// Whether `record` satisfies every filter the request carries: each filter narrows the
+/// answer to the connections whose matching attribute is one of that filter's values.
+///
+/// The two names are the ones the `Filters` member doc publishes — "Valid filter names:
+/// endpoint-arn | replication-instance-arn" — which are the two resources a connection is
+/// between, so a report can be narrowed to the connections of one endpoint or of one
+/// replication instance.
+fn matches_filters(record: &crate::state::ConnectionRecord, filters: &[Filter]) -> bool {
+    filters.iter().all(|filter| match filter.name.as_str() {
+        "endpoint-arn" => filter.values.contains(&record.endpoint_arn),
+        "replication-instance-arn" => filter.values.contains(&record.replication_instance_arn),
+        // `crate::state::check_filter_names` has already refused every other name.
+        _ => true,
+    })
 }

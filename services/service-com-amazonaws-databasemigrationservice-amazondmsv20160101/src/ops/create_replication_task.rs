@@ -248,11 +248,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(instance) = store.replication_instances.get(&input.replication_instance_arn)
         else {
-            return Err(not_found(format!(
-                "ReplicationInstanceArn {} does not name a replication instance in this \
-                 account",
-                input.replication_instance_arn
-            )));
+            return Err(not_found(
+                crate::state::replication_instance_not_found_message(
+                    &input.replication_instance_arn,
+                ),
+            ));
         };
         // A task runs on a provisioned instance: an instance that is still `creating`
         // cannot carry one yet.

@@ -163,10 +163,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 DeleteReplicationInstanceErrorModeled::ResourceNotFoundFault(
                     ResourceNotFoundFault {
-                        message: Some(format!(
-                            "ReplicationInstanceArn {} does not name a replication instance \
-                             in this account",
-                            input.replication_instance_arn
+                        message: Some(crate::state::replication_instance_not_found_message(
+                            &input.replication_instance_arn,
                         )),
                     },
                 )
