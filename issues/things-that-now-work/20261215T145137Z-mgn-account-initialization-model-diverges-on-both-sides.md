@@ -70,3 +70,43 @@ Cause 2 — fixture mgn-source-server-config-error-paths, step task#7, operation
 3. Cause 1: observe fixture mgn-account-bootstrap step task#1 — POST /InitializeService against the mgn endpoint. The emulator answers HTTP 204 with an empty body and neither x-amzn-errortype nor content-length; the recorded AWS response is HTTP 400 with x-amzn-errortype: ValidationException and a com.amazon.mgn#ValidationException body (reason OTHER, message 'Failed to create SLR or instance profiles').
 4. Cause 2: observe fixture mgn-source-server-config-error-paths step task#7 — POST /UpdateSourceServerReplicationType with a replication type that is not valid for this API, on the single account the emulator serves. The emulator answers HTTP 400 / UninitializedAccountException / 'Account not initialized'; AWS refuses it HTTP 409 / ConflictException / 'API UpdateSourceServerReplicationType not executed because server replication type is not valid for this API - see API documentation for details'.
 5. After fixing, re-replay BOTH mgn-account-bootstrap#task#1 and mgn-source-server-config-error-paths#task#7; both must pass before closing. In the same run also re-replay the mgn fixtures that require the gate to REFUSE a genuinely un-onboarded account, so the gate's polarity is not simply inverted.
+
+## Resolution (Cause 2 fixed and passing; Cause 1 declined for the replayed instance, and what counts as an established service-linked role is tightened)
+
+Cause 2 is FIXED and its fixture step passes: the account gate's set comes up holding the one
+account this emulator serves, so that account is answered by each operation's own contract from the
+moment the store exists, while an account an `accountID` member names — one this emulator presents
+no credentials for — still answers the modelled `UninitializedAccountException`. Behind the gate,
+`UpdateSourceServerReplicationType` decides the type the request asks for from the REQUEST alone,
+ahead of the ownership lookup, so a type this API may not set is the modelled `ConflictException`
+(409) with its own sentence whether or not the account holds that server, and the conflict outranks
+the not-found refusal. `mgn-source-server-config-error-paths#task#7` replays clean.
+
+Cause 1 is DECLINED for the REPLAYED instance, for the reason the earlier reports of the same step
+record. The handler defect it describes is not in the tree: `InitializeService` attempts the
+creation of the IAM resources an initialized account holds, in the service that OWNS them, concludes
+from IAM's own read of its records, records the account only once IAM reports every one of them, and
+answers an attempt that could not establish them with the modelled `ValidationException` — HTTP 400,
+`x-amzn-errortype: ValidationException`, a body carrying the `__type` discriminator and the modelled
+`reason`, the sentence whose variable part names WHICH kind could not be created, framed with that
+body's own `content-length`. The recorded 400 is a fact about the recorded account's IAM, while the
+replayed call meets an IAM store holding no obstruction, so IAM reports the role and both profiles
+afterwards and the model's own code for an initialization that completed is 204. The operation
+models no input member at all, so an unconditional refusal would fit this one recording rather than
+any rule.
+
+What this change tightens is what the attempt counts as ESTABLISHED, on the side the earlier fix
+left: the service-linked role was read as established from the mere PRESENCE of a role under the
+path IAM files it under, whatever that role's trust policy said. A role is the resource the
+initialization establishes only when the party that has to act under it can ASSUME it — one rule,
+now asked for both kinds of role (`assumable_by`): the EC2 instance for a server profile's role, and
+THIS SERVICE's own principal for the service-linked role. An account holding a role filed under that
+path that this service cannot assume therefore answers the modelled refusal naming the SLR, having
+recorded nothing, instead of a 204 for a role its machinery cannot run under.
+
+Tests: a new table in `src/state/account_initialization.rs` over the FORM of that role's trust
+document (the document IAM composes, the rendering the account holds, that grant percent-encoded as
+IAM reports one, a grant elsewhere, an explicit denial, a policy stating nothing, no document, text
+that is no policy), and a new end-to-end suite
+`tests/all/initialization_establishes_an_assumable_service_linked_role.rs` driving the refusal and
+the completion through both services' own front doors.

@@ -262,10 +262,23 @@ async fn establish_service_linked_role<Eng: Send + Sync + 'static>(
 /// spelling of a service-linked role's path, so the role this looks for is the role IAM
 /// itself would file rather than a second spelling of it — and the question needs no role
 /// name, which is IAM's to pick.
+///
+/// A role filed under that path is the resource an initialization establishes only when this
+/// service's own principal can ASSUME it ([`assumable_by`]): that trust is what IAM writes
+/// into a role it links to a service, and naming the principal is all the create below does.
+/// A role of that path trusting someone else is one this service's machinery cannot act
+/// under, so an account holding it holds something filed where its service-linked role goes
+/// rather than the role itself, exactly as an instance profile holding a role no instance can
+/// assume holds no server role.
 async fn reported_service_linked_role(client: &::aws_sdk_iam::Client) -> Option<bool> {
     let path = iam::service_linked_role_path(SERVICE_PRINCIPAL);
     match client.list_roles().path_prefix(path).send().await {
-        Ok(reported) => Some(!reported.roles().is_empty()),
+        Ok(reported) => Some(
+            reported
+                .roles()
+                .iter()
+                .any(|role| assumable_by(role, SERVICE_PRINCIPAL)),
+        ),
         Err(error) => {
             // At `warn`: a deployment where this hop fails is one where an initialization
             // establishes nothing, which is worth seeing.
@@ -365,7 +378,8 @@ async fn reported_instance_profile(client: &::aws_sdk_iam::Client, name: &str) -
     {
         Ok(reported) => Some(reported.instance_profile().is_some_and(|profile| {
             profile.roles().iter().any(|role| {
-                role.role_name().eq_ignore_ascii_case(name) && assumable_by_a_server(role)
+                role.role_name().eq_ignore_ascii_case(name)
+                    && assumable_by(role, SERVER_TRUST_PRINCIPAL)
             })
         })),
         Err(error) => {
@@ -385,22 +399,25 @@ async fn reported_instance_profile(client: &::aws_sdk_iam::Client, name: &str) -
     }
 }
 
-/// Whether an EC2 instance can assume `role` through the instance profile that holds it:
-/// its trust policy admits [`SERVER_TRUST_PRINCIPAL`], the principal an instance presents.
+/// Whether the service principal `principal` can assume `role`: its trust policy admits that
+/// principal.
+///
+/// ONE question for both kinds of role an initialization establishes, because it is one rule:
+/// a role is the resource the initialization establishes only when the party that has to act
+/// under it can assume it. That party is [`SERVER_TRUST_PRINCIPAL`] for the role an EC2
+/// instance assumes through the instance profile holding it, and [`SERVICE_PRINCIPAL`] for
+/// the role this service itself is linked to.
 ///
 /// The question is the trust RELATIONSHIP, so it is put through the tree's one reading of a
 /// trust document ([`::service_common::iam_trust_policy::admits_service_principal`]), which
 /// also percent-decodes the document IAM reports. A document that reading cannot be read out
-/// of leaves the role's assumability unshown, and a resource this service cannot show an
-/// instance can run under is not one the initialization has established — the same
-/// conclusion as a document that withholds the trust.
-fn assumable_by_a_server(role: &::aws_sdk_iam::types::Role) -> bool {
+/// of leaves the role's assumability unshown, and a resource this service cannot show that
+/// party can act under is not one the initialization has established: the same conclusion as
+/// a document that withholds the trust.
+fn assumable_by(role: &::aws_sdk_iam::types::Role, principal: &str) -> bool {
     role.assume_role_policy_document()
         .and_then(|document| {
-            ::service_common::iam_trust_policy::admits_service_principal(
-                document,
-                SERVER_TRUST_PRINCIPAL,
-            )
+            ::service_common::iam_trust_policy::admits_service_principal(document, principal)
         })
         .unwrap_or(false)
 }
@@ -490,6 +507,65 @@ mod tests {
         role.build().expect("a role carrying every required member")
     }
 
+    /// One role of the account filed under the path IAM files this service's service-linked
+    /// role under, carrying `document` as its trust policy when it carries one at all.
+    fn linked_role(document: Option<&str>) -> ::aws_sdk_iam::types::Role {
+        let path = iam::service_linked_role_path(SERVICE_PRINCIPAL);
+        let name = iam::published_service_linked_role_name(SERVICE_PRINCIPAL)
+            .expect("IAM publishes a service-linked role name for this service principal");
+        let mut role = ::aws_sdk_iam::types::Role::builder()
+            .path(&path)
+            .role_name(name)
+            .role_id("AROALINKEDROLE00000")
+            .arn(iam::role_arn(&path, name))
+            .create_date(::aws_smithy_types::DateTime::from_secs(0));
+        if let Some(document) = document {
+            role = role.assume_role_policy_document(document);
+        }
+        role.build().expect("a role carrying every required member")
+    }
+
+    /// RULE: a role the account holds is the resource the initialization has established only
+    /// when the party that has to act under it can ASSUME it, and for the service-linked role
+    /// that party is THIS SERVICE: so a role filed where IAM files it whose trust goes to
+    /// another principal, which denies this one, which carries no trust policy, or whose
+    /// document is no policy at all is an account holding something under that path without
+    /// holding the role an initialization establishes.
+    ///
+    /// The rows differ along the FORM of the trust document, which is what the rule
+    /// generalises over: the document IAM composes for such a role, the rendering the account
+    /// holds of it, that same grant percent-encoded the way IAM reports one, a grant to
+    /// another service principal, an explicit denial of this one, a policy that states
+    /// nothing, no document at all, and text that is no policy.
+    #[test]
+    fn only_a_service_linked_role_this_service_can_assume_is_established() {
+        let composed = iam::composed_service_linked_role_trust_policy(SERVICE_PRINCIPAL);
+        let held = iam::service_linked_role_trust_policy(SERVICE_PRINCIPAL);
+        let encoded = held.replace('{', "%7B").replace('}', "%7D");
+        let elsewhere = held.replace(SERVICE_PRINCIPAL, "lambda.amazonaws.com");
+        let denied = held.replace("\"Allow\"", "\"Deny\"");
+        // (case, the document the role under that path carries, whether this service can
+        // assume it)
+        let rows: [(&str, Option<&str>, bool); 8] = [
+            ("the document IAM composes for the role", Some(&composed), true),
+            ("the rendering the account holds of it", Some(&held), true),
+            ("that same grant as IAM reports it", Some(&encoded), true),
+            ("a grant to another service principal", Some(&elsewhere), false),
+            ("an explicit denial of this service", Some(&denied), false),
+            ("a policy that states nothing", Some(r#"{"Version":"2012-10-17"}"#), false),
+            ("no trust policy at all", None, false),
+            ("text that is no policy", Some("not a policy"), false),
+        ];
+        for (case, document, expected) in rows {
+            let assumable = assumable_by(&linked_role(document), SERVICE_PRINCIPAL);
+            assert_eq!(
+                assumable, expected,
+                "case {case:?}: expected this service to {} assume it, got {assumable:?}",
+                if expected { "be able to" } else { "be unable to" }
+            );
+        }
+    }
+
     /// RULE: the role a server instance profile holds is a resource the initialization has
     /// established only when an EC2 instance can ASSUME it through that profile — the trust
     /// policy the create writes — so a role trusting another principal, one denying the
@@ -518,7 +594,7 @@ mod tests {
             ("text that is no policy", Some("not a policy"), false),
         ];
         for (case, document, expected) in rows {
-            let assumable = assumable_by_a_server(&held_role(document));
+            let assumable = assumable_by(&held_role(document), SERVER_TRUST_PRINCIPAL);
             assert_eq!(
                 assumable, expected,
                 "case {case:?}: expected an instance to {} assume it, got {assumable:?}",

@@ -208,7 +208,7 @@ impl Emulator {
     /// The roles IAM reports under the path it files this service's service-linked role
     /// under, by ARN — the question that needs no role name, since the name is IAM's to
     /// pick.
-    async fn service_linked_roles(&self) -> Vec<String> {
+    pub(crate) async fn service_linked_roles(&self) -> Vec<String> {
         let path = iam::service_linked_role_path(SERVICE_PRINCIPAL);
         let (status, body) = self.iam("ListRoles", &[("PathPrefix", &path)]).await;
         assert_eq!(
