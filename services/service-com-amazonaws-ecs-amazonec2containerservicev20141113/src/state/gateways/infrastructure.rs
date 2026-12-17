@@ -142,6 +142,83 @@ impl GatewayManagedAlb {
     }
 }
 
+/// The `GatewayRouteAlbResources` a ROUTE read reports the load balancers `albs` through: the
+/// same load balancer, listener and security group the gateway read reports for those
+/// records ([`GatewayManagedAlb::view`]), each named as the service that OWNS it names it.
+///
+/// A route of a host-based shared gateway is carried over the load balancers the GATEWAY
+/// manages — `GatewayRouteAlbResources` is "the Application Load Balancer resources that a
+/// gateway manages for a route" — so both reports are projected from the one record this store
+/// keeps for each of them, and two reads of one gateway's infrastructure cannot name different
+/// resources.
+///
+/// The security group is reported as the ARN the member asks for
+/// (`GatewayRouteLoadBalancerSecurityGroup$arn`: "The Amazon Resource Name (ARN) of the security
+/// group"), read off Amazon EC2's own record of the group, beside the rules on it
+/// (`$ruleArns`: "The Amazon Resource Names (ARNs) of the security group rules") — the INBOUND
+/// rules, which are the ones a gateway manages on the group its listener is reached through
+/// (`GatewayElbNetworkConfiguration$inboundSecurityGroup`). A group that inventory does not
+/// hold is reported by neither, since there is no resource for either ARN to name.
+///
+/// Called with NO guard of this store held: it takes the Amazon EC2 inventory's lock, which is
+/// the lock order the rest of this module keeps (see the module's LOCK ORDER note).
+///
+/// The members this emulator reports nothing for are the ones it holds no resource for: a
+/// gateway's listener presents no certificate (`acmCertificateArn`), and neither the per-route
+/// listener rules (`listenerRuleArn`, `testListenerRuleArns`) nor the ingress rule on a
+/// service's own security group (`serviceSecurityGroupArn`) are resources any service of this
+/// emulator holds — "for the current state of a resource, describe it with the corresponding
+/// Amazon Web Services service", so an ARN reported here is one that service answers for.
+pub fn gateway_route_alb_resources<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    albs: &[GatewayManagedAlb],
+) -> Vec<crate::ops::types::GatewayRouteAlbResources> {
+    albs.iter()
+        .map(|alb| crate::ops::types::GatewayRouteAlbResources {
+            load_balancer_arn: Some(alb.load_balancer_arn.clone()),
+            listener_arn: alb.listener_arn.clone(),
+            load_balancer_security_groups: Some(
+                alb.security_group
+                    .iter()
+                    .filter_map(|group| security_group_resources(engine, group))
+                    .collect(),
+            ),
+            acm_certificate_arn: None,
+            listener_rule_arn: None,
+            test_listener_rule_arns: None,
+            service_security_group_arn: None,
+        })
+        .collect()
+}
+
+/// What Amazon EC2 holds for the group `group_id` names: the group's own ARN and the ARNs of the
+/// inbound rules on it, as that service's `DescribeSecurityGroups` and
+/// `DescribeSecurityGroupRules` report them — and `None` where no such group is held, so a
+/// report names no group that inventory would resolve nothing for.
+fn security_group_resources<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    group_id: &str,
+) -> Option<crate::ops::types::GatewayRouteLoadBalancerSecurityGroup> {
+    let state = ec2::service_state(engine)?;
+    let store = state.lock();
+    let arn = store
+        .security_groups
+        .get(group_id)
+        .and_then(|held| held.security_group_arn.clone())?;
+    let mut rule_arns: Vec<String> = store
+        .security_group_rules
+        .values()
+        .filter(|held| held.rule.group_id.as_deref() == Some(group_id))
+        .filter(|held| !held.rule.is_egress.unwrap_or(false))
+        .filter_map(|held| held.rule.security_group_rule_arn.clone())
+        .collect();
+    rule_arns.sort();
+    Some(crate::ops::types::GatewayRouteLoadBalancerSecurityGroup {
+        arn: Some(arn),
+        rule_arns: Some(rule_arns),
+    })
+}
+
 /// A load balancer a gateway OWES: which gateway it is for and what that gateway's configuration
 /// decides about it, read off this store before the services that own the resources are written.
 #[derive(Debug, Clone)]

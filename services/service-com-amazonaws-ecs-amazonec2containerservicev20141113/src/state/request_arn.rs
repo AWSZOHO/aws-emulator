@@ -22,7 +22,7 @@
 //! account to disagree with, and neither does an ARN whose account field is empty, so both
 //! are left to resolve as the names they are.
 
-use super::{is_valid_name, ARN_NAMESPACE, GATEWAY_RESOURCE_TYPE};
+use super::{is_valid_name, ARN_NAMESPACE, GATEWAY_RESOURCE_TYPE, GATEWAY_ROUTE_RESOURCE_TYPE};
 
 /// How many colon-separated fields an ARN is spelled in. The RESOURCE is the last one, so
 /// it keeps any colon of its own (a task-definition revision, an IAM path).
@@ -266,4 +266,26 @@ pub fn is_gateway_arn(reference: &str) -> bool {
         .and_then(|arn| arn.named_resource(GATEWAY_RESOURCE_TYPE))
         .and_then(|resource| resource.split_once('/'))
         .is_some_and(|(name, id)| is_valid_name(name) && is_valid_name(id))
+}
+
+/// Whether `reference` is the full ARN of a gateway ROUTE of this service —
+/// `arn:<partition>:ecs:<region>:<account>:gateway-route/<gatewayName>/<gatewayId>/<id>` —
+/// rather than an ARN of some other resource or a value that is no ARN at all.
+///
+/// A route is named under the GATEWAY whose ingress path it is on, so its ARN carries that
+/// gateway's name and id and then an id of the route's own
+/// ([`super::gateway_route_arn`]): a value that stops short of those three segments, or
+/// carries a further one, names no gateway route of any account. Each segment is held to the
+/// character set a name of this service is spelled in ([`is_valid_name`]), which admits the
+/// hyphenated identifier an id of this service is spelled as. The route read takes NOTHING but
+/// this ARN (`DescribeGatewayRoute$gatewayRouteArn`: "The Amazon Resource Name (ARN) of the
+/// gateway route to describe"), so a value in any other form is refused rather than resolved.
+pub fn is_gateway_route_arn(reference: &str) -> bool {
+    let Some(resource) =
+        RequestArn::parse(reference).and_then(|arn| arn.named_resource(GATEWAY_ROUTE_RESOURCE_TYPE))
+    else {
+        return false;
+    };
+    let segments: Vec<&str> = resource.split('/').collect();
+    segments.len() == 3 && segments.iter().all(|segment| is_valid_name(segment))
 }

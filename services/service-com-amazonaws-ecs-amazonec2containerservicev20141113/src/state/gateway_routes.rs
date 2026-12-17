@@ -43,7 +43,10 @@
 use ::std::collections::{BTreeMap, HashSet};
 use ::std::time::SystemTime;
 
-use crate::ops::types::{GatewayConnector, GatewayRouteSummary};
+use crate::ops::types::{
+    GatewayConnector, GatewayRoute, GatewayRouteAlbResources, GatewayRouteResources,
+    GatewayRouteSummary,
+};
 
 use super::{
     cluster_region_of_arn, uuid_from_sequence,
@@ -85,6 +88,22 @@ pub fn ambiguous_service_filter_violation(
     let (hosted_by, _service_name) = super::cluster_and_service_from_reference(service);
     (hosted_by.is_none() && !named_by_the_filter).then_some(AMBIGUOUS_SERVICE_FILTER_MESSAGE)
 }
+
+/// `InvalidParameterException$message` for a `gatewayRouteArn` that is in no form a gateway
+/// route's ARN takes — one the route read cannot address any route of any account by.
+///
+/// Fixed text about the ARN, carrying nothing of the request, exactly as this surface words an
+/// invalid `gateway` identifier ([`super::GATEWAY_IDENTIFIER_INVALID_MESSAGE`]). RECORDED
+/// behaviour, stated once here because the same sentence answers a request that carries no
+/// `gatewayRouteArn` at all (`crate::service::refusal_wording::gateways`) and one that carries a
+/// value no route ARN is spelled in.
+pub const GATEWAY_ROUTE_ARN_INVALID_MESSAGE: &str = "The gateway route ARN is invalid";
+
+/// `ResourceNotFoundException$message` for a well-formed `gatewayRouteArn` this account holds
+/// no gateway route under — "The specified resource wasn't found", worded for this resource the
+/// way this surface words the absence of the other relation it holds
+/// ([`super::GATEWAY_ASSOCIATION_NOT_FOUND_MESSAGE`]).
+pub const GATEWAY_ROUTE_NOT_FOUND_MESSAGE: &str = "Gateway route not found.";
 
 /// `GatewayRouteStatus` of a route that is there and carrying traffic —
 /// `GatewayRouteStatus$ACTIVE`: "The gateway route is active and routing traffic."
@@ -163,6 +182,34 @@ impl GatewayRouteRecord {
             status: Some(self.status.clone()),
         }
     }
+
+    /// The `GatewayRoute` the route's own READ reports this record through — "the association
+    /// between a service and a gateway and the service-specific infrastructure that the gateway
+    /// manages for the service's revisions" — carrying `resources`, the infrastructure the
+    /// gateway has allocated for the traffic this route carries
+    /// ([`super::gateway_route_alb_resources`]).
+    ///
+    /// The three facts about the relation itself are the ones the LISTING reports beside it
+    /// ([`Self::summary`]), read off the same stored record, so the read and the listing cannot
+    /// disagree about one route.
+    ///
+    /// `serviceUrl` is "the URL that the gateway uses to route ingress traffic to the service",
+    /// a name in a domain the gateway publishes the service at; this emulator serves no such
+    /// name, so the member is left unreported rather than carrying an address no client can
+    /// reach.
+    pub fn view(&self, resources: Vec<GatewayRouteAlbResources>) -> GatewayRoute {
+        GatewayRoute {
+            gateway_route_arn: Some(self.arn.clone()),
+            service_arn: Some(self.service_arn.clone()),
+            service_container_port_name: Some(self.service_container_port_name.clone()),
+            status: Some(self.status.clone()),
+            service_url: None,
+            // Grouped by gateway TYPE, as every report of gateway-managed infrastructure is:
+            // this service's one gateway type is the host-based shared Application Load
+            // Balancer, which is the one member `GatewayRouteResources` declares.
+            resources: Some(GatewayRouteResources::hostSharedAlb(resources)),
+        }
+    }
 }
 
 /// A route the state OWES: the key that identifies it and the resources it relates, before this
@@ -194,6 +241,21 @@ fn connector_covers(connector: &GatewayConnector, access_type: &str) -> bool {
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// The gateway route `arn` names together with the gateway that carries it, and `None` for
+    /// an ARN this account holds no route under.
+    ///
+    /// A route is keyed by the relation it IS ([`GatewayRouteKey`]) rather than by its ARN, so
+    /// the read that addresses one BY its ARN (`DescribeGatewayRoute$gatewayRouteArn`) resolves
+    /// it here — over the routes this account holds, which the resources a route is derived from
+    /// bound ([`Self::gateway_routes_owed`]).
+    pub fn gateway_route(&self, arn: &str) -> Option<(&str, &GatewayRouteRecord)> {
+        let arn = arn.trim();
+        self.gateway_routes
+            .iter()
+            .find(|(_, route)| route.arn == arn)
+            .map(|((gateway_name, _, _), route)| (gateway_name.as_str(), route))
+    }
+
     /// Mint the id of ONE gateway route: the value that route's ARN ends with, spelled as the
     /// hyphenated 36-character identifier Amazon ECS spells an id of this kind in
     /// ([`uuid_from_sequence`]).

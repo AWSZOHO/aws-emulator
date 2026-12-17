@@ -101,8 +101,10 @@ const GATEWAY_IDENTIFIER_INVALID_MESSAGE: &str = crate::state::GATEWAY_IDENTIFIE
 
 /// `InvalidParameterException$message` for a route read that carries no `gatewayRouteArn`,
 /// worded about that ARN as the sentence above is worded about the gateway's identifier.
-/// RECORDED behaviour.
-const GATEWAY_ROUTE_ARN_INVALID_MESSAGE: &str = "The gateway route ARN is invalid";
+/// RECORDED behaviour, and the same sentence the route read answers a value that is in no form
+/// a route ARN takes with, so it is stated once beside the gateway-route state
+/// ([`crate::state::GATEWAY_ROUTE_ARN_INVALID_MESSAGE`]).
+const GATEWAY_ROUTE_ARN_INVALID_MESSAGE: &str = crate::state::GATEWAY_ROUTE_ARN_INVALID_MESSAGE;
 
 /// `AccessDeniedException$message` for an association of a gateway with a cluster that Amazon
 /// ECS will not act on: ONE sentence covering both a caller that may not and a gateway that is

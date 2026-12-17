@@ -293,7 +293,7 @@ pub use agent_endpoints::*;
 
 pub use request_arn::{
     arn_service_violation, foreign_arn_segment, is_cluster_arn, is_gateway_arn,
-    names_another_account, names_another_region, names_this_service,
+    is_gateway_route_arn, names_another_account, names_another_region, names_this_service,
     request_arn_resource_violation, request_arn_violation, task_definition_arn_violation,
     ForeignArnSegment, ACCOUNT_IDS_MISMATCH_MESSAGE, INVALID_ARN_MESSAGE,
     INVALID_REGION_IN_ARN_MESSAGE, INVALID_SERVICE_IN_ARN_MESSAGE, TASK_DEFINITION_ARN_SUBJECT,

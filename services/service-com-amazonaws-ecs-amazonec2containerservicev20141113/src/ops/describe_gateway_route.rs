@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeGatewayRoute
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeGatewayRoute`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeGatewayRoute::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Describes ONE gateway route: the relation it is, the status the gateway's work on it has
+//! reached, and the infrastructure the gateway manages for the traffic it carries — the same
+//! load balancer, listener and security group the gateway's own resource read reports
+//! ([`crate::state::gateway_route_alb_resources`]), so both reads name one set of resources.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +150,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeGatewayRoute` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeGatewayRouteErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeGatewayRoute"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeGatewayRouteErrorModeled::ServerException(ServerException {
+                message: Some("the ECS store is unavailable".to_string()),
+            })
+        })?;
+
+        // "The Amazon Resource Name (ARN) of the gateway route to describe": this read addresses
+        // the route by the WHOLE ARN and resolves it by that ARN against the routes this account
+        // holds, so an ARN of another Region or account resolves to no route of this account
+        // rather than to one of the same name — the confusion the Region and account segments are
+        // compared for elsewhere on this surface ([`crate::state::request_arn_violation`], which
+        // guards the reference members that also take a bare NAME) cannot arise here, and an ARN
+        // this account does hold a route under is served whichever endpoint the caller reached.
+
+        // This member takes NOTHING but a gateway route's ARN, so a value in any other form
+        // addresses no route of any account ([`crate::state::is_gateway_route_arn`]) — the same
+        // sentence a request that carries no `gatewayRouteArn` at all is refused with
+        // ([`crate::state::GATEWAY_ROUTE_ARN_INVALID_MESSAGE`]), since both hand this read no
+        // route ARN to act on.
+        if !crate::state::is_gateway_route_arn(input.gateway_route_arn.trim()) {
+            return Err(
+                DescribeGatewayRouteErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(
+                            crate::state::GATEWAY_ROUTE_ARN_INVALID_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = ::std::time::SystemTime::now();
+        {
+            let mut guard = state.lock();
+            // Only the transitions the clock already made due, which were owed at this instant
+            // whether or not anybody called — here, the routes whose creation has finished and
+            // the ones whose service or cluster association is gone.
+            guard.advance_clock(now);
+        }
+        // And the INFRASTRUCTURE those routes make due: the load balancer a gateway a service has
+        // begun using has allocated, and the release of one nothing uses any more
+        // ([`crate::state::settle_gateway_infrastructure`]). Made with OUR guard dropped, since
+        // it writes the Amazon EC2 and Elastic Load Balancing stores that OWN those resources —
+        // which is what makes the ARNs below resolve in the services a client describes them
+        // with, exactly as the gateway's own resource read makes them
+        // (`crate::ops::describe_gateway_resources`).
+        crate::state::settle_gateway_infrastructure(&*self.engine, ctx, now).await;
+
+        // The route as this store holds it, and the load balancers the gateway that carries it
+        // has allocated — read together under one guard, which is then dropped before the
+        // Amazon EC2 inventory the projection reads is locked (the lock order
+        // `crate::state`'s gateway infrastructure keeps).
+        let (route, albs) = {
+            let guard = state.lock();
+            let (gateway_name, route) = guard
+                .gateway_route(&input.gateway_route_arn)
+                .ok_or_else(|| -> Self::Error {
+                    // A well-formed ARN this account holds no route under: the condition this
+                    // operation models an error for (`ResourceNotFoundException`: "The specified
+                    // resource wasn't found"), worded as this surface words the absence of the
+                    // other relation it holds.
+                    DescribeGatewayRouteErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(
+                                crate::state::GATEWAY_ROUTE_NOT_FOUND_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into()
+                })?;
+            let albs = guard
+                .gateways
+                .get(gateway_name)
+                .map(|gateway| gateway.managed_albs.clone())
+                .unwrap_or_default();
+            (route.clone(), albs)
+        };
+
+        // "the service-specific infrastructure, such as target groups and listener rules, that
+        // the gateway manages for it": the load balancers the gateway has allocated carry this
+        // route's traffic, each reported through the resources the services that own them hold
+        // for it. A gateway that has allocated none yet — a route whose creation is still under
+        // way — reports no group rather than an ARN nothing resolves.
+        let resources = crate::state::gateway_route_alb_resources(&*self.engine, &albs);
+        Ok(DescribeGatewayRouteOutput {
+            gateway_route: Some(route.view(resources)),
+        })
     }
 }
