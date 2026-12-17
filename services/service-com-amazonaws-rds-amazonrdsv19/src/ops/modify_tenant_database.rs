@@ -530,11 +530,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // What this call ANSWERS with: the tenant database as it WAS, and what
                     // the call changed named in `PendingModifiedValues` — "changes that will
                     // be applied. Specific changes are identified by subelements". A request
-                    // that renamed nothing and set no password changed neither, so it
-                    // reports no pending values at all.
+                    // that renamed nothing and set no password changed neither, so it leaves
+                    // the element the tenant database reports of its own
+                    // ([`crate::state::TenantDatabaseRecord::pending_modified_values`]),
+                    // which identifies no change.
                     let mut answered = record.to_wire(deletion_protection);
-                    answered.pending_modified_values =
-                        changed.changes_anything().then(|| changed.to_wire());
+                    if changed.changes_anything() {
+                        answered.pending_modified_values = Some(changed.to_wire());
+                    }
                     // And the change is the tenant database's OWN from here on: the next
                     // caller finds it under the name this call gave it. A name taken while
                     // this call was minting the secret is the modelled conflict rather than a

@@ -363,6 +363,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mint = store.next_mint();
+        // The character sets the tenant database RUNS: the ones the request named, each
+        // defaulted to what its member publishes
+        // ([`crate::state::tenant_character_sets`]), so a read reports the character set the
+        // database really has rather than nothing at all.
+        let (character_set_name, nchar_character_set_name) = crate::state::tenant_character_sets(
+            input.character_set_name.as_deref(),
+            input.nchar_character_set_name.as_deref(),
+        );
+        let master_user_password_supplied = input.master_user_password.is_some();
         // A new tenant database is not usable yet: it reports `creating` and reaches
         // `available` on its own. The due instant is stored on the record — nothing sleeps.
         //
@@ -385,8 +394,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the secret RDS manages for the password when the request asked it to.
             master_username: input.master_username,
             master_user_secret,
-            character_set_name: input.character_set_name,
-            nchar_character_set_name: input.nchar_character_set_name,
+            // Whether the REQUEST supplied this tenant database's master credential: the
+            // password it carried, or the one RDS generated for the secret
+            // `ManageMasterUserPassword` asked it to manage. That credential is the change
+            // this create is still applying while the tenant database comes up, which is
+            // what its envelope reports as pending
+            // ([`crate::state::TenantDatabaseRecord::master_credential_supplied`]).
+            master_credential_supplied: master_user_password_supplied
+                || manage_master_user_password,
+            character_set_name: Some(character_set_name),
+            nchar_character_set_name: Some(nchar_character_set_name),
             status: crate::state::TENANT_DATABASE_STATUS_CREATING.to_string(),
             pending_status: Some(provisioning),
             create_time: crate::state::now_as_wire_timestamp(),

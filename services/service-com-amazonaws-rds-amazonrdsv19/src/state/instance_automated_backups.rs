@@ -262,7 +262,11 @@ impl RetainedInstanceBackupRecord {
             tde_credential_arn: None,
             aws_backup_recovery_point_arn: None,
             timezone: None,
-            multi_tenant: None,
+            // `MultiTenant`: whether the instance this backup was taken of is in the
+            // multi-tenant configuration, read off the engine that puts it in one
+            // ([`is_multi_tenant_engine`]) — the same reading the instance itself and the
+            // snapshots of it report.
+            multi_tenant: Some(is_multi_tenant_engine(&self.engine)),
             additional_storage_volumes: None,
         }
     }
@@ -369,7 +373,9 @@ impl DbInstanceRecord {
             tde_credential_arn: None,
             aws_backup_recovery_point_arn: None,
             timezone: None,
-            multi_tenant: None,
+            // As the retained backup reports it: the configuration the source instance's
+            // engine puts it in ([`is_multi_tenant_engine`]).
+            multi_tenant: Some(is_multi_tenant_engine(&self.engine)),
             additional_storage_volumes: None,
         }
     }

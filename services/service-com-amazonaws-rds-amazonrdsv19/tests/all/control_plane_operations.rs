@@ -1330,8 +1330,16 @@ async fn the_tenant_database_lifecycle_is_computed_from_persisted_state() {
         "the tenant database reports its own ARN: {created}"
     );
     assert!(
-        optional_text(&created, "MasterUserPassword").is_none(),
+        !created.contains("a-secret-password"),
         "the master password is never reported back: {created}"
+    );
+    // The credential the create SUPPLIED is a change it is still applying while the tenant
+    // database comes up, which the envelope identifies as pending — masked, because the
+    // member is `@sensitive`.
+    assert_eq!(
+        optional_text(&created, "MasterUserPassword").as_deref(),
+        Some("****"),
+        "a pending master credential is reported masked and never as itself: {created}"
     );
 
     // Read back through the describe: by instance, by tenant name, and through each
@@ -1405,6 +1413,24 @@ async fn the_tenant_database_lifecycle_is_computed_from_persisted_state() {
         "TenantDatabaseAlreadyExists",
     );
 
+    // A DB instance in the multi-tenant configuration keeps at least one tenant database,
+    // so a second one is created beside `tenant1`: the delete below is then a delete of a
+    // tenant database the instance can be left without.
+    expect_ok(
+        "a second tenant database the instance keeps",
+        call(
+            &router,
+            "CreateTenantDatabase",
+            &[
+                ("DBInstanceIdentifier", "emu-cdb"),
+                ("TenantDBName", "tenant2"),
+                ("MasterUsername", "tenantadmin"),
+            ],
+        )
+        .await,
+    );
+    wait_for_settle();
+
     // The delete takes a final DB snapshot of the instance unless it is skipped, and the
     // snapshot it took is reported by the snapshot describe.
     let deleted = expect_ok(
@@ -1449,10 +1475,28 @@ async fn the_tenant_database_lifecycle_is_computed_from_persisted_state() {
         )
         .await,
     );
-    assert!(
-        texts(&gone, "TenantDBName").is_empty(),
-        "the deleted tenant database leaves the service: {gone}"
+    assert_eq!(
+        texts(&gone, "TenantDBName"),
+        vec!["tenant2".to_string()],
+        "the deleted tenant database leaves the service and the other one stays: {gone}"
     );
+    // A third tenant database, so the instance holds more than the one it must keep: the
+    // probe below is then about the NAME it carries rather than about the instance's last
+    // tenant database.
+    expect_ok(
+        "a third tenant database",
+        call(
+            &router,
+            "CreateTenantDatabase",
+            &[
+                ("DBInstanceIdentifier", "emu-cdb"),
+                ("TenantDBName", "tenant3"),
+                ("MasterUsername", "tenantadmin"),
+            ],
+        )
+        .await,
+    );
+    wait_for_settle();
     expect_error(
         "a tenant database that is gone",
         call(

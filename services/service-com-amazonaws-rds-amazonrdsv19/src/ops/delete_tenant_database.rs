@@ -13,6 +13,15 @@
 //! is the tenant name itself looked up, which is `TenantDatabaseNotFoundFault` when it
 //! names none.
 //!
+//! A tenant database that DOES resolve may still be one the instance cannot be left without:
+//! an instance in the multi-tenant configuration keeps at least one tenant database, so when
+//! the only one it still holds would go with this call the request is refused with the fixed
+//! sentence Amazon RDS answers it with ([`crate::state::LAST_TENANT_DATABASE_MESSAGE`]) —
+//! again a combination this service cannot serve, not a missing resource. That condition is
+//! about the INSTANCE rather than about one name inside it, so it is answered BEFORE the
+//! tenant name is looked up: no delete of a tenant database of such an instance can be
+//! served, whichever name it carries.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -268,6 +277,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::FINAL_SNAPSHOT_MEMBER_REQUIRED,
                 ));
             }
+            _ => {}
+        }
+
+        // A DB instance in the multi-tenant configuration keeps at least one tenant
+        // database: when the only one it still holds — the only one whose own delete has not
+        // already been accepted — would go with this call, NO delete of a tenant database of
+        // that instance can be served, whichever name it asks for. Recorded behavior: the
+        // condition is answered about the INSTANCE and BEFORE the name the request carries is
+        // resolved, so a request naming a tenant database such an instance does not hold —
+        // one that never existed, one renamed since, or one whose own delete has already been
+        // accepted — is answered with this fixed sentence too rather than with a statement
+        // about one name inside the instance ([`crate::state::LAST_TENANT_DATABASE_MESSAGE`]);
+        // the modelled not-found and already-deleting faults below are what an instance that
+        // still holds more than one answers. A tenant database whose delete has been accepted
+        // is no longer one the instance has, so it does not hold the last one's place; an
+        // instance holding none at all has no last tenant database to keep, and the name is
+        // resolved as usual. Answered before the final snapshot below is taken, so a refused
+        // delete leaves nothing behind.
+        let still_held = store
+            .tenant_databases_of(&region, &identifier)
+            .into_iter()
+            .filter(|held| !held.is_deleting())
+            .count();
+        match still_held {
+            // An instance holding none has no last tenant database to keep.
+            0 => {}
+            // The one it holds is the one it keeps, whichever name this request carries.
+            1 => {
+                return Err(DeleteTenantDatabaseError::invalid_parameter_combination(
+                    crate::state::LAST_TENANT_DATABASE_MESSAGE,
+                ));
+            }
+            // More than one: the delete can be served, so the name is resolved below.
             _ => {}
         }
 

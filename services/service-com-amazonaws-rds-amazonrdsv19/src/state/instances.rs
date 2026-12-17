@@ -1544,6 +1544,14 @@ impl DbInstanceRecord {
             storage_encrypted: Some(self.storage_encrypted),
             kms_key_id: self.kms_key_id.clone(),
             dbi_resource_id: Some(self.dbi_resource_id.clone()),
+            // `MultiTenant`: "whether the DB instance is in the multi-tenant configuration
+            // (TRUE) or the single-tenant configuration (FALSE)" — the configuration the
+            // instance's own engine puts it in ([`is_multi_tenant_engine`]), which is the
+            // same reading the snapshots of it report
+            // ([`DbSnapshotRecord::multi_tenant`]) and the one that decides whether it holds
+            // tenant databases at all, so a client cannot read two answers to the one
+            // question.
+            multi_tenant: Some(is_multi_tenant_engine(&self.engine)),
             ca_certificate_identifier: Some(
                 self.reported_ca_certificate_identifier().to_string(),
             ),

@@ -1496,6 +1496,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.vpc_interface = crate::state::place_instance_interface(&state, ctx, &record).await;
         let mut store = state.lock();
 
+        // A DB instance created in the multi-tenant configuration holds the database the
+        // create asked for AS a tenant database of its own, so that tenant database exists
+        // from the moment the instance does
+        // ([`crate::state::ComAmazonawsRdsAmazonrdsv19State::seed_initial_tenant_database`]).
+        // Seeded before the envelope below is projected, so the instance this answer
+        // describes and the tenant databases a client then enumerates were stored together.
+        store.seed_initial_tenant_database(
+            &record,
+            input.character_set_name.as_deref(),
+            input.nchar_character_set_name.as_deref(),
+        );
+
         let db_instance = store.instance_to_wire(&record);
         let dbi_resource_id = record.dbi_resource_id.clone();
         let instance_arn = record.arn();

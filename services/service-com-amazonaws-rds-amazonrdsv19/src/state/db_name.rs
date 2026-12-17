@@ -170,6 +170,36 @@ fn check_is_not_reserved(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The System IDs the Oracle lines publish as their default, for a request that names no
+/// `DBName` at all.
+///
+/// `CreateDBInstanceMessage$DBName` publishes one per Oracle line: "RDS for Oracle — The
+/// Oracle System ID (SID) of the created DB instance. If you don't specify a value, the
+/// default value is `ORCL`", and "Amazon RDS Custom for Oracle — ... the default value is
+/// `ORCL` for non-CDBs and `RDSCDB` for CDBs".
+///
+/// `None` for every other engine's line, each of which states that nothing is created
+/// instead ("If this parameter isn't specified, no database is created in the DB instance"),
+/// or that the parameter does not apply at all.
+pub fn default_db_name(engine: &str) -> Option<&'static str> {
+    match db_name_rule(engine)? {
+        DbNameRule::OracleSystemId => Some(DEFAULT_ORACLE_SYSTEM_ID),
+        DbNameRule::CustomOracleSystemId => {
+            Some(match engine.to_ascii_lowercase().ends_with("-cdb") {
+                true => DEFAULT_CUSTOM_ORACLE_CDB_SYSTEM_ID,
+                false => DEFAULT_ORACLE_SYSTEM_ID,
+            })
+        }
+        DbNameRule::Database(_) | DbNameRule::NotApplicable => None,
+    }
+}
+
+/// The System ID an Oracle DB instance created without a `DBName` takes: "Default: `ORCL`".
+pub const DEFAULT_ORACLE_SYSTEM_ID: &str = "ORCL";
+
+/// The one an RDS Custom for Oracle CONTAINER database takes instead: "`RDSCDB` for CDBs".
+pub const DEFAULT_CUSTOM_ORACLE_CDB_SYSTEM_ID: &str = "RDSCDB";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +295,39 @@ mod tests {
                 check_db_name(engine, "any-name-at-all"),
                 Ok(()),
                 "case {engine}: an engine with no published line establishes no refusal"
+            );
+        }
+    }
+
+    /// The default `DBName` each line publishes, over the Oracle lines that publish one and
+    /// the engines whose line publishes none.
+    #[test]
+    fn the_default_db_name_is_the_one_the_engines_line_publishes() {
+        for engine in ["oracle-ee", "oracle-se2", "oracle-ee-cdb", "oracle-se2-cdb"] {
+            assert_eq!(
+                default_db_name(engine),
+                Some(DEFAULT_ORACLE_SYSTEM_ID),
+                "case {engine}: the RDS for Oracle line publishes one default System ID"
+            );
+        }
+        for engine in ["custom-oracle-ee-cdb", "custom-oracle-se2-cdb"] {
+            assert_eq!(
+                default_db_name(engine),
+                Some(DEFAULT_CUSTOM_ORACLE_CDB_SYSTEM_ID),
+                "case {engine}: an RDS Custom for Oracle container database takes the other \
+                 published default"
+            );
+        }
+        assert_eq!(
+            default_db_name("custom-oracle-ee"),
+            Some(DEFAULT_ORACLE_SYSTEM_ID),
+            "an RDS Custom for Oracle non-CDB takes the same default as RDS for Oracle"
+        );
+        for engine in ["mysql", "postgres", "mariadb", "db2-se", "sqlserver-ex", "docdb"] {
+            assert_eq!(
+                default_db_name(engine),
+                None,
+                "case {engine}: a line that publishes no default creates no database"
             );
         }
     }

@@ -29,6 +29,11 @@ const INSTANCE_CLASS: &str = "db.m5.large";
 /// holds tenant databases at all.
 const CDB_ENGINE: &str = "oracle-ee-cdb";
 
+/// The INITIAL tenant database every DB instance below is provisioned with: these creates
+/// name no `DBName`, so each instance holds the System ID its engine's own `DBName` line
+/// publishes as the default.
+const INITIAL_TENANT_DB_NAME: &str = "ORCL";
+
 /// `[(name, value.to_string()), ..]` — the query parameters of one call.
 macro_rules! params {
     ($($name:expr => $value:expr),* $(,)?) => {
@@ -44,6 +49,11 @@ fn every_tenant_database() -> Vec<(&'static str, String)> {
 
 /// `CreateDBInstance` on a container-database engine, followed by a poll loop until it
 /// reports `available`, and then one `CreateTenantDatabase` per name in `tenants`.
+///
+/// Answers the `TenantDatabaseResourceId` of EVERY tenant database the instance then holds,
+/// sorted: the ones these creates made, and the INITIAL tenant database the instance in the
+/// multi-tenant configuration was provisioned with — the database its create named, which
+/// here is the System ID its engine's `DBName` line publishes as the default.
 async fn instance_holding(
     router: &MultiServiceRouter,
     identifier: &str,
@@ -75,9 +85,8 @@ async fn instance_holding(
         },
     )
     .await;
-    let mut resource_ids = Vec::new();
     for tenant in tenants {
-        let created = expect_ok(
+        expect_ok(
             identifier,
             call(
                 router,
@@ -91,8 +100,26 @@ async fn instance_holding(
             )
             .await,
         );
-        resource_ids.push(text(&created, "TenantDatabaseResourceId"));
     }
+    // Plus the initial tenant database the instance holds of its own, read from the report
+    // rather than assumed: what the tests below follow is every tenant database the instance
+    // has.
+    let held = expect_ok(
+        identifier,
+        call(
+            router,
+            "DescribeTenantDatabases",
+            &params!["DBInstanceIdentifier" => identifier],
+        )
+        .await,
+    );
+    let mut resource_ids = texts(&held, "TenantDatabaseResourceId");
+    assert_eq!(
+        resource_ids.len(),
+        tenants.len() + 1,
+        "{identifier}: expected the created tenant databases beside the initial one: {held}"
+    );
+    resource_ids.sort();
     resource_ids
 }
 
@@ -120,19 +147,24 @@ async fn a_renamed_db_instance_carries_its_tenant_databases() {
     );
 
     // The tenant databases answer under the identifier the instance is now called by, with
-    // the identity they were created with.
+    // the identity they were created with — the initial tenant database the instance was
+    // provisioned with among them.
     let read = params!["DBInstanceIdentifier" => "emu-cdb-renamed"];
     let (reported, _) = poll_until(
         case,
         "the renamed instance reporting its tenant databases",
         || call(&router, "DescribeTenantDatabases", &read),
-        |status, body| status == 200 && subtrees(body, "TenantDatabase").len() == 2,
+        |status, body| status == 200 && subtrees(body, "TenantDatabase").len() == created.len(),
     )
     .await;
     assert_eq!(
         texts(&reported, "TenantDBName"),
-        vec!["tenanta".to_string(), "tenantb".to_string()],
-        "case {case:?}: expected both tenant databases of the renamed instance, got {reported}"
+        vec![
+            INITIAL_TENANT_DB_NAME.to_string(),
+            "tenanta".to_string(),
+            "tenantb".to_string()
+        ],
+        "case {case:?}: expected every tenant database of the renamed instance, got {reported}"
     );
     let mut moved: Vec<String> = texts(&reported, "TenantDatabaseResourceId");
     moved.sort();
@@ -173,9 +205,10 @@ async fn a_renamed_db_instance_carries_its_tenant_databases() {
         )
         .await,
     );
+    let mut reported_others = texts(&others, "TenantDatabaseResourceId");
+    reported_others.sort();
     assert_eq!(
-        texts(&others, "TenantDatabaseResourceId"),
-        untouched,
+        reported_others, untouched,
         "case {case:?}: another instance's tenant databases are no part of this rename: \
          {others}"
     );
@@ -201,19 +234,22 @@ async fn a_deleted_db_instance_takes_its_tenant_databases_with_it() {
         .await,
     );
     // Once the instance has left the service, its tenant databases are gone with it: the
-    // report that narrows nothing answers with the OTHER instance's tenant database alone.
+    // report that narrows nothing answers with the OTHER instance's tenant databases alone.
     let read = every_tenant_database();
     let (reported, _) = poll_until(
         case,
         "the deleted instance's tenant databases going with it",
         || call(&router, "DescribeTenantDatabases", &read),
-        |status, body| status == 200 && subtrees(body, "TenantDatabase").len() == 1,
+        |status, body| {
+            status == 200 && subtrees(body, "TenantDatabase").len() == untouched.len()
+        },
     )
     .await;
+    let mut left = texts(&reported, "TenantDatabaseResourceId");
+    left.sort();
     assert_eq!(
-        texts(&reported, "TenantDatabaseResourceId"),
-        untouched,
-        "case {case:?}: only the surviving instance's tenant database is left, got {reported}"
+        left, untouched,
+        "case {case:?}: only the surviving instance's tenant databases are left, got {reported}"
     );
     // And the deleted instance's own identifier resolves nothing to report on.
     expect_error(

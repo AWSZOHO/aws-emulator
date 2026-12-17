@@ -326,11 +326,12 @@ pub use tags::{
     TagTargetMiss, TaggedKind, RESERVED_TAG_PREFIXES, TAGGABLE_ARN_RESOURCE_TYPES,
 };
 pub use tenant_databases::{
-    is_multi_tenant_engine, mint_tenant_database_resource_id, tenant_database_key,
-    tenant_database_master_user_secret_name, tenant_operation_unsupported_message,
-    TenantDatabaseRecord, MULTI_TENANT_ENGINE, TENANT_DATABASE_QUOTA_PER_INSTANCE,
-    TENANT_DATABASE_STATUS_AVAILABLE, TENANT_DATABASE_STATUS_CREATING,
-    TENANT_DATABASE_STATUS_DELETING,
+    is_multi_tenant_engine, mint_tenant_database_resource_id, tenant_character_sets,
+    tenant_database_key, tenant_database_master_user_secret_name,
+    tenant_operation_unsupported_message, TenantDatabaseRecord, DEFAULT_TENANT_CHARACTER_SET,
+    DEFAULT_TENANT_NCHAR_CHARACTER_SET, LAST_TENANT_DATABASE_MESSAGE, MULTI_TENANT_ENGINE,
+    TENANT_DATABASE_QUOTA_PER_INSTANCE, TENANT_DATABASE_STATUS_AVAILABLE,
+    TENANT_DATABASE_STATUS_CREATING, TENANT_DATABASE_STATUS_DELETING,
 };
 
 // The DB instance DATA plane: the engine endpoint a client connects to and speaks the

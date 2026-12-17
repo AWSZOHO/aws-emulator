@@ -30,7 +30,7 @@
 use service_com_amazonaws_rds_amazonrdsv19::state as st;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::db_instances::{call, expect_error, expect_ok, optional_text, subtrees, text};
+use crate::db_instances::{call, expect_error, expect_ok, optional_text, subtrees, text, texts};
 use crate::lifecycle_poll_loops::poll_until;
 use crate::managed_master_user_password::{emulator, held_credentials, master_user_secret};
 
@@ -52,6 +52,11 @@ const SUPPLIED_PASSWORD: &str = "a-strong-password";
 /// What `PendingModifiedValues$MasterUserPassword` reports while a password change is
 /// pending: the member is `@sensitive`, so the masked form is reported and never the value.
 const MASKED_PASSWORD: &str = "****";
+
+/// The tenant database every DB instance below is provisioned WITH: a DB instance in the
+/// multi-tenant configuration holds the database its create named, and these creates name
+/// none, so each holds the System ID its engine's `DBName` line publishes as the default.
+const INITIAL_TENANT_DB_NAME: &str = "ORCL";
 
 /// `[(name, value.to_string()), ..]` — the query parameters of one call.
 macro_rules! params {
@@ -569,11 +574,14 @@ async fn a_renamed_tenant_database_is_deleted_under_the_name_it_was_given() {
         case,
         "the deleted tenant database leaving the DB instance",
         || call(&router, "DescribeTenantDatabases", &read),
-        |status, body| status == 200 && subtrees(body, "TenantDatabase").is_empty(),
+        |status, body| status == 200 && subtrees(body, "TenantDatabase").len() == 1,
     )
     .await;
-    assert!(
-        subtrees(&left, "TenantDatabase").is_empty(),
+    // Neither name is left behind: what the instance still holds is the INITIAL tenant
+    // database it was provisioned with, the one it cannot be left without.
+    assert_eq!(
+        texts(&left, "TenantDBName"),
+        vec![INITIAL_TENANT_DB_NAME.to_string()],
         "case {case:?}: neither name may be left behind: {left}"
     );
 }

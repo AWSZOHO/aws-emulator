@@ -61,10 +61,35 @@ macro_rules! owned_params {
 struct Tenant {
     name: &'static str,
     master_username: &'static str,
-    /// `CharacterSetName`, absent for a tenant database created without one.
+    /// `CharacterSetName`, absent for a tenant database created without one — which runs
+    /// the one its member publishes as the default ([`DEFAULT_CHARACTER_SET`]).
     character_set: Option<&'static str>,
-    /// `NcharCharacterSetName`, absent for the same reason.
+    /// `NcharCharacterSetName`, absent for the same reason
+    /// ([`DEFAULT_NCHAR_CHARACTER_SET`]).
     nchar_character_set: Option<&'static str>,
+}
+
+/// The character set a tenant database runs when its create named none:
+/// `CreateTenantDatabase$CharacterSetName` publishes it ("If you don't specify a value, the
+/// character set name defaults to AL32UTF8").
+const DEFAULT_CHARACTER_SET: &str = "AL32UTF8";
+
+/// The `NCHAR` character set a tenant database runs when its create named none: the default
+/// national character set of an Oracle database whose own character set is a Unicode one.
+const DEFAULT_NCHAR_CHARACTER_SET: &str = "AL16UTF16";
+
+impl Tenant {
+    /// The `CharacterSetName` the tenant database RUNS, which is what every report of it
+    /// carries: the one its create named, else the published default.
+    fn runs_character_set(&self) -> &'static str {
+        self.character_set.unwrap_or(DEFAULT_CHARACTER_SET)
+    }
+
+    /// The `NcharCharacterSetName` it runs, read the same way.
+    fn runs_nchar_character_set(&self) -> &'static str {
+        self.nchar_character_set
+            .unwrap_or(DEFAULT_NCHAR_CHARACTER_SET)
+    }
 }
 
 /// One row of the capture table: a DB instance, the engine it runs, the snapshot taken of
@@ -350,13 +375,13 @@ async fn a_snapshot_reports_the_tenant_databases_it_captured() {
             }
             assert_eq!(
                 optional_text(&reported, "CharacterSetName").as_deref(),
-                tenant.character_set,
+                Some(tenant.runs_character_set()),
                 "case {case:?}: tenant {}: the captured CharacterSetName: {reported}",
                 tenant.name
             );
             assert_eq!(
                 optional_text(&reported, "NcharCharacterSetName").as_deref(),
-                tenant.nchar_character_set,
+                Some(tenant.runs_nchar_character_set()),
                 "case {case:?}: tenant {}: the captured NcharCharacterSetName: {reported}",
                 tenant.name
             );

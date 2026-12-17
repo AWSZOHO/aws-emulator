@@ -10,10 +10,10 @@
 use std::time::Instant;
 
 use super::{
-    ComAmazonawsRdsAmazonrdsv19State, ManagedMasterSecret, PendingChange, PendingStatus,
-    RegionalKey, ARN_NAMESPACE,
+    ComAmazonawsRdsAmazonrdsv19State, DbInstanceRecord, ManagedMasterSecret, PendingChange,
+    PendingStatus, RegionalKey, ARN_NAMESPACE, MASKED_PENDING_MASTER_USER_PASSWORD,
 };
-use crate::ops::types::{Tag, TenantDatabase};
+use crate::ops::types::{Tag, TenantDatabase, TenantDatabasePendingModifiedValues};
 
 /// How many tenant databases one DB instance holds. Amazon RDS publishes a per-instance
 /// limit for the Oracle multi-tenant configuration; the cap here is this emulator's, and
@@ -31,6 +31,58 @@ pub const TENANT_DATABASE_STATUS_DELETING: &str = "deleting";
 
 /// The ARN resource type of a tenant database.
 const ARN_RESOURCE_TYPE: &str = "tenant-database";
+
+/// The character set a tenant database runs when the request that created it named none.
+///
+/// `CreateTenantDatabase$CharacterSetName` publishes it: "The character set for your tenant
+/// database. If you don't specify a value, the character set name defaults to AL32UTF8."
+/// Applied when the tenant database is CREATED, so the value a later read reports is the one
+/// the database really runs rather than a member nothing set.
+pub const DEFAULT_TENANT_CHARACTER_SET: &str = "AL32UTF8";
+
+/// The `NCHAR` character set a tenant database runs when the request named none.
+///
+/// `CreateTenantDatabase$NcharCharacterSetName` ("The NCHAR value for the tenant database")
+/// publishes no default of its own, so the one the ENGINE publishes stands: the national
+/// character set of an Oracle database whose own character set is a Unicode one
+/// ([`DEFAULT_TENANT_CHARACTER_SET`]) is `AL16UTF16`, the default Oracle gives every database
+/// created without an explicit `NATIONAL CHARACTER SET`. Every instance that holds tenant
+/// databases runs one of that engine's container-database releases
+/// ([`is_multi_tenant_engine`]), so that default is the one every tenant database here takes.
+pub const DEFAULT_TENANT_NCHAR_CHARACTER_SET: &str = "AL16UTF16";
+
+/// The character sets a tenant database is CREATED with: the ones the request named, each
+/// defaulted to what its member — or the engine behind it — publishes
+/// ([`DEFAULT_TENANT_CHARACTER_SET`], [`DEFAULT_TENANT_NCHAR_CHARACTER_SET`]).
+///
+/// One reading for every path that creates a tenant database, so the tenant database a
+/// `CreateTenantDatabase` makes and the initial one a DB instance is provisioned with cannot
+/// resolve the same defaults differently.
+pub fn tenant_character_sets(
+    character_set_name: Option<&str>,
+    nchar_character_set_name: Option<&str>,
+) -> (String, String) {
+    (
+        character_set_name
+            .unwrap_or(DEFAULT_TENANT_CHARACTER_SET)
+            .to_string(),
+        nchar_character_set_name
+            .unwrap_or(DEFAULT_TENANT_NCHAR_CHARACTER_SET)
+            .to_string(),
+    )
+}
+
+/// What a request to delete the ONE tenant database a DB instance still holds is refused
+/// with.
+///
+/// A DB instance in the multi-tenant configuration holds its databases IN its tenant
+/// databases, so it keeps at least one of them: the delete of the last one is a request the
+/// service cannot serve for that instance, which is `InvalidParameterCombination` rather than
+/// anything missing. Recorded behavior: the sentence is fixed — it names neither the tenant
+/// database the request asked for nor the DB instance it lives in — so it has no variable
+/// part at all.
+pub const LAST_TENANT_DATABASE_MESSAGE: &str =
+    "The last tenant database on a DB instance can't be deleted.";
 
 /// Whether a DB instance running `engine` uses the MULTI-TENANT configuration, which is
 /// what decides whether it can hold tenant databases at all.
@@ -124,10 +176,22 @@ pub struct TenantDatabaseRecord {
     /// password, for one created with `ManageMasterUserPassword` turned on; `None` for one
     /// whose password the caller supplied, which has no managed secret to report.
     pub master_user_secret: Option<ManagedMasterSecret>,
-    /// `CharacterSetName`.
+    /// `CharacterSetName`, resolved when the tenant database was created
+    /// ([`tenant_character_sets`]): every tenant database runs a character set, so this is
+    /// the one it runs and never a member nothing set.
     pub character_set_name: Option<String>,
-    /// `NcharCharacterSetName`.
+    /// `NcharCharacterSetName`, resolved the same way.
     pub nchar_character_set_name: Option<String>,
+    /// Whether the request that CREATED this tenant database supplied its master credential:
+    /// the password `MasterUserPassword` carried, or the one RDS generated for the secret
+    /// `ManageMasterUserPassword` asked it to manage.
+    ///
+    /// It is the change the create is still applying while the tenant database comes up,
+    /// which is what `TenantDatabasePendingModifiedValues$MasterUserPassword` ("the master
+    /// password for the tenant database") reports for it ([`Self::to_wire`]) — the same
+    /// reading a DB instance's own pending credential is reported under
+    /// ([`DbInstanceRecord::master_credential_supplied`]).
+    pub master_credential_supplied: bool,
     /// `Status`.
     pub status: String,
     /// The status change the clock owes this record, if any.
@@ -162,6 +226,20 @@ impl TenantDatabaseRecord {
         )
     }
 
+    /// `PendingModifiedValues`: what this service has accepted for the tenant database and
+    /// not finished applying, which is the master credential its create supplied while it is
+    /// still coming up, and nothing at all once it is up — see [`Self::to_wire`] for why the
+    /// element is reported either way.
+    pub fn pending_modified_values(&self) -> TenantDatabasePendingModifiedValues {
+        let password_pending =
+            self.status == TENANT_DATABASE_STATUS_CREATING && self.master_credential_supplied;
+        TenantDatabasePendingModifiedValues {
+            tenant_db_name: None,
+            master_user_password: password_pending
+                .then(|| MASKED_PENDING_MASTER_USER_PASSWORD.to_string()),
+        }
+    }
+
     /// Whether a delete has already been accepted for this tenant database.
     pub fn is_deleting(&self) -> bool {
         self.status == TENANT_DATABASE_STATUS_DELETING
@@ -180,10 +258,17 @@ impl TenantDatabaseRecord {
     /// INSTANCE" — a property of the instance this tenant database lives in, so it is
     /// passed in from that record rather than stored a second time here.
     ///
-    /// `PendingModifiedValues` is what the call that CHANGED the tenant database answers
-    /// with — a modification is applied as part of that call
-    /// ([`TenantDatabaseModification`]) — so a tenant database this service REPORTS carries
-    /// none. `MasterUserSecret` is reported for a tenant database
+    /// `PendingModifiedValues` is reported on EVERY tenant database envelope, as the recorded
+    /// service reports it — "specific changes are identified by subelements", so an element
+    /// with no subelement identifies no change and is the form a tenant database with nothing
+    /// pending carries, rather than the element being left out. Two things are pending. The
+    /// change a `ModifyTenantDatabase` made, which that CALL names in the answer it gives
+    /// ([`TenantDatabaseModification`]) and no later report repeats, because the modification
+    /// is applied as part of that call. And the master credential the create SUPPLIED
+    /// ([`Self::master_credential_supplied`]), which is still being applied while the tenant
+    /// database is coming up — masked, because the member is `@sensitive`.
+    ///
+    /// `MasterUserSecret` is reported for a tenant database
     /// whose master user password RDS manages, and only for one — one whose password the
     /// caller supplied has no secret of RDS's own.
     pub fn to_wire(&self, deletion_protection: bool) -> TenantDatabase {
@@ -199,7 +284,7 @@ impl TenantDatabaseRecord {
             character_set_name: self.character_set_name.clone(),
             nchar_character_set_name: self.nchar_character_set_name.clone(),
             deletion_protection: Some(deletion_protection),
-            pending_modified_values: None,
+            pending_modified_values: Some(self.pending_modified_values()),
             master_user_secret: self
                 .master_user_secret
                 .as_ref()
@@ -210,6 +295,89 @@ impl TenantDatabaseRecord {
 }
 
 impl ComAmazonawsRdsAmazonrdsv19State {
+    /// Seed the INITIAL tenant database of a DB instance that is being created in the
+    /// multi-tenant configuration ([`is_multi_tenant_engine`]).
+    ///
+    /// A DB instance in that configuration keeps its databases IN tenant databases, and the
+    /// database the create asked for — `DBName`, which on the engines that hold tenant
+    /// databases is "the Oracle System ID (SID) of the created DB instance" — is therefore
+    /// created as a tenant database of it. A create that named no `DBName` still creates
+    /// one, under the System ID that engine's own line publishes as its default
+    /// ([`super::default_db_name`]): the instance is created with that database either way.
+    /// So every instance in the multi-tenant configuration HOLDS a tenant database from the
+    /// moment it exists, which is what a client enumerating its tenants finds, and what the
+    /// delete of the LAST tenant database is refused on
+    /// ([`LAST_TENANT_DATABASE_MESSAGE`]).
+    ///
+    /// Its master user is the INSTANCE's — the create names one master user, and it is the
+    /// master user of the database it creates — so an instance created without one seeds no
+    /// tenant database either. It manages no secret of its own: the secret RDS manages for
+    /// that master user's password belongs to the DB instance
+    /// ([`DbInstanceRecord::master_user_secret`]), and a tenant database reports a secret
+    /// only where one was minted FOR IT.
+    ///
+    /// `character_set_name` and `nchar_character_set_name` are the create's own, which are
+    /// the character sets of the database it creates; each is defaulted the one way every
+    /// tenant database's are ([`tenant_character_sets`]).
+    ///
+    /// The tenant database is provisioned WITH the instance rather than after it, so it
+    /// reaches `available` at the instant the instance does
+    /// ([`DbInstanceRecord::ready_at`]) — one span for the pair, and a caller that reads it
+    /// before then finds it `creating`, as it finds the instance. Nothing sleeps: the due
+    /// instant is stored on the record.
+    pub(crate) fn seed_initial_tenant_database(
+        &mut self,
+        instance: &DbInstanceRecord,
+        character_set_name: Option<&str>,
+        nchar_character_set_name: Option<&str>,
+    ) {
+        if !is_multi_tenant_engine(&instance.engine) {
+            return;
+        }
+        let (Some(tenant_db_name), Some(master_username)) = (
+            instance
+                .db_name
+                .as_deref()
+                .or_else(|| super::default_db_name(&instance.engine)),
+            instance.master_username.as_deref(),
+        ) else {
+            return;
+        };
+        let key = (
+            instance.region.clone(),
+            tenant_database_key(&instance.identifier, tenant_db_name),
+        );
+        if self.tenant_databases.contains_key(&key) {
+            return;
+        }
+        let mint = self.next_mint();
+        let (character_set_name, nchar_character_set_name) =
+            tenant_character_sets(character_set_name, nchar_character_set_name);
+        let record = TenantDatabaseRecord {
+            region: instance.region.clone(),
+            db_instance_identifier: instance.identifier.clone(),
+            tenant_db_name: tenant_db_name.to_string(),
+            resource_id: mint_tenant_database_resource_id(mint),
+            dbi_resource_id: instance.dbi_resource_id.clone(),
+            master_username: master_username.to_string(),
+            master_user_secret: None,
+            master_credential_supplied: instance.master_credential_supplied,
+            character_set_name: Some(character_set_name),
+            nchar_character_set_name: Some(nchar_character_set_name),
+            status: TENANT_DATABASE_STATUS_CREATING.to_string(),
+            pending_status: Some(PendingStatus {
+                change: PendingChange::Status(TENANT_DATABASE_STATUS_AVAILABLE.to_string()),
+                due_at: instance.ready_at,
+            }),
+            // Created WITH the instance, so it was created when the instance was.
+            create_time: instance.instance_create_time,
+            // `CreateDBInstance$Tags` tags the DB INSTANCE; nothing tags the tenant database
+            // it is provisioned with, so it carries none until a request puts one on it.
+            tags: Vec::new(),
+        };
+        self.tenant_databases.insert(key, record);
+    }
+
     /// Materialise what the clock owes one region's TENANT DATABASES: the status transitions
     /// and the removals every record of this service settles
     /// ([`TenantDatabaseRecord::settle`]).
