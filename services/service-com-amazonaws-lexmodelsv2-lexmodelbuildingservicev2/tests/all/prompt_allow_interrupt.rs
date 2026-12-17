@@ -16,8 +16,10 @@
 //!
 //! The rows differ in the value supplied (true, false, nothing at all), in how many
 //! attempts the prompt has, in whether the request customizes the per-attempt entries,
-//! and in which operation did the writing — `CreateSlot`, `UpdateSlot` and `CreateIntent`
-//! each store a prompt of their own.
+//! in which attempt keys carry a setting of their own, and in which operation did the
+//! writing — `CreateSlot`, `UpdateSlot` and `CreateIntent` each store a prompt of their
+//! own, and an update replaces the attempt entries a create stored rather than keeping
+//! them or substituting a default.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -232,16 +234,8 @@ async fn a_customized_attempt_keeps_its_own_barge_in_setting() {
 
     // The per-attempt entry is where the setting is stated for one attempt, so an entry
     // that states it keeps it whatever the prompt says, and an entry that states only the
-    // input types it requires takes the prompt's.
-    let attempt = |allow_interrupt: Option<bool>| {
-        let mut entry = json!({
-            "allowedInputTypes": { "allowAudioInput": true, "allowDTMFInput": false },
-        });
-        if let Some(value) = allow_interrupt {
-            entry["allowInterrupt"] = json!(value);
-        }
-        entry
-    };
+    // input types it requires takes the prompt's. The entry is built by [`attempt_entry`],
+    // the one definition of an attempt entry this suite has.
 
     // Each row: the prompt's own setting, the two attempt entries the request supplies,
     // and the setting each of those attempts must then be reported with.
@@ -290,7 +284,10 @@ async fn a_customized_attempt_keeps_its_own_barge_in_setting() {
             .expect("the extras are a JSON object")
             .insert(
                 "promptAttemptsSpecification".to_string(),
-                json!({ "Initial": attempt(initial), "Retry1": attempt(retry) }),
+                json!({
+                    "Initial": attempt_entry(initial, false),
+                    "Retry1": attempt_entry(retry, false),
+                }),
             );
         let (status, created) = call(
             &router,
@@ -340,6 +337,204 @@ async fn a_customized_attempt_keeps_its_own_barge_in_setting() {
             reported_prompt(&described),
             reported,
             "case {case:?}: DescribeSlot must report the prompt CreateSlot stored, got \
+             {described:?}"
+        );
+    }
+}
+
+/// One row of [`an_update_keeps_the_barge_in_setting_each_submitted_attempt_states`]: how
+/// many retries the replacement prompt allows, what the prompt itself states about
+/// barge-in, and, per attempt the request submits, the setting that entry states and the
+/// setting the stored attempt must then carry.
+struct UpdateAttemptRow {
+    case: &'static str,
+    max_retries: i64,
+    prompt_setting: Option<bool>,
+    attempts: Vec<(&'static str, Option<bool>, bool)>,
+}
+
+/// One attempt entry: the barge-in setting the row states (or nothing at all), beside the
+/// required `allowedInputTypes` — whose DTMF flag distinguishes the entry an update
+/// submits from the one the create stored.
+fn attempt_entry(allow_interrupt: Option<bool>, allow_dtmf: bool) -> Value {
+    let mut entry = json!({
+        "allowedInputTypes": { "allowAudioInput": true, "allowDTMFInput": allow_dtmf },
+    });
+    if let Some(value) = allow_interrupt {
+        entry["allowInterrupt"] = json!(value);
+    }
+    entry
+}
+
+/// The `promptAttemptsSpecification` map of one row, with each entry's barge-in setting
+/// chosen by `setting` and its DTMF flag by `allow_dtmf`.
+fn attempts_map(
+    attempts: &[(&'static str, Option<bool>, bool)],
+    allow_dtmf: bool,
+    setting: impl Fn(Option<bool>, bool) -> Option<bool>,
+) -> Value {
+    Value::Object(
+        attempts
+            .iter()
+            .map(|(name, stated, expected)| {
+                (
+                    (*name).to_string(),
+                    attempt_entry(setting(*stated, *expected), allow_dtmf),
+                )
+            })
+            .collect::<serde_json::Map<String, Value>>(),
+    )
+}
+
+#[tokio::test]
+async fn an_update_keeps_the_barge_in_setting_each_submitted_attempt_states() {
+    let router = emulator();
+    let (bot_id, intent_id) = host_intent(&router, "BargeInUpdateBot").await;
+
+    // An update replaces the slot definition, so each attempt entry it submits is stored
+    // and echoed as submitted; only an entry that states no barge-in setting of its own
+    // takes the prompt's, and the prompt takes the service's when it states none either.
+    // The rows differ in the value submitted, in how many attempts the prompt has, in
+    // which attempt keys state a setting, and in what the prompt itself states.
+    let rows: Vec<UpdateAttemptRow> = vec![
+        UpdateAttemptRow {
+            case: "every attempt turned off while the prompt allows barge-in",
+            max_retries: 1,
+            prompt_setting: Some(true),
+            attempts: vec![("Initial", Some(false), false), ("Retry1", Some(false), false)],
+        },
+        UpdateAttemptRow {
+            case: "every attempt turned on while the prompt forbids barge-in",
+            max_retries: 2,
+            prompt_setting: Some(false),
+            attempts: vec![
+                ("Initial", Some(true), true),
+                ("Retry1", Some(true), true),
+                ("Retry2", Some(true), true),
+            ],
+        },
+        UpdateAttemptRow {
+            case: "a mix, with one entry inheriting the prompt's setting",
+            max_retries: 2,
+            prompt_setting: Some(false),
+            attempts: vec![
+                ("Initial", Some(true), true),
+                ("Retry1", None, false),
+                ("Retry2", Some(false), false),
+            ],
+        },
+        UpdateAttemptRow {
+            case: "nothing stated anywhere, so the service's own setting",
+            max_retries: 0,
+            prompt_setting: None,
+            attempts: vec![("Initial", None, SERVICE_DEFAULT)],
+        },
+        UpdateAttemptRow {
+            case: "the last attempt of a prompt with every retry the model admits",
+            max_retries: 5,
+            prompt_setting: None,
+            attempts: vec![
+                ("Initial", Some(false), false),
+                ("Retry1", None, SERVICE_DEFAULT),
+                ("Retry2", Some(false), false),
+                ("Retry3", Some(true), true),
+                ("Retry4", None, SERVICE_DEFAULT),
+                ("Retry5", Some(false), false),
+            ],
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let UpdateAttemptRow {
+            case,
+            max_retries,
+            prompt_setting,
+            attempts,
+        } = row;
+        let slot_name = format!("Updated{index}");
+
+        // The slot is created with every attempt stating the OPPOSITE of what the update
+        // will submit, so a response that echoed the record the create left behind — or
+        // one that substituted a default — reports the wrong value here.
+        let created_prompt = prompt(
+            max_retries,
+            json!({
+                "promptAttemptsSpecification":
+                    attempts_map(&attempts, true, |_, expected| Some(!expected)),
+            }),
+        );
+        let (status, created) = call(
+            &router,
+            "PUT",
+            &slots_uri(&bot_id, "DRAFT", "en_US", &intent_id),
+            Some(slot_with_prompt(&slot_name, created_prompt)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected CreateSlot to answer 200, got {status} {created:?}"
+        );
+        let slot_id = text(&created, "slotId");
+        let uri = slot_uri(&bot_id, "DRAFT", "en_US", &intent_id, &slot_id);
+
+        let mut extra = supplied(prompt_setting);
+        extra
+            .as_object_mut()
+            .expect("the extras are a JSON object")
+            .insert(
+                "promptAttemptsSpecification".to_string(),
+                attempts_map(&attempts, false, |stated, _| stated),
+            );
+        let (status, updated) = call(
+            &router,
+            "PUT",
+            &uri,
+            Some(slot_with_prompt(&slot_name, prompt(max_retries, extra))),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected UpdateSlot to answer 200, got {status} {updated:?}"
+        );
+
+        let reported = reported_prompt(&updated);
+        let reported_attempts = member(&reported, "promptAttemptsSpecification");
+        for (name, _, expected) in &attempts {
+            assert_eq!(
+                member(&member(&reported_attempts, name), "allowInterrupt"),
+                json!(expected),
+                "case {case:?}: UpdateSlot must report attempt {name} with allowInterrupt \
+                 {expected}, got {reported_attempts:?}"
+            );
+            // The rest of the submitted entry is carried over as submitted too, so the
+            // stored entry is the update's and not the one the create left behind.
+            assert_eq!(
+                member(&member(&reported_attempts, name), "allowedInputTypes"),
+                json!({ "allowAudioInput": true, "allowDTMFInput": false }),
+                "case {case:?}: UpdateSlot must report attempt {name} with the input types \
+                 the request submitted, got {reported_attempts:?}"
+            );
+        }
+        assert_eq!(
+            reported_attempts
+                .as_object()
+                .map(|entries| entries.len())
+                .unwrap_or_default(),
+            attempts.len(),
+            "case {case:?}: UpdateSlot must report the attempts the request submitted, got \
+             {reported_attempts:?}"
+        );
+
+        // READ BACK — the settings are part of the stored record, so the read agrees.
+        let (status, described) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DescribeSlot to answer 200, got {status} {described:?}"
+        );
+        assert_eq!(
+            reported_prompt(&described),
+            reported,
+            "case {case:?}: DescribeSlot must report the prompt UpdateSlot stored, got \
              {described:?}"
         );
     }
