@@ -44,6 +44,9 @@ automod = { workspace = true }
 # Writes a whole ARN into one path segment the way an SDK writes a non-greedy
 # `@httpLabel`, for the suites that address a resource through the tag routes.
 percent-encoding = "2.3"
+# `proptest`: the generator behind the drawn sequences of form writes in
+# `tests/all/exported_form_stamp_invariants.rs`.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

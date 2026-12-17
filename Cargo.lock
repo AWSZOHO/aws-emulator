@@ -11341,6 +11341,7 @@ dependencies = [
  "hex",
  "http",
  "percent-encoding",
+ "proptest",
  "semver",
  "serde_json",
  "service-common",
