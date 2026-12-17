@@ -58,6 +58,13 @@ pub struct ServiceApis {
     /// is therefore stated verbatim. An operation with no entry is one whose
     /// required members this slice does not hold, and nothing is claimed about its
     /// input.
+    ///
+    /// EVERY required member of the operation's input belongs here, whatever
+    /// binding its own protocol gives it: a request document is the whole request
+    /// a caller states, so a member the operation sends in the URI path
+    /// (`@httpLabel`), in the query string (`@httpQuery`) or in a header
+    /// (`@httpHeader`) is carried in that document beside the ones that form the
+    /// body, and the service that builds the call fills the binding from it.
     pub required_input: &'static [(&'static str, &'static [&'static str])],
 }
 
@@ -87,6 +94,41 @@ impl ServiceApis {
             .find(|(named, _)| named.eq_ignore_ascii_case(action))
             .map(|(_, required)| *required)
     }
+
+    /// The members of `action`'s input that the request document `carried` does
+    /// not carry, or `None` when it carries all of them — and for an operation
+    /// this slice holds no required-member list for, about which nothing is
+    /// claimed.
+    ///
+    /// The document is the request a caller WROTE, so a member it carries names
+    /// the operation's own member ignoring case: an AWS SDK and the model it is
+    /// generated from spell one member two ways (`DBInstanceIdentifier` and
+    /// `dbInstanceIdentifier`), and the service that builds the call resolves
+    /// either to the same member. So a document that would be refused here is one
+    /// no call could be built from, and nothing a call IS built from is reported
+    /// missing.
+    ///
+    /// The members come back in the order [`Self::required_input`] states them,
+    /// which is the order the operation's own model declares them required in, so
+    /// one missing set reads one way.
+    #[must_use]
+    pub fn missing_input_of(
+        &self,
+        action: &str,
+        carried: &::serde_json::Map<String, ::serde_json::Value>,
+    ) -> Option<Vec<&'static str>> {
+        let required = self.required_input_of(action)?;
+        let missing: Vec<&'static str> = required
+            .iter()
+            .copied()
+            .filter(|member| {
+                !carried
+                    .keys()
+                    .any(|written| written.eq_ignore_ascii_case(member))
+            })
+            .collect();
+        (!missing.is_empty()).then_some(missing)
+    }
 }
 
 /// The services this slice holds the APIs of.
@@ -107,10 +149,10 @@ pub const SERVICE_APIS: &[ServiceApis] = &[
         service: "s3",
         operations: S3_OPERATIONS,
         read_only: S3_READ_ONLY,
-        // No operation's required members are held for Amazon S3 yet: its
-        // operations bind their members to the path, the query and the headers
-        // rather than to one request document, so what a caller's own JSON
-        // request has to carry is not the input shape's `@required` set alone.
+        // No operation's required members are held for Amazon S3 yet, so
+        // nothing is claimed about the input of one ([`ServiceApis::
+        // required_input`]); stating them is a reading of that service's own
+        // model, as each entry here is.
         required_input: &[],
     },
     ServiceApis {
@@ -123,12 +165,7 @@ pub const SERVICE_APIS: &[ServiceApis] = &[
         service: "mq",
         operations: MQ_OPERATIONS,
         read_only: MQ_READ_ONLY,
-        // No operation's required members are held for Amazon MQ yet: every one
-        // of its required input members is bound to the path
-        // (`CreateTags$ResourceArn`, `DescribeBroker$BrokerId`) rather than to
-        // the request document alone, so what a caller's own JSON request has to
-        // carry is not the input shape's `@required` set alone.
-        required_input: &[],
+        required_input: MQ_REQUIRED_INPUT,
     },
 ];
 
@@ -763,9 +800,266 @@ const MQ_READ_ONLY: &[&str] = &[
     "ListUsers",
 ];
 
+/// The `@required` input members of the Amazon MQ operations this slice holds
+/// them for, alphabetically within each operation and in the SDK request
+/// document's spelling of each ([`ServiceApis::required_input`]) — this model
+/// already names its own members that way, so each is stated verbatim.
+///
+/// Every required member is here whatever binding this model gives it: the
+/// resource a tag write addresses and the broker, configuration and user a call
+/// names travel in the URI path (`CreateTags$ResourceArn`,
+/// `DescribeBroker$BrokerId`), the keys a tag removal names travel in the query
+/// string (`DeleteTags$TagKeys`), and the rest form the body — all of them part
+/// of the one request document a caller writes.
+///
+/// An operation with no entry here requires no input member at all: the two
+/// catalogue reads and three of the listings (`DescribeBrokerEngineTypes`,
+/// `DescribeBrokerInstanceOptions`, `ListBrokers`, `ListConfigurations`) take a
+/// request whose every member is optional.
+///
+/// Source: each operation's input in the model named above.
+const MQ_REQUIRED_INPUT: &[(&str, &[&str])] = &[
+    (
+        "CreateBroker",
+        &[
+            "BrokerName",
+            "DeploymentMode",
+            "EngineType",
+            "HostInstanceType",
+            "PubliclyAccessible",
+        ],
+    ),
+    ("CreateConfiguration", &["EngineType", "Name"]),
+    ("CreateTags", &["ResourceArn"]),
+    ("CreateUser", &["BrokerId", "Password", "Username"]),
+    ("DeleteBroker", &["BrokerId"]),
+    ("DeleteConfiguration", &["ConfigurationId"]),
+    ("DeleteTags", &["ResourceArn", "TagKeys"]),
+    ("DeleteUser", &["BrokerId", "Username"]),
+    ("DescribeBroker", &["BrokerId"]),
+    ("DescribeConfiguration", &["ConfigurationId"]),
+    (
+        "DescribeConfigurationRevision",
+        &["ConfigurationId", "ConfigurationRevision"],
+    ),
+    ("DescribeSharedResources", &["BrokerId"]),
+    ("DescribeUser", &["BrokerId", "Username"]),
+    ("ListConfigurationRevisions", &["ConfigurationId"]),
+    ("ListTags", &["ResourceArn"]),
+    ("ListUsers", &["BrokerId"]),
+    ("Promote", &["BrokerId", "Mode"]),
+    ("RebootBroker", &["BrokerId"]),
+    ("UpdateBroker", &["BrokerId"]),
+    ("UpdateConfiguration", &["ConfigurationId", "Data"]),
+    ("UpdateUser", &["BrokerId", "Username"]),
+];
+
 #[cfg(test)]
 mod tests {
     use super::{apis_of, SERVICE_APIS};
+
+    /// The request document a target states, from the members `written` names
+    /// it by.
+    fn document(written: &[(&str, &str)]) -> ::serde_json::Map<String, ::serde_json::Value> {
+        written
+            .iter()
+            .map(|(member, value)| {
+                (
+                    (*member).to_string(),
+                    ::serde_json::Value::String((*value).to_string()),
+                )
+            })
+            .collect()
+    }
+
+    /// RULE: the members an operation's input requires are every `@required`
+    /// member of that input, whatever binding the operation's own protocol gives
+    /// one — the URI path, the query string or the body are all parts of the one
+    /// request document a caller writes.
+    ///
+    /// The rows span the bindings a required member is given (a path label, a
+    /// query parameter, a body member, and the two kinds beside each other),
+    /// the services the table holds, an operation whose input requires nothing,
+    /// and an operation the table states no list for.
+    #[test]
+    fn an_operations_required_members_span_every_binding_it_gives_them() {
+        // (case, service, action, the members the input requires)
+        // Source: each operation's input in the model each entry above names,
+        // read through `smithy_query(query="shape")`.
+        let rows: [(&str, &str, &str, Option<&[&str]>); 10] = [
+            (
+                "a tag write whose one required member is a path label",
+                "mq",
+                "createTags",
+                Some(&["ResourceArn"]),
+            ),
+            (
+                "a tag removal requiring a path label and a query parameter",
+                "mq",
+                "deleteTags",
+                Some(&["ResourceArn", "TagKeys"]),
+            ),
+            (
+                "a configuration update requiring a path label and a body member",
+                "mq",
+                "updateConfiguration",
+                Some(&["ConfigurationId", "Data"]),
+            ),
+            (
+                "a broker create, whose required members are all body members",
+                "mq",
+                "createBroker",
+                Some(&[
+                    "BrokerName",
+                    "DeploymentMode",
+                    "EngineType",
+                    "HostInstanceType",
+                    "PubliclyAccessible",
+                ]),
+            ),
+            (
+                "a user create requiring two path labels and a body member",
+                "mq",
+                "createUser",
+                Some(&["BrokerId", "Password", "Username"]),
+            ),
+            (
+                "an operation whose every input member is optional",
+                "mq",
+                "listBrokers",
+                None,
+            ),
+            (
+                "the same operation in the model's own case",
+                "mq",
+                "CreateTags",
+                Some(&["ResourceArn"]),
+            ),
+            ("a queue send", "sqs", "sendMessage", Some(&["MessageBody", "QueueUrl"])),
+            (
+                "an operation of another REST service with a path-bound member",
+                "securityagent",
+                "tagResource",
+                Some(&["ResourceArn", "Tags"]),
+            ),
+            (
+                "an operation the table states no list for",
+                "securityagent",
+                "updateIntegration",
+                None,
+            ),
+        ];
+        for (case, service, action, expected) in rows {
+            let read = apis_of(service).and_then(|apis| apis.required_input_of(action));
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?} for {service}:{action}, got {read:?}"
+            );
+        }
+    }
+
+    /// One row of the missing-member table: the service and the action, the members the
+    /// request document is written with, and the members it is missing.
+    type MissingRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        Option<&'static [&'static str]>,
+    );
+
+    /// RULE: a request document is missing a required member when it carries no
+    /// member naming it, ignoring case — the model's own spelling and the SDK's
+    /// name the same member — and the members reported are in the order the
+    /// entry states them.
+    ///
+    /// The rows span how many members are owed, which binding the missing one
+    /// has, the spelling the document writes a member in, a document carrying
+    /// everything, an empty document, and an operation nothing is claimed about.
+    #[test]
+    fn a_missing_member_is_one_no_spelling_of_the_document_carries() {
+        // (case, service, action, the document's members, the members missing)
+        let rows: [MissingRow; 9] = [
+            (
+                "a tag write carrying only the body member",
+                "mq",
+                "createTags",
+                &[("Tags", "{}")],
+                Some(&["ResourceArn"]),
+            ),
+            (
+                "the same write carrying the path label beside it",
+                "mq",
+                "createTags",
+                &[("ResourceArn", "arn:aws:mq:eu-west-2:000000000000:configuration:c-1"), ("Tags", "{}")],
+                None,
+            ),
+            (
+                "the same write keyed as the invoked model spells its members",
+                "mq",
+                "createTags",
+                &[("resourceArn", "arn:aws:mq:eu-west-2:000000000000:configuration:c-1"), ("tags", "{}")],
+                None,
+            ),
+            (
+                "a tag removal carrying neither of the two it owes",
+                "mq",
+                "deleteTags",
+                &[],
+                Some(&["ResourceArn", "TagKeys"]),
+            ),
+            (
+                "a tag removal carrying the query parameter alone",
+                "mq",
+                "deleteTags",
+                &[("TagKeys", "owner")],
+                Some(&["ResourceArn"]),
+            ),
+            (
+                "a broker create carrying one of the five",
+                "mq",
+                "createBroker",
+                &[("EngineType", "ACTIVEMQ")],
+                Some(&[
+                    "BrokerName",
+                    "DeploymentMode",
+                    "HostInstanceType",
+                    "PubliclyAccessible",
+                ]),
+            ),
+            (
+                "a queue send carrying one of the two",
+                "sqs",
+                "sendMessage",
+                &[("QueueUrl", "http://127.0.0.1/q")],
+                Some(&["MessageBody"]),
+            ),
+            (
+                "an agent-space update carrying its member in the model's own case",
+                "securityagent",
+                "updateAgentSpace",
+                &[("agentSpaceId", "as-1")],
+                None,
+            ),
+            (
+                "an operation the table states no required members for",
+                "securityagent",
+                "updateIntegration",
+                &[],
+                None,
+            ),
+        ];
+        for (case, service, action, written, expected) in rows {
+            let read = apis_of(service)
+                .and_then(|apis| apis.missing_input_of(action, &document(written)));
+            let expected = expected.map(<[&str]>::to_vec);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?} for {service}:{action} with {written:?}, \
+                 got {read:?}"
+            );
+        }
+    }
 
     /// RULE: an operation a service's model declares is one of its APIs,
     /// whatever case it is spelled in, and one it does not declare is not.

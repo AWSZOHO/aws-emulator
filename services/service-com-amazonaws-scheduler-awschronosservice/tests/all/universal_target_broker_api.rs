@@ -22,6 +22,12 @@
 //! instance options, and all five of its listings — beside the writes it models, which
 //! create, delete, update, reboot and promote. An operation that service's model does not
 //! declare at all names no call either, and is refused in the sentence that states that.
+//!
+//! Each row states the `Target$Input` its own call is made from: the request document that
+//! operation takes, carrying every member its input requires — the resource, broker,
+//! configuration and user a call is ADDRESSED by beside the members that form its body —
+//! because a payload that could not be that request is refused by the rule its own suite
+//! holds (`tests/all/universal_target_missing_request_fields.rs`).
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -91,7 +97,8 @@ fn refusal(expected: Expected, operation: &str) -> Option<String> {
     }
 }
 
-/// `Target$Input` the seeded schedule carries: the request its own call is made with.
+/// `Target$Input` the seeded schedule carries: the request its own call is made with,
+/// which is the tag write's — the configuration it addresses and the tags it applies.
 fn seeded_input() -> String {
     serde_json::json!({
         "ResourceArn": "arn:aws:mq:eu-west-2:000000000000:configuration:c-1",
@@ -100,11 +107,10 @@ fn seeded_input() -> String {
     .to_string()
 }
 
-/// `Target$Input` an attempted update carries, which differs from [`seeded_input`] in
-/// every member, so a stored payload that survived the refusal is told from one replaced.
-fn updated_input() -> String {
-    serde_json::json!({ "MaxResults": 5 }).to_string()
-}
+/// `Target$Input` a row whose write is REFUSED carries: the ARN is refused before any
+/// payload is read, and this differs from [`seeded_input`] in every member, so a stored
+/// payload that survived the refusal is told from one replaced.
+const UNREAD_INPUT: &str = r#"{"MaxResults":5}"#;
 
 /// The member `member` of the stored schedule's target, or an empty string.
 fn target_member(read: &serde_json::Value, member: &str) -> String {
@@ -145,66 +151,149 @@ async fn seeded(router: &MultiServiceRouter, name: &str) {
 
 #[tokio::test]
 async fn a_universal_target_naming_a_broker_reading_operation_is_refused() {
-    // (case, the operation the target names, what the service answers a write naming it)
+    // (case, the operation the target names, what the service answers a write naming it,
+    // the Input that write states)
     // Source: the operations of `services/service-com-amazonaws-mq-mq/smithy-model/
     // com-amazonaws-mq-mq.json`, read through
     // `smithy_query(query="digest")` — every kind of reading it models, and the
-    // writes beside them.
-    let rows: [(&str, &str, Expected); 25] = [
-        ("a broker read", "describeBroker", Expected::OnlyReads),
-        ("a configuration read", "describeConfiguration", Expected::OnlyReads),
+    // writes beside them; each accepted row's Input carries the members that
+    // operation's own input requires (`smithy_query(query="shape")`).
+    let rows: [(&str, &str, Expected, &str); 25] = [
+        ("a broker read", "describeBroker", Expected::OnlyReads, UNREAD_INPUT),
+        (
+            "a configuration read",
+            "describeConfiguration",
+            Expected::OnlyReads,
+            UNREAD_INPUT,
+        ),
         (
             "a configuration revision read",
             "describeConfigurationRevision",
             Expected::OnlyReads,
+            UNREAD_INPUT,
         ),
-        ("a user read", "describeUser", Expected::OnlyReads),
+        ("a user read", "describeUser", Expected::OnlyReads, UNREAD_INPUT),
         (
             "a read of what is shared to a broker",
             "describeSharedResources",
             Expected::OnlyReads,
+            UNREAD_INPUT,
         ),
         (
             "the engine-type catalogue",
             "describeBrokerEngineTypes",
             Expected::OnlyReads,
+            UNREAD_INPUT,
         ),
         (
             "the instance-option catalogue",
             "describeBrokerInstanceOptions",
             Expected::OnlyReads,
+            UNREAD_INPUT,
         ),
-        ("a broker listing", "listBrokers", Expected::OnlyReads),
-        ("a configuration listing", "listConfigurations", Expected::OnlyReads),
+        ("a broker listing", "listBrokers", Expected::OnlyReads, UNREAD_INPUT),
+        (
+            "a configuration listing",
+            "listConfigurations",
+            Expected::OnlyReads,
+            UNREAD_INPUT,
+        ),
         (
             "a configuration revision listing",
             "listConfigurationRevisions",
             Expected::OnlyReads,
+            UNREAD_INPUT,
         ),
-        ("a tag listing", "listTags", Expected::OnlyReads),
-        ("a user listing", "listUsers", Expected::OnlyReads),
-        // The operations that change what they address.
-        ("a tag written", "createTags", Expected::Accepted),
-        ("a tag removed", "deleteTags", Expected::Accepted),
-        ("a configuration created", "createConfiguration", Expected::Accepted),
-        ("a configuration updated", "updateConfiguration", Expected::Accepted),
-        ("a configuration deleted", "deleteConfiguration", Expected::Accepted),
-        ("a broker created", "createBroker", Expected::Accepted),
-        ("a broker updated", "updateBroker", Expected::Accepted),
-        ("a broker deleted", "deleteBroker", Expected::Accepted),
-        ("a broker rebooted", "rebootBroker", Expected::Accepted),
-        ("a replica promoted", "promote", Expected::Accepted),
-        ("a user created", "createUser", Expected::Accepted),
-        ("a user updated", "updateUser", Expected::Accepted),
+        ("a tag listing", "listTags", Expected::OnlyReads, UNREAD_INPUT),
+        ("a user listing", "listUsers", Expected::OnlyReads, UNREAD_INPUT),
+        // The operations that change what they address, each handed the request its own
+        // call is made from.
+        (
+            "a tag written",
+            "createTags",
+            Expected::Accepted,
+            r#"{"ResourceArn":"arn:aws:mq:eu-west-2:000000000000:configuration:c-1","Tags":{"owner":"platform"}}"#,
+        ),
+        (
+            "a tag removed",
+            "deleteTags",
+            Expected::Accepted,
+            r#"{"ResourceArn":"arn:aws:mq:eu-west-2:000000000000:configuration:c-1","TagKeys":["owner"]}"#,
+        ),
+        (
+            "a configuration created",
+            "createConfiguration",
+            Expected::Accepted,
+            r#"{"EngineType":"ACTIVEMQ","Name":"nightly"}"#,
+        ),
+        (
+            "a configuration updated",
+            "updateConfiguration",
+            Expected::Accepted,
+            r#"{"ConfigurationId":"c-1","Data":"PGJyb2tlci8+"}"#,
+        ),
+        (
+            "a configuration deleted",
+            "deleteConfiguration",
+            Expected::Accepted,
+            r#"{"ConfigurationId":"c-1"}"#,
+        ),
+        (
+            "a broker created",
+            "createBroker",
+            Expected::Accepted,
+            r#"{"BrokerName":"orders","DeploymentMode":"SINGLE_INSTANCE","EngineType":"ACTIVEMQ","HostInstanceType":"mq.t3.micro","PubliclyAccessible":false}"#,
+        ),
+        (
+            "a broker updated",
+            "updateBroker",
+            Expected::Accepted,
+            r#"{"BrokerId":"b-1","EngineVersion":"5.18"}"#,
+        ),
+        (
+            "a broker deleted",
+            "deleteBroker",
+            Expected::Accepted,
+            r#"{"BrokerId":"b-1"}"#,
+        ),
+        (
+            "a broker rebooted",
+            "rebootBroker",
+            Expected::Accepted,
+            r#"{"BrokerId":"b-1"}"#,
+        ),
+        (
+            "a replica promoted",
+            "promote",
+            Expected::Accepted,
+            r#"{"BrokerId":"b-1","Mode":"SWITCHOVER"}"#,
+        ),
+        (
+            "a user created",
+            "createUser",
+            Expected::Accepted,
+            r#"{"BrokerId":"b-1","Password":"a-long-enough-secret","Username":"operator"}"#,
+        ),
+        (
+            "a user updated",
+            "updateUser",
+            Expected::Accepted,
+            r#"{"BrokerId":"b-1","Username":"operator"}"#,
+        ),
         // A name the service's own model does not declare names no call at all.
-        ("an operation no model declares", "renameBroker", Expected::Undeclared),
+        (
+            "an operation no model declares",
+            "renameBroker",
+            Expected::Undeclared,
+            UNREAD_INPUT,
+        ),
     ];
 
     let router = scheduler_router();
     let held = "held.broker_schedule";
     seeded(&router, held).await;
 
-    for (index, (case, operation, expected)) in rows.iter().enumerate() {
+    for (index, (case, operation, expected, input)) in rows.iter().enumerate() {
         let name = format!("broker-{index}");
         let arn = universal_target(operation);
         let refusal = refusal(*expected, operation);
@@ -212,7 +301,7 @@ async fn a_universal_target_naming_a_broker_reading_operation_is_refused() {
             &router,
             "POST",
             &format!("/schedules/{name}"),
-            Some(body(&arn, &seeded_input(), SEEDED_EXPRESSION)),
+            Some(body(&arn, input, SEEDED_EXPRESSION)),
         )
         .await;
         let (read_status, read) = call(&router, "GET", &format!("/schedules/{name}"), None).await;
@@ -253,7 +342,7 @@ async fn a_universal_target_naming_a_broker_reading_operation_is_refused() {
             &router,
             "PUT",
             &format!("/schedules/{held}"),
-            Some(body(&arn, &updated_input(), UPDATED_EXPRESSION)),
+            Some(body(&arn, input, UPDATED_EXPRESSION)),
         )
         .await;
         let (_, held_read) = call(&router, "GET", &format!("/schedules/{held}"), None).await;
@@ -295,7 +384,7 @@ async fn a_universal_target_naming_a_broker_reading_operation_is_refused() {
                     target_member(&held_read, "Input"),
                     expression_of(&held_read)
                 ),
-                (arn, updated_input(), UPDATED_EXPRESSION.to_string()),
+                (arn, (*input).to_string(), UPDATED_EXPRESSION.to_string()),
                 "case {case:?}: an accepted update must be applied, got {held_read}"
             );
             // Put the held schedule back the way the refused rows read it.

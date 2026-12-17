@@ -547,15 +547,16 @@ const MISSING_INPUT_FIELDS_PREFIX: &str =
 ///
 /// Read where both are known: the call is a universal one, and the tree's
 /// statement of the called service's APIs holds the required members of this one
-/// ([`::service_common::universal_target_apis::ServiceApis::required_input_of`]).
-/// An `Input` that is an EXPRESSION is not read — "Supports {% … %} JSONata
+/// ([`::service_common::universal_target_apis::ServiceApis::missing_input_of`]),
+/// which is also where a document's own members are read against them. An
+/// `Input` that is an EXPRESSION is not read — "Supports {% … %} JSONata
 /// expressions for dynamic values", and what one produces is not known until an
 /// event is evaluated over it — while a target carrying no parameters at all
 /// states no request, and every required member is missing from that.
 #[must_use]
 pub fn universal_target_input_fault(invoke_configuration: &InvokeConfiguration) -> Option<String> {
     let (service, action) = universal_target_call(&invoke_configuration.target_arn)?;
-    let required = super::apis_of(service)?.required_input_of(action)?;
+    let apis = super::apis_of(service)?;
     let members = match invoke_configuration.universal_target_parameters.as_ref() {
         // No parameters at all: no request is stated, so nothing of it is there.
         None => ::serde_json::Map::new(),
@@ -564,12 +565,8 @@ pub fn universal_target_input_fault(invoke_configuration: &InvokeConfiguration) 
             document.as_object()?.clone()
         }
     };
-    let missing: Vec<&str> = required
-        .iter()
-        .copied()
-        .filter(|member| !members.contains_key(*member))
-        .collect();
-    (!missing.is_empty()).then(|| format!("{MISSING_INPUT_FIELDS_PREFIX}{}", missing.join(", ")))
+    let missing = apis.missing_input_of(action, &members)?;
+    Some(format!("{MISSING_INPUT_FIELDS_PREFIX}{}", missing.join(", ")))
 }
 
 /// The whole `Message` of the refusal a subscriber on a UNIVERSAL target that

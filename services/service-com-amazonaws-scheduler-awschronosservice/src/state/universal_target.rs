@@ -224,17 +224,19 @@ fn missing_fields(missing: &[&str]) -> String {
 ///
 /// A universal target's `Input` IS the request the invoked operation is handed, in the
 /// form an AWS SDK request document takes it, so what it has to carry is that operation's
-/// own required members — a fact of the INVOKED model, read from the tree's single
-/// statement of the APIs a universal target may name
-/// ([`::service_common::universal_target_apis::ServiceApis::required_input_of`]), which
-/// states them under that document's own spelling.
+/// own required members — EVERY one of them, whichever part of the invoked request the
+/// member is bound to, because a request document carries the path label and the query
+/// parameter the call is addressed by beside the members that form its body. Which
+/// members those are is a fact of the INVOKED model, and whether a document carries one
+/// is read from the tree's single statement of the APIs a universal target may name
+/// ([`::service_common::universal_target_apis::ServiceApis::missing_input_of`]), the same
+/// reading the other callers of such a target make.
 fn missing_request_fields(
     service: &str,
     api: &str,
     input: &str,
 ) -> Option<Vec<&'static str>> {
-    let required = ::service_common::universal_target_apis::apis_of(service)?
-        .required_input_of(api)?;
+    let apis = ::service_common::universal_target_apis::apis_of(service)?;
     // A payload past the SIZE this service takes is refused by the bound on that size
     // ([`super::MAX_TARGET_INPUT_BYTES`]), which is the sentence such a write earns, so
     // one is not read as a request document here.
@@ -242,13 +244,7 @@ fn missing_request_fields(
         return None;
     }
     let carried = ::serde_json::from_str::<Value>(input).ok()?;
-    let carried = carried.as_object()?;
-    let missing: Vec<&str> = required
-        .iter()
-        .copied()
-        .filter(|member| !carried.contains_key(*member))
-        .collect();
-    (!missing.is_empty()).then_some(missing)
+    apis.missing_input_of(api, carried.as_object()?)
 }
 
 /// Whether `service` is written the way an SDK service id is when the AWS SDK family
@@ -967,14 +963,54 @@ mod tests {
     /// `Target$Input` is the request the named operation is invoked with, so a payload
     /// that does not carry a member that request requires is refused, naming every
     /// member it is missing as the request document names it. The rows differ along the
-    /// service and operation named, along how many members are owed, along whether the
-    /// payload keys one in the wire form the invoked model uses instead, and along the
-    /// pairs nothing is claimed about — a payload that is no JSON object, and an
-    /// operation whose required members this tree does not hold.
+    /// service and operation named, along how many members are owed, along the BINDING
+    /// the invoked operation gives a missing member (a path label and a query parameter
+    /// beside the members that form the body), along whether the payload keys one in the
+    /// wire form the invoked model uses instead, and along the pairs nothing is claimed
+    /// about — a payload that is no JSON object, and an operation whose required members
+    /// this tree does not hold.
     #[test]
     fn a_universal_target_whose_input_omits_a_required_member_is_refused() {
         // (case, the service, the operation, the Input, the members reported missing)
-        let rows: [PayloadRow; 11] = [
+        let rows: [PayloadRow; 15] = [
+            (
+                // The one the recorded instance of this rule is of: the operation
+                // addresses its resource by a path label, and the payload carries only
+                // the body member beside it.
+                "a payload carrying the body member of a call addressed by a path label",
+                "mq",
+                "createTags",
+                Some(r#"{"Tags":{"owner":"platform"}}"#),
+                &["ResourceArn"],
+            ),
+            (
+                "the same payload carrying the path label too",
+                "mq",
+                "createTags",
+                Some(
+                    r#"{"ResourceArn":"arn:aws:mq:eu-west-2:000000000000:configuration:c-1","Tags":{"owner":"platform"}}"#,
+                ),
+                &[],
+            ),
+            (
+                "an operation whose missing member is bound to the query string",
+                "mq",
+                "deleteTags",
+                Some(r#"{"ResourceArn":"arn:aws:mq:eu-west-2:000000000000:configuration:c-1"}"#),
+                &["TagKeys"],
+            ),
+            (
+                "an operation owing five members, with one of them",
+                "mq",
+                "createBroker",
+                Some(r#"{"EngineType":"ACTIVEMQ"}"#),
+                &[
+                    "BrokerName",
+                    "DeploymentMode",
+                    "HostInstanceType",
+                    "PubliclyAccessible",
+                ],
+            ),
             (
                 "a payload carrying the one member the request requires",
                 "securityagent",
@@ -983,11 +1019,14 @@ mod tests {
                 &[],
             ),
             (
+                // The document names the operation's member ignoring case, which is the
+                // same reading the INVOCATION makes of it, so a payload a call can be
+                // built from is not reported missing anything.
                 "the same payload keyed as the invoked model's wire form spells it",
                 "securityagent",
                 "updateAgentSpace",
                 Some(r#"{"agentSpaceId":"as-1","name":"renamed"}"#),
-                &["AgentSpaceId"],
+                &[],
             ),
             (
                 "a payload carrying none of it",
