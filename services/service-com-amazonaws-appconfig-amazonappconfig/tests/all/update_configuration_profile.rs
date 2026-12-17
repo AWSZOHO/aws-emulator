@@ -18,6 +18,24 @@ use super::appconfig_workflow::{
     with_required_retrieval_role, Answer,
 };
 
+/// The Region every request in this suite is signed for, which is the Region the ARN of a
+/// key named by an id or an alias carries.
+const REGION: &str = "us-east-1";
+
+/// The ARN of the key `identifier` names, spelled out here rather than taken from the
+/// implementation: `alias/<name>` names an ALIAS, whose own ARN is reported, and a bare key
+/// id names a key of this Region and account.
+fn kms_key_arn(identifier: &str) -> String {
+    if identifier.starts_with("arn:") {
+        return identifier.to_string();
+    }
+    let account = engine::emulator_account_id();
+    if let Some(alias) = identifier.strip_prefix("alias/") {
+        return format!("arn:aws:kms:{REGION}:{account}:alias/{alias}");
+    }
+    format!("arn:aws:kms:{REGION}:{account}:key/{identifier}")
+}
+
 /// A retrieval role of the shape the model's `RoleArn` pattern demands
 /// (`^((arn):(aws|…):(iam)::\d{12}:role[/].*)$`).
 const BASELINE_ROLE: &str = "arn:aws:iam::000000000000:role/baseline-retrieval";
@@ -79,6 +97,10 @@ async fn get_profile(router: &MultiServiceRouter, application: &str, profile: &s
 /// The record a profile created from `baseline` must report after `patch` is applied:
 /// the patched members take the request's value, the rest keep the created one, and an
 /// empty `KmsKeyIdentifier` clears the key the profile had.
+///
+/// `KmsKeyArn` follows `KmsKeyIdentifier`, because it is the ARN of what that identifier
+/// names ([`kms_key_arn`]): a patch that re-points the profile at another key reports that
+/// key's ARN, and one that clears the identifier reports neither member.
 fn expected_after(created: &Value, patch: &Value) -> Value {
     let mut expected = created.clone();
     for member in ["Name", "Description", "RetrievalRoleArn"] {
@@ -99,13 +121,21 @@ fn expected_after(created: &Value, patch: &Value) -> Value {
         }
     }
     if let Some(identifier) = patch.get("KmsKeyIdentifier") {
-        if identifier.as_str() == Some("") {
-            expected
-                .as_object_mut()
-                .expect("a profile is a JSON object")
-                .remove("KmsKeyIdentifier");
-        } else {
-            expected["KmsKeyIdentifier"] = identifier.clone();
+        let members = expected
+            .as_object_mut()
+            .expect("a profile is a JSON object");
+        match identifier.as_str().filter(|named| !named.is_empty()) {
+            None => {
+                members.remove("KmsKeyIdentifier");
+                members.remove("KmsKeyArn");
+            }
+            Some(named) => {
+                members.insert("KmsKeyIdentifier".to_string(), identifier.clone());
+                members.insert(
+                    "KmsKeyArn".to_string(),
+                    Value::from(kms_key_arn(named)),
+                );
+            }
         }
     }
     expected

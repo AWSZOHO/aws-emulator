@@ -41,6 +41,9 @@ use crate::ops::types::{
 /// The CloudWatch alarms an environment's `Monitors` name, and the rollback they owe a
 /// deployment in flight into that environment.
 pub mod alarm_monitors;
+/// The customer managed KMS key configuration data is encrypted under, and the
+/// cryptographic calls AppConfig makes on it while serving a caller.
+pub mod configuration_key;
 /// Where a configuration profile's configuration LIVES, and the content a deployed
 /// version of it has when that location is not AppConfig's own hosted store.
 pub mod configuration_sources;
@@ -2026,6 +2029,10 @@ pub struct ConfigurationProfile {
     /// reports it.
     pub profile_type: String,
     pub kms_key_identifier: Option<String>,
+    /// The ARN of the key [`Self::kms_key_identifier`] names
+    /// ([`configuration_key::key_arn`]), resolved when the identifier was written and
+    /// reported as the profile's `KmsKeyArn`; `None` for a profile that named no key.
+    pub kms_key_arn: Option<String>,
     pub tags: HashMap<String, String>,
     pub hosted_versions: BTreeMap<i32, HostedConfigurationVersion>,
     pub next_version_number: i32,
@@ -2496,6 +2503,16 @@ pub struct HostedConfigurationVersion {
     /// ([`hosted_configuration_version_lock_refusal`]). No operation reports it: it is not
     /// a member of any modelled shape.
     pub created_under_lock: Option<i32>,
+    /// The data key THIS version's configuration data is encrypted under, drawn from the
+    /// key its profile named when the version was written
+    /// ([`configuration_key::SealedConfigurationKey`]); `None` for a version written under a
+    /// profile that named no customer managed key.
+    ///
+    /// Held on the version rather than read off the profile, because the key a version was
+    /// written under is the key that version stays encrypted under: re-pointing a profile at
+    /// another key decides what the NEXT version is encrypted with and leaves every stored
+    /// version reporting — and opening under — the key it was written with.
+    pub kms_key: Option<configuration_key::SealedConfigurationKey>,
 }
 
 /// A deployment of one configuration version into one environment.
@@ -2568,6 +2585,10 @@ pub struct Deployment {
     pub next_tick_due: Option<SystemTime>,
     pub event_log: Vec<DeploymentEvent>,
     pub kms_key_identifier: Option<String>,
+    /// The ARN of the key [`Self::kms_key_identifier`] names
+    /// ([`configuration_key::key_arn`]), resolved when the deployment was started and
+    /// reported as its `KmsKeyArn`; `None` for a deployment that named no key.
+    pub kms_key_arn: Option<String>,
     pub version_label: Option<String>,
     pub tags: HashMap<String, String>,
 }
@@ -2586,6 +2607,9 @@ pub struct NewDeployment {
     pub configuration_version: String,
     pub description: Option<String>,
     pub kms_key_identifier: Option<String>,
+    /// The ARN of the key `KmsKeyIdentifier` names, resolved before the deployment was
+    /// admitted ([`configuration_key::key_arn`]).
+    pub kms_key_arn: Option<String>,
     pub version_label: Option<String>,
     /// The extension associations in force when the deployment was asked for, which the
     /// deployment records as its `AppliedExtensions`
@@ -2660,6 +2684,7 @@ impl Deployment {
                 started_at,
             )],
             kms_key_identifier: new.kms_key_identifier,
+            kms_key_arn: new.kms_key_arn,
             version_label: new.version_label,
             tags: new.tags,
         };

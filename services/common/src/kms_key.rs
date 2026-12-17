@@ -40,8 +40,10 @@
 //! in `service-com-amazonaws-lambda-awsgirapiservice`'s `state::execution::environment_key`, and
 //! the per-crate `kms_client` builders beside them — are to be MIGRATED onto it, each in the
 //! change that owns its service. Nothing new should build the client or re-decide the answer by
-//! hand: the client itself is public ([`kms_client`]), so a service with another question for
-//! KMS — the authorization a grant records, a key policy — asks it over the same hop.
+//! hand: the client itself is public ([`kms_client`], and [`kms_client_in_session`] for a
+//! cryptographic call a service makes on its caller's behalf), so a service with another
+//! question for KMS — the authorization a grant records, a key policy — asks it over the same
+//! hop.
 
 /// Whether KMS ANSWERED that this account and Region hold no key the identifier `identifier`
 /// resolves to.
@@ -595,19 +597,50 @@ pub fn kms_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_kms::Client> {
+    kms_client_in_session(ctx, region, None)
+}
+
+/// The provider name the credential ONE call made in a forward access session is signed with
+/// carries: it names the calling service's path to the key rather than any AWS credential
+/// source, and never travels on the wire.
+const SESSION_CREDENTIAL_PROVIDER: &str = "aws-emulator-forward-access-session";
+
+/// [`kms_client`] for a CRYPTOGRAPHIC call a service makes on its caller's behalf, which
+/// arrives at KMS in a forward access session ([`crate::forward_access_sessions`]).
+///
+/// The one difference from [`kms_client`] is WHICH credential the call presents: that
+/// session's own, under which the shared directory holds the service the call is arriving
+/// through and the credential the CALLER's own request was signed with — so KMS decides it for
+/// that caller's principal with `kms:ViaService` answering the calling service's endpoint. A
+/// call that is not made on a caller's behalf, and one for which no session could be opened,
+/// presents the callback's own credentials and is a direct call.
+#[must_use]
+pub fn kms_client_in_session(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    session: Option<&crate::forward_access_sessions::InFlightSession<'_>>,
+) -> Option<::aws_sdk_kms::Client> {
     let region = crate::arn::region_label(region)?;
     let config = ::aws_sdk_kms::Config::builder()
         .behavior_version(::aws_sdk_kms::config::BehaviorVersion::latest())
         .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
         .region(::aws_sdk_kms::config::Region::new(region.to_string()))
         .endpoint_url(format!("https://kms.{region}.amazonaws.com"))
         .retry_config(::aws_sdk_kms::config::retry::RetryConfig::disabled())
         .timeout_config(::aws_sdk_kms::config::timeout::TimeoutConfig::disabled())
         .identity_cache(::aws_sdk_kms::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_kms::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    Some(::aws_sdk_kms::Client::from_conf(config))
+        .stalled_stream_protection(::aws_sdk_kms::config::StalledStreamProtectionConfig::disabled());
+    let config = match session {
+        Some(session) => config.credentials_provider(::aws_sdk_kms::config::Credentials::new(
+            session.access_key_id().to_string(),
+            session.secret_access_key().to_string(),
+            None,
+            None,
+            SESSION_CREDENTIAL_PROVIDER,
+        )),
+        None => config.credentials_provider(ctx.callback().aws_credentials_provider()),
+    };
+    Some(::aws_sdk_kms::Client::from_conf(config.build()))
 }
 
 #[cfg(test)]

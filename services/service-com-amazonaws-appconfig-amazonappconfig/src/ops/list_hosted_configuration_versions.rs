@@ -274,9 +274,8 @@ fn version_label_matches(
 ///
 /// Every member is read off the stored record, and each one the `Get` reader answers for
 /// that same version answers alike here — the summary is the version document without its
-/// `Content`. `KmsKeyArn` is deliberately unset, not overlooked: it names the key
-/// AppConfig encrypted the version with, and this emulator encrypts with no KMS key, so
-/// any ARN here would be fabricated (see `get_hosted_configuration_version`).
+/// `Content`, `KmsKeyArn` included: the key the write drew that version's data key from
+/// (see `get_hosted_configuration_version`).
 fn summary_of(
     profile: &crate::state::ConfigurationProfile,
     version: &crate::state::HostedConfigurationVersion,
@@ -288,6 +287,6 @@ fn summary_of(
         description: version.description.clone(),
         content_type: Some(version.content_type.clone()),
         version_label: version.version_label.clone(),
-        kms_key_arn: None,
+        kms_key_arn: version.kms_key.as_ref().map(|key| key.key_arn.clone()),
     }
 }

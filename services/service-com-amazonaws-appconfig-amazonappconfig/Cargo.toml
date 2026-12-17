@@ -75,6 +75,17 @@ service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # deployed configuration serves is the named object VERSION's bytes, read through that
 # service's own state accessors (`state::configuration_sources`).
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The key store a configuration profile's (and a deployment's) `KmsKeyIdentifier` is
+# resolved and AUTHORIZED against: whether the caller may have AppConfig draw a data key
+# from that key, and open it again, is that service's own decision
+# (`state::configuration_key`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
+# The SDK the cryptographic calls on a configuration's key are made with, driven over the
+# in-process callback like every other cross-service call here: `GenerateDataKey` when a
+# configuration version or a deployment is encrypted, `Decrypt` when one is served
+# (`state::configuration_key`). Only the generated client is needed — the emulator supplies
+# the transport.
+aws-sdk-kms = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

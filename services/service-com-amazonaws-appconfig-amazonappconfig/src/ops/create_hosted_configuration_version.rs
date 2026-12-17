@@ -156,6 +156,22 @@ fn invalid_feature_flags_content() -> CreateHostedConfigurationVersionError {
     .into()
 }
 
+/// A `BadRequestException` (HTTP 400) refusing the write because the Key Management Service
+/// key the configuration profile named would not encrypt this version's configuration data.
+///
+/// The write is the call that can still be corrected — by granting the caller the key, or by
+/// pointing the profile at a key it may use — so it is refused as the request's own fault,
+/// carrying the key service's own answer about the key verbatim
+/// ([`crate::state::configuration_key::KeyRefusal`]).
+fn key_refused(refusal: &crate::state::configuration_key::KeyRefusal) -> CreateHostedConfigurationVersionError {
+    CreateHostedConfigurationVersionErrorModeled::BadRequestException(BadRequestException {
+        message: Some(refusal.message().to_string()),
+        reason: None,
+        details: None,
+    })
+    .into()
+}
+
 /// A `BadRequestException` (HTTP 400) refusing the write because the extension action
 /// AppConfig consults before creating a hosted configuration version did not answer.
 fn extension_failed(message: String) -> CreateHostedConfigurationVersionError {
@@ -404,6 +420,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let application_name = application.name.clone();
         let profile_name = profile.name.clone();
         let profile_type = profile.profile_type.clone();
+        // The key this profile has new configuration data versions encrypted under, read off
+        // the profile here because the store's guard is handed to the action-point lookup
+        // below; the data key for THIS version is drawn from it once that guard is released.
+        let profile_key = profile.kms_key_identifier.clone();
         // The bytes the latest stored version holds, which the feature-flags helper reads
         // to carry a previous version's stamps over; kept here because a replacement
         // `Content` an action answers goes through that helper too.
@@ -445,10 +465,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             event,
             profile_type,
             previously_stored,
-            (application_id, configuration_profile_id),
+            (
+                application_id,
+                configuration_profile_id,
+                version_number,
+                profile_key,
+            ),
         )
         };
-        let (application_id, configuration_profile_id) = resolved;
+        let (application_id, configuration_profile_id, version_number, profile_key) = resolved;
 
         // The action point is consulted BEFORE the version is created: a target that
         // refuses the action refuses this write and stores nothing, and a target that
@@ -564,6 +589,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // "The identifier for an Key Management Service key to encrypt new configuration
+        // data versions in the AppConfig hosted configuration store": a profile that names
+        // one has every version written into it encrypted under that key, so the data key
+        // this version is encrypted with is drawn from it HERE — before anything is stored,
+        // and with no guard of this store held, because the call is made to the key service.
+        // A write the caller's authority on that key does not reach is refused and stores
+        // nothing, exactly as one the action point above vetoed is.
+        //
+        // The key is asked about the version this write is creating: the data key is drawn
+        // under an encryption context naming that version's own ARN, so a key policy
+        // conditioned on it admits this version and refuses the next.
+        let sealed_key = match crate::state::configuration_key::named_key(profile_key.as_deref()) {
+            None => None,
+            Some(identifier) => {
+                let version_arn =
+                    crate::state::configuration_key::hosted_configuration_version_arn(
+                        &region,
+                        &application_id,
+                        &configuration_profile_id,
+                        version_number,
+                    );
+                match crate::state::configuration_key::seal(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    identifier,
+                    &version_arn,
+                    crate::state::configuration_key::HOSTED_CONFIGURATION_VERSION_CONTEXT_NAME,
+                )
+                .await
+                {
+                    Ok(sealed) => Some(sealed),
+                    Err(refusal) => return Err(key_refused(&refusal)),
+                }
+            }
+        };
+
         let mut store = state.lock();
         let Some(profile) = store
             .application(&application_id)
@@ -626,7 +688,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 content: Some(identical.content.clone()),
                 content_type: Some(identical.content_type.clone()),
                 version_label: identical.version_label.clone(),
-                kms_key_arn: None,
+                // The key THAT version is encrypted under, which is the key its own write
+                // drew its data key from rather than the one this request's profile names
+                // now.
+                kms_key_arn: identical
+                    .kms_key
+                    .as_ref()
+                    .map(|key| key.key_arn.clone()),
             });
         }
 
@@ -705,6 +773,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // same lock is told it lost the race for this number rather than that its lock
             // was stale.
             created_under_lock: input.latest_version_number,
+            // The data key this version's configuration data is encrypted under, drawn from
+            // the key the profile named above; `None` for a profile that named none.
+            kms_key: sealed_key,
         };
         // `next_version_number` only ever increases, so the slot is vacant. An occupied
         // one is refused rather than answered from: reporting 201 with another version's
@@ -725,9 +796,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // Answered from the stored version. `KmsKeyArn` is deliberately left unset, not
-        // overlooked: it names the key AppConfig encrypted the version with, and this
-        // emulator encrypts with no KMS key, so any ARN here would be fabricated.
+        // Answered from the stored version, `KmsKeyArn` included: it "was used to encrypt
+        // this specific version of the configuration data", which is the key the data key
+        // above was drawn from.
         Ok(CreateHostedConfigurationVersionOutput {
             application_id: Some(application_id),
             configuration_profile_id: Some(configuration_profile_id),
@@ -736,7 +807,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             content: Some(stored.content.clone()),
             content_type: Some(stored.content_type.clone()),
             version_label: stored.version_label.clone(),
-            kms_key_arn: None,
+            kms_key_arn: stored.kms_key.as_ref().map(|key| key.key_arn.clone()),
         })
     }
 }

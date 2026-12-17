@@ -239,6 +239,22 @@ fn extension_failed(message: String) -> StartDeploymentError {
     .into()
 }
 
+/// A `BadRequestException` (HTTP 400) refusing the deployment because the Key Management
+/// Service key it named would not encrypt the configuration data.
+///
+/// The deployment is the call that can still be corrected — by granting the caller the key,
+/// or by naming a key it may use — so it is refused as the request's own fault, carrying the
+/// key service's own answer about the key verbatim
+/// ([`crate::state::configuration_key::KeyRefusal`]).
+fn key_refused(refusal: &crate::state::configuration_key::KeyRefusal) -> StartDeploymentError {
+    StartDeploymentErrorModeled::BadRequestException(BadRequestException {
+        message: Some(refusal.message().to_string()),
+        reason: None,
+        details: None,
+    })
+    .into()
+}
+
 /// A `BadRequestException` (HTTP 400) refusing the deployment because the READ AppConfig
 /// makes at the configuration's SOURCE, before it records a deployment, did not answer with
 /// the version the request named.
@@ -294,6 +310,11 @@ struct Prepared {
     projection: crate::state::content_projection::ContentProjection,
     applied_extensions: Vec<AppliedExtension>,
     targets: Vec<crate::state::extension_actions::ActionTarget>,
+    /// The number this deployment is about to be issued, read with everything else this call
+    /// resolves: the deployment's own ARN is what the encryption context of the call on its
+    /// key carries, and that ARN names this number
+    /// ([`crate::state::configuration_key::deployment_arn`]).
+    next_deployment_number: i32,
 }
 
 /// The `StartDeployment` operation.
@@ -625,6 +646,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 projection,
                 applied_extensions,
                 targets,
+                next_deployment_number,
             },
             event,
         )
@@ -744,6 +766,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "The identifier for an Key Management Service key to encrypt configuration data":
+        // a deployment that names one has its configuration data encrypted under that key,
+        // so the data key is drawn from it HERE — before the deployment is admitted, and
+        // with no guard of this store held, because the call is made to the key service. A
+        // deployment the caller's authority on that key does not reach is refused and
+        // started not at all, exactly as one the action point above vetoed is.
+        //
+        // The key is asked about the deployment this call is starting: the data key is drawn
+        // under an encryption context naming that deployment's own ARN, so a key policy
+        // conditioned on it admits this deployment and refuses the next.
+        let deployment_key = match crate::state::configuration_key::named_key(
+            input.kms_key_identifier.as_deref(),
+        ) {
+            None => None,
+            Some(identifier) => {
+                let deployment_arn = crate::state::configuration_key::deployment_arn(
+                    &region,
+                    &prepared.application_id,
+                    &prepared.environment_id,
+                    prepared.next_deployment_number,
+                );
+                match crate::state::configuration_key::seal(
+                    &*self.engine,
+                    ctx,
+                    &region,
+                    identifier,
+                    &deployment_arn,
+                    crate::state::configuration_key::DEPLOYMENT_CONTEXT_NAME,
+                )
+                .await
+                {
+                    Ok(sealed) => Some(sealed),
+                    Err(refusal) => return Err(key_refused(&refusal)),
+                }
+            }
+        };
+
         let deployment_number = {
         let mut store = state.lock();
         let Some(environment) = store
@@ -778,6 +837,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 configuration_version: input.configuration_version,
                 description: input.description,
                 kms_key_identifier: input.kms_key_identifier,
+                // The ARN of the key the data key above was drawn from, which is what this
+                // deployment reports as `KmsKeyArn`.
+                kms_key_arn: deployment_key.map(|key| key.key_arn),
                 version_label: prepared.version_label,
                 applied_extensions: prepared.applied_extensions,
                 tags: input.tags.unwrap_or_default(),
@@ -842,11 +904,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Answered from the stored deployment. `KmsKeyArn` is deliberately left unset, not
-        // overlooked: it is the ARN of the key `KmsKeyIdentifier` resolves to and this
-        // emulator resolves no KMS key, so any value here would be fabricated.
-        // `AppliedExtensions` and `Type` are read off the record like every other member;
-        // see their fields in `crate::state`.
+        // Answered from the stored deployment, `KmsKeyArn` included: the ARN of the key the
+        // deployment's own `KmsKeyIdentifier` named, which the data key drawn above came
+        // from. `AppliedExtensions` and `Type` are read off the record like every other
+        // member; see their fields in `crate::state`.
         let output = StartDeploymentOutput {
             application_id: Some(stored.application_id.clone()),
             environment_id: Some(stored.environment_id.clone()),
@@ -867,7 +928,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             started_at: Some(crate::state::to_date_time(stored.started_at)),
             completed_at: stored.completed_at.map(crate::state::to_date_time),
             applied_extensions: Some(stored.applied_extensions.clone()),
-            kms_key_arn: None,
+            kms_key_arn: stored.kms_key_arn.clone(),
             kms_key_identifier: stored.kms_key_identifier.clone(),
             version_label: stored.version_label.clone(),
             r#type: Some(stored.deployment_type.clone()),

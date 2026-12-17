@@ -206,7 +206,7 @@ fn document(deployment: &crate::state::Deployment) -> StopDeploymentOutput {
         started_at: Some(crate::state::to_date_time(deployment.started_at)),
         completed_at: deployment.completed_at.map(crate::state::to_date_time),
         applied_extensions: Some(deployment.applied_extensions.clone()),
-        kms_key_arn: None,
+        kms_key_arn: deployment.kms_key_arn.clone(),
         kms_key_identifier: deployment.kms_key_identifier.clone(),
         version_label: deployment.version_label.clone(),
         r#type: Some(deployment.deployment_type.clone()),

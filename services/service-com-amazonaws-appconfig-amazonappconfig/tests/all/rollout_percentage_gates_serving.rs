@@ -78,6 +78,7 @@ fn new_deployment(deployment_number: i32, configuration_version: &str) -> NewDep
         configuration_version: configuration_version.to_string(),
         description: None,
         kms_key_identifier: None,
+        kms_key_arn: None,
         version_label: None,
         applied_extensions: Vec::new(),
         tags: HashMap::new(),

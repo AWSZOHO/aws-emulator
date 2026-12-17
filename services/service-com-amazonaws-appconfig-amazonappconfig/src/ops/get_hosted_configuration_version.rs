@@ -114,6 +114,24 @@ impl From<GetHostedConfigurationVersionErrorModeled> for GetHostedConfigurationV
     }
 }
 
+/// A `BadRequestException` (HTTP 400) refusing the read because the Key Management Service
+/// key this version is encrypted under would not open its data key.
+///
+/// The bytes cannot be served until that key can open the data key again — by granting the
+/// caller the decrypt, or by bringing the key back into a state that performs one — so the
+/// read is refused carrying the key service's own answer about the key verbatim
+/// ([`crate::state::configuration_key::KeyRefusal`]).
+fn key_refused(
+    refusal: &crate::state::configuration_key::KeyRefusal,
+) -> GetHostedConfigurationVersionError {
+    GetHostedConfigurationVersionErrorModeled::BadRequestException(BadRequestException {
+        message: Some(refusal.message().to_string()),
+        reason: None,
+        details: None,
+    })
+    .into()
+}
+
 /// The `GetHostedConfigurationVersion` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -148,7 +166,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetHostedConfigurationVersionErrorModeled::InternalServerException(
@@ -158,50 +176,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let store = state.lock();
+        // What the version IS, read under the store's guard and answered from below: the
+        // guard is released before the key that encrypted it is asked to open its data key,
+        // because that call is made to the key service.
+        let read = {
+            let store = state.lock();
 
-        // The resource this operation reports is the hosted configuration VERSION, so the
-        // whole path is resolved as one lookup — each parent by its id or by its name, the
-        // two forms these members accept, and the version by its number — and a path that
-        // resolves no version is refused as that version, whichever level is the
-        // unresolvable one. The refusal does not disclose which of them it was.
-        let resolved = store
-            .resolve_configuration_profile(&input.application_id, &input.configuration_profile_id)
-            .and_then(|profile| {
-                profile
-                    .hosted_versions
-                    .get(&input.version_number)
-                    .map(|version| (profile, version))
-            });
-        let Some((profile, version)) = resolved else {
-            return Err(
-                GetHostedConfigurationVersionErrorModeled::ResourceNotFoundException(
-                    crate::state::hosted_configuration_version_not_found_exception(
-                        &store.application_label(&input.application_id),
-                        &store.configuration_profile_label(
-                            &input.application_id,
-                            &input.configuration_profile_id,
-                        ),
-                        input.version_number,
-                    ),
+            // The resource this operation reports is the hosted configuration VERSION, so the
+            // whole path is resolved as one lookup — each parent by its id or by its name, the
+            // two forms these members accept, and the version by its number — and a path that
+            // resolves no version is refused as that version, whichever level is the
+            // unresolvable one. The refusal does not disclose which of them it was.
+            let resolved = store
+                .resolve_configuration_profile(
+                    &input.application_id,
+                    &input.configuration_profile_id,
                 )
-                .into(),
-            );
-        };
+                .and_then(|profile| {
+                    profile
+                        .hosted_versions
+                        .get(&input.version_number)
+                        .map(|version| (profile, version))
+                });
+            let Some((profile, version)) = resolved else {
+                return Err(
+                    GetHostedConfigurationVersionErrorModeled::ResourceNotFoundException(
+                        crate::state::hosted_configuration_version_not_found_exception(
+                            &store.application_label(&input.application_id),
+                            &store.configuration_profile_label(
+                                &input.application_id,
+                                &input.configuration_profile_id,
+                            ),
+                            input.version_number,
+                        ),
+                    )
+                    .into(),
+                );
+            };
 
-        Ok(GetHostedConfigurationVersionOutput {
-            application_id: Some(profile.application_id.clone()),
-            configuration_profile_id: Some(profile.id.clone()),
-            version_number: version.version_number,
-            description: version.description.clone(),
-            content: Some(version.content.clone()),
-            content_type: Some(version.content_type.clone()),
-            version_label: version.version_label.clone(),
-            // Deliberately unset, not overlooked: `KmsKeyArn` names the key AppConfig
-            // encrypted this version with, and this emulator encrypts with no KMS key,
-            // so any ARN here would be fabricated. The content itself is byte for byte
-            // what was written.
-            kms_key_arn: None,
-        })
+            let output = GetHostedConfigurationVersionOutput {
+                application_id: Some(profile.application_id.clone()),
+                configuration_profile_id: Some(profile.id.clone()),
+                version_number: version.version_number,
+                description: version.description.clone(),
+                content: Some(version.content.clone()),
+                content_type: Some(version.content_type.clone()),
+                version_label: version.version_label.clone(),
+                // "The Amazon Resource Name of the Key Management Service key that was used
+                // to encrypt this specific version of the configuration data": the key the
+                // write drew this version's data key from.
+                kms_key_arn: version.kms_key.as_ref().map(|key| key.key_arn.clone()),
+            };
+            (output, version.kms_key.clone())
+        };
+        let (output, sealed_key) = read;
+
+        // Serving the bytes of a version encrypted under a customer managed key takes
+        // OPENING the data key it was encrypted with, which is a cryptographic operation on
+        // that key: a caller whose authority on it does not reach the decrypt, and a key that
+        // performs no cryptographic operation any more, leave the version unreadable rather
+        // than served in the clear. A version under no customer managed key has nothing to
+        // open and is served as it was written.
+        if let Some(sealed) = &sealed_key {
+            if let Err(refusal) =
+                crate::state::configuration_key::open(&*self.engine, ctx, sealed).await
+            {
+                return Err(key_refused(&refusal));
+            }
+        }
+
+        Ok(output)
     }
 }

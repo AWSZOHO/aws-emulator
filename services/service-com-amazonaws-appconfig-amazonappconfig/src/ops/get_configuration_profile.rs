@@ -198,10 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             retrieval_role_arn: profile.retrieval_role_arn.clone(),
             validators: (!profile.validators.is_empty()).then(|| profile.validators.clone()),
             r#type: Some(profile.profile_type.clone()),
-            // Deliberately unset, not overlooked: `KmsKeyArn` is the ARN of the key
-            // `KmsKeyIdentifier` resolves to, and this emulator resolves no KMS key, so
-            // any ARN here would be fabricated. The identifier itself is reported.
-            kms_key_arn: None,
+            // The ARN of what `KmsKeyIdentifier` names, resolved when that identifier was
+            // written and read back off the profile here.
+            kms_key_arn: profile.kms_key_arn.clone(),
             kms_key_identifier: profile.kms_key_identifier.clone(),
         })
     }

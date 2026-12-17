@@ -175,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateConfigurationProfileErrorModeled::InternalServerException(
@@ -185,6 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
         // The resource this update acts on is the configuration profile, so the whole path
@@ -275,13 +276,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(kms_key_identifier) = input.kms_key_identifier {
             profile.kms_key_identifier =
                 (!kms_key_identifier.is_empty()).then_some(kms_key_identifier);
+            // The ARN reported for the key follows the identifier the profile now names, so
+            // re-pointing a profile at another key reports that key and clearing the
+            // identifier reports none ([`crate::state::configuration_key::key_arn`]).
+            profile.kms_key_arn =
+                crate::state::configuration_key::named_key(profile.kms_key_identifier.as_deref())
+                    .map(|identifier| {
+                        crate::state::configuration_key::key_arn(&region, identifier)
+                    });
         }
 
         // Answered from the stored record, so this response and a later
-        // `GetConfigurationProfile` report the same profile. `KmsKeyArn` is deliberately
-        // left unset, not overlooked: it is the ARN of the key `KmsKeyIdentifier`
-        // resolves to, and this emulator resolves no KMS key, so any ARN here would be
-        // fabricated.
+        // `GetConfigurationProfile` report the same profile, `KmsKeyArn` included: the ARN of
+        // what `KmsKeyIdentifier` names.
         Ok(UpdateConfigurationProfileOutput {
             application_id: Some(profile.application_id.clone()),
             id: Some(profile.id.clone()),
@@ -291,7 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             retrieval_role_arn: profile.retrieval_role_arn.clone(),
             validators: (!profile.validators.is_empty()).then(|| profile.validators.clone()),
             r#type: Some(profile.profile_type.clone()),
-            kms_key_arn: None,
+            kms_key_arn: profile.kms_key_arn.clone(),
             kms_key_identifier: profile.kms_key_identifier.clone(),
         })
     }

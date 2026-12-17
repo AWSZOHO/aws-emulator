@@ -353,6 +353,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The key new configuration data versions written into this profile are encrypted
+        // under, and the ARN of what the identifier names: "the identifier can be an KMS key
+        // ID, alias, or the Amazon Resource Name (ARN) of the key ID or alias"
+        // (`smithy_query(query="doc",shape="CreateConfigurationProfileRequest",member="KmsKeyIdentifier")`),
+        // and `KmsKeyArn` reports the ARN of what it named, resolved where the identifier is
+        // written so every later read of the profile reports the same one.
+        let kms_key_identifier = input.kms_key_identifier;
+        let kms_key_arn = crate::state::configuration_key::named_key(kms_key_identifier.as_deref())
+            .map(|identifier| crate::state::configuration_key::key_arn(&region, identifier));
+
         let profile = crate::state::ConfigurationProfile {
             id,
             application_id: application.id.clone(),
@@ -368,7 +378,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             profile_type: input
                 .r#type
                 .unwrap_or_else(|| crate::state::FREEFORM_PROFILE_TYPE.to_string()),
-            kms_key_identifier: input.kms_key_identifier,
+            kms_key_identifier,
+            // The ARN of the key that identifier names, resolved above.
+            kms_key_arn,
             tags: input.tags.unwrap_or_default(),
             hosted_versions: std::collections::BTreeMap::new(),
             // AppConfig numbers a profile's hosted configuration versions from 1.
@@ -400,7 +412,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             retrieval_role_arn: stored.retrieval_role_arn.clone(),
             validators: (!stored.validators.is_empty()).then(|| stored.validators.clone()),
             r#type: Some(stored.profile_type.clone()),
-            kms_key_arn: None,
+            kms_key_arn: stored.kms_key_arn.clone(),
             kms_key_identifier: stored.kms_key_identifier.clone(),
         };
 

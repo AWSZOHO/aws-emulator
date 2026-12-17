@@ -1817,6 +1817,7 @@ pub(crate) fn new_deployment() -> NewDeployment {
         configuration_version: "1".to_string(),
         description: None,
         kms_key_identifier: None,
+        kms_key_arn: None,
         version_label: None,
         // The schedule tests drive one deployment's clock, not the association store.
         applied_extensions: Vec::new(),
