@@ -347,9 +347,14 @@ async fn a_reserved_tag_key_is_refused_by_untag_resource() {
 /// that merely looks reserved is removed as any other key is, and the call is
 /// served.
 ///
-/// The rows differ along WHERE the look-alike text sits in the key and along the
-/// key's encoding: the keys whose fourth byte falls inside a multi-byte character
-/// are what makes deciding the prefix on bytes an answer rather than a panic.
+/// The rows differ along WHERE the look-alike text sits in the key and along what
+/// follows the prefix's letters. Every row is a key the key SHAPE admits: its
+/// `@pattern`'s character class is ASCII letters, digits and `+ , - . / : ; < = _`
+/// (`smithy_query(query="shape", shape="TagKey")`), so a look-alike whose bytes
+/// straddle the prefix's length is outside the shape and is refused as the
+/// parameter it is rather than removed — the rule `tag_key_shape_constraint` and
+/// `error_paths` pin, and the reason deciding the prefix on bytes is an answer
+/// there rather than a panic.
 #[tokio::test]
 async fn a_key_that_only_looks_reserved_is_removed() {
     let router = emulator();
@@ -358,8 +363,8 @@ async fn a_key_that_only_looks_reserved_is_removed() {
         ("a key beginning with aws but no colon", "awsome"),
         ("a key with the prefix in the middle", "team:aws:owned"),
         ("a key beginning with another prefix", "myaws:key"),
-        ("a key whose fourth byte is a continuation byte", "awsé"),
-        ("a key of multi-byte characters only", "日本語"),
+        ("a key whose prefix letters are followed by a hyphen", "aws-owned"),
+        ("a key whose prefix letters are followed by a digit", "aws2:key"),
         ("a key shorter than the prefix", "a"),
     ];
 

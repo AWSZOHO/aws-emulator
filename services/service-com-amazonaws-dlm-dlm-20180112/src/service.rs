@@ -581,10 +581,7 @@ fn invalid_request(
 
     let mut clauses: Vec<String> = Vec::new();
     if !invalid.is_empty() {
-        clauses.push(format!(
-            "The following parameter(s) are invalid: {}",
-            invalid.join(", ")
-        ));
+        clauses.push(crate::state::invalid_parameters_message(&invalid));
     }
     if !omitted.is_empty() {
         clauses.push(crate::state::required_parameters_missing_message(&omitted));
@@ -606,12 +603,13 @@ fn invalid_request(
 }
 
 /// One refused parameter as the message states it: the parameter, then the value
-/// it held in braces.
+/// it held in braces, spelled by the one place that wording lives
+/// ([`crate::state::parameter_stated`]), so a constraint this walk judges and one
+/// a handler judges for itself read alike.
 fn stated(violation: &Violation) -> String {
-    format!(
-        "{} {{{}}}",
-        parameter_name(&violation.path),
-        violation.value.as_deref().unwrap_or_default()
+    crate::state::parameter_stated(
+        &parameter_name(&violation.path),
+        violation.value.as_deref().unwrap_or_default(),
     )
 }
 

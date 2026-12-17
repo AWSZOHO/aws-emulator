@@ -611,6 +611,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::state::reserved_tag_key_refused());
         }
 
+        // And a key outside the rest of what that shape admits — its `@length`
+        // and the character class of its `@pattern` — is refused here exactly as
+        // `TagResource` refuses one, in this operation's own
+        // `InvalidRequestException`: the same shape carries the keys, so the same
+        // rule decides them, and the refusal precedes the first write, so no
+        // policy is minted holding a key no request may carry.
+        if let Some(refusal) = crate::state::tag_keys_set_violation(
+            input
+                .tags
+                .iter()
+                .flat_map(|tags| tags.keys().map(String::as_str)),
+        ) {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 

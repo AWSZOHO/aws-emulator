@@ -737,47 +737,110 @@ fn assert_bad_request(case: &str, answer: &Answer, message: &str) {
     );
 }
 
+/// What this service answers for one tag key: the reservation's own class, the
+/// modelled parameter refusal the rest of the key shape's constraint is stated in,
+/// or the key accepted and stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagKeyAnswer {
+    /// Under the reserved prefix: the malformed-input class.
+    Reserved,
+    /// Outside the key shape's `@length` or the character class of its
+    /// `@pattern`: the modelled `InvalidRequestException`.
+    OutsideTheShape,
+    /// A key the shape admits.
+    Accepted,
+}
+
 /// RULE 4 — a tag key a caller sets may not begin with the reserved `aws:`
 /// prefix, in any case; a successful tag call answers `204 No Content` and the
 /// tags it set are read back from the stored policy.
 ///
 /// The refusal is the malformed-input class, because the reservation is a
 /// constraint of the tag key shape rather than a rule of the policy addressed.
+/// The REST of that shape's constraint — its `@length` and the character class of
+/// its `@pattern` — is a modelled member constraint, so a key outside it is
+/// refused as any other parameter is, in the modelled `InvalidRequestException`
+/// (see `tag_key_shape_constraint` for the whole of that rule); the reservation is
+/// judged first, so a key under the prefix keeps its own class whatever else it
+/// holds.
 ///
 /// The rows differ along the case of the prefix, where the reserved substring
 /// sits in the key, the encoding of the key (a tag key is arbitrary UTF-8, so a
 /// key whose bytes straddle the prefix's length must be DECIDED, never a panic),
 /// and the operation that sets the tag; the accepted rows are the keys that
-/// merely LOOK reserved.
+/// merely LOOK reserved and that the key's shape admits.
 #[tokio::test]
 async fn a_reserved_aws_tag_key_may_not_be_set() {
     let router = emulator();
     let subject = created_policy(&router, "tag subject", interval_schedule("Daily")).await;
     let arn = policy_arn(&router, &subject).await;
 
-    // (case, the tag key, whether the rule refuses it)
-    let cases: Vec<(&str, &str, bool)> = vec![
-        ("the reserved prefix as recorded", "aws:cost-centre", true),
-        ("the reserved prefix upper-cased", "AWS:cost-centre", true),
-        ("the reserved prefix mixed-cased", "Aws:CostCentre", true),
-        ("the reserved prefix alone", "aws:", true),
+    // (case, the tag key, the answer the key gets)
+    let cases: Vec<(&str, &str, TagKeyAnswer)> = vec![
+        (
+            "the reserved prefix as recorded",
+            "aws:cost-centre",
+            TagKeyAnswer::Reserved,
+        ),
+        (
+            "the reserved prefix upper-cased",
+            "AWS:cost-centre",
+            TagKeyAnswer::Reserved,
+        ),
+        (
+            "the reserved prefix mixed-cased",
+            "Aws:CostCentre",
+            TagKeyAnswer::Reserved,
+        ),
+        ("the reserved prefix alone", "aws:", TagKeyAnswer::Reserved),
         // The prefix is four ASCII bytes and the rest of the key is arbitrary.
-        ("the reserved prefix before a multi-byte key", "aws:коды", true),
-        // Reserved means the key BEGINS with `aws:`: these do not.
-        ("a key beginning with aws but no colon", "awsome", false),
-        ("a key with aws: in the middle", "team:aws:owned", false),
-        ("a key beginning with a different prefix", "myaws:key", false),
+        (
+            "the reserved prefix before a multi-byte key",
+            "aws:коды",
+            TagKeyAnswer::Reserved,
+        ),
+        // Reserved means the key BEGINS with `aws:`: these do not, and every
+        // character of them is one the key's shape admits.
+        (
+            "a key beginning with aws but no colon",
+            "awsome",
+            TagKeyAnswer::Accepted,
+        ),
+        (
+            "a key with aws: in the middle",
+            "team:aws:owned",
+            TagKeyAnswer::Accepted,
+        ),
+        (
+            "a key beginning with a different prefix",
+            "myaws:key",
+            TagKeyAnswer::Accepted,
+        ),
         // Keys whose bytes straddle the prefix's length: the fourth byte of each
         // is inside a multi-byte character, so deciding them by bytes is what
-        // keeps a key like this an answer rather than a panic.
-        ("a key whose fourth byte is a continuation byte", "awsé", false),
-        ("a key of multi-byte characters only", "日本語", false),
-        ("a two-character multi-byte key", "€é", false),
+        // keeps a key like this an answer rather than a panic. None of them is
+        // under the reservation, and none is inside the character class the key's
+        // shape admits either, so each is refused as the parameter it is.
+        (
+            "a key whose fourth byte is a continuation byte",
+            "awsé",
+            TagKeyAnswer::OutsideTheShape,
+        ),
+        (
+            "a key of multi-byte characters only",
+            "日本語",
+            TagKeyAnswer::OutsideTheShape,
+        ),
+        (
+            "a two-character multi-byte key",
+            "€é",
+            TagKeyAnswer::OutsideTheShape,
+        ),
         // Shorter than the four-byte prefix, so there is nothing to compare.
-        ("a key shorter than the prefix", "a", false),
+        ("a key shorter than the prefix", "a", TagKeyAnswer::Accepted),
     ];
 
-    for (case, key, refused) in &cases {
+    for (case, key, expected) in &cases {
         let answer = call(
             &router,
             "POST",
@@ -786,38 +849,46 @@ async fn a_reserved_aws_tag_key_may_not_be_set() {
         )
         .await;
         let listed = call(&router, "GET", &tags_uri(&arn), None).await;
-        if *refused {
-            assert_bad_request(case, &answer, RESERVED_TAG_KEY_MESSAGE);
-            assert_eq!(
-                listed.body["Tags"][*key],
-                Value::Null,
-                "case {case:?}: a refused tag must not be stored, got {:?}",
-                listed.body["Tags"]
-            );
-        } else {
-            // `TagResourceResponse` has no members and the wire answer is 204.
-            assert_eq!(
-                answer.status, 204,
-                "case {case:?}: expected HTTP 204 from TagResource, got {} with {:?}",
-                answer.status, answer.body
-            );
-            assert_eq!(
-                listed.body["Tags"][*key],
-                json!("value"),
-                "case {case:?}: the tag that was set must be read back, got {:?}",
-                listed.body["Tags"]
-            );
-            // The same record answers the policy read.
-            assert_eq!(
-                read_policy(&router, &subject).await["Tags"][*key],
-                json!("value"),
-                "case {case:?}: GetLifecyclePolicy and ListTagsForResource must read one record"
-            );
+        match expected {
+            TagKeyAnswer::Reserved | TagKeyAnswer::OutsideTheShape => {
+                if *expected == TagKeyAnswer::Reserved {
+                    assert_bad_request(case, &answer, RESERVED_TAG_KEY_MESSAGE);
+                } else {
+                    assert_invalid_request(case, &answer);
+                }
+                assert_eq!(
+                    listed.body["Tags"][*key],
+                    Value::Null,
+                    "case {case:?}: a refused tag must not be stored, got {:?}",
+                    listed.body["Tags"]
+                );
+            }
+            TagKeyAnswer::Accepted => {
+                // `TagResourceResponse` has no members and the wire answer is 204.
+                assert_eq!(
+                    answer.status, 204,
+                    "case {case:?}: expected HTTP 204 from TagResource, got {} with {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    listed.body["Tags"][*key],
+                    json!("value"),
+                    "case {case:?}: the tag that was set must be read back, got {:?}",
+                    listed.body["Tags"]
+                );
+                // The same record answers the policy read.
+                assert_eq!(
+                    read_policy(&router, &subject).await["Tags"][*key],
+                    json!("value"),
+                    "case {case:?}: GetLifecyclePolicy and ListTagsForResource must read one \
+                     record"
+                );
+            }
         }
     }
 
     // The same rule holds where a create states the tags.
-    for (index, (case, key, refused)) in cases.iter().enumerate() {
+    for (index, (case, key, expected)) in cases.iter().enumerate() {
         // The description is `^[0-9A-Za-z _-]+$`, so it names the row by index
         // rather than by the key under test.
         let mut request = create_request(
@@ -826,12 +897,14 @@ async fn a_reserved_aws_tag_key_may_not_be_set() {
         );
         request["Tags"] = json!({*key: "value"});
         let answer = call(&router, "POST", "/policies", Some(request)).await;
-        if *refused {
+        if *expected == TagKeyAnswer::Reserved {
             assert_bad_request(
                 &format!("CreateLifecyclePolicy: {case}"),
                 &answer,
                 RESERVED_TAG_KEY_MESSAGE,
             );
+        } else if *expected == TagKeyAnswer::OutsideTheShape {
+            assert_invalid_request(&format!("CreateLifecyclePolicy: {case}"), &answer);
         } else {
             assert_eq!(
                 answer.status, 200,

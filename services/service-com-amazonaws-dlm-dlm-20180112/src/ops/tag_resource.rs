@@ -151,6 +151,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::state::reserved_tag_key_refused());
         }
 
+        // The rest of what that key shape admits — `TagKey` is `@length(min: 1,
+        // max: 128)` and its `@pattern`'s character class admits the ASCII
+        // letters, the digits and `+ , - . / : ; < = _` and nothing else — is a
+        // modelled member constraint, so a key outside it is refused as every
+        // other refused parameter of this service is, in the operation's own
+        // `InvalidRequestException`. Judged here because the constraint walk
+        // ahead of the handler walks no map KEY and cannot compile that
+        // pattern's negative lookahead; refused before the lookup and the write,
+        // so nothing is tagged.
+        if let Some(refusal) =
+            crate::state::tag_keys_set_violation(input.tags.keys().map(String::as_str))
+        {
+            return Err(TagResourceErrorModeled::InvalidRequestException(refusal).into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();

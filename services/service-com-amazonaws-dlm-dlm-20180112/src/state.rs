@@ -2013,6 +2013,30 @@ pub fn required_parameters_missing(parameters: Vec<String>) -> InvalidRequestExc
     required_parameters_omitted(required_parameters_missing_message(&parameters), parameters)
 }
 
+/// How Amazon Data Lifecycle Manager says that a request stated parameters whose
+/// values it cannot accept: the fixed text below, then the refused parameters as
+/// a comma-separated list, each spelled by [`parameter_stated`].
+///
+/// This is the ONE place that wording lives, as
+/// [`required_parameters_missing_message`] is for the parameters a request left
+/// out: the modelled-constraint walk ahead of a handler and the constraints of a
+/// shape that walk cannot judge for itself ([`tag_keys_set_violation`]) say it
+/// the same way, so a client that classifies a validation failure by its wording
+/// recognises it whichever layer refused the request.
+pub fn invalid_parameters_message(parameters: &[String]) -> String {
+    format!(
+        "The following parameter(s) are invalid: {}",
+        parameters.join(", ")
+    )
+}
+
+/// One refused parameter as [`invalid_parameters_message`] states it: the
+/// parameter, then the value it held wrapped in braces — the same shape the
+/// refusals that name a deciding member state a value in.
+pub fn parameter_stated(parameter: &str, value: &str) -> String {
+    format!("{parameter} {{{value}}}")
+}
+
 /// How Amazon Data Lifecycle Manager says that a request asked to change
 /// `parameters` that are fixed when the policy is created: the fixed text below,
 /// then the parameters as a comma-separated list, and nothing of the values the
@@ -2823,6 +2847,112 @@ where
 /// status and prose.
 pub fn reserved_tag_key_refused<Modeled>() -> crate::scaffolded::Scaffolded<Modeled> {
     crate::scaffolded::Scaffolded::bad_request(RESERVED_TAG_KEY_MESSAGE)
+}
+
+/// The fewest characters a tag key may hold: `TagKey` is `@length(min: 1, max:
+/// 128)` (`smithy_query(query="shape", shape="TagKey")`).
+pub const TAG_KEY_MIN_LENGTH: usize = 1;
+
+/// The most, by the same trait.
+pub const TAG_KEY_MAX_LENGTH: usize = 128;
+
+/// The request parameter a request SETS tags through: a `TagMap`, whose keys
+/// target `TagKey` (`smithy_query(query="shape", shape="TagMap")`). Declared by
+/// `TagResource` and by `CreateLifecyclePolicy` under the same name.
+pub const TAGS_MEMBER: &str = "Tags";
+
+/// The request parameter a request REMOVES tags through: a `TagKeyList`, whose
+/// member targets the same `TagKey` shape.
+pub const TAG_KEYS_MEMBER: &str = "TagKeys";
+
+/// `TagKey`'s modelled `@pattern`, from `smithy_query(query="shape",
+/// shape="TagKey")`: the reserved-prefix clause the service answers in its own class
+/// ([`reserved_tag_key`]) and the character class a tag key may be written with.
+pub const TAG_KEY_PATTERN: &str = "^(?!aws:)[a-zA-Z+-=._:/]+$";
+
+/// True when `key` is a value the `TagKey` shape admits.
+///
+/// The shape carries both an `@length` and a `@pattern`, so a key is one the shape
+/// admits only when it satisfies both. Length counts CHARACTERS, as the constraint
+/// walk measures a string's `@length`, and the expression is read the one way every
+/// request of this tree is held to a modelled `@pattern`
+/// (`service_common::unapplied_patterns::modelled_pattern_admits`, which compiles the
+/// look-around the framework's own engine cannot) — so a key a handler judges is
+/// judged exactly as the walk judges a member it reaches, and a key one tagging
+/// surface accepts is a key the untagging surface accepts back.
+#[must_use]
+pub fn tag_key_admitted(key: &str) -> bool {
+    (TAG_KEY_MIN_LENGTH..=TAG_KEY_MAX_LENGTH).contains(&key.chars().count())
+        && ::service_common::unapplied_patterns::modelled_pattern_admits(TAG_KEY_PATTERN, key)
+}
+
+/// Why Amazon Data Lifecycle Manager refuses the tag keys a request SETS — the
+/// keys of a `TagMap` — or `None` when the `TagKey` shape admits every one of
+/// them.
+///
+/// The constraint walk ahead of the handler judges neither clause of that shape: a
+/// map's KEYS are not walked at all, and the shape's `@pattern` uses a negative
+/// lookahead, which the walk's engine cannot compile and therefore treats as
+/// matching. So the keys are judged here instead ([`tag_key_admitted`]), and refused
+/// the way the walk refuses any other parameter outside a modelled constraint — the
+/// service's `InvalidRequestException`, naming each refused parameter and the value it
+/// held ([`invalid_parameters_message`]) — rather than in a class of its own.
+///
+/// A map's entries carry no order, so the refused keys are stated in one the
+/// request cannot vary: a request is refused with one message whichever order
+/// its entries arrived in.
+pub fn tag_keys_set_violation<'keys, I>(keys: I) -> Option<InvalidRequestException>
+where
+    I: IntoIterator<Item = &'keys str>,
+{
+    let mut refused: Vec<&str> = keys
+        .into_iter()
+        .filter(|key| !tag_key_admitted(key))
+        .collect();
+    refused.sort_unstable();
+    tag_keys_refused(
+        refused
+            .into_iter()
+            .map(|key| (collection_element(TAGS_MEMBER, key), key)),
+    )
+}
+
+/// Why Amazon Data Lifecycle Manager refuses the tag keys a request REMOVES —
+/// the members of a `TagKeyList` — or `None` when the `TagKey` shape admits every
+/// one of them.
+///
+/// The same shape and so the same rule as [`tag_keys_set_violation`]; only the
+/// way a refused key is NAMED differs, because a list element is picked out by
+/// its 1-based position ([`element_key`]) and a map entry by its key.
+pub fn tag_keys_removed_violation<'keys, I>(keys: I) -> Option<InvalidRequestException>
+where
+    I: IntoIterator<Item = &'keys str>,
+{
+    tag_keys_refused(
+        keys.into_iter()
+            .enumerate()
+            .filter(|(_, key)| !tag_key_admitted(key))
+            .map(|(index, key)| {
+                (
+                    collection_element(TAG_KEYS_MEMBER, &element_key(index)),
+                    key,
+                )
+            }),
+    )
+}
+
+/// The `InvalidRequestException` for the refused tag keys `refused` names, each
+/// as the parameter that carries it and the key itself; `None` when it names
+/// none.
+fn tag_keys_refused<'keys, I>(refused: I) -> Option<InvalidRequestException>
+where
+    I: IntoIterator<Item = (String, &'keys str)>,
+{
+    let stated: Vec<String> = refused
+        .into_iter()
+        .map(|(parameter, key)| parameter_stated(&parameter, key))
+        .collect();
+    (!stated.is_empty()).then(|| invalid_request(invalid_parameters_message(&stated)))
 }
 
 /// A default policy's creation/retention cadence as ONE request states it,

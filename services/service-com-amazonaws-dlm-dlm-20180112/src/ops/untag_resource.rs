@@ -149,6 +149,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::state::reserved_tag_key_refused());
         }
 
+        // And a key outside the rest of that shape — its `@length` and the
+        // character class of its `@pattern` — is the same refusal here as on the
+        // paths that SET a tag, because it is the same shape: the operation's own
+        // `InvalidRequestException`, naming the element of `TagKeys` that carried
+        // it. The constraint walk ahead of the handler judges the length of a
+        // list member, but not a pattern it cannot compile, which is why this
+        // clause is judged here; it precedes the lookup and the removal, so
+        // nothing is untagged.
+        if let Some(refusal) =
+            crate::state::tag_keys_removed_violation(input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(UntagResourceErrorModeled::InvalidRequestException(refusal).into());
+        }
+
         // The ARN resolves among the policies of the region this request was
         // signed for, so an ARN naming another region names no policy here.
         let region = crate::state::request_region(ctx.parts());
