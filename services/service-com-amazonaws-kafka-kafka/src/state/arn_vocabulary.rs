@@ -432,7 +432,7 @@ pub fn is_replicator_arn(value: &str) -> bool {
 /// front of the resource and around its segments. What the two segments SPELL is
 /// not read beyond their being there: a well-formed ARN this endpoint holds no
 /// replicator for is absent, whatever its name and identifier look like
-/// (`super::replicator_resolves_to_nothing`).
+/// (`super::resource_not_found`).
 pub(super) fn replicator_arn_identity(value: &str) -> Option<(&str, &str)> {
     let resource = kafka_arn_resource(value)?;
     let mut segments = resource.split('/');

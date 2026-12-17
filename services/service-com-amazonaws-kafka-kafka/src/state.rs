@@ -1107,11 +1107,11 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// It is the sentence every refusal of this condition states, on every resource
 /// family of this service — a cluster, a topic, a channel, a VPC connection, a
 /// cluster policy, a replicator: the resource is missing, and the sentence says so
-/// and nothing else. On the REPLICATOR surface it is the TAIL of the message and
-/// not the whole of it ([`replicator_resolves_to_nothing`]): that surface states
-/// everything it refuses about one of its own parameters behind the
-/// `Invalid parameter <member>: ` framing ([`parameter_fault_sentence`]), the
-/// absence a well-formed `replicatorArn` names included.
+/// and nothing else. It is the WHOLE message on every one of them, the replicator
+/// surface included: the member that carried the unresolvable reference travels in
+/// `NotFoundException$InvalidParameter` and is never glued onto the sentence, so
+/// the `Invalid parameter <member>: ` framing this surface states a PARAMETER fault
+/// behind ([`parameter_fault_sentence`]) has no part in reporting an absence.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1177,27 +1177,6 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
     }
 }
 
-/// The same refusal for a REPLICATOR reference, named so the operations that
-/// resolve a replicator by ARN cannot word it three ways and so the member they
-/// name is spelled once.
-///
-/// The same condition as every other resource family's, and the same fixed sentence
-/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) — stated, as everything this surface refuses
-/// about one of its own parameters is, behind the `Invalid parameter <member>: `
-/// framing ([`parameter_fault_sentence`]) naming the member the reference arrived
-/// in, which is also where the model puts that attribution
-/// (`NotFoundException$InvalidParameter`). No ARN, id or other value of the request
-/// reaches the text: the whole message is fixed for this surface.
-pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    crate::ops::types::NotFoundException {
-        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
-        message: Some(parameter_fault_sentence(
-            REPLICATOR_ARN_MEMBER,
-            RESOURCE_NOT_FOUND_MESSAGE,
-        )),
-    }
-}
-
 /// `sentence` behind the `Invalid parameter <member>: ` framing the REPLICATOR
 /// surface of Amazon MSK states a parameter at fault with.
 ///
@@ -1206,10 +1185,12 @@ pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException 
 /// the WIRE carries it ([`REPLICATOR_ARN_MEMBER`] and its siblings), and no part
 /// of the request's own value reaches the text.
 ///
-/// It frames every refusal that surface states about one of its parameters — the
-/// stale version a replicator call quotes
-/// ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the state a replicator is in, and
-/// the absence a well-formed reference names ([`replicator_resolves_to_nothing`]).
+/// It frames what that surface refuses about a PARAMETER of its own — the stale
+/// version a replicator call quotes ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`])
+/// and the state a replicator is in ([`replicator_not_in_accepted_state`]). It does
+/// NOT frame the ABSENCE a well-formed reference names: that condition is the one
+/// every family of this service reports alike, in the fixed sentence alone
+/// ([`resource_not_found`]).
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }
@@ -2440,15 +2421,19 @@ pub const REPLICATOR_STATES_AN_UPDATE_IS_ACCEPTED_FROM: [&str; 1] = [REPLICATOR_
 /// handler applied rather than written out beside it.
 ///
 /// The member travels in the MESSAGE here, in the service's `Invalid parameter
-/// <member>` framing, and the refusal names no `invalidParameter` of its own:
-/// the request is well formed and it is the resource's state that refused it.
+/// <member>: ` framing ([`parameter_fault_sentence`], the one place that framing is
+/// spelled), and the refusal names no `invalidParameter` of its own: the request is
+/// well formed and it is the resource's state that refused it.
 pub fn replicator_not_in_accepted_state(accepted: &[&str]) -> BadRequestException {
     BadRequestException {
         invalid_parameter: None,
-        message: Some(format!(
-            "Invalid parameter {REPLICATOR_ARN_MEMBER}: This operation is only valid for \
-             resources that are in one of the following states: [{}]",
-            accepted.join(", ")
+        message: Some(parameter_fault_sentence(
+            REPLICATOR_ARN_MEMBER,
+            &format!(
+                "This operation is only valid for resources that are in one of the \
+                 following states: [{}]",
+                accepted.join(", ")
+            ),
         )),
     }
 }

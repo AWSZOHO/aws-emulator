@@ -25,9 +25,8 @@
 //!    member that carried the
 //!    reference named in `invalidParameter`, the member the model declares for that
 //!    attribution ("The parameter that caused the error"), and no part of the
-//!    request's own value in the text — the REPLICATOR family included, which states
-//!    that sentence behind the `Invalid parameter <member>: ` framing its surface puts
-//!    in front of every refusal about a parameter it could not act on. (The
+//!    request's own value in the text — the REPLICATOR family included, which names its
+//!    member there and never in the sentence. (The
 //!    CONFIGURATION family is the one this does not cover: its readers answer that
 //!    surface's own recorded parameter refusal, which `configuration_*` suites
 //!    pin.)
@@ -54,13 +53,6 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 /// The whole message it carries (the apostrophe is U+2019, as the service writes
 /// it), likewise written out.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
-
-/// The whole message the REPLICATOR surface carries for the same condition: that
-/// sentence behind the `Invalid parameter <member>: ` framing that surface states
-/// everything it refuses about one of its own parameters with.
-fn replicator_not_found() -> String {
-    format!("Invalid parameter replicatorArn: {RESOURCE_NOT_FOUND}")
-}
 
 /// The status and wire code an authorization refusal carries.
 const ACCESS_DENIED_STATUS: u16 = 403;
@@ -346,7 +338,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: replicator_not_found(),
+                    message: RESOURCE_NOT_FOUND.to_string(),
                 });
                 rows.push(Reference {
                     case: format!("DeleteReplicator, {identifier_case}, {region}/{account}"),
@@ -355,7 +347,7 @@ fn references() -> Vec<Reference> {
                     body: None,
                     member: "replicatorArn",
                     reference: arn.clone(),
-                    message: replicator_not_found(),
+                    message: RESOURCE_NOT_FOUND.to_string(),
                 });
                 // `UpdateReplicationInfo` is NOT a row of rule 2: it addresses the
                 // replicator together with the version quoted over it, so an ARN it

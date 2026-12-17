@@ -10,7 +10,7 @@
 //! carried the
 //! reference reported in `invalidParameter`, the member the model declares for that
 //! attribution, and nothing of the request's own value in the text — the replicator
-//! surface stating that sentence behind its own framing of the parameter at fault.
+//! surface included, which names its member there and not in the sentence either.
 //!
 //! RULE 2 — which refusal an absent cluster draws follows WHAT could grant the call and
 //! what the operation's own model declares. A call on a cluster of the CALLER'S OWN
@@ -47,12 +47,6 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 /// The whole message it carries: the service's one fixed sentence (the apostrophe is the
 /// TYPOGRAPHIC one, U+2019, as the service writes it).
 const NOT_FOUND_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
-
-/// The whole message the REPLICATOR surface states that condition with: the same sentence
-/// behind that surface's `Invalid parameter <member>: ` framing of the parameter at fault.
-fn replicator_not_found() -> String {
-    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {NOT_FOUND_SENTENCE}")
-}
 
 /// The status and wire code of the authorization refusal rule 2 calls for.
 const ACCESS_DENIED_STATUS: u16 = 403;
@@ -150,9 +144,8 @@ fn the_service_states_the_one_sentence_this_suite_pins() {
 }
 
 /// RULE 1: every replicator operation that resolves its target by ARN answers a reference it
-/// resolves no replicator for with the service's one not-found sentence, stated behind the
-/// `Invalid parameter <member>: ` framing the replicator surface puts in front of every
-/// refusal about a parameter it could not act on — whatever the ARN
+/// resolves no replicator for with the service's one not-found sentence and nothing else,
+/// naming the member that carried the reference in `invalidParameter` — whatever the ARN
 /// spells, whichever Region and account it names, and whichever operation was called.
 #[tokio::test]
 async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
@@ -215,7 +208,7 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
                 reference,
-                &replicator_not_found(),
+                NOT_FOUND_SENTENCE,
             );
         }
     }

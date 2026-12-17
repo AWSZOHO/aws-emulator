@@ -5,9 +5,9 @@
 //! `CreateReplicator` registered in [`crate::state::ComAmazonawsKafkaKafkaState`].
 //! A value that is not shaped like a replicator ARN is a `BadRequestException`; a
 //! well-formed ARN this region holds no replicator for is a `NotFoundException`
-//! carrying the service's one fixed not-found sentence behind this surface's
-//! framing of the parameter at fault
-//! ([`crate::state::replicator_resolves_to_nothing`]).
+//! carrying the service's one fixed not-found sentence, with the member that
+//! carried the unresolvable reference named in `invalidParameter`
+//! ([`crate::state::resource_not_found`]).
 //!
 //! REPORTING, not mutating: the one write it makes materialises the transition the
 //! clock already owed THAT replicator — `CREATING` into `RUNNING`, or into the
@@ -215,12 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(settled) = settled else {
                 // A reference this endpoint resolves nothing for is reported as the
                 // absence it is, in the service's ONE fixed not-found sentence
-                // whatever family the reference names, stated behind the framing this
-                // surface states everything it refuses about one of its own parameters
-                // with, and with that member named in `invalidParameter` too. Nothing
-                // of this endpoint's own state is reported.
+                // whatever family the reference names, with the member that carried
+                // the reference named where the model puts that attribution
+                // (`NotFoundException$InvalidParameter`) rather than glued onto the
+                // sentence. Nothing of this endpoint's own state is reported.
                 return Err(DescribeReplicatorErrorModeled::NotFoundException(
-                    crate::state::replicator_resolves_to_nothing(),
+                    crate::state::resource_not_found(crate::state::REPLICATOR_ARN_MEMBER),
                 )
                 .into());
             };

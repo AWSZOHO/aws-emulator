@@ -9,9 +9,8 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it — on EVERY family; on the REPLICATOR surface that sentence is stated
-//! behind the `Invalid parameter <member>: ` framing that surface states everything it
-//! refuses about one of its own parameters with, and bare on every other family.
+//! the model puts it — on EVERY family, the REPLICATOR surface included: the member's name is
+//! never glued onto the sentence, so no family frames an absence as a parameter fault.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -35,11 +34,9 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 /// The wire name of the member a REPLICATOR call carries its target's ARN in.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
-/// The whole message the REPLICATOR surface states that condition with: the same sentence
-/// behind that surface's framing of the parameter at fault.
-fn replicator_not_found() -> String {
-    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
-}
+/// The framing this service states a PARAMETER fault behind, which an ABSENCE is never
+/// stated behind: no family's not-found message may carry it.
+const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
 
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
@@ -101,7 +98,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: replicator_not_found(),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -110,7 +107,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: replicator_not_found(),
+            message: RESOURCE_NOT_FOUND.to_string(),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -152,6 +149,12 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str, ex
             reply.error_message()
         );
     }
+    assert!(
+        !reply.error_message().contains(PARAMETER_FAULT_FRAMING),
+        "case {case:?}: an absence is not stated as a parameter fault, so the message must not \
+         carry {PARAMETER_FAULT_FRAMING:?}, got {:?}",
+        reply.error_message()
+    );
 }
 
 /// RULE: one sentence for one condition, across the families and the operations that
@@ -243,6 +246,74 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        &replicator_not_found(),
+        RESOURCE_NOT_FOUND,
     );
+}
+
+/// RULE, read across families in ONE run: the sentence is the SERVICE's, so the message two
+/// different families answer for this one condition is the same string — what differs between
+/// them is only the member each names in `invalidParameter`.
+///
+/// The families are those whose readers model the refusal and resolve a reference of their own
+/// kind: a cluster, a replicator, a channel's cluster, a VPC connection and a cluster
+/// operation. A wording held per family or per surface cannot pass this.
+#[tokio::test]
+async fn two_families_answer_the_same_condition_with_the_same_string() {
+    let emulator = Emulator::new();
+    let cluster = never_minted_arn(REGION, "cluster", "cross-family-cluster");
+    let replicator = never_minted_arn(REGION, "replicator", "cross-family-replicator");
+    let connection = format!(
+        "arn:aws:kafka:{REGION}:{ACCOUNT}:vpc-connection/{ACCOUNT}/cross-family-connection/\
+         {ISSUED_IDENTIFIER}"
+    );
+    // `(case, method, uri, the member the refusal must name)`.
+    let families: Vec<(&str, &str, String, &str)> = vec![
+        (
+            "the cluster family",
+            "GET",
+            format!("/v1/clusters/{}", pct(&cluster)),
+            CLUSTER_ARN_MEMBER,
+        ),
+        (
+            "the replicator family",
+            "GET",
+            format!("/replication/v1/replicators/{}", pct(&replicator)),
+            REPLICATOR_ARN_MEMBER,
+        ),
+        (
+            "the VPC-connection family",
+            "GET",
+            format!("/v1/vpc-connection/{}", pct(&connection)),
+            "vpcConnectionArn",
+        ),
+    ];
+    let mut answered: Vec<(String, String)> = Vec::new();
+    for (case, method, uri, member) in families {
+        let reply = emulator.call(method, &uri, None).await;
+        assert_eq!(
+            (reply.status, reply.error_code()),
+            (404, "NotFoundException"),
+            "case {case:?}: expected 404 NotFoundException, got {} {}",
+            reply.status,
+            reply.body
+        );
+        assert_eq!(
+            reply.at("/invalidParameter").as_str(),
+            Some(member),
+            "case {case:?}: expected the refusal to blame {member:?}, got {}",
+            reply.body
+        );
+        answered.push((case.to_string(), reply.error_message().to_string()));
+    }
+    let (first_case, first_message) = answered
+        .first()
+        .cloned()
+        .expect("the table names at least one family");
+    for (case, message) in &answered {
+        assert_eq!(
+            message, &first_message,
+            "case {case:?}: expected the same sentence {first_case:?} answered \
+             ({first_message:?}), got {message:?}"
+        );
+    }
 }
