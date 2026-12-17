@@ -215,6 +215,13 @@ pub use tagging::*;
 mod asset_types;
 pub use asset_types::*;
 
+/// The asset types the SERVICE defines — the catalog every domain is born holding — and
+/// what a call addressing one may do to it. A concern of its own, so it lives in its own
+/// module beside this one; everything it declares is re-exported here, so a handler reaches
+/// it as `crate::state::…` like the rest of the store.
+mod managed_asset_types;
+pub use managed_asset_types::*;
+
 /// The span the emulator takes to finish a domain lifecycle step AWS reports as
 /// in-progress (`DELETING` -> gone).
 ///

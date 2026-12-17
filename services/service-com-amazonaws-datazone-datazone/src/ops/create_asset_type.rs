@@ -13,7 +13,10 @@
 //! type's schema evolves, since the model declares no update operation for one and makes
 //! `revision` a required output here and on `GetAssetType`. Only the project that owns the
 //! name may add to it, so a create naming another owner is refused with the
-//! `ConflictException` the operation models. The operation models NO
+//! `ConflictException` the operation models. A create naming an asset type the SERVICE
+//! defines (`crate::state::managed_asset_type`) is refused with that same error: the type is
+//! registered in every domain already and belongs to Amazon DataZone's own catalog. The
+//! operation models NO
 //! `ResourceNotFoundException`, so an unknown domain or project is refused with
 //! `ValidationException`, naming the member that does not resolve.
 //!
@@ -269,6 +272,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
+        // A name the SERVICE owns is not a name a caller may register: the asset types
+        // Amazon DataZone defines are in every domain already, and nothing a caller does
+        // registers or unregisters one.
+        if crate::state::managed_asset_type(&input.name).is_some() {
+            return Err(CreateAssetTypeErrorModeled::ConflictException(ConflictException {
+                message: crate::state::service_defined_asset_type_message(&input.name),
+            })
+            .into());
+        }
         // The name already in the domain decides whether this create MINTS the asset type
         // or appends the next revision to it — the one way a type's schema evolves, since
         // the model declares no update operation for it. Only the project that owns the
@@ -351,7 +363,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name.clone(),
             revision: stored.revision_string(),
             description: stored.description.clone(),
-            forms_output: crate::state::asset_type_forms_output(&stored),
+            forms_output: crate::state::asset_type_forms_output(&input.name, &stored),
             owning_project_id: Some(input.owning_project_identifier.clone()),
             // The type was created HERE, so there is no other domain or project it
             // originated in.
@@ -373,6 +385,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     name: input.name,
                     domain_id: input.domain_identifier,
                     owning_project_id: input.owning_project_identifier,
+                    // The type is created HERE, so there is no other domain or project it
+                    // originated in.
+                    origin_domain_id: None,
+                    origin_project_id: None,
                     revisions: std::collections::BTreeMap::new(),
                 })
                 .revisions

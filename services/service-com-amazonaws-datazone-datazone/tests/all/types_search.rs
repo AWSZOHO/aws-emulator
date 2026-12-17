@@ -34,6 +34,13 @@ const SERVICE_FORM_TYPES: [&str; 3] = [
     "amazon.datazone.RelationalTableFormType",
 ];
 
+/// The asset types the SERVICE defines, which every domain is born holding
+/// (`crate::state::MANAGED_ASSET_TYPES`), in the name order a search answers in.
+const SERVICE_ASSET_TYPES: [&str; 2] = [
+    "amazon.datazone.GlueTableAssetType",
+    "amazon.datazone.S3ObjectCollectionAssetType",
+];
+
 /// The lineage node types the service defines, which are the `typeName` every node of its
 /// lineage graph carries (`crate::state::LINEAGE_NODE_TYPE_DATASET` and its siblings).
 const SERVICE_LINEAGE_NODE_TYPES: [&str; 3] = [
@@ -261,13 +268,13 @@ async fn a_types_search_answers_the_scope_and_provenance_the_request_asks_for() 
             tags: vec!["assetTypeItem"],
         },
         ScopeCase {
-            // No asset type the service defines is stored in a domain: every stored one was
-            // minted by a create and is owned by a project.
+            // Every domain is created holding Amazon DataZone's own catalog of asset types,
+            // so a managed search answers them with no create having named one.
             case: "the asset types the service defines",
             scope: "ASSET_TYPE",
             managed: true,
-            expected: Vec::new(),
-            tags: Vec::new(),
+            expected: SERVICE_ASSET_TYPES.to_vec(),
+            tags: vec!["assetTypeItem"],
         },
         ScopeCase {
             case: "the form types a caller created",

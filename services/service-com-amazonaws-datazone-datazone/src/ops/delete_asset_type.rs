@@ -202,6 +202,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
+        // A name the SERVICE owns is not a name a caller may unregister: the asset types
+        // Amazon DataZone defines are in every domain already, and nothing a caller does
+        // registers or unregisters one. Checked before the lookup below, so the refusal does
+        // not depend on the domain happening to hold the record.
+        if crate::state::managed_asset_type(&input.identifier).is_some() {
+            return Err(DeleteAssetTypeErrorModeled::ConflictException(ConflictException {
+                message: crate::state::service_defined_asset_type_message(&input.identifier),
+            })
+            .into());
+        }
         // An asset type is stored under the `TypeName` that IS the `identifier` addressing
         // it, so the identifier is looked up exactly as `GetAssetType` looks it up — an
         // identifier that reads an asset type is the identifier that deletes it, and no

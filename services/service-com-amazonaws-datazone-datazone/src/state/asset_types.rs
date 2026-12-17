@@ -25,12 +25,27 @@ pub struct AssetType {
     pub name: String,
     pub domain_id: String,
     pub owning_project_id: String,
+    /// Where the type was ORIGINALLY created, when that is not this domain: `None` for a type
+    /// a create in this domain minted, and Amazon DataZone's own catalog
+    /// ([`MANAGED_CATALOG_DOMAIN_ID`], [`MANAGED_CATALOG_PROJECT_ID`]) for one the SERVICE
+    /// defines, which is published there and only registered here.
+    pub origin_domain_id: Option<String>,
+    pub origin_project_id: Option<String>,
     /// Every revision, keyed by its number so the greatest key is the latest. Bounded by
     /// [`MAX_ASSET_TYPE_REVISIONS`].
     pub revisions: BTreeMap<u32, AssetTypeRevision>,
 }
 
 impl AssetType {
+    /// Whether this record is one of the asset types the SERVICE defines, rather than one a
+    /// caller created: decided by the catalog ([`managed_asset_type`]), which is the one
+    /// place that says which names the service owns — the same rule
+    /// [`FormType::is_service_defined`] states for a metadata form type.
+    #[must_use]
+    pub fn is_service_defined(&self) -> bool {
+        managed_asset_type(&self.name).is_some()
+    }
+
     /// The greatest revision number stored, i.e. the one a `GetAssetType` that names no
     /// `revision` reports and the one an asset created against this type is bound to.
     pub fn latest_revision(&self) -> Option<&AssetTypeRevision> {
@@ -127,20 +142,24 @@ pub const ASSET_COMMON_DETAILS_FORM_NAME: &str = "AssetCommonDetailsForm";
 /// service attaches.
 pub const MAX_TYPE_FORMS: usize = 10;
 
-/// The forms one revision of an asset type REPORTS: the ones the create that recorded it
-/// named, plus the common details form the service attaches to every asset type.
+/// The forms one revision of the asset type `type_name` REPORTS: the ones the create that
+/// recorded it named, plus the common details form the service attaches to every asset type
+/// a caller creates.
 ///
 /// Recorded behaviour: an asset type created with forms of its own is reported carrying
 /// those forms and the common details form beside them — the service defines that form for
-/// every asset, so every type declares it and no create has to. A create that named a form
-/// of that type itself already supplies it, under the name it chose, so the type carries one
-/// such form either way rather than two; and a create that filled the modelled map leaves no
-/// entry for it ([`MAX_TYPE_FORMS`]).
+/// every asset, so every type a CALLER creates declares it and no create has to. A create
+/// that named a form of that type itself already supplies it, under the name it chose, so
+/// the type carries one such form either way rather than two; and a create that filled the
+/// modelled map leaves no entry for it ([`MAX_TYPE_FORMS`]). An asset type the SERVICE
+/// defines declares exactly the forms its own catalog entry publishes
+/// ([`managed_asset_types`]), so nothing is attached to it here.
 ///
 /// The one projection every reader of an asset type uses (`CreateAssetType`, `GetAssetType`,
 /// `SearchTypes`), so they cannot report one stored revision's forms differently.
 #[must_use]
 pub fn asset_type_forms_output(
+    type_name: &str,
     revision: &AssetTypeRevision,
 ) -> std::collections::HashMap<String, crate::ops::types::FormEntryOutput> {
     let mut forms: std::collections::HashMap<String, crate::ops::types::FormEntryOutput> = revision
@@ -157,10 +176,11 @@ pub fn asset_type_forms_output(
             )
         })
         .collect();
-    let already_declared = revision
-        .forms
-        .values()
-        .any(|form| form.type_name == ASSET_COMMON_DETAILS_FORM_TYPE_NAME);
+    let already_declared = managed_asset_type(type_name).is_some()
+        || revision
+            .forms
+            .values()
+            .any(|form| form.type_name == ASSET_COMMON_DETAILS_FORM_TYPE_NAME);
     if !already_declared && forms.len() < MAX_TYPE_FORMS {
         forms.insert(
             ASSET_COMMON_DETAILS_FORM_NAME.to_string(),

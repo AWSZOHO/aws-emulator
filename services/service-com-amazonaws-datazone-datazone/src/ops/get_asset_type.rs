@@ -2,9 +2,12 @@
 
 //! @op GetAssetType
 //!
-//! Reports the asset type `CreateAssetType` stored in the domain, addressed by its NAME
-//! (`AssetTypeIdentifier`). A REPORTING operation: it writes nothing but the domain
-//! lifecycle transitions the clock already owed (`crate::state::settle_clock`).
+//! Reports the asset type stored in the domain, addressed by its NAME
+//! (`AssetTypeIdentifier`) — one a `CreateAssetType` minted, or one of the asset types the
+//! SERVICE defines, which a domain holds from the moment it is created
+//! (`crate::state::managed_asset_types`) and which reports the catalog's own ownership
+//! rather than a project of this domain. A REPORTING operation: it writes nothing but the
+//! domain lifecycle transitions the clock already owed (`crate::state::settle_clock`).
 //!
 //! Prerequisite from the model's own documentation: "The asset type with identifier must
 //! exist in the domain. ResourceNotFoundException." — so an unknown domain, an unknown
@@ -236,12 +239,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: asset_type.name.clone(),
             revision: revision.revision_string(),
             description: revision.description.clone(),
-            forms_output: crate::state::asset_type_forms_output(revision),
+            forms_output: crate::state::asset_type_forms_output(&asset_type.name, revision),
             owning_project_id: asset_type.owning_project_id.clone(),
-            // The stored type was created in this domain and project, so it has no other
-            // domain or project it originated in.
-            origin_domain_id: None,
-            origin_project_id: None,
+            // Where the type came from, which is another domain and project only for one the
+            // SERVICE defines: a type a create minted here originated here and reports
+            // neither.
+            origin_domain_id: asset_type.origin_domain_id.clone(),
+            origin_project_id: asset_type.origin_project_id.clone(),
             created_at: Some(date_time(first.created_at_ms)),
             created_by: Some(first.created_by.clone()),
             updated_at: Some(date_time(revision.created_at_ms)),

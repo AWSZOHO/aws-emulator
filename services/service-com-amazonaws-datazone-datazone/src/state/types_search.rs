@@ -13,10 +13,11 @@
 //! Every entry is projected out of the SAME stored record its own reader reports
 //! (`GetAssetType`, `GetFormType`), so a type created or deleted through those operations
 //! appears in or disappears from a types search with no second copy to keep in step. A type
-//! the service defines has no create and no delete: the metadata form types of the
-//! `amazon.datazone.` namespace are registered in a domain when it is created
-//! ([`super::managed_form_types`]) and the lineage node types are the ones every node of
-//! this service's graph carries ([`super::LINEAGE_NODE_TYPE_DATASET`]).
+//! the service defines has no create and no delete: the asset types and metadata form types
+//! of the `amazon.datazone.` namespace are registered in a domain when it is created
+//! ([`super::managed_asset_types`], [`super::managed_form_types`]) and the lineage node
+//! types are the ones every node of this service's graph carries
+//! ([`super::LINEAGE_NODE_TYPE_DATASET`]).
 //!
 //! Beside the result item, an entry carries the ATTRIBUTES a query addresses, exactly as an
 //! inventory entry does ([`super::InventoryEntry`]) and evaluated by the same functions —
@@ -125,17 +126,19 @@ impl TypeEntry {
 /// order the store keys them under.
 ///
 /// `managed` is the request's own required member: a MANAGED type is one the SERVICE
-/// defines — no project owns it and no create in this domain brought it about — and an
-/// unmanaged one is a type a caller created. So a stored asset type is never managed (a
-/// create minted it and a project owns it), a stored metadata form type is managed exactly
-/// when it is one of the service's own ([`FormType::is_service_defined`]), and the lineage
-/// node types are always managed: this service defines them and no operation creates one.
+/// defines — no create in this domain brought it about, since the domain was created
+/// holding it — and an unmanaged one is a type a caller created. So a stored asset type and
+/// a stored metadata form type are each managed exactly when they are one of the service's
+/// own ([`AssetType::is_service_defined`], [`FormType::is_service_defined`]), and the
+/// lineage node types are always managed: this service defines them and no operation
+/// creates one.
 #[must_use]
 pub fn type_entries(domain: &Domain, scope: &str, managed: bool) -> Vec<TypeEntry> {
     match scope {
-        TYPES_SEARCH_SCOPE_ASSET_TYPE if !managed => domain
+        TYPES_SEARCH_SCOPE_ASSET_TYPE => domain
             .asset_types
             .values()
+            .filter(|asset_type| asset_type.is_service_defined() == managed)
             .filter_map(asset_type_entry)
             .collect(),
         TYPES_SEARCH_SCOPE_FORM_TYPE => domain
@@ -154,9 +157,9 @@ pub fn type_entries(domain: &Domain, scope: &str, managed: bool) -> Vec<TypeEntr
             .map(|type_name| lineage_node_type_entry(domain, type_name))
             .collect()
         }
-        // The provenance asked for holds of no type of this scope: a stored asset type was
-        // created by a caller, and a lineage node type by nobody at all. The scope is
-        // searchable and carries no entry, rather than being refused.
+        // The provenance asked for holds of no type of this scope: a lineage node type is
+        // created by nobody at all, so no caller owns one. The scope is searchable and
+        // carries no entry, rather than being refused.
         _ => Vec::new(),
     }
 }
@@ -173,12 +176,12 @@ fn asset_type_entry(asset_type: &AssetType) -> Option<TypeEntry> {
         name: asset_type.name.clone(),
         revision: latest.revision_string(),
         description: latest.description.clone(),
-        forms_output: super::asset_type_forms_output(latest),
+        forms_output: super::asset_type_forms_output(&asset_type.name, latest),
         owning_project_id: asset_type.owning_project_id.clone(),
-        // The stored type was created in this domain and project, so it has no other
-        // domain or project it originated in.
-        origin_domain_id: None,
-        origin_project_id: None,
+        // Where the type came from, which is another domain and project only for one the
+        // SERVICE defines: a type a create minted here originated here and reports neither.
+        origin_domain_id: asset_type.origin_domain_id.clone(),
+        origin_project_id: asset_type.origin_project_id.clone(),
         created_at: Some(date_time(first.created_at_ms)),
         created_by: Some(first.created_by.clone()),
         updated_at: Some(date_time(latest.created_at_ms)),
