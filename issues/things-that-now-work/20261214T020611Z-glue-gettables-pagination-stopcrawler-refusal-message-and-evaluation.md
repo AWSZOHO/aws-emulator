@@ -67,3 +67,39 @@ Replay the wire fixture corpus (trace set simparity-wire-aws-v1) against the emu
 2. glue-cflog-get-tables-paginated-and-filtered step task#7 - re-issue GetTables with that NextToken and the same MaxResults; the emulator returns more tables than MaxResults allows and omits NextToken although tables remain.
 3. glue-crawler-stop-not-running step task#7 - StopCrawler on a crawler in the READY state; inspect the HTTP 400 CrawlerNotRunningException Message.
 4. glue-data-quality-ruleset-evaluation-run-cancel-and-recancel step task#11 - StartDataQualityRulesetEvaluationRun then GetDataQualityRulesetEvaluationRun on the run id; inspect AdditionalRunOptions.Engine.
+
+## Resolution
+
+Causes 2, 3 and 4 are closed, each by the rule it is an instance of.
+
+Cause 2: a paginated listing of this catalog pages the records its request SELECTS. The
+`Expression` decides WHICH tables the listing holds ("only those tables whose names match the
+pattern are returned"), `MaxResults` bounds how many of THOSE one response returns, and a
+continuation token comes back exactly while the selection holds a table after the page - so a
+table the pattern leaves out is passed over instead of taking a matching table's place, every
+page but the last is full, and a walk that stops at the first page with no token has seen every
+match once. `GetTables` was the one listing of this crate that cut its page from the UNFILTERED
+list and applied the matcher to the page afterwards; it now selects before the page boundary, as
+`GetPartitions` and `GetDatabases` already do. Pinned by `tests/all/get_tables_filtered_page_boundary.rs`
+and the filtered rows of `tests/all/pagination_tokens.rs` and
+`tests/all/get_tables_page_size_continuation.rs`.
+
+Cause 3: already answered by the tree this fix was written against -
+`crate::state::messages::crawler_not_running` interpolates the requested name into AWS's
+wording, and `glue-crawler-stop-not-running` replays clean. Pinned by `tests/all/crawler_stop.rs`.
+
+Cause 4: a data quality ruleset evaluation run reports the engine it RUNS ON, and a run started
+without one of its own runs on the service's own managed Glue engine. The member is recorded
+rather than modelled, so its value is not drawn from the `DataQualityEngine` value set that types
+a different member on a different shape. Pinned by `tests/all/data_quality_ruleset_evaluation_runs.rs`.
+
+Cause 1 is DECLINED: the `GetTables` continuation token is a value the service GENERATES per
+run. It already carries the modelled type of its member (`Token`, a plain string with no length
+or pattern) and every invariant a continuation token has - opaque, one token per position of one
+listing however often it is read, unique, bound to the catalog and database it was minted for,
+and refused when this store did not mint it. The replay compares it with one recorded run's
+token, which no issued form reproduces: a plaintext cursor, a base64 cursor document, a long
+hexadecimal rendering of the cursor, a base64 authenticated token and the opaque handle in place
+today have each been replayed in earlier rounds and all diverge identically (recorded in
+`20261209T190429Z-glue-mints-pagination-tokens-run-ids-graph-node.md`). The `$.TableList[*]` key
+is filed on the same continuation step, whose only remaining difference is that token's value.

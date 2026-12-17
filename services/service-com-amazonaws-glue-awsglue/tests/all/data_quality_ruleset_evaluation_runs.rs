@@ -608,11 +608,15 @@ struct RunOptionsCase<'a> {
 /// `AdditionalRunOptions` is "additional run options you can specify for an evaluation run"
 /// (`smithy_query shape="DataQualityEvaluationRunAdditionalRunOptions"`), and the three
 /// members below are the ones a run has whether or not the start spelled them, so a start that
-/// spelled none is still a run with an engine and an observation configuration. The rows
+/// spelled none is still a run with an engine and an observation configuration. The engine a
+/// run that named none reports is spelled out here rather than taken from the state constant:
+/// it is RECORDED behaviour, the managed Glue engine such a run runs on. The rows
 /// differ along which of the three the start names, whether it names an unrelated option
 /// beside them, and whether it names the options member at all.
 #[tokio::test]
 async fn a_run_reports_the_options_it_runs_under() {
+    /// The engine a run started without one of its own reports it runs on.
+    const GLUE_ENGINE: &str = "GLUE";
     let (router, engine) = emulator_with_engine();
     store_table(&router, "options_db", "options").await;
     store_ruleset(&router, "options-ruleset").await;
@@ -621,28 +625,28 @@ async fn a_run_reports_the_options_it_runs_under() {
         RunOptionsCase {
             case: "a start naming no options at all",
             named: None,
-            engine: DATA_QUALITY_EVALUATION_RUN_ENGINE,
+            engine: GLUE_ENGINE,
             scope: DEFAULT_OBSERVATION_SCOPE,
             mode: DEFAULT_OBSERVATION_MODE,
         },
         RunOptionsCase {
             case: "a start naming an unrelated option only",
             named: Some(json!({ "CloudWatchMetricsEnabled": true })),
-            engine: DATA_QUALITY_EVALUATION_RUN_ENGINE,
+            engine: GLUE_ENGINE,
             scope: DEFAULT_OBSERVATION_SCOPE,
             mode: DEFAULT_OBSERVATION_MODE,
         },
         RunOptionsCase {
             case: "a start naming the other observation mode",
             named: Some(json!({ "ObservationMode": "FIXED" })),
-            engine: DATA_QUALITY_EVALUATION_RUN_ENGINE,
+            engine: GLUE_ENGINE,
             scope: DEFAULT_OBSERVATION_SCOPE,
             mode: "FIXED",
         },
         RunOptionsCase {
             case: "a start turning the observation scope off",
             named: Some(json!({ "ObservationScope": "NONE", "ResultsS3Prefix": "s3://b/p/" })),
-            engine: DATA_QUALITY_EVALUATION_RUN_ENGINE,
+            engine: GLUE_ENGINE,
             scope: "NONE",
             mode: DEFAULT_OBSERVATION_MODE,
         },

@@ -31,19 +31,23 @@
 //! would compile as one expression, as `a(b|c)` does while neither `a(b` nor `c)` is one — as
 //! is one whose compiled matcher would be larger than
 //! [`MAX_PATTERN_PROGRAM_BYTES`], so the work a caller-supplied pattern can buy stays
-//! bounded. `MaxResults` is "the maximum number of tables to return in a single response",
-//! so it bounds the slice of the catalog's own list of this database's tables the response is
-//! cut from: the page is the next `MaxResults` tables in the order the catalog keeps them in,
-//! and `Expression` then removes the tables that do not match from WITHIN that slice — so a
-//! filtered page holds FEWER entries than the caller asked for, down to none, and is still
-//! followed by another page, because the enumeration ends only where the catalog's list does
-//! and not where the matches run out. A `NextToken` therefore comes back whenever a further
-//! position exists in that list, which is every page but the one that reached its end.
+//! bounded. `Expression` SELECTS what the listing holds — "only those tables whose names
+//! match the pattern are returned" — and `MaxResults` is "the maximum number of tables to
+//! RETURN in a single response", so the filter decides which of the database's tables the
+//! listing enumerates and the page size bounds how many of THOSE one response carries: a page
+//! is the next `MaxResults` matching tables in the order the catalog keeps them in, and the
+//! tables that do not match are passed over rather than counted against the page, so a page
+//! is short only where the matches themselves run out. That is how every other paginated
+//! listing of this catalog answers — `GetPartitions` pages the partitions its `Expression`
+//! selects and `GetDatabases` the databases its `ResourceShareType` does — so one filter can
+//! never make two listings of one set disagree about where a page ends. A `NextToken`
+//! therefore comes back whenever a further MATCHING table exists after the page, which is
+//! every page but the one that reached the end of the selection.
 //! The returned `NextToken` is an OPAQUE
 //! token this store minted for THIS listing ([`crate::state::pagination`]) — never the
 //! name of a table, which would put catalog contents into a cursor and let a client
 //! assemble a position the catalog never offered — so the next call resumes at the first
-//! LISTED name strictly after the one the token carries, and a `NextToken` this store did
+//! SELECTED name strictly after the one the token carries, and a `NextToken` this store did
 //! not mint for this catalog and database (a forged one, one minted for another database,
 //! one from another process) names no position and is refused with `InvalidInputException`.
 //! A page size ABOVE the largest page the service admits at that member
@@ -655,14 +659,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            // The tables of this database the catalog LISTS for this caller, in the ONE order
-            // it keeps them in — which is the order a page is cut out of and a cursor resumes
-            // against. `MaxResults` is "the maximum number of tables to RETURN in a single
-            // response", so it bounds the slice of THIS list a response is cut from, and the
-            // caller's `Expression` is applied inside that slice below: the filter removes
-            // entries from a page without pulling entries forward from the next one, so a
-            // filtered page is short and the enumeration still runs to the end of this list.
-            let listed: Vec<&crate::state::TableEntry> = database
+            // The tables of this database this listing ENUMERATES, in the ONE order the
+            // catalog keeps them in — which is the order a page is cut out of and a cursor
+            // resumes against. Everything that decides WHICH tables are listed selects here,
+            // before any page boundary: the share type, what the caller may describe, and the
+            // caller's `Expression` ("only those tables whose names match the pattern are
+            // returned"). `MaxResults` then bounds how many of THESE one response returns, so
+            // a table the filter leaves out is passed over rather than counted against a page
+            // — the same order of work `GetPartitions` and `GetDatabases` do over this
+            // catalog, so no two listings of one selection disagree about where a page ends.
+            let selected: Vec<&crate::state::TableEntry> = database
                 .tables_ordered()
                 .into_iter()
                 .filter(|table| !federated_only || table.federated_table.is_some())
@@ -671,10 +677,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         held.may_describe_table(&input.database_name, &table.name)
                     })
                 })
+                .filter(|table| {
+                    filter
+                        .as_ref()
+                        .is_none_or(|matcher| matcher.is_match(&table.name))
+                })
                 .collect();
 
-            // The token names the last table the previous page's SLICE reached, so this page
-            // resumes at the first listed name strictly after it — which stays correct
+            // The token names the last table the previous page reported, so this page
+            // resumes at the first selected name strictly after it — which stays correct
             // across tables created or deleted between two calls. It is opaque and bound to
             // THIS catalog and database ([`crate::state::pagination`]), so a value this
             // store did not mint for this listing — a forged cursor, a cursor minted for
@@ -703,7 +714,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // walks is the one it asked for. A continuation that names a size of its
                     // own asks for that one instead.
                     listing_page_size = listing_page_size.or(position.page_size);
-                    listed
+                    selected
                         .partition_point(|table| table.name.as_str() <= position.cursor.as_str())
                 }
                 None => 0,
@@ -712,21 +723,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // page a request that named none is served.
             let page_size = usize::try_from(listing_page_size.unwrap_or(DEFAULT_PAGE_SIZE))
                 .unwrap_or(usize::MAX);
-            // The slice of the catalog's list this response is cut from: the next
-            // `MaxResults` listed tables.
-            let slice_to = start.saturating_add(page_size).min(listed.len());
-            let slice: &[&crate::state::TableEntry] = &listed[start..slice_to];
-            // `Expression` selects "those tables whose names match the pattern" among the
-            // ones this slice holds, so what it removes is simply absent from the page.
-            let page: Vec<&crate::state::TableEntry> = slice
-                .iter()
-                .copied()
-                .filter(|table| {
-                    filter
-                        .as_ref()
-                        .is_none_or(|matcher| matcher.is_match(&table.name))
-                })
-                .collect();
+            // The page: the next `MaxResults` tables of the selection.
+            let page_to = start.saturating_add(page_size).min(selected.len());
+            let page: &[&crate::state::TableEntry] = &selected[start..page_to];
             // The listing serves the SAME projection as the single-table read, element by
             // element — including the catalog/database identity and the row-filtering flag
             // — so a client that works from a listing is never less informed than one that
@@ -758,15 +757,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .filter_map(|table| table.encryption.clone())
                 .collect();
-            // The token names the last table the SLICE reached, taken from the slice itself
-            // so there is no index arithmetic to underflow, and minted for this listing so
-            // only this store can resolve it. A slice that reached the end of the catalog's
-            // list continues nothing, so it carries none — and a slice the filter emptied is
-            // still a position the listing goes on from, which is what keeps a filtered walk
-            // running to the end of that list instead of stopping at the first page with no
-            // match on it.
-            let next_token = if slice_to < listed.len() {
-                slice.last().map(|table| {
+            // The token names the last table the PAGE reported, taken from the page itself
+            // so there is no index arithmetic to underflow on an empty page, and minted for
+            // this listing so only this store can resolve it. A page that reached the end of
+            // the selection continues nothing, so it carries none — which is what tells a
+            // client walking until the token disappears that it has seen every match.
+            let next_token = if page_to < selected.len() {
+                page.last().map(|table| {
                     crate::state::encode_page_token_for_page(
                         &store.page_tokens,
                         &token_scope,

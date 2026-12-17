@@ -562,18 +562,16 @@ pub const DEFAULT_OBSERVATION_SCOPE: &str = "ALL";
 /// [`DEFAULT_OBSERVATION_SCOPE`].
 pub const DEFAULT_OBSERVATION_MODE: &str = "SCHEDULED";
 
-/// The `Engine` an evaluation run runs on: of the modelled `DataQualityEngine`
-/// (`SPARK | PYTHON`, the value set `DataQualityTelemetry$Engine` names a data quality engine
-/// from), the Spark one — the engine behind `StartDataQualityRulesetEvaluationRun`, which
-/// takes the workers and the timeout of a Glue ETL run
-/// (`StartDataQualityRulesetEvaluationRunRequest$NumberOfWorkers`, `$Timeout`).
+/// The `Engine` an evaluation run runs on when its start names none: the managed Glue engine
+/// the service runs a ruleset evaluation on, which is what every read of such a run reports.
 ///
-/// The MEMBER is recorded: a read of an evaluation run answers the engine it ran on beside the
-/// options its start named, which is why the member is declared at all
-/// (`crate::service::types_local::recorded_data_quality_shapes`). The VALUE is CHOSEN, from
-/// that modelled value set, because the snapshot states no engine for a run and no recording
-/// this emulator can read states which of the two a run of this operation reports.
-pub const DATA_QUALITY_EVALUATION_RUN_ENGINE: &str = "SPARK";
+/// Both the MEMBER and its VALUE are RECORDED: the member is not declared by the published
+/// model at all (`crate::service::types_local::recorded_data_quality_shapes`), and a read of a
+/// run started with no engine of its own answers this one beside the options the start named.
+/// It is therefore not drawn from `DataQualityEngine`'s modelled value set (`SPARK | PYTHON`,
+/// the set `DataQualityTelemetry$Engine` names a data quality engine from), which types a
+/// different member on a different shape.
+pub const DATA_QUALITY_EVALUATION_RUN_ENGINE: &str = "GLUE";
 
 /// The `AdditionalRunOptions` an evaluation run RUNS UNDER: the options the start named, with
 /// the engine it runs on ([`DATA_QUALITY_EVALUATION_RUN_ENGINE`]) and the anomaly-detection
