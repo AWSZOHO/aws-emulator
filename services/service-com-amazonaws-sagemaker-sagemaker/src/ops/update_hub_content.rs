@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateHubContent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateHubContent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateHubContent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes the metadata members the request carries onto the ONE stored hub
+//! content version its four required members name — the display name, the description, the
+//! markdown, the search keywords and the support status — leaving every member it omits as
+//! stored, advancing that version's `LastModifiedTime`/`LastModifiedBy`, and answering the
+//! hub's ARN with the version's own. An update carrying none of those metadata members
+//! changes nothing and is refused; a hub or a content version this account holds none of
+//! is refused with the modelled `ResourceNotFound`. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +167,104 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateHubContent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateHubContentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateHubContent"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // An update that carries none of the members it could change asks for no change at
+        // all: the operation's doc requires "at least one of the following fields to
+        // update", and a request carrying none of them is refused before the store is
+        // reached. The model expresses no error for it, so it is the same
+        // `ValidationException` every unmodelled refusal of this service answers.
+        if input.hub_content_display_name.is_none()
+            && input.hub_content_description.is_none()
+            && input.hub_content_markdown.is_none()
+            && input.hub_content_search_keywords.is_none()
+            && input.support_status.is_none()
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::hub_content_update_incomplete(),
+            ));
+        }
+
+        // The identity behind this call, read before the store is borrowed — the same way
+        // every write of this service that records a modifier reads it.
+        let last_modified_by = crate::state::caller_user_context(&*self.engine, ctx);
+        let now = ::std::time::SystemTime::now();
+        // `HubName` is a `HubNameOrArn`, so either form addresses the same stored hub.
+        let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
+
+        let mut store = state.lock();
+        // The import transition the clock already owed is materialised first, so the
+        // version this call modifies is the one any reader would have reported at this
+        // instant rather than one whose own transition later overwrites this call's
+        // `LastModifiedTime`.
+        let settled = store.settle_hub_contents(now);
+
+        // There is nothing to update IN when the hub does not exist, worded the way every
+        // operation of this service that resolves a hub words it.
+        let hub_arn = store
+            .hubs
+            .get(&hub_name)
+            .map(|hub| hub.arn.clone())
+            .ok_or_else(|| {
+                UpdateHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
+                    message: Some(crate::state::hub_not_found(&hub_name)),
+                })
+            })?;
+
+        // `HubContentVersion` is REQUIRED here, so this call addresses exactly ONE stored
+        // revision — resolved by the same four members a describe of that version resolves
+        // it by, so an update writes onto the record the describe reports.
+        let Some(content) = store.hub_content_version_mut(
+            &hub_name,
+            &input.hub_content_type,
+            &input.hub_content_name,
+            &input.hub_content_version,
+        ) else {
+            return Err(UpdateHubContentErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::hub_content_not_found(
+                    &input.hub_content_name,
+                )),
+            })
+            .into());
+        };
+
+        // Only the members the request CARRIES are applied; a member it omits leaves the
+        // stored value as it stands. The document, its schema version and the dependencies
+        // it declares are not members of this operation: a new document is a new version,
+        // imported rather than updated.
+        if let Some(display_name) = input.hub_content_display_name {
+            content.display_name = Some(display_name);
+        }
+        if let Some(description) = input.hub_content_description {
+            content.description = Some(description);
+        }
+        if let Some(markdown) = input.hub_content_markdown {
+            content.markdown = Some(markdown);
+        }
+        if let Some(search_keywords) = input.hub_content_search_keywords {
+            content.search_keywords = Some(search_keywords);
+        }
+        if let Some(support_status) = input.support_status {
+            content.support_status = Some(support_status);
+        }
+        // This call is a mutation, so the version's `LastModifiedTime` moves to now and
+        // `LastModifiedBy` becomes the identity behind this call, even when the request
+        // carried no member that changed a value.
+        content.last_modified_time = now;
+        content.last_modified_by = last_modified_by;
+        let hub_content_arn = content.arn.clone();
+        drop(store);
+
+        for arn in settled {
+            // Each transition the clock owed is a state change of its own, recorded the way
+            // every reader of the hub-content store records it.
+            crate::state::record_state_change(Self::NAME, &arn, ctx);
+        }
+        crate::state::record_state_change(Self::NAME, &hub_content_arn, ctx);
+        Ok(UpdateHubContentOutput {
+            hub_arn,
+            hub_content_arn,
+        })
     }
 }

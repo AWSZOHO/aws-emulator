@@ -8,7 +8,8 @@
 //! none, the content's first version or the next revision above the greatest the hub
 //! already holds. The imported version starts in `Importing` with the `Available`
 //! transition the clock owes; a `DocumentSchemaVersion` this service has no document
-//! validator for is refused before anything is stored, a hub that does not exist is refused
+//! validator for and a `HubContentVersion` ordering below the content's current revision
+//! are refused before anything is stored, a hub that does not exist is refused
 //! with the modelled `ResourceNotFound` and a version the hub already holds with
 //! `ResourceInUse`. This is the ONLY file to touch for this operation.
 //!
@@ -241,6 +242,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::next_hub_content_version,
             ),
         };
+
+        // A content's versions only move forward: a request that NAMES a version ordering
+        // below the greatest revision the hub already holds of that content is refused
+        // before anything is stored, because a revision behind the one the hub serves is
+        // content this service would never have created. The model expresses no error for
+        // it, so it is the same `ValidationException` every unmodelled refusal of this
+        // service answers. A request that names no version mints the next revision above
+        // the greatest, so it can never land here.
+        if greatest_held
+            .as_deref()
+            .is_some_and(|greatest| {
+                crate::state::version_key(&version) < crate::state::version_key(greatest)
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::HUB_CONTENT_VERSION_BELOW_LATEST,
+            ));
+        }
 
         let key = crate::state::HubContentKey {
             hub_name: hub_name.clone(),

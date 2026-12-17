@@ -93,8 +93,8 @@ pub struct HubContent {
     /// The identity that created this content version, and the identity of the last call
     /// that modified it — recorded when each call happens, as [`caller_user_context`]
     /// builds it, and replayed unchanged, exactly as the hub holding it records its own
-    /// creator. Nothing a caller can send modifies a stored content version yet, so the
-    /// modifying identity is the creating one until a modifying call records its own.
+    /// creator. The modifying identity is the creating one until a call that modifies the
+    /// stored version (`UpdateHubContent`) records its own.
     pub created_by: UserContext,
     pub last_modified_by: UserContext,
 }
@@ -277,6 +277,46 @@ pub fn hub_content_version_in_use(version: &str) -> String {
     format!("Hub content with version {version} already exists.")
 }
 
+/// How a write that names a `HubContentVersion` ordering BELOW the greatest version the
+/// hub already holds of that content is refused.
+///
+/// A content's versions only move forward: `HubContentVersion` is "the version of the hub
+/// content to import", and an import that names a version below the content's current
+/// revision would insert a revision behind the one the hub already serves. Recorded wire
+/// behaviour refuses it as a `ValidationException`, and the sentence is fixed text that
+/// carries nothing from the request.
+pub const HUB_CONTENT_VERSION_BELOW_LATEST: &str =
+    "You cannot import hub content with a version smaller than the latest version.";
+
+/// The members `UpdateHubContent` changes, in the order the service lists them when a
+/// request carries none of them ([`hub_content_update_incomplete`]).
+///
+/// The operation's own doc says "in addition to the required request fields, specify at
+/// least one of the following fields to update", and these are those fields
+/// (`smithy_query(query="operation",operation="UpdateHubContent")`): everything in the
+/// input beside the four members that NAME the version.
+pub const HUB_CONTENT_UPDATABLE_MEMBERS: [&str; 5] = [
+    "HubContentDisplayName",
+    "HubContentDescription",
+    "HubContentMarkdown",
+    "HubContentSearchKeywords",
+    "SupportStatus",
+];
+
+/// How an update that carries none of the members it could change is refused: the request
+/// is incomplete, and the fields one of which it must carry are
+/// [`HUB_CONTENT_UPDATABLE_MEMBERS`]. Fixed text, carrying nothing from the request.
+pub fn hub_content_update_incomplete() -> String {
+    let (last, leading) = HUB_CONTENT_UPDATABLE_MEMBERS
+        .split_last()
+        .expect("the updatable members are a non-empty list");
+    format!(
+        "Update request is incomplete. You must provide a value for at least one of the \
+         following fields: {}, or {last}.",
+        leading.join(", ")
+    )
+}
+
 /// How the tag operations refuse a `ResourceArn` that names hub content in a form they do
 /// not address — an ARN of one VERSION of a content ([`hub_content_arn`]) rather than of
 /// the content itself ([`hub_content_arn_of_name`]).
@@ -391,6 +431,34 @@ impl ComAmazonawsSagemakerSagemakerState {
             })
             .map(|(_, content)| content)
             .collect()
+    }
+
+    /// ONE stored version of one hub content — the hub, the `HubContentType`, the
+    /// `HubContentName` and the `HubContentVersion` that together name it — to modify in
+    /// place.
+    ///
+    /// Resolves the record's KEY first and reaches for the record after, so one mutable
+    /// borrow of the store answers the lookup. The four members are the ones every
+    /// hub-content operation that addresses a single version requires, so a write and a
+    /// read of those members reach the same record.
+    pub fn hub_content_version_mut(
+        &mut self,
+        hub_name: &str,
+        content_type: &str,
+        content_name: &str,
+        version: &str,
+    ) -> Option<&mut HubContent> {
+        let key = self
+            .hub_contents
+            .keys()
+            .find(|key| {
+                key.hub_name == hub_name
+                    && key.hub_content_type == content_type
+                    && key.hub_content_name == content_name
+                    && key.version_text == version
+            })
+            .cloned()?;
+        self.hub_contents.get_mut(&key)
     }
 
     /// Materialise the `Importing` -> `Available` transition the clock owes every stored
