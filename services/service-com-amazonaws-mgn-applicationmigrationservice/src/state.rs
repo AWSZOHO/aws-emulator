@@ -217,17 +217,12 @@ pub const DEFAULT_DEFINITION_TYPE: &str = "MIGRATION";
 /// `state/target_network_cidrs.rs`.
 pub const DEFAULT_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
 
-/// The `TargetDeployment` a network migration definition is maintained under when the
-/// request that created it named none.
-///
-/// A definition always migrates INTO something, so the service maintains a deployment
-/// target on every definition and every read of one reports it, the same way
-/// [`DEFAULT_DEFINITION_TYPE`] and [`DEFAULT_VPC_PROVISIONING_STRATEGY`] are maintained:
-/// of the two values the model declares
-/// (`smithy_query(query="shape",shape="TargetDeployment")`: `MULTI_ACCOUNT` |
-/// `SINGLE_ACCOUNT`), `SINGLE_ACCOUNT` is the one that needs nothing beyond the account the
-/// definition itself lives in, while `MULTI_ACCOUNT` names other accounts to deploy into.
-pub const DEFAULT_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
+// `targetDeployment` has NO constant beside these two: it is optional on the create, carries
+// no `@default`, and the model documents no resolution for a request that omits it
+// (`smithy_query(query="doc",shape="CreateNetworkMigrationDefinitionRequest",
+// member="targetDeployment")`), so the service keeps no deployment target of its own. A
+// definition created without one holds none, and every projection of it leaves the member out
+// until a request sets it.
 
 /// How many `[0-9a-zA-Z]` characters follow the prefix of a `SourceServerID`
 /// (model pattern `^s-[0-9a-zA-Z]{17}$`, length 19..19).
@@ -1621,9 +1616,9 @@ pub struct NetworkMigrationDefinitionConfiguration {
     pub target_s3_configuration: TargetS3Configuration,
     pub target_network: TargetNetwork,
     /// One of the model's `TargetDeployment` values (`SINGLE_ACCOUNT`,
-    /// `MULTI_ACCOUNT`): what the caller named, or [`DEFAULT_TARGET_DEPLOYMENT`] for a
-    /// request that named none — the service maintains a deployment target on every
-    /// definition, so every read of one reports it.
+    /// `MULTI_ACCOUNT`), or `None` for a definition no request named one on: the service
+    /// keeps no deployment target of its own, so the absence is stored as the absence it is
+    /// and every projection of the definition leaves the member out until a request sets it.
     pub target_deployment: Option<String>,
     /// One of the model's `VpcProvisioningStrategy` values (`CREATE_NEW`,
     /// `USE_EXISTING`), resolved by [`Self::with_service_defaults`] for a request that
@@ -1638,10 +1633,13 @@ pub struct NetworkMigrationDefinitionConfiguration {
 
 impl NetworkMigrationDefinitionConfiguration {
     /// This configuration with the settings the service maintains a value for resolved:
-    /// `definitionType`, `vpcProvisioningStrategy` and `targetDeployment` are optional on the
-    /// request, so one the caller named none for takes the service's own value
-    /// ([`DEFAULT_DEFINITION_TYPE`], [`DEFAULT_VPC_PROVISIONING_STRATEGY`],
-    /// [`DEFAULT_TARGET_DEPLOYMENT`]).
+    /// `definitionType` and `vpcProvisioningStrategy` are optional on the request, so one the
+    /// caller named none for takes the service's own value ([`DEFAULT_DEFINITION_TYPE`],
+    /// [`DEFAULT_VPC_PROVISIONING_STRATEGY`]).
+    ///
+    /// `targetDeployment` is NOT among them: the service keeps no deployment target of its
+    /// own, so a configuration the request named none on keeps the absence and every
+    /// projection of the definition leaves the member out.
     ///
     /// The target network's service-provisioned subnets are NOT among them: they are handed
     /// out of the space they come from rather than defaulted to one value
@@ -1657,8 +1655,6 @@ impl NetworkMigrationDefinitionConfiguration {
             .get_or_insert_with(|| DEFAULT_DEFINITION_TYPE.to_string());
         self.vpc_provisioning_strategy
             .get_or_insert_with(|| DEFAULT_VPC_PROVISIONING_STRATEGY.to_string());
-        self.target_deployment
-            .get_or_insert_with(|| DEFAULT_TARGET_DEPLOYMENT.to_string());
         self
     }
 

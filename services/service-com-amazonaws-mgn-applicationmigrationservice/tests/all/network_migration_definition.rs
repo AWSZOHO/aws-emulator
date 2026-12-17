@@ -38,9 +38,10 @@ const GET: &str = "network-migration/GetNetworkMigrationDefinition";
 /// Every member of the modelled `NetworkMigrationDefinition` output shape that a create
 /// request can set and that the record reports back exactly as the request named it, so a
 /// row asserts the whole echoed surface rather than a few members. The members the
-/// service maintains a value for — `vpcProvisioningStrategy`, `targetDeployment`, the target
+/// service maintains a value for — `vpcProvisioningStrategy`, the target
 /// network's service-provisioned CIDRs and the `tags` container — are asserted beside this
-/// list.
+/// list, as is `targetDeployment`, which the service maintains none for and reports only
+/// where the request named one.
 /// Source: `smithy_query(query="shape",shape="NetworkMigrationDefinition")`.
 const CONFIGURED_MEMBERS: [&str; 6] = [
     "name",
@@ -56,13 +57,12 @@ const CONFIGURED_MEMBERS: [&str; 6] = [
 /// pins a value rather than reading the implementation's.
 const MAINTAINED_VPC_PROVISIONING_STRATEGY: &str = "CREATE_NEW";
 
-/// The `TargetDeployment` a definition created without one is maintained under, re-stated
-/// here from the SPEC side for the same reason.
-const MAINTAINED_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
-
-/// What the record must report for the settings the service maintains and for the tag
+/// What the record must report for the setting the service maintains, for the deployment
+/// target and for the tag
 /// container, given the create `request`: the value the request named, the service's own
-/// value where it named none, and the tag container as the map it is — empty rather than
+/// value where it named no provisioning strategy, no `targetDeployment` at all where the
+/// request named none — the service keeps no deployment target of its own — and the tag
+/// container as the map it is — empty rather than
 /// absent — because the definition is a resource the tag API addresses.
 fn maintained_members(request: &Value) -> Value {
     let value_or = |member: &str, maintained: &str| match request[member].clone() {
@@ -74,7 +74,7 @@ fn maintained_members(request: &Value) -> Value {
             "vpcProvisioningStrategy",
             MAINTAINED_VPC_PROVISIONING_STRATEGY,
         ),
-        "targetDeployment": value_or("targetDeployment", MAINTAINED_TARGET_DEPLOYMENT),
+        "targetDeployment": request["targetDeployment"].clone(),
         "tags": match request["tags"].clone() {
             Value::Null => json!({}),
             named => named,

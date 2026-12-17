@@ -325,7 +325,8 @@ async fn an_updated_wave_is_reported_by_the_unarchive_that_restores_it() {
 
 /// The `TargetDeployment` values the model declares for the member
 /// (`smithy_query(query="shape",shape="TargetDeployment")`: `MULTI_ACCOUNT` | `SINGLE_ACCOUNT`),
-/// and the absence — a create that names none leaves the service maintaining its own value.
+/// and the absence — a create that names none leaves the definition without a deployment
+/// target, since the service keeps none of its own.
 fn target_deployments() -> Vec<(&'static str, Option<&'static str>)> {
     vec![
         ("the create names SINGLE_ACCOUNT", Some("SINGLE_ACCOUNT")),
@@ -334,15 +335,10 @@ fn target_deployments() -> Vec<(&'static str, Option<&'static str>)> {
     ]
 }
 
-/// The deployment a definition created without one is maintained under, spelled here as the
-/// modelled value rather than read from the implementation, so this row fails if the service
-/// quietly starts maintaining another one. `SINGLE_ACCOUNT` is the value that needs nothing
-/// beyond the account the definition itself lives in, and the one the recordings report.
-const MAINTAINED_TARGET_DEPLOYMENT: &str = "SINGLE_ACCOUNT";
-
-/// RULE: a member an update OMITS keeps the value the definition holds and is still serialized,
-/// so a partial `UpdateNetworkMigrationDefinition` and the `GetNetworkMigrationDefinition` that
-/// follows both report the definition's `targetDeployment`.
+/// RULE: a member an update OMITS keeps the value the definition holds, so a partial
+/// `UpdateNetworkMigrationDefinition` and the `GetNetworkMigrationDefinition` that follows both
+/// report the definition's `targetDeployment` as the create left it — the value the create
+/// named, or no member at all where it named none.
 #[tokio::test]
 async fn a_partial_definition_update_keeps_the_deployment_mode_on_every_read() {
     for (case, named) in target_deployments() {
@@ -364,7 +360,10 @@ async fn a_partial_definition_update_keeps_the_deployment_mode_on_every_read() {
             status, 201,
             "case {case:?}: the create expected 201, got {status} with {created:?}"
         );
-        let expected = json!(named.unwrap_or(MAINTAINED_TARGET_DEPLOYMENT));
+        let expected = match named {
+            Some(named) => json!(named),
+            None => Value::Null,
+        };
         assert_eq!(
             member(&created, "targetDeployment"),
             expected,

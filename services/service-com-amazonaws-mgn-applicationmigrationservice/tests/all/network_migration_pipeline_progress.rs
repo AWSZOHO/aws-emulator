@@ -351,10 +351,10 @@ async fn every_reported_instant_is_published_at_millisecond_granularity() {
     );
 }
 
-/// RULE 2: `targetDeployment` is reported exactly as the request named it, and as the value
-/// the service maintains for a definition whose request named none.
+/// RULE 2: `targetDeployment` is reported exactly as the request named it, and is left out of
+/// the record of a definition whose request named none.
 #[tokio::test]
-async fn an_unnamed_target_deployment_is_reported_as_the_maintained_default() {
+async fn a_target_deployment_is_reported_only_where_a_request_named_one() {
     // The modelled values plus the absence
     // (`smithy_query(query="shape",shape="TargetDeployment")`: SINGLE_ACCOUNT |
     // MULTI_ACCOUNT).
@@ -370,9 +370,13 @@ async fn an_unnamed_target_deployment_is_reported_as_the_maintained_default() {
         if let Some(named) = named {
             request["targetDeployment"] = json!(named);
         }
-        // A request that named none is maintained under the service's own value, so every
-        // read of the definition reports a deployment target.
-        let want = json!(named.unwrap_or("SINGLE_ACCOUNT"));
+        // A request that named none leaves the definition without a deployment target: the
+        // member carries no modelled default and the service keeps no value of its own for it,
+        // so every read of the definition leaves it out.
+        let want = match named {
+            Some(named) => json!(named),
+            None => Value::Null,
+        };
 
         let created = create_definition(&mgn, case, &request).await;
         let definition_id = definition_id_of(case, &created);
@@ -411,8 +415,8 @@ async fn an_unnamed_target_deployment_is_reported_as_the_maintained_default() {
             created["vpcProvisioningStrategy"]
         );
 
-        // A PARTIAL update — one naming only an unrelated member — keeps the deployment
-        // target the definition is maintained under and still reports it.
+        // A PARTIAL update — one naming only an unrelated member — leaves the deployment
+        // target exactly as the create left it.
         let (status, updated) = mgn
             .call(
                 "network-migration/UpdateNetworkMigrationDefinition",
