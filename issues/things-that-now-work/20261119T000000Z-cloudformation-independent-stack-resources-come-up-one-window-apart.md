@@ -4,6 +4,19 @@ Issue-Corpus-Kind: behavioral
 
 # cloudformation: a stack brings up the resources that do not depend on one another ONE coming-up window apart, so a create costs one window per resource instead of one per dependency level
 
+> _Resolution: the serialisation this report measured is not present at this commit — the
+> deployment walk no longer asks an owning service whether a just-created resource is ready
+> before it reaches the next declaration; it records each accepted create and puts that question
+> where its answer is needed (`services/service-com-amazonaws-cloudformation-cloudformation/
+> src/state/provisioning/level_readiness.rs`), so the coming-up windows of one level run
+> together. `services/service-com-amazonaws-cloudformation-cloudformation/tests/all/
+> independent_resources_come_up_together.rs` now PINS the rule, over one, two and three
+> `AWS::DynamoDB::Table` resources of one level, a chain of three levels, and a wide level the
+> walk reaches only behind a common dependency: every resource of a level has its creation
+> opened before any resource of that level is reported created, a resource of the next level
+> opens only once every resource of the level before it completed, and every declared table is
+> `ACTIVE` in DynamoDB itself._
+
 > _Note: this report was written from measurements taken while fixing
 > `20261117T213136Z-dynamodb-lambda-logs-the-two-stream-onyx-stream.md`, which it is not the
 > cause of. It is filed so the measurement is not lost._
