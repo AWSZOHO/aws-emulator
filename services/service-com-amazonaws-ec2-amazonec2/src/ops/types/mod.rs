@@ -757,6 +757,7 @@ pub mod modify_private_dns_name_options_types;
 pub mod modify_public_ip_dns_name_options_types;
 pub mod modify_reserved_instances_types;
 pub mod modify_route_server_types;
+pub mod modify_security_group_attribute_types;
 pub mod modify_security_group_rules_types;
 pub mod modify_snapshot_attribute_types;
 pub mod modify_snapshot_tier_types;
@@ -845,6 +846,7 @@ pub mod reset_fpga_image_attribute_types;
 pub mod reset_image_attribute_types;
 pub mod reset_instance_attribute_types;
 pub mod reset_network_interface_attribute_types;
+pub mod reset_security_group_attribute_types;
 pub mod reset_snapshot_attribute_types;
 pub mod restore_address_to_classic_types;
 pub mod restore_image_from_recycle_bin_types;
@@ -2370,6 +2372,8 @@ pub use modify_reserved_instances_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_route_server_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_security_group_attribute_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_security_group_rules_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_snapshot_attribute_types::*;
@@ -2545,6 +2549,8 @@ pub use reset_image_attribute_types::*;
 pub use reset_instance_attribute_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reset_network_interface_attribute_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use reset_security_group_attribute_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reset_snapshot_attribute_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

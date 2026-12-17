@@ -291,6 +291,12 @@ links here.
 - **Output:** (no members)
 - **Errors:** (none)
 
+## ResetSecurityGroupAttribute
+
+- **Input:** `GroupId` (string, required), `Attribute` (SecurityGroupAttributeName, one of: maxRules, required), `DryRun` (boolean)
+- **Output:** `GroupId` (string), `MaxRulesUpdate` (MaxRulesUpdate)
+- **Errors:** (none)
+
 ## ResetSnapshotAttribute
 
 - **Input:** `Attribute` (SnapshotAttributeName, one of: createVolumePermission | productCodes, required), `SnapshotId` (string, required), `DryRun` (boolean)

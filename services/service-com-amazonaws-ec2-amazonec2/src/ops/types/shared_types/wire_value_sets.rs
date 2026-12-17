@@ -1188,6 +1188,10 @@ pub const MANAGED_RESOURCE_DEFAULT_VISIBILITY_VALUES: &[&str] = &["hidden", "vis
 pub const MARKET_TYPE_VALUES: &[&str] = &["capacity-block", "interruptible-capacity-reservation", "on-demand", "spot"];
 
 
+/// The values `MaxRulesUpdateStatusCode` accepts on the wire.
+pub const MAX_RULES_UPDATE_STATUS_CODE_VALUES: &[&str] = &["modify-complete", "modify-failed", "modify-in-progress"];
+
+
 /// The values `MembershipType` accepts on the wire.
 pub const MEMBERSHIP_TYPE_VALUES: &[&str] = &["igmp", "static"];
 
@@ -1598,6 +1602,10 @@ pub const SECONDARY_SUBNET_CIDR_BLOCK_ASSOCIATION_STATE_VALUES: &[&str] = &["ass
 
 /// The values `SecondarySubnetState` accepts on the wire.
 pub const SECONDARY_SUBNET_STATE_VALUES: &[&str] = &["create-complete", "create-failed", "create-in-progress", "delete-complete", "delete-failed", "delete-in-progress"];
+
+
+/// The values `SecurityGroupAttributeName` accepts on the wire.
+pub const SECURITY_GROUP_ATTRIBUTE_NAME_VALUES: &[&str] = &["maxRules"];
 
 
 /// The values `SecurityGroupReferencingSupportValue` accepts on the wire.

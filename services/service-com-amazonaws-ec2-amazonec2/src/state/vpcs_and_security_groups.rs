@@ -1014,6 +1014,13 @@ impl ComAmazonawsEc2Amazonec2State {
             // `Self::resync_security_group_permissions`, which the inserts below call.
             ip_permissions: Some(Vec::new()),
             ip_permissions_egress: Some(Vec::new()),
+            // "The maximum number of inbound or outbound rules for the security group"
+            // (`SecurityGroup$MaxRules`) is the group's OWN limit, which it has only where a
+            // caller gave it one: a group created without `MaxRules` is held to the account
+            // quota instead, and reports neither the limit nor an update to it
+            // ([`crate::state::security_group_max_rules`], whose writers set both).
+            max_rules: None,
+            max_rules_update: None,
         };
         self.security_groups.insert(group_id.clone(), group);
         for permission in &spec.ip_permissions {
@@ -1265,9 +1272,10 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 
     /// Whether the rules `demand` describes fit on `group_id` in one direction: every
-    /// address family's bucket of that direction inside the published quota
-    /// ([`MAX_SECURITY_GROUP_RULES_PER_DIRECTION`]), and the store inside its own ceiling
-    /// ([`MAX_SECURITY_GROUP_RULES`]).
+    /// address family's bucket of that direction inside the limit that group is held to
+    /// ([`Self::security_group_rules_per_direction_limit`] — its own `MaxRules` where one is
+    /// in force, the published quota [`MAX_SECURITY_GROUP_RULES_PER_DIRECTION`] otherwise),
+    /// and the store inside its own ceiling ([`MAX_SECURITY_GROUP_RULES`]).
     ///
     /// The quota is counted PER BUCKET — one per group, direction and address family — so a
     /// side whose IPv4 rules have reached it still takes a rule of the other family, and
@@ -1283,10 +1291,10 @@ impl ComAmazonawsEc2Amazonec2State {
         is_egress: bool,
         demand: SecurityGroupRuleDemand,
     ) -> bool {
+        let limit = self.security_group_rules_per_direction_limit(group_id);
         for family in SECURITY_GROUP_RULE_FAMILIES {
             let held = self.security_group_rule_family_count(group_id, is_egress, family);
-            if held.saturating_add(demand.in_bucket(family)) > MAX_SECURITY_GROUP_RULES_PER_DIRECTION
-            {
+            if held.saturating_add(demand.in_bucket(family)) > limit {
                 return false;
             }
         }

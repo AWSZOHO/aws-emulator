@@ -2722,6 +2722,20 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// `DescribeSecurityGroups` without a field-by-field copy. Ordered by id, which is the
     /// order the describe reports and pages over.
     pub security_groups: BTreeMap<String, SecurityGroup>,
+    /// The `MaxRules` update each security group has in flight, by `GroupId`: what the group's
+    /// own per-direction rule limit becomes when the update completes (`None` for the reset
+    /// that removes it), and the instant that outcome falls due.
+    ///
+    /// Held BESIDE the group for the reason [`Self::image_available_at`] holds an image's due
+    /// instant beside the image: the modelled [`SecurityGroup`] carries the status of the
+    /// update ([`crate::ops::types::MaxRulesUpdate`]) but no member for when it settles. An
+    /// entry here is what makes an update "in progress", so a group with none owes nothing;
+    /// written by `CreateSecurityGroup`, `ModifySecurityGroupAttribute` and
+    /// `ResetSecurityGroupAttribute`, and applied — entry removed with the outcome — by
+    /// [`Self::materialize_due_security_group_max_rules_updates`]. Bounded by the group store
+    /// itself ([`MAX_SECURITY_GROUPS`]): one entry per group at most, and a group's delete
+    /// takes its entry with it.
+    pub security_group_max_rules_updates: BTreeMap<String, ClockTransition<Option<i32>>>,
     /// Every network ACL the account holds, by `NetworkAclId`, as the modelled
     /// [`crate::ops::types::NetworkAcl`] shape itself — so a member a writer sets
     /// round-trips through `DescribeNetworkAcls` without a field-by-field copy that can

@@ -310,10 +310,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A modification stores no FURTHER rule, so neither side's rule count grows — but the
-        // published quota is counted per address-family bucket of a side, and a rule granting
-        // a prefix list of the other family moves between those buckets, so every bucket is
-        // weighed before anything is written: the rules the side keeps, minus the ones these
-        // modifications take out of this bucket, plus what they would put back into it.
+        // limit is counted per address-family bucket of a side, and a rule granting a prefix
+        // list of the other family moves between those buckets, so every bucket is weighed
+        // before anything is written: the rules the side keeps, minus the ones these
+        // modifications take out of this bucket, plus what they would put back into it. The
+        // limit is the one THIS group is held to — its own `MaxRules` where one is in force,
+        // the published quota otherwise — read through the one place that reading lives.
+        let rule_limit = store.security_group_rules_per_direction_limit(&input.group_id);
         for is_egress in [false, true] {
             let side: Vec<IpPermission> = planned
                 .iter()
@@ -338,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if held
                     .saturating_sub(leaving)
                     .saturating_add(demand.in_bucket(family))
-                    > state::MAX_SECURITY_GROUP_RULES_PER_DIRECTION
+                    > rule_limit
                 {
                     return Err(state::rules_per_security_group_limit_exceeded());
                 }

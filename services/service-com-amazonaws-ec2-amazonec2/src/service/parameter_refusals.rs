@@ -457,6 +457,25 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             })
         }
         ViolationKind::EnumValue(allowed)
+            if crate::state::is_security_group_attribute_catalog(allowed) =>
+        {
+            // An attribute outside the `SecurityGroupAttributeName` catalog is EC2's own
+            // `InvalidParameterValue` rather than a validation clause, in the per-parameter
+            // sentence this crate words an attribute an action cannot act on with
+            // ([`crate::state::unknown_attribute_parameter_value`], which the handler that
+            // resolves the member answers with too, so a caller reads one code and one wording
+            // whichever side of dispatch refused the value). The value it names is already
+            // elided to the framework's `MAX_ECHOED_VALUE`, so echoing it cannot amplify a
+            // request into an arbitrarily long response, and the catalog itself is not stated
+            // back.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::unknown_attribute_parameter_value_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
+            })
+        }
+        ViolationKind::EnumValue(allowed)
             if crate::state::is_traffic_mirror_filter_rule_field_catalog(allowed) =>
         {
             // A property outside the `TrafficMirrorFilterRuleField` catalog is EC2's own

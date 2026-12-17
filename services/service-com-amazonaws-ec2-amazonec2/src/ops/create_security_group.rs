@@ -72,12 +72,19 @@
 //!   case-insensitive and must be unique within the VPC. Constraints: Up to 255 characters in
 //!   length. Can't start with sg-. Valid characters: a-z, A-Z, 0-9, spaces, and
 //!   ._-:/()#,@[]+=&;{}!$*
+//! * `MaxRules` (Integer) — The maximum number of inbound or outbound rules for the security
+//!   group. Use this parameter to set a limit that differs from your quota for inbound or
+//!   outbound rules per security group. The value applies separately to IPv4 inbound, IPv4
+//!   outbound, IPv6 inbound, and IPv6 outbound rules. The value must be at least 1 and can't
+//!   exceed your quota for security group rules per network interface.
 //! * `TagSpecifications` (TagSpecificationList) — The tags to assign to the security group.
 //! * `VpcId` (VpcId) — The ID of the VPC. Required for a nondefault VPC.
 //!
 //! ## Output
 //!
 //! * `GroupId` (String) — The ID of the security group.
+//! * `MaxRules` (Integer) — The maximum number of inbound or outbound rules for the security
+//!   group.
 //! * `SecurityGroupArn` (String) — The security group ARN.
 //! * `Tags` (TagList) — The tags assigned to the security group.
 
@@ -211,6 +218,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // "The maximum number of inbound or outbound rules for the security group. … The
+        // value must be at least 1 and can't exceed your quota for security group rules per
+        // network interface" (`$MaxRules`): the bounds a value for this member is held to
+        // wherever it is given, which is the one place this crate reads them
+        // ([`state::validated_security_group_max_rules`], shared with the modify).
+        let max_rules = state::validated_security_group_max_rules(input.max_rules)?;
+
         // "The tags to assign to the security group" — the shared reader refuses a
         // specification naming any other resource type ("you must specify the resource type
         // to tag, otherwise the request will fail" — `TagSpecification`) and holds the tag
@@ -312,6 +326,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(payload_bytes);
         store.add_stored_bytes(charged);
 
+        // "Setting `MaxRules` when you create a security group also counts as an update"
+        // (`SecurityGroup$MaxRulesUpdate`): a create that named one puts the value in force on
+        // the group it just made and records the update it counts as, which settles on the
+        // clock like every other ([`state::security_group_max_rules`]). A create that named
+        // none leaves the group held to the account quota, with no update to report.
+        if let Some(max_rules) = max_rules {
+            store.set_security_group_max_rules_at_creation(&group_id, max_rules);
+        }
+
         // The answer is the record as it was stored, so `CreateSecurityGroup` and
         // `DescribeSecurityGroups` cannot drift apart.
         let Some(group) = store.security_groups.get(&group_id) else {
@@ -328,6 +351,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .tags
                 .clone()
                 .filter(|tags| !tags.is_empty()),
+            // "The maximum number of inbound or outbound rules for the security group"
+            // (`$MaxRules`): read back off the stored group, so the create answers the limit
+            // `DescribeSecurityGroups` will report and nothing is echoed from the request.
+            max_rules: group.max_rules,
         })
     }
 }

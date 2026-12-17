@@ -299,6 +299,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // group it mints counts among the ones this account has been issued.
         store.ensure_default_network(&region);
 
+        // What the clock owes a group whose `MaxRules` an update has changed: that update
+        // settled at its own due instant whether or not anybody called, so it is applied
+        // before this read reports any group's `MaxRules` or the status of its update —
+        // "the update is asynchronous … to check the result, use DescribeSecurityGroups"
+        // (`ModifySecurityGroupAttribute`), which is this read. It materialises a change the
+        // CLOCK already made due rather than one this read makes, so it changes nothing a
+        // later caller would not have seen anyway.
+        store.materialize_due_security_group_max_rules_updates(::std::time::Instant::now());
+
         // The REST of the id reading: EC2 hands a long id out as an OBFUSCATED identifier
         // and decodes it before it resolves anything, so a long-form value whose identifier
         // this service never issued names no group it could ever have held — it is no group

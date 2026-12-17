@@ -532,6 +532,10 @@ impl ComAmazonawsEc2Amazonec2State {
         // so there is nothing to give back to the budget.
         self.security_group_vpc_associations
             .retain(|(associated_group, _), _| associated_group != group_id);
+        // An update to the group's own rule limit is owed to the GROUP, so it cannot outlive
+        // it either: the entry goes here rather than being left for the clock to settle
+        // against a group that is no longer stored.
+        self.security_group_max_rules_updates.remove(group_id);
         Some(group)
     }
 

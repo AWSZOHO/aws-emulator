@@ -37,6 +37,8 @@ pub struct SecurityGroup {
     pub tags: Option<Vec<Tag>>,
     pub vpc_id: Option<String>,
     pub security_group_arn: Option<String>,
+    pub max_rules: Option<i32>,
+    pub max_rules_update: Option<MaxRulesUpdate>,
     pub owner_id: Option<String>,
     pub group_name: Option<String>,
     pub description: Option<String>,

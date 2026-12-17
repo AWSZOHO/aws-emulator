@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The shapes of a network access-scope analysis and of a network insights path: the
-//! statements a scope is built from and the filters a path is matched by.
+//! The shapes of a network reachability analysis: the access scopes it is run over, the
+//! paths it is run on and the statements that select them.
 //!
 //! A part of [`super`], which holds the shapes more than one operation reaches: the
 //! parent re-exports everything declared here, so every path that named one of these

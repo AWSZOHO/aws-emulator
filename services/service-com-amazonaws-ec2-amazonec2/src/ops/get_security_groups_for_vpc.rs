@@ -235,6 +235,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // seen anyway.
         store.ensure_default_network(&region);
 
+        // What the clock owes a group whose `MaxRules` an update has changed: that update
+        // settled at its own due instant whether or not anybody called, so it is applied
+        // before this read reports any group's `MaxRules`. It materialises a change the CLOCK
+        // already made due rather than one this read makes, so it changes nothing a later
+        // caller would not have seen anyway — the same call `DescribeSecurityGroups` makes.
+        store.materialize_due_security_group_max_rules_updates(::std::time::Instant::now());
+
         // "The VPC ID where the security group can be used"
         // (`GetSecurityGroupsForVpcRequest$VpcId`, required): a VPC the account does not
         // have is an error, not an empty report — which would read as "this VPC has no
@@ -356,6 +363,10 @@ fn security_group_for_vpc(group: &SecurityGroup) -> SecurityGroupForVpc {
         group_id: group.group_id.clone(),
         tags: group.tags.clone(),
         primary_vpc_id: group.vpc_id.clone(),
+        // "The maximum number of inbound or outbound rules for the security group"
+        // (`SecurityGroupForVpc$MaxRules`) — the group's own limit, reported only where a
+        // caller has given it one, exactly as `DescribeSecurityGroups` reports it.
+        max_rules: group.max_rules,
     }
 }
 

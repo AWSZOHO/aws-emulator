@@ -319,6 +319,21 @@ pub const SECURITY_GROUP_DESCRIPTION_PARAMETER: &str = "GroupDescription";
 /// See [`SECURITY_GROUP_DESCRIPTION_PARAMETER`].
 pub const SECURITY_GROUP_NAME_PARAMETER: &str = "GroupName";
 
+/// The parameter EC2 names ONE security group by, as the ec2Query wire spells a single-id
+/// member — the lowerCamel spelling the core validator reports a member under, where the two
+/// above keep the capitalised spelling their own recorded refusal carries.
+///
+/// Named here so every operation that resolves an absent `GroupId` itself — the group's
+/// attribute writers ([`crate::ops::modify_security_group_attribute`],
+/// [`crate::ops::reset_security_group_attribute`]) — words that refusal the same way.
+pub const SECURITY_GROUP_ID_PARAMETER: &str = "groupId";
+
+/// The parameter EC2 names the ATTRIBUTE an action reads, writes or resets by, as the
+/// ec2Query wire spells it — the same name [`unknown_attribute_parameter_value`] quotes the
+/// value under, so a request that named no attribute at all and one that named an attribute
+/// the action cannot act on both complain about the same parameter.
+pub const ATTRIBUTE_PARAMETER: &str = "attribute";
+
 /// The parameter EC2's core validator names for a required member whose own name is not the name
 /// it reads the value under: `(input shape, member path, parameter)`.
 ///
@@ -1078,10 +1093,20 @@ pub fn parameter_must_differ_from<E>(
 /// through [`echoed_resource_id`], so naming it cannot amplify a request into an
 /// arbitrarily long response.
 pub fn unknown_attribute_parameter_value<E>(attribute: &str) -> crate::scaffolded::Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "Value ({}) for parameter attribute is invalid. Unknown attribute.",
+    invalid_parameter_value(unknown_attribute_parameter_value_message(attribute))
+}
+
+/// The sentence [`unknown_attribute_parameter_value`] carries, on its own: `Value (<value>)
+/// for parameter attribute is invalid. Unknown attribute.`
+///
+/// Named separately for the catalogs whose boundary refusal this service words itself
+/// ([`crate::service::parameter_refusals`]): the wording belongs to the cause rather than to
+/// the side of dispatch that found it, so the handler and the boundary read it from here.
+pub fn unknown_attribute_parameter_value_message(attribute: &str) -> String {
+    format!(
+        "Value ({}) for parameter {ATTRIBUTE_PARAMETER} is invalid. Unknown attribute.",
         echoed_resource_id(attribute)
-    ))
+    )
 }
 
 /// How EC2 refuses an `attribute` parameter naming a value the action cannot act on, where the

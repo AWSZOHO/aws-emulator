@@ -8,28 +8,16 @@
 #![allow(unused_imports)]
 
 use super::*;
-
-// The shapes this file declares are split across the child modules below, each named for
-// one concern, so neither this file nor any of them runs past the project's length limit.
-// Every child re-exports into this module, so a path that named one of these shapes
-// through `super::types` still resolves.
-//
-// A regeneration of this file re-emits every shape it was split of and drops these
-// declarations, which leaves each child orphaned and uncompiled — and with it any
-// hand-written exception a child carries on a shape it holds, such as the boundary
-// `skip_validation` on `RequestLaunchTemplateData` in `launch_template_shapes`
-// (`crate::service::launch_template_instance_types` is the test that pins it). After a
-// regeneration, re-split the file and restore those exceptions with it.
-mod launch_template_shapes;
+mod wire_value_sets;
+mod site_to_site_vpn_shapes;
+mod secondary_network_shapes;
+mod routing_shapes;
 mod network_interface_shapes;
 mod reachability_analysis_shapes;
-mod routing_shapes;
-mod secondary_network_shapes;
-mod site_to_site_vpn_shapes;
-mod wire_value_sets;
+mod launch_template_shapes;
 pub use launch_template_shapes::*;
-pub use network_interface_shapes::*;
 pub use reachability_analysis_shapes::*;
+pub use network_interface_shapes::*;
 pub use routing_shapes::*;
 pub use secondary_network_shapes::*;
 pub use site_to_site_vpn_shapes::*;
@@ -2139,197 +2127,6 @@ pub struct IpamScopeExternalAuthorityConfiguration {
     pub external_resource_identifier: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AddPrefixListEntry")]
-#[derive(Debug, Clone, Default)]
-pub struct AddPrefixListEntry {
-    pub cidr: String,
-    pub description: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ManagedPrefixList")]
-#[derive(Debug, Clone, Default)]
-pub struct ManagedPrefixList {
-    pub prefix_list_id: Option<String>,
-    pub address_family: Option<String>,
-    pub state: Option<String>,
-    pub state_message: Option<String>,
-    pub prefix_list_arn: Option<String>,
-    pub prefix_list_name: Option<String>,
-    pub max_entries: Option<i32>,
-    pub version: Option<i64>,
-    pub tags: Option<Vec<Tag>>,
-    pub owner_id: Option<String>,
-    pub ipam_prefix_list_resolver_target_id: Option<String>,
-    pub ipam_prefix_list_resolver_sync_enabled: Option<bool>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#MetricCategory")]
-#[derive(Debug, Clone, Default)]
-pub struct MetricCategory {
-    pub metric_category_id: Option<String>,
-    pub metrics: Option<Vec<String>>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NatGateway")]
-#[derive(Debug, Clone, Default)]
-pub struct NatGateway {
-    pub create_time: Option<::aws_smithy_types::DateTime>,
-    pub delete_time: Option<::aws_smithy_types::DateTime>,
-    pub failure_code: Option<String>,
-    pub failure_message: Option<String>,
-    pub nat_gateway_addresses: Option<Vec<NatGatewayAddress>>,
-    pub nat_gateway_id: Option<String>,
-    pub provisioned_bandwidth: Option<ProvisionedBandwidth>,
-    pub state: Option<String>,
-    pub subnet_id: Option<String>,
-    pub vpc_id: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub connectivity_type: Option<String>,
-    pub availability_mode: Option<String>,
-    pub auto_scaling_ips: Option<String>,
-    pub auto_provision_zones: Option<String>,
-    pub attached_appliances: Option<Vec<NatGatewayAttachedAppliance>>,
-    pub route_table_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ProvisionedBandwidth")]
-#[derive(Debug, Clone, Default)]
-pub struct ProvisionedBandwidth {
-    pub provision_time: Option<::aws_smithy_types::DateTime>,
-    pub provisioned: Option<String>,
-    pub request_time: Option<::aws_smithy_types::DateTime>,
-    pub requested: Option<String>,
-    pub status: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NatGatewayAttachedAppliance")]
-#[derive(Debug, Clone, Default)]
-pub struct NatGatewayAttachedAppliance {
-    pub r#type: Option<String>,
-    pub appliance_arn: Option<String>,
-    pub vpc_endpoint_id: Option<String>,
-    pub attachment_state: Option<String>,
-    pub modification_state: Option<String>,
-    pub failure_code: Option<String>,
-    pub failure_message: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkAcl")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkAcl {
-    pub associations: Option<Vec<NetworkAclAssociation>>,
-    pub entries: Option<Vec<NetworkAclEntry>>,
-    pub is_default: Option<bool>,
-    pub network_acl_id: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub vpc_id: Option<String>,
-    pub owner_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkAclAssociation")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkAclAssociation {
-    pub network_acl_association_id: Option<String>,
-    pub network_acl_id: Option<String>,
-    pub subnet_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkAclEntry")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkAclEntry {
-    pub cidr_block: Option<String>,
-    pub egress: Option<bool>,
-    pub icmp_type_code: Option<IcmpTypeCode>,
-    pub ipv6_cidr_block: Option<String>,
-    pub port_range: Option<PortRange>,
-    pub protocol: Option<String>,
-    pub rule_action: Option<String>,
-    pub rule_number: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#IcmpTypeCode")]
-#[derive(Debug, Clone, Default)]
-pub struct IcmpTypeCode {
-    pub code: Option<i32>,
-    pub r#type: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PortRange")]
-#[derive(Debug, Clone, Default)]
-pub struct PortRange {
-    pub from: Option<i32>,
-    pub to: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NatFlexCostAllocationPolicyDocument")]
-#[derive(Debug, Clone, Default)]
-pub struct NatFlexCostAllocationPolicyDocument {
-    pub reporting_granularity: Vec<String>,
-    pub dimensions: Vec<String>,
-    pub cidr_range_specifications: Option<FlexCostAllocationCidrRangeSpecifications>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#FlexCostAllocationCidrRangeSpecifications")]
-#[derive(Debug, Clone, Default)]
-pub struct FlexCostAllocationCidrRangeSpecifications {
-    pub prefixes_type: String,
-    pub prefixes: Vec<FlexCostAllocationCidrMapping>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#FlexCostAllocationCidrMapping")]
-#[derive(Debug, Clone, Default)]
-pub struct FlexCostAllocationCidrMapping {
-    pub cidr_range: String,
-    pub cidr_label: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#InstanceFlexCostAllocationPolicyDocument")]
-#[derive(Debug, Clone, Default)]
-pub struct InstanceFlexCostAllocationPolicyDocument {
-    pub reporting_granularity: Vec<String>,
-    pub dimensions: Vec<String>,
-    pub cidr_range_specifications: Option<FlexCostAllocationCidrRangeSpecifications>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PcxFlexCostAllocationPolicyDocument")]
-#[derive(Debug, Clone, Default)]
-pub struct PcxFlexCostAllocationPolicyDocument {
-    pub reporting_granularity: Vec<String>,
-    pub dimensions: Vec<String>,
-    pub cidr_range_specifications: Option<FlexCostAllocationCidrRangeSpecifications>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PlacementGroup")]
-#[derive(Debug, Clone, Default)]
-pub struct PlacementGroup {
-    pub group_name: Option<String>,
-    pub state: Option<String>,
-    pub strategy: Option<String>,
-    pub partition_count: Option<i32>,
-    pub group_id: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub group_arn: Option<String>,
-    pub spread_level: Option<String>,
-    pub linked_group_id: Option<String>,
-    pub operator: Option<OperatorResponse>,
-    pub parent_group_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ReplaceRootVolumeTask")]
-#[derive(Debug, Clone, Default)]
-pub struct ReplaceRootVolumeTask {
-    pub replace_root_volume_task_id: Option<String>,
-    pub instance_id: Option<String>,
-    pub task_state: Option<String>,
-    pub start_time: Option<String>,
-    pub complete_time: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub image_id: Option<String>,
-    pub snapshot_id: Option<String>,
-    pub delete_replaced_root_volume: Option<bool>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#Snapshot")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateSnapshotOutput {
@@ -2675,6 +2472,72 @@ pub struct TransitGatewayPolicyRule {
 pub struct TransitGatewayPolicyRuleMetaData {
     pub meta_data_key: Option<String>,
     pub meta_data_value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayPrefixListReference")]
+#[derive(Debug, Clone, Default)]
+pub struct TransitGatewayPrefixListReference {
+    pub transit_gateway_route_table_id: Option<String>,
+    pub prefix_list_id: Option<String>,
+    pub prefix_list_owner_id: Option<String>,
+    pub state: Option<String>,
+    pub blackhole: Option<bool>,
+    pub transit_gateway_attachment: Option<TransitGatewayPrefixListAttachment>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayPrefixListAttachment")]
+#[derive(Debug, Clone, Default)]
+pub struct TransitGatewayPrefixListAttachment {
+    pub transit_gateway_attachment_id: Option<String>,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRoute")]
+#[derive(Debug, Clone, Default)]
+pub struct TransitGatewayRoute {
+    pub destination_cidr_block: Option<String>,
+    pub prefix_list_id: Option<String>,
+    pub transit_gateway_route_table_announcement_id: Option<String>,
+    pub transit_gateway_attachments: Option<Vec<TransitGatewayRouteAttachment>>,
+    pub r#type: Option<String>,
+    pub state: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRouteAttachment")]
+#[derive(Debug, Clone, Default)]
+pub struct TransitGatewayRouteAttachment {
+    pub resource_id: Option<String>,
+    pub transit_gateway_attachment_id: Option<String>,
+    pub resource_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRouteTable")]
+#[derive(Debug, Clone, Default)]
+pub struct TransitGatewayRouteTable {
+    pub transit_gateway_route_table_id: Option<String>,
+    pub transit_gateway_id: Option<String>,
+    pub state: Option<String>,
+    pub default_association_route_table: Option<bool>,
+    pub default_propagation_route_table: Option<bool>,
+    pub creation_time: Option<::aws_smithy_types::DateTime>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRouteTableAnnouncement")]
+#[derive(Debug, Clone, Default)]
+pub struct TransitGatewayRouteTableAnnouncement {
+    pub transit_gateway_route_table_announcement_id: Option<String>,
+    pub transit_gateway_id: Option<String>,
+    pub core_network_id: Option<String>,
+    pub peer_transit_gateway_id: Option<String>,
+    pub peer_core_network_id: Option<String>,
+    pub peering_attachment_id: Option<String>,
+    pub announcement_direction: Option<String>,
+    pub transit_gateway_route_table_id: Option<String>,
+    pub state: Option<String>,
+    pub creation_time: Option<::aws_smithy_types::DateTime>,
+    pub tags: Option<Vec<Tag>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#VerifiedAccessSseSpecificationRequest")]
@@ -4103,6 +3966,14 @@ pub struct ScheduledInstance {
     pub term_end_date: Option<::aws_smithy_types::DateTime>,
     pub term_start_date: Option<::aws_smithy_types::DateTime>,
     pub total_scheduled_instance_hours: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#MaxRulesUpdate")]
+#[derive(Debug, Clone, Default)]
+pub struct MaxRulesUpdate {
+    pub value: Option<i32>,
+    pub status: Option<String>,
+    pub message: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#CreateVolumePermission")]

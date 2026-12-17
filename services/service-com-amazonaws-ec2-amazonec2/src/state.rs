@@ -2176,6 +2176,14 @@ pub use vpc_internet_path::*;
 pub mod network_acls;
 pub use network_acls::*;
 
+/// One security group's OWN limit on the rules it may hold in a direction (`MaxRules`): the
+/// statuses the update that sets or removes it reports, the bounds a request for one is held
+/// to, the limit every writer of a rule is weighed against, and the clock-owed settlement of
+/// an update in flight. Re-exported, so a handler reaches them as `crate::state::<item>` like
+/// every other primitive of this module.
+pub mod security_group_max_rules;
+pub use security_group_max_rules::*;
+
 /// The internet gateway store's own primitives — the id prefix, the `ResourceType` a tag
 /// specification may name, the bounds, the byte charge, the one writer and the error channel
 /// `CreateInternetGateway` and `DescribeInternetGateways` share. Re-exported, so a handler

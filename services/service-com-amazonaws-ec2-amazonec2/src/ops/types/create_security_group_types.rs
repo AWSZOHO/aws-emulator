@@ -18,6 +18,7 @@ pub struct CreateSecurityGroupInput {
     pub group_name: String,
     pub vpc_id: Option<String>,
     pub tag_specifications: Option<Vec<TagSpecification>>,
+    pub max_rules: Option<i32>,
     pub dry_run: Option<bool>,
 }
 
@@ -27,5 +28,6 @@ pub struct CreateSecurityGroupOutput {
     pub group_id: Option<String>,
     pub tags: Option<Vec<Tag>>,
     pub security_group_arn: Option<String>,
+    pub max_rules: Option<i32>,
 }
 

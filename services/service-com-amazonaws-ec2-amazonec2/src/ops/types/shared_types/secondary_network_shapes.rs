@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The shapes of a secondary network: its CIDR associations, its network ACLs and
-//! their entries, and its subnets.
+//! The shapes of a secondary network: its CIDR block associations, its network ACLs and
+//! the secondary subnets it holds.
 //!
 //! A part of [`super`], which holds the shapes more than one operation reaches: the
 //! parent re-exports everything declared here, so every path that named one of these

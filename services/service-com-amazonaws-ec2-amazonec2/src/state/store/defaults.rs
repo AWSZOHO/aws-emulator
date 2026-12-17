@@ -185,6 +185,9 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             image_client_tokens: HashMap::new(),
             images_in_recycle_bin: BTreeMap::new(),
             security_groups: BTreeMap::new(),
+            // A fresh account holds no security group, so no group has an update to its own
+            // rule limit in flight.
+            security_group_max_rules_updates: BTreeMap::new(),
             // A fresh account holds exactly the network ACLs its VPCs come with, which
             // `insert_vpc` writes as each VPC is stored — including the default VPC the
             // default network below seeds.

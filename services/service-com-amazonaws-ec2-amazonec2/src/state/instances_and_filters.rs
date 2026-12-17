@@ -1457,6 +1457,10 @@ impl ComAmazonawsEc2Amazonec2State {
         // passed, whether or not anybody called — the same contract as the exclusion move
         // above.
         self.complete_due_vpc_block_public_access_option_updates(now);
+        // A security group's own `MaxRules` update, which `ModifySecurityGroupAttribute` and
+        // `ResetSecurityGroupAttribute` answer as `modify-in-progress`, settles once its due
+        // instant has passed — whether or not anybody called — on the same terms.
+        self.materialize_due_security_group_max_rules_updates(now);
         // An association `CreateLocalGatewayRouteTableVpcAssociation` answered as
         // `associating` reaches `associated` once its due instant has passed, whether or not
         // anybody called — the same contract as the `pending` VPC above.
