@@ -14,7 +14,7 @@
 //! omission — its members with the values the request carried. Nothing else from the
 //! request enters either sentence.
 
-use super::member_path;
+use super::{member_path, ABSENT_VALUE_RENDERING};
 
 /// The sentence WAF answers an ARN that is well formed but names a resource of a kind
 /// this request cannot address: the fixed text `Invalid ARN provided for `, the request
@@ -33,8 +33,9 @@ pub fn invalid_arn_for_request(request_shape: &str, arn: &str) -> String {
 ///
 /// Each member is named in lowerCamel — the same casing a validation clause spells a
 /// member path in ([`member_path`]), so `ARN` reads `aRN` — in the order the model
-/// declares them, and a member the request did not carry is rendered `null`. Only values
-/// the request itself supplied appear; nothing is taken from the store.
+/// declares them, and a member the request did not carry is rendered as
+/// [`ABSENT_VALUE_RENDERING`]. Only values the request itself supplied appear; nothing is
+/// taken from the store.
 pub fn critical_information_missing(request_shape: &str, members: &[(&str, Option<&str>)]) -> String {
     let rendered: Vec<String> = members
         .iter()
@@ -42,7 +43,7 @@ pub fn critical_information_missing(request_shape: &str, members: &[(&str, Optio
             format!(
                 "{}={}",
                 member_path(member),
-                value.unwrap_or(ABSENT_MEMBER_VALUE)
+                value.unwrap_or(ABSENT_VALUE_RENDERING)
             )
         })
         .collect();
@@ -51,10 +52,6 @@ pub fn critical_information_missing(request_shape: &str, members: &[(&str, Optio
         rendered.join(", ")
     )
 }
-
-/// How a member the request did not carry is rendered in
-/// [`critical_information_missing`].
-const ABSENT_MEMBER_VALUE: &str = "null";
 
 /// The sentence WAF answers a request that addresses a resource of an account it
 /// cannot resolve for the caller: entirely fixed text, naming no value the request

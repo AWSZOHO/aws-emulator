@@ -16,7 +16,10 @@
 //! What this gate does NOT take over is whether the value IS a scope: that is a
 //! modelled constraint on the `Scope` member, which the request boundary refuses
 //! before any handler and states in the request validator's own envelope. The gate
-//! takes WAF's own precondition and nothing else.
+//! takes WAF's own precondition and nothing else — and where an operation ALSO judges
+//! the scope value itself, or the resource its request addresses, that judgement is
+//! composed onto this one by the service wiring and both travel in the one gate
+//! ([`super::reference_gate`]), so no operation is wrapped twice.
 //!
 //! # Why a gate rather than the service's refusal seam
 //!
@@ -54,17 +57,8 @@ use smithy_server_runtime::{
     BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext, Service,
 };
 
-use crate::ops::types::{WAFInvalidParameterException, SCHEMA_WAF_INVALID_PARAMETER_EXCEPTION};
-
-/// The HTTP status `WAFInvalidParameterException` is answered with
-/// (`smithy_query(query="operation",operation="UpdateWebACL")`: `errorKind` client,
-/// `httpError` 400) — restated here because serializing a modelled error takes its
-/// status as an argument.
-const INVALID_PARAMETER_STATUS: u16 = 400;
-
-/// The wire error code (`__type`) of that shape, as every operation's error channel
-/// renders it.
-const INVALID_PARAMETER_CODE: &str = "WAFInvalidParameterException";
+use crate::ops::types::WAFInvalidParameterException;
+use crate::service::reference_gate::invalid_parameter_response;
 
 /// How one operation's input names the `Scope` it asks about: `None` for an input that
 /// may leave it out (a web ACL addressed by its ARN alone), in which case the request
@@ -82,9 +76,6 @@ pub struct ScopeGate<Inner: Operation> {
     /// Reads the `Scope` member off this operation's own input, which only the service
     /// wiring the gate can name.
     scope_of: ScopeOf<Inner::Input>,
-    /// Whether this gate judges the scope VALUE as well as the endpoint; see
-    /// [`Self::judging_the_value`].
-    judges_value: bool,
 }
 
 impl<Inner: Operation> ScopeGate<Inner> {
@@ -94,27 +85,6 @@ impl<Inner: Operation> ScopeGate<Inner> {
         Self {
             operation,
             scope_of,
-            judges_value: false,
-        }
-    }
-
-    /// [`Self::over`] for an operation whose refusal for a value WAF READS as a scope
-    /// but will not act on is WAF's own bad-parameter refusal rather than the request
-    /// validator's value-set clause: the global namespace's own token
-    /// ([`crate::state::SCOPE_GLOBAL_NAMESPACE`]).
-    ///
-    /// The judgement is the shared one every scoped operation makes
-    /// ([`crate::service::requests::judge_scope`]), and it is made HERE because the
-    /// boundary walk runs every modelled constraint before the handler: the `Scope`
-    /// member is a modelled enum, so a value outside it is answered by the validator's
-    /// generic clause unless something ahead of that walk answers it first. A token WAF's
-    /// scope vocabulary does not carry at all is left to that walk, which states it in
-    /// the validator's own envelope — the answer WAF gives for it.
-    pub fn judging_the_value(operation: Inner, scope_of: ScopeOf<Inner::Input>) -> Self {
-        Self {
-            operation,
-            scope_of,
-            judges_value: true,
         }
     }
 
@@ -140,53 +110,26 @@ impl<Inner: Operation> ScopeGate<Inner> {
         drop(deserializer);
         let input = read.ok()?;
         let scope = (self.scope_of)(&input)?;
-        if self.judges_value {
-            // The whole judgement, value included ([`Self::judging_the_value`]): WAF's own
-            // parameter refusal is answered here, and the validator's value-set clause is
-            // left to the walk behind the gate.
-            return match crate::service::requests::judge_scope(scope, ctx.parts()) {
-                Err(crate::service::requests::ScopeRefusal::Parameter(refusal)) => {
-                    Some(self.answer(svc, req, &refusal))
-                }
-                Err(crate::service::requests::ScopeRefusal::Constraint(_)) | Ok(()) => None,
-            };
-        }
         let refusal = crate::service::requests::scope_served_here(scope, ctx.parts()).err()?;
         Some(self.answer(svc, req, &refusal))
     }
 
-    /// The scope refusal on the wire: the modelled shape, its schema, its wire code and
-    /// its modelled status — the SAME four facts the framework's own error tail renders
-    /// a modelled failure from, so this is the answer the handler behind the gate gives
-    /// for the same request.
+    /// The scope refusal on the wire, rendered the one way this service answers WAF's own
+    /// parameter refusals from a gate
+    /// ([`crate::service::reference_gate::invalid_parameter_response`]).
     fn answer(
         &self,
         svc: &dyn Service,
         req: &RtRequest,
         refusal: &WAFInvalidParameterException,
     ) -> RtResponse {
-        // The record the operation's own sequence would have made: this answers ahead
-        // of `ErasedOperation::run`, which is where the framework classifies an
-        // outcome. Nothing the caller sent is logged — which operation refused, and
-        // which class it refused with, are what a reader needs.
-        ::tracing::info!(
-            operation = Inner::NAME,
-            outcome = INVALID_PARAMETER_CODE,
-            status = INVALID_PARAMETER_STATUS,
-            "refused a request naming a scope this endpoint does not serve"
-        );
-        let protocol = svc.definition().protocol();
-        match protocol.serialize_error(
+        invalid_parameter_response(
+            svc,
+            req,
+            Inner::NAME,
             refusal,
-            &SCHEMA_WAF_INVALID_PARAMETER_EXCEPTION,
-            INVALID_PARAMETER_CODE,
-            INVALID_PARAMETER_STATUS,
-        ) {
-            Ok(response) => response,
-            Err(unserializable) => svc
-                .definition()
-                .framework_error_response(unserializable, req),
-        }
+            "refused a request naming a scope this endpoint does not serve",
+        )
     }
 }
 

@@ -78,6 +78,9 @@ pub mod metrics;
 /// The resource of ANOTHER service a web ACL is put in front of, resolved with the
 /// service that owns it — which is the only place its existence is known.
 pub mod protected_resources;
+/// Where the RESOURCE a request addresses is resolved: ahead of the request boundary's
+/// own report of the member carrying it, which is the order WAF takes the two in.
+pub mod reference_gate;
 /// The judgement every operation makes about the request itself, before it resolves
 /// anything the request names: the `Scope` against the endpoint it was signed for.
 pub mod requests;
@@ -86,6 +89,7 @@ pub mod requests;
 pub mod scope_gate;
 pub mod sqli;
 
+use reference_gate::ReferenceGate;
 use scope_gate::ScopeGate;
 use smithy_server_runtime::{
     http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
@@ -104,12 +108,13 @@ const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// Every operation whose `Scope` RESOLVES a namespace, each the same operation the
-    /// generated table holds and built from the same shared engine, wrapped in
-    /// [`ScopeGate`] so that namespace is judged before the request boundary refuses
-    /// anything else about the request. Keyed by the routing key the protocol resolves
-    /// — the key the generated table uses — so a wrapped operation cannot be filed
-    /// under a key no request resolves.
+    /// Every operation WAF takes a precondition about ahead of the request boundary —
+    /// the namespace its `Scope` RESOLVES in, and the resource its request ADDRESSES —
+    /// each the same operation the generated table holds and built from the same shared
+    /// engine, wrapped in [`ScopeGate`] and [`ReferenceGate`] so those preconditions are
+    /// judged before the request boundary refuses anything else about the request. Keyed
+    /// by the routing key the protocol resolves — the key the generated table uses — so a
+    /// wrapped operation cannot be filed under a key no request resolves.
     gated: OperationRoutingTable,
 }
 
@@ -134,23 +139,97 @@ macro_rules! gate_required_scope {
     };
 }
 
-/// [`gate_required_scope`] for an operation whose handler judges the scope VALUE itself —
-/// the refusal for the global namespace's own token is WAF's bad-parameter one rather than
-/// the request validator's value-set clause ([`ScopeGate::judging_the_value`]).
+/// Wire one operation per line into `table`, each wrapped in [`ReferenceGate`] over what
+/// WAF judges about its request ahead of the boundary, keyed by its operation shape name —
+/// the routing key `ServerProtocol::routing_key` resolves and the generated table is keyed
+/// by.
+///
+/// Each line pairs the operation with the judgement its own input takes
+/// (`crate::state::judge_resource_arn` and its siblings), because only this wiring can
+/// name that input's members. Used directly for the operations that name no `Scope` at all,
+/// or whose handler orders the scope itself, and through the macros below — which compose
+/// the scope precondition onto the same judgement — for the rest, so no operation is
+/// wrapped twice.
+macro_rules! gate_reference {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $reference:expr),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
+                ::std::boxed::Box::new(ReferenceGate::over(
+                    crate::ops::$module::$operation::new(Arc::clone(&$engine)),
+                    $reference,
+                )) as ::std::boxed::Box<dyn ErasedOperation>,
+            );
+        )+
+    };
+}
+
+/// [`gate_reference`] for an operation that also RESOLVES something in the namespace its
+/// `Scope` names, so both preconditions apply. ONE gate judges both, in the order WAF takes
+/// them: the scope first — it is about the endpoint the request reached rather than about
+/// anything the request names — and the reference second, both before the request boundary
+/// reports anything else.
+///
+/// For the operations whose model marks `Scope` `@required`, so the input carries it
+/// outright.
+macro_rules! gate_required_scope_and_reference {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $reference:expr),+ $(,)?) => {
+        $(
+            gate_reference!($table, $engine, $module::$operation => |input, ctx| {
+                crate::service::requests::scope_served_here(&input.scope, ctx.parts())?;
+                let reference: reference_gate::ReferenceOf<
+                    <crate::ops::$module::$operation<Eng> as Operation>::Input,
+                > = $reference;
+                reference(input, ctx)
+            });
+        )+
+    };
+}
+
+/// [`gate_required_scope_and_reference`] for an operation whose `Scope` is optional
+/// because the request may address its target by ARN instead
+/// ([`gate_optional_scope`]): a request that names no scope names no namespace to judge.
+macro_rules! gate_optional_scope_and_reference {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $reference:expr),+ $(,)?) => {
+        $(
+            gate_reference!($table, $engine, $module::$operation => |input, ctx| {
+                if let Some(scope) = input.scope.as_deref() {
+                    crate::service::requests::scope_served_here(scope, ctx.parts())?;
+                }
+                let reference: reference_gate::ReferenceOf<
+                    <crate::ops::$module::$operation<Eng> as Operation>::Input,
+                > = $reference;
+                reference(input, ctx)
+            });
+        )+
+    };
+}
+
+/// [`gate_required_scope_and_reference`] for an operation whose handler judges the scope
+/// VALUE itself — the refusal for the global namespace's own token is WAF's bad-parameter
+/// one rather than the request validator's value-set clause
+/// ([`crate::service::requests::judge_scope`]), while a token WAF's scope vocabulary does
+/// not carry at all is left to the boundary, which states it in the validator's own
+/// envelope.
 ///
 /// It is the gate rather than the operation's input declaration that makes this judgement,
 /// because the input declaration is rendered from the model and is rewritten by every
 /// model update, while this wiring is this file's own.
-macro_rules! gate_judged_scope {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+macro_rules! gate_judged_scope_and_reference {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $reference:expr),+ $(,)?) => {
         $(
-            $table.add_operation(
-                <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                ::std::boxed::Box::new(ScopeGate::judging_the_value(
-                    crate::ops::$module::$operation::new(Arc::clone(&$engine)),
-                    |input| Some(input.scope.as_str()),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
+            gate_reference!($table, $engine, $module::$operation => |input, ctx| {
+                match crate::service::requests::judge_scope(&input.scope, ctx.parts()) {
+                    Err(crate::service::requests::ScopeRefusal::Parameter(refusal)) => {
+                        return Err(refusal);
+                    }
+                    Err(crate::service::requests::ScopeRefusal::Constraint(_)) | Ok(()) => {}
+                }
+                let reference: reference_gate::ReferenceOf<
+                    <crate::ops::$module::$operation<Eng> as Operation>::Input,
+                > = $reference;
+                reference(input, ctx)
+            });
         )+
     };
 }
@@ -185,6 +264,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // [`scope_gate`]'s own docs: `CreateWebACL`, which mints into a namespace
         // rather than resolving in one, and `GetTopPathStatisticsByTraffic`, whose
         // target is an ARN judged against the scope ahead of this precondition.
+        //
+        // The ones that also address their target by a reference WAF resolves ahead of
+        // the request boundary are wired with that judgement beside the scope, below.
         gate_required_scope!(
             gated,
             engine,
@@ -194,59 +276,145 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             create_regex_pattern_set::CreateRegexPatternSet,
             create_rule_group::CreateRuleGroup,
             delete_api_key::DeleteAPIKey,
-            delete_ip_set::DeleteIPSet,
-            delete_regex_pattern_set::DeleteRegexPatternSet,
-            delete_rule_group::DeleteRuleGroup,
-            delete_web_acl::DeleteWebACL,
             describe_all_managed_products::DescribeAllManagedProducts,
             describe_managed_products_by_vendor::DescribeManagedProductsByVendor,
             describe_managed_rule_group::DescribeManagedRuleGroup,
             get_decrypted_api_key::GetDecryptedAPIKey,
-            get_event::GetEvent,
             get_event_actor::GetEventActor,
-            get_ip_set::GetIPSet,
-            get_managed_rule_set::GetManagedRuleSet,
-            get_rate_based_statement_managed_keys::GetRateBasedStatementManagedKeys,
-            get_regex_pattern_set::GetRegexPatternSet,
             get_revenue_statistics_summary::GetRevenueStatisticsSummary,
             get_revenue_statistics_time_series::GetRevenueStatisticsTimeSeries,
-            get_sampled_requests::GetSampledRequests,
             list_api_keys::ListAPIKeys,
             list_available_managed_rule_group_versions::ListAvailableManagedRuleGroupVersions,
             list_available_managed_rule_groups::ListAvailableManagedRuleGroups,
             list_event_actors::ListEventActors,
             list_events::ListEvents,
-            list_events_by_web_acl::ListEventsByWebACL,
             list_ip_sets::ListIPSets,
             list_logging_configurations::ListLoggingConfigurations,
             list_managed_rule_sets::ListManagedRuleSets,
             list_regex_pattern_sets::ListRegexPatternSets,
             list_rule_groups::ListRuleGroups,
             list_settlement_records::ListSettlementRecords,
-            put_managed_rule_set_versions::PutManagedRuleSetVersions,
-            update_ip_set::UpdateIPSet,
-            update_managed_rule_set_version_expiry_date::UpdateManagedRuleSetVersionExpiryDate,
-            update_regex_pattern_set::UpdateRegexPatternSet,
-            update_rule_group::UpdateRuleGroup,
+        );
+        // Every scoped operation that ADDRESSES one stored resource: by the ARN member
+        // its request carries, or by the name and id its ARN is composed from. Both are
+        // the one judgement WAF makes before the request boundary reports the member
+        // carrying the reference ([`reference_gate`]).
+        gate_required_scope_and_reference!(
+            gated,
+            engine,
+            delete_ip_set::DeleteIPSet =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            delete_regex_pattern_set::DeleteRegexPatternSet =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            delete_rule_group::DeleteRuleGroup =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            delete_web_acl::DeleteWebACL =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            get_event::GetEvent =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
+            get_ip_set::GetIPSet =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            get_managed_rule_set::GetManagedRuleSet =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            get_rate_based_statement_managed_keys::GetRateBasedStatementManagedKeys =>
+                |input, _ctx| crate::state::judge_composed_reference(
+                    &input.web_acl_name,
+                    &input.web_acl_id,
+                ),
+            get_regex_pattern_set::GetRegexPatternSet =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            get_sampled_requests::GetSampledRequests =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
+            list_events_by_web_acl::ListEventsByWebACL =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
+            put_managed_rule_set_versions::PutManagedRuleSetVersions =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            update_ip_set::UpdateIPSet =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            update_managed_rule_set_version_expiry_date::UpdateManagedRuleSetVersionExpiryDate =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            update_regex_pattern_set::UpdateRegexPatternSet =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+            update_rule_group::UpdateRuleGroup =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
         );
         // `UpdateWebACL` judges the scope VALUE as well: the global namespace's own token
         // is WAF's own bad-parameter refusal there, which the handler words from
         // `Field`/`Parameter`/`Reason`, so it must be answered ahead of the boundary's
         // generic enum clause. The two sibling web ACL operations that answer the same
         // way (`GetWebACL`, `ListWebACLs`) take the scope optionally and are wired below.
-        gate_judged_scope!(gated, engine, update_web_acl::UpdateWebACL);
+        gate_judged_scope_and_reference!(
+            gated,
+            engine,
+            update_web_acl::UpdateWebACL =>
+                |input, _ctx| crate::state::judge_composed_reference(&input.name, &input.id),
+        );
+        // The operations that address a resource with NO namespace to judge beside it:
+        // an ARN carries its own namespace, so the reference is the whole precondition.
+        // `GetTopPathStatisticsByTraffic` is here although it names a `Scope`, because
+        // its handler judges the ARN against that scope itself and then the scope
+        // against the endpoint — an order this gate leaves untouched by taking only the
+        // ARN's form.
+        gate_reference!(
+            gated,
+            engine,
+            associate_web_acl::AssociateWebACL => |input, _ctx| {
+                // The web ACL first, as the handler judges the pair: the ARN of the web
+                // ACL being put in front of the resource, then the PROTECTED resource's
+                // own ARN, which names a resource of another service and so is judged
+                // against the forms a web ACL can front.
+                crate::state::judge_resource_arn(&input.web_acl_arn)?;
+                crate::state::judge_protected_resource_arn(&input.resource_arn)
+            },
+            delete_firewall_manager_rule_groups::DeleteFirewallManagerRuleGroups =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
+            delete_logging_configuration::DeleteLoggingConfiguration =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
+            delete_permission_policy::DeletePermissionPolicy =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
+            disassociate_web_acl::DisassociateWebACL =>
+                |input, _ctx| crate::state::judge_protected_resource_arn(&input.resource_arn),
+            get_logging_configuration::GetLoggingConfiguration =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
+            get_permission_policy::GetPermissionPolicy =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
+            get_top_path_statistics_by_traffic::GetTopPathStatisticsByTraffic =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
+            get_web_acl_for_resource::GetWebACLForResource =>
+                |input, _ctx| crate::state::judge_protected_resource_arn(&input.resource_arn),
+            list_resources_for_web_acl::ListResourcesForWebACL =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.web_acl_arn),
+            list_tags_for_resource::ListTagsForResource =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
+            put_logging_configuration::PutLoggingConfiguration =>
+                |input, _ctx| crate::state::judge_resource_arn(
+                    &input.logging_configuration.resource_arn,
+                ),
+            put_permission_policy::PutPermissionPolicy =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
+            tag_resource::TagResource =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
+            untag_resource::UntagResource =>
+                |input, _ctx| crate::state::judge_resource_arn(&input.resource_arn),
+        );
         // `ListWebACLs` is gated here rather than above although its model marks `Scope`
         // `@required`: it reads its input through `ListWebACLsWireInput`, which keeps an
         // absent scope as the absence it is so the handler can report the omission against
         // the request itself (`crate::state::critical_information_missing`) instead of the
         // request validator's member envelope. A request that names no scope names no
         // namespace for this gate to judge, which is exactly what the optional form says.
-        gate_optional_scope!(
+        gate_optional_scope!(gated, engine, list_web_ac_ls::ListWebACLs);
+        // The two operations that address their target EITHER by ARN or by the triple,
+        // so both the namespace and the reference are optional: a request carrying no ARN
+        // carries nothing for this gate to judge, and an incomplete triple is reported
+        // against the request itself by the handler.
+        gate_optional_scope_and_reference!(
             gated,
             engine,
-            get_rule_group::GetRuleGroup,
-            get_web_acl::GetWebACL,
-            list_web_ac_ls::ListWebACLs,
+            get_rule_group::GetRuleGroup =>
+                |input, _ctx| crate::state::judge_optional_resource_arn(input.arn.as_deref()),
+            get_web_acl::GetWebACL =>
+                |input, _ctx| crate::state::judge_optional_resource_arn(input.arn.as_deref()),
         );
         Self {
             entry: crate::ServiceDefinition::new(engine),
@@ -291,8 +459,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<&dyn ErasedOperation> {
         // NOT a re-route: the key is the one the generated table's own protocol
         // resolves, and the operation it names is the one served — wrapped in
-        // [`ScopeGate`], so the namespace the request asks about is judged before the
-        // request boundary refuses anything else about it. An operation the model names
+        // [`ScopeGate`] and [`ReferenceGate`], so the namespace the request asks about
+        // and the resource it addresses are judged before the request boundary refuses
+        // anything else about it. An operation the model names
         // and that table does not resolves to `None` here and is served by the
         // generated table unchanged.
         let key = self.entry.protocol().routing_key(req).ok()?;

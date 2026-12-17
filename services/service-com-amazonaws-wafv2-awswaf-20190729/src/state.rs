@@ -4046,6 +4046,33 @@ pub fn invalid_arn_exception(arn: &str) -> WAFInvalidParameterException {
     invalid_parameter_exception(FIELD_RESOURCE_ARN, arn, ARN_NOT_VALID_REASON)
 }
 
+/// How a value the response reports on but the REQUEST did not carry is rendered inside
+/// a message WAF composes from the response's own members.
+///
+/// The message of [`invalid_parameter_exception`] is built from `Field`, `Parameter` and
+/// `Reason`, so a `Parameter` the request supplied no value for still occupies its place
+/// in the sentence — as does a member a request-shape refusal renders
+/// ([`critical_information_missing`]).
+pub const ABSENT_VALUE_RENDERING: &str = "null";
+
+/// [`invalid_arn_exception`] for a request that supplied NO ARN to reject: the same
+/// `Field` and `Reason`, no `Parameter` member at all, and a message carrying
+/// [`ABSENT_VALUE_RENDERING`] in its place.
+///
+/// A request that addresses its target by members rather than by an ARN carries no ARN
+/// for `Parameter` ("the invalid parameter that resulted in the exception", that member's
+/// own doc) to echo, so WAF answers one with the member absent.
+pub fn unresolvable_arn_exception() -> WAFInvalidParameterException {
+    WAFInvalidParameterException {
+        parameter: None,
+        ..invalid_parameter_exception(
+            FIELD_RESOURCE_ARN,
+            ABSENT_VALUE_RENDERING,
+            ARN_NOT_VALID_REASON,
+        )
+    }
+}
+
 /// The prefix a logging destination's own NAME has to carry, from the
 /// `PutLoggingConfiguration` and `LoggingConfiguration` documentation
 /// (`smithy_query(query="doc",shape="LoggingConfiguration")`): "the name that you

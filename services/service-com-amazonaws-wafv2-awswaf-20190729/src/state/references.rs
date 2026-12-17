@@ -17,6 +17,11 @@
 //! Each reader answers `None` for a value that is no wafv2 resource ARN at all, so a
 //! caller that needs to tell "not an ARN" from "an ARN of the wrong X" asks
 //! [`is_wafv2_resource_arn`] first.
+//!
+//! The `judge_*` functions at the end are that first reading stated as the refusal WAF
+//! answers for it, so the one judgement can be made wherever WAF makes it: by the handler
+//! that resolves the reference, and ahead of the request boundary for the member carrying
+//! it (`crate::service::reference_gate`).
 
 use super::*;
 
@@ -55,21 +60,41 @@ pub fn reference_of_another_namespace(value: &str, scope: &str, request_region: 
     is_wafv2_resource_arn(value) && !addresses_namespace(value, scope, request_region)
 }
 
+/// The longest value WAF reads as a resource ARN at all, which is the ceiling every
+/// member carrying one declares (`smithy_query(query="shape",shape="ResourceArn")` →
+/// `@length(20..2048)`).
+///
+/// A longer value is not an ARN that is merely too long for the member: WAF answers it
+/// the way it answers every other value it cannot read as an ARN
+/// ([`invalid_arn_exception`]), which is why the bound is part of the form below rather
+/// than left to the member's own length clause.
+pub const RESOURCE_ARN_MAX_LENGTH: usize = 2048;
+
 /// `true` when `value` has the shape of a wafv2 resource ARN:
-/// `arn:<partition>:wafv2:<region>:<account>:<global|regional>/<kind>/<name>/<id>`.
+/// `arn:<partition>:wafv2:<region>:<account>:<global|regional>/<kind>/<name>/<id>`, no
+/// longer than [`RESOURCE_ARN_MAX_LENGTH`].
+///
+/// Every segment of that layout has to carry something: an ARN names a resource
+/// COMPLETELY — the partition, the region whose endpoint serves it and the account that
+/// owns it as much as its namespace, kind, name and id — and [`resource_arn`] mints every
+/// one of them, so a value leaving one empty names no resource and is an ARN WAF cannot
+/// read, whatever else it carries.
 ///
 /// `GetWebACL` separates the two ARN failures the model names: an ARN that is
 /// malformed is `WAFInvalidParameterException` ("Your request references an ARN
 /// that is malformed", from that error's own doc), while a well-formed ARN naming
 /// nothing stored is `WAFNonexistentItemException`.
 pub fn is_wafv2_resource_arn(value: &str) -> bool {
+    if value.len() > RESOURCE_ARN_MAX_LENGTH {
+        return false;
+    }
     let mut segments = value.split(':');
     let (
         Some("arn"),
         Some(partition),
         Some("wafv2"),
-        Some(_region),
-        Some(_account),
+        Some(region),
+        Some(account),
         Some(resource),
         None,
     ) = (
@@ -86,6 +111,8 @@ pub fn is_wafv2_resource_arn(value: &str) -> bool {
     };
     let resource_parts: Vec<&str> = resource.split('/').collect();
     !partition.is_empty()
+        && !region.is_empty()
+        && !account.is_empty()
         && resource_parts.len() == 4
         && matches!(resource_parts[0], "global" | "regional")
         && resource_parts[1..].iter().all(|part| !part.is_empty())
@@ -137,4 +164,63 @@ pub fn arn_account(value: &str) -> Option<&str> {
 /// account this emulator serves — the account every call it answers is made for.
 pub fn arn_names_another_account(value: &str) -> bool {
     arn_account(value).is_some_and(|account| account != ::engine::emulator_account_id())
+}
+
+/// `Ok(())` when `arn` is a wafv2 resource ARN a request may address a resource by, else
+/// the refusal WAF answers for one it cannot use at all
+/// ([`invalid_arn_exception`]).
+///
+/// The FORM alone ([`is_wafv2_resource_arn`], which the length a value can still be an
+/// ARN at is part of) — what the ARN names, and whether what it names exists, are later
+/// readings each operation makes for itself. WAF takes this one before the request
+/// boundary reports the ARN member's own modelled `@length` or `@pattern`, which is why it
+/// is stated as a judgement a gate can make from the input alone
+/// (`crate::service::reference_gate`): every value a caller can send that is no usable ARN
+/// is answered the same way, whatever its length.
+pub fn judge_resource_arn(arn: &str) -> Result<(), WAFInvalidParameterException> {
+    if is_wafv2_resource_arn(arn) {
+        return Ok(());
+    }
+    Err(invalid_arn_exception(arn))
+}
+
+/// [`judge_resource_arn`] for an ARN member a request may leave out: a request that
+/// carries none addresses its target some other way, so there is no reference to judge.
+pub fn judge_optional_resource_arn(arn: Option<&str>) -> Result<(), WAFInvalidParameterException> {
+    match arn {
+        Some(arn) => judge_resource_arn(arn),
+        None => Ok(()),
+    }
+}
+
+/// [`judge_resource_arn`] for an ARN naming a resource of ANOTHER service that a web ACL
+/// is put in front of: the same refusal, against the catalogue of forms a web ACL can
+/// front ([`protected_resource_type`]) and the same ceiling
+/// ([`RESOURCE_ARN_MAX_LENGTH`]) rather than against the wafv2 ARN form.
+pub fn judge_protected_resource_arn(arn: &str) -> Result<(), WAFInvalidParameterException> {
+    if arn.len() <= RESOURCE_ARN_MAX_LENGTH && protected_resource_type(arn).is_some() {
+        return Ok(());
+    }
+    Err(invalid_arn_exception(arn))
+}
+
+/// `Ok(())` when the members a request identifies its target by resolve to a resource ARN
+/// at all, else the refusal WAF answers for a reference it cannot resolve
+/// ([`unresolvable_arn_exception`]).
+///
+/// A request that names no ARN addresses its target by its name and its id inside a
+/// namespace, and the ARN of that resource is composed from exactly those
+/// ([`resource_arn`]): `…:<global|regional>/<kind>/<name>/<id>`. A name or an id that
+/// carries nothing contributes no segment, so the reference composes no ARN at all — and
+/// [`is_wafv2_resource_arn`] admits none with an empty segment. A value that is merely
+/// outside its member's modelled form still composes an ARN, so it is the request
+/// boundary that reports it, against the member it was sent in.
+pub fn judge_composed_reference(
+    name: &str,
+    id: &str,
+) -> Result<(), WAFInvalidParameterException> {
+    if name.is_empty() || id.is_empty() {
+        return Err(unresolvable_arn_exception());
+    }
+    Ok(())
 }
