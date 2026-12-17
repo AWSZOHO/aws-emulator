@@ -4,13 +4,14 @@
 //! is about.
 //!
 //! Almost every sentence [`super::refusal_wording`] states is keyed on the member or on the
-//! shape whose constraint a value broke, because that is what the rule belongs to. Three are
+//! shape whose constraint a value broke, because that is what the rule belongs to. Four are
 //! not: the recommendation requests weigh their own page size and their own enum members in
-//! their own words, and the report of cost and usage as such states its own granularity rule,
-//! while another request binding a member of the SAME shape under the SAME member path is
-//! refused by the front door's generic constraint report. Neither the member path nor the
-//! shape tells those apart, so the operation decides — and the tables that say which
-//! operations state them live here, away from the rows a member or a shape decides.
+//! their own words, the report of cost and usage as such states its own granularity rule, and
+//! the reads that query the index over a billing period word that period themselves, while
+//! another request binding a member of the SAME shape under the SAME member path is refused
+//! by the front door's generic constraint report. Neither the member path nor the shape tells
+//! those apart, so the operation decides — and the tables that say which operations state them
+//! live here, away from the rows a member or a shape decides.
 //!
 //! Only the layer that knows the operation asks them
 //! ([`super::refusal_wording::request_refusal`], reached for every modelled operation through
@@ -47,3 +48,28 @@ pub(super) const ENUM_MEMBERS_STATED_BY: &[&str] = &["GetReservationPurchaseReco
 /// granularity of its own outside that set is reported in the front door's generic constraint
 /// report rather than in this sentence. Which is why this table is by operation.
 pub(super) const GRANULARITY_STATED_BY: &[&str] = &["GetCostAndUsage"];
+
+/// The operations whose own sentences word a request's TIME PERIOD
+/// (`super::refusal_wording`'s period sentences: the whole period absent, one of its two ends
+/// absent, and an end that is not a date): the reads that query the cost and usage index over
+/// a billing period — the report of cost and usage, the resource-level report beside it, and
+/// the cost category, dimension value and tag reads.
+///
+/// Every other request carrying a period — the two forecasts, the savings plans and
+/// reservation reports, the comparisons — binds the SAME `DateInterval` shape under the same
+/// member path and is refused for it by the front door, whose generic report names the member
+/// path and the requirement the value failed. Which is why this table is by operation: the tag
+/// read is recorded answering those sentences, while the usage forecast and the savings plans
+/// utilization details are recorded answering the generic report for the same member paths and
+/// the same values.
+///
+/// A date the modelled expression ADMITS and no calendar has reaches the HANDLER instead,
+/// wherever the period is read, and is answered with the service's sentence there — that
+/// refusal is the read's and not the front door's, so no row here decides it.
+pub(super) const TIME_PERIOD_STATED_BY: &[&str] = &[
+    "GetCostAndUsage",
+    "GetCostAndUsageWithResources",
+    "GetCostCategories",
+    "GetDimensionValues",
+    "GetTags",
+];

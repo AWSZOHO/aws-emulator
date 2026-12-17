@@ -43,8 +43,12 @@
 //!   before the bounds on it, the members themselves staying where the validating walk
 //!   found them ([`in_pattern_first_order`]).
 //!
-//! Each clause itself — the envelope, the member path, the requirement and the value — stays
-//! the framework's, so neither order can reword a constraint.
+//! ONE more is a WORD, and belongs to the shape rather than to the model text: the expression
+//! a `@pattern` clause quotes is the one this service PUBLISHES for that shape
+//! ([`PUBLISHED_PATTERNS`]), which for two of this model's shapes is not the `@pattern`
+//! literal. Everything else in the clause — the envelope, the member path, the requirement's
+//! wording and the value — stays the framework's, so neither the orders nor that expression
+//! can reword a constraint.
 
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{envelope, Violation, ViolationKind};
@@ -57,7 +61,7 @@ use smithy_server_runtime::{Refusal, Refused};
 use std::collections::HashMap;
 
 use super::served_operation::{
-    ENUM_MEMBERS_STATED_BY, GRANULARITY_STATED_BY, PAGE_SIZE_STATED_BY,
+    ENUM_MEMBERS_STATED_BY, GRANULARITY_STATED_BY, PAGE_SIZE_STATED_BY, TIME_PERIOD_STATED_BY,
 };
 use crate::ops::get_dimension_values::{ADMISSIBLE_CONTEXTS, CONTEXT_REJECTION_MESSAGE};
 use crate::ops::types::{
@@ -65,7 +69,7 @@ use crate::ops::types::{
     LOOKBACK_PERIOD_IN_DAYS_VALUES, OFFERING_CLASS_VALUES, PAYMENT_OPTION_VALUES,
     TERM_IN_YEARS_VALUES,
 };
-use crate::state::invalid_time_period_date;
+use crate::state::{invalid_time_period_date, SERVICE_ARN_PATTERN};
 
 /// The error code every refusal worded here carries. The framework picks the same code for
 /// a constraint refusal, so a row that only rewords the message keeps the code a client
@@ -137,6 +141,72 @@ const RESOURCE_TAG_PATTERN: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
 /// The `@pattern` of `YearMonthDay`, the shape both members of every `DateInterval` target
 /// (`smithy_query(query="shape", shape="YearMonthDay")`).
 const YEAR_MONTH_DAY_PATTERN: &str = r"^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}:\d{2}Z)?$";
+
+/// The expression Cost Explorer PUBLISHES for `YearMonthDay`: the declared one without the
+/// `^`…`$` pair the model writes around it, which is the form its own refusals of a date
+/// member quote — pinned here as text and checked against that derivation in this module's
+/// own table test.
+const PUBLISHED_YEAR_MONTH_DAY_PATTERN: &str = r"(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}:\d{2}Z)?";
+
+/// The `@pattern` of `Arn`, the shape every member naming a resource of THIS service targets
+/// — a cost category operation's `CostCategoryArn`, a tagging operation's `ResourceArn`
+/// (`smithy_query(query="shape", shape="Arn")`, which also declares `@length(20, 2048)`).
+const ARN_PATTERN: &str = r"^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$";
+
+/// The expressions Cost Explorer PUBLISHES other than as the model writes them, each paired
+/// with the model's own.
+///
+/// What a service publishes belongs to the SHAPE the value was checked against, so a row
+/// holds for every member targeting that shape, in any operation and at any depth, and is
+/// keyed by the model's expression rather than by a member path:
+///
+/// * the ARN of a resource of this service is published narrowed to this service's own
+///   namespace and without the pair a whole-value expression is wrapped in — the same
+///   expression a HANDLER's refusal of an ARN of another namespace quotes
+///   (`crate::state::SERVICE_ARN_PATTERN`), so the two layers cannot advertise two different
+///   rules for one member;
+/// * the date a period is made of is published without that pair as well.
+///
+/// Every other expression of this model is published exactly as the model writes it, anchors
+/// included — the timestamp `ZonedDateTime` and the recommendation detail id among them — so
+/// this is a table of the two rather than a rule over anchors.
+///
+/// The CHECK always ran the model's pattern as written: a row only decides how the expression
+/// is QUOTED BACK.
+const PUBLISHED_PATTERNS: &[(&str, &str)] = &[
+    (ARN_PATTERN, SERVICE_ARN_PATTERN),
+    (YEAR_MONTH_DAY_PATTERN, PUBLISHED_YEAR_MONTH_DAY_PATTERN),
+];
+
+/// How a clause of this service quotes a `@pattern` back: the expression Cost Explorer
+/// publishes for the shape the value was checked against ([`PUBLISHED_PATTERNS`]), and the
+/// model's own text for every shape that publishes no expression of its own.
+fn quoted_pattern(declared: &str) -> String {
+    PUBLISHED_PATTERNS
+        .iter()
+        .find(|(modelled, _)| *modelled == declared)
+        .map_or_else(
+            || declared.to_string(),
+            |(_, published)| (*published).to_string(),
+        )
+}
+
+/// `violation` with its `@pattern` requirement quoting the expression this service publishes
+/// for that shape ([`quoted_pattern`]); every other violation unchanged.
+///
+/// The member path, the echoed value and the requirement's wording stay the framework's: only
+/// the expression inside the clause is the service's.
+fn quoting_the_published_pattern(violation: &Violation) -> Violation {
+    let ViolationKind::Pattern(declared) = &violation.kind else {
+        return violation.clone();
+    };
+    Violation {
+        path: violation.path.clone(),
+        kind: ViolationKind::Pattern(quoted_pattern(declared)),
+        value: violation.value.clone(),
+        sensitive: violation.sensitive,
+    }
+}
 
 /// What Cost Explorer answers a `BillingViewArn` that is not an ARN of the billing view
 /// kind.
@@ -210,16 +280,18 @@ pub fn service_refusal(violations: &[Violation]) -> Option<Refused> {
 }
 
 /// `violations` as this service states them: each enum's value set in the order this service
-/// lists that enum, and the clauses of one member with the expression its value had to match
+/// lists that enum, each `@pattern` requirement quoting the expression this service publishes
+/// for that shape, and the clauses of one member with the expression its value had to match
 /// before the bounds on it.
 ///
-/// The ONE place both orders are applied, so a refusal that reaches the centralized walk and
+/// The ONE place all three are applied, so a refusal that reaches the centralized walk and
 /// one worded with the request in hand ([`request_refusal`]) cannot state the same clauses
-/// in two different orders.
+/// in two different orders or quote one shape's expression two ways.
 fn in_this_services_order(violations: &[Violation]) -> Vec<Violation> {
     in_pattern_first_order(violations)
         .into_iter()
         .map(service_value_set)
+        .map(|violation| quoting_the_published_pattern(&violation))
         .collect()
 }
 
@@ -269,7 +341,11 @@ fn service_sentence(violation: &Violation) -> Option<String> {
         ViolationKind::MissingRequiredMember if path == METRICS_PATH => {
             Some(MISSING_METRICS_REFUSAL.to_string())
         }
-        // The period every report is asked over, and either of its two ends.
+        // The period every report is asked over, and either of its two ends, for an operation
+        // that words that period itself. WHICH operations state these is
+        // [`TIME_PERIOD_STATED_BY`]'s, asked by whoever knows the operation
+        // ([`request_refusal`]); a caller that does not know it keeps these sentences, which
+        // are what the member alone can say.
         ViolationKind::MissingRequiredMember if path == TIME_PERIOD_PATH => {
             Some(MISSING_TIME_PERIOD_REFUSAL.to_string())
         }
@@ -296,8 +372,9 @@ fn service_sentence(violation: &Violation) -> Option<String> {
         ViolationKind::Pattern(pattern) if pattern == RESOURCE_TAG_PATTERN => {
             Some(TAG_CHARACTER_SET_REFUSAL.to_string())
         }
-        // Either member of a request's time period: the service names the member's role in
-        // the period and the date format it accepts.
+        // Either member of a request's time period, for an operation that words the date
+        // rule itself: the service names the member's role in the period and the date format
+        // it accepts (see [`TIME_PERIOD_STATED_BY`], above).
         ViolationKind::Pattern(pattern) if pattern == YEAR_MONTH_DAY_PATTERN => {
             time_period_role(path).map(invalid_time_period_date)
         }
@@ -322,6 +399,23 @@ fn unsupported_granularity(violation: &Violation) -> bool {
             &violation.kind,
             ViolationKind::EnumValue(checked) if same_values(GRANULARITY_VALUES, checked)
         )
+}
+
+/// Whether `violation` is one of the three a request's TIME PERIOD earns a sentence of this
+/// service's for — the whole period absent, one of its two ends absent, or an end that is not
+/// a date — the fourth family of refusals whose sentence follows the OPERATION the request
+/// named rather than the member it is about (see `super::served_operation`'s
+/// [`TIME_PERIOD_STATED_BY`]).
+fn words_the_time_period(violation: &Violation) -> bool {
+    match &violation.kind {
+        ViolationKind::MissingRequiredMember => {
+            violation.path == TIME_PERIOD_PATH || time_period_role(&violation.path).is_some()
+        }
+        ViolationKind::Pattern(pattern) => {
+            pattern == YEAR_MONTH_DAY_PATTERN && time_period_role(&violation.path).is_some()
+        }
+        _ => false,
+    }
 }
 
 /// Whether `violation` is a `PageSize` outside the range `RecommendationsPageSize` declares
@@ -449,14 +543,15 @@ fn same_values(expected: &[&str], checked: &[String]) -> bool {
 ///   count, which is not a value any caller sent.
 ///
 /// `operation` is the operation the request named, which this path knows and
-/// [`service_refusal`] does not: it decides the three sentences that follow the operation
+/// [`service_refusal`] does not: it decides the four sentences that follow the operation
 /// rather than the member (`super::served_operation`'s [`PAGE_SIZE_STATED_BY`],
-/// [`ENUM_MEMBERS_STATED_BY`] and [`GRANULARITY_STATED_BY`]).
+/// [`ENUM_MEMBERS_STATED_BY`], [`GRANULARITY_STATED_BY`] and [`TIME_PERIOD_STATED_BY`]).
 ///
 /// Every other clause, the member paths, the requirements and the envelope stay the
 /// framework's, the clauses are stated in this service's own order
-/// ([`in_this_services_order`]'s two halves), and a member this service words itself still
-/// answers that sentence alone. `None` when the request breaks no modelled constraint.
+/// ([`in_this_services_order`]'s two halves) quoting the expressions it publishes
+/// ([`quoted_pattern`]), and a member this service words itself still answers that sentence
+/// alone. `None` when the request breaks no modelled constraint.
 pub fn request_refusal(
     echoed: Vec<(Violation, SubmittedEcho)>,
     lists: &HashMap<String, String>,
@@ -467,13 +562,16 @@ pub fn request_refusal(
         return None;
     }
     let sentence = echoed.iter().find_map(|(violation, _)| {
-        // The three sentences an operation of its own states belong to the operations that
+        // The four sentences an operation of its own states belong to the operations that
         // state them; for every other operation those members' refusals are the framework's
         // own report.
         if recommendations_page_size(violation) && !PAGE_SIZE_STATED_BY.contains(&operation) {
             return None;
         }
         if service_listed_enum(violation) && !ENUM_MEMBERS_STATED_BY.contains(&operation) {
+            return None;
+        }
+        if words_the_time_period(violation) && !TIME_PERIOD_STATED_BY.contains(&operation) {
             return None;
         }
         if unsupported_granularity(violation) {
@@ -500,10 +598,11 @@ pub fn request_refusal(
         // [`service_refusal`] states them in.
         &Refusal::Invalid(in_pattern_first_order(&stated).into_iter().cloned().collect()),
         &[input_schema],
-        // Cost Explorer quotes a `@pattern` requirement as the MODEL writes it, anchors
-        // included: the expression its recorded refusals advertise is the whole-value match
-        // the model declares.
-        |pattern| pattern.to_string(),
+        // A `@pattern` requirement quotes the expression Cost Explorer PUBLISHES for that
+        // shape ([`quoted_pattern`]), which for most of them is the model's own text — the
+        // same rendering [`service_refusal`] applies, asked here so an element shape's
+        // constraint set is quoted alike.
+        quoted_pattern,
         |collection| lists.get(collection).cloned(),
     )
 }
@@ -1040,6 +1139,9 @@ mod tests {
     /// Everything else keeps the framework's generic report untouched — including a
     /// same-named member of an UNRELATED shape, which is what stops a row written for one
     /// member from spreading to another added later.
+    ///
+    /// A member whose shape this service publishes an expression of its own for is stated
+    /// rather than kept, which is [`a_pattern_clause_quotes_the_published_expression`]'s.
     #[test]
     fn every_other_violation_keeps_the_generic_report() {
         let cases = [
@@ -1074,13 +1176,6 @@ mod tests {
                     ViolationKind::Pattern("^[\\S\\s]*$".to_string()),
                 ),
             ),
-            (
-                "a date-shaped pattern on a member that is not a period's start or end",
-                violation(
-                    "backfillFrom",
-                    ViolationKind::Pattern(YEAR_MONTH_DAY_PATTERN.to_string()),
-                ),
-            ),
         ];
         for (label, violation) in cases {
             assert_eq!(
@@ -1089,6 +1184,126 @@ mod tests {
                 "case {label:?}: expected the framework's own wording"
             );
         }
+    }
+
+    /// RULE: the expression a `@pattern` clause quotes is the one this service PUBLISHES for
+    /// the shape the value was checked against — which belongs to the shape, so it is the
+    /// same expression at every member targeting it, and is the model's own text for a shape
+    /// this service publishes no expression of its own for.
+    ///
+    /// The table spans the two shapes with an expression of their own (reached at member
+    /// paths the issue did not cite as well, one of them nested inside a structure), the
+    /// shapes published as the model writes them, and a date-shaped member that takes no
+    /// sentence of the service's.
+    #[test]
+    fn a_pattern_clause_quotes_the_published_expression() {
+        // The expressions AWS reports for this service's own ARN and date shapes: the ARN
+        // scoped to this service's namespace, each without the pair a whole-value expression
+        // is wrapped in. Written out here rather than read off the source, so the text is
+        // pinned and not merely echoed.
+        let published_arn = r"arn:aws[-a-z0-9]*:(ce):[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+";
+        let published_date = r"(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}:\d{2}Z)?";
+        let cases = [
+            (
+                "a cost category ARN",
+                violation(
+                    "costCategoryArn",
+                    ViolationKind::Pattern(ARN_PATTERN.to_string()),
+                ),
+                published_arn,
+            ),
+            (
+                "the ARN of a tagged resource",
+                violation(
+                    "resourceArn",
+                    ViolationKind::Pattern(ARN_PATTERN.to_string()),
+                ),
+                published_arn,
+            ),
+            (
+                "a date-shaped member that is not a period's start or end",
+                violation(
+                    "backfillFrom",
+                    ViolationKind::Pattern(YEAR_MONTH_DAY_PATTERN.to_string()),
+                ),
+                published_date,
+            ),
+            (
+                "a date nested in an anomaly's interval",
+                violation(
+                    "dateInterval.startDate",
+                    ViolationKind::Pattern(YEAR_MONTH_DAY_PATTERN.to_string()),
+                ),
+                published_date,
+            ),
+            (
+                "a timestamp, published as the model writes it",
+                violation(
+                    "effectiveOn",
+                    ViolationKind::Pattern(ZONED_DATE_TIME_PATTERN.to_string()),
+                ),
+                ZONED_DATE_TIME_PATTERN,
+            ),
+            (
+                "a recommendation detail id, published as the model writes it",
+                violation(
+                    "recommendationDetailId",
+                    ViolationKind::Pattern(RECOMMENDATION_DETAIL_ID_PATTERN.to_string()),
+                ),
+                RECOMMENDATION_DETAIL_ID_PATTERN,
+            ),
+            (
+                "a free-text member, published as the model writes it",
+                violation("searchString", ViolationKind::Pattern(r"^[\S\s]*$".to_string())),
+                r"^[\S\s]*$",
+            ),
+        ];
+
+        for (label, reported, published) in cases {
+            let requirement =
+                format!("Member must satisfy regular expression pattern: {published}");
+            let expected = generic_report(&reported.path, &requirement);
+            let message = service_refusal(std::slice::from_ref(&reported)).map_or_else(
+                || {
+                    envelope(std::slice::from_ref(&reported))
+                        .expect("one violation renders an envelope")
+                },
+                |refused| {
+                    assert_eq!(
+                        refused.code, VALIDATION_EXCEPTION,
+                        "case {label:?}: got {refused:?}"
+                    );
+                    refused.message
+                },
+            );
+            assert_eq!(
+                message, expected,
+                "case {label:?}: expected the clause to quote {published:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// The other half of the table above: the published expression of a shape is the model's
+    /// own text with the wrapping pair dropped, and — for this service's ARN — its service
+    /// segment pinned to this service's namespace. Stated as a derivation so the pinned texts
+    /// cannot drift from the `@pattern`s they are published for.
+    #[test]
+    fn a_published_expression_is_the_modelled_one_this_service_scopes() {
+        assert_eq!(
+            quoted_pattern(YEAR_MONTH_DAY_PATTERN),
+            ::service_common::validation::unanchored(YEAR_MONTH_DAY_PATTERN),
+            "case \"the date shape\": the published expression is the declared one without \
+             its wrapping pair"
+        );
+        let published_arn = quoted_pattern(ARN_PATTERN);
+        let modelled_arn = ::service_common::validation::unanchored(ARN_PATTERN);
+        assert_eq!(
+            published_arn.replace("(ce)", "[a-z0-9]+"),
+            modelled_arn,
+            "case \"this service's ARN shape\": the published expression is the declared one \
+             without its wrapping pair and with the service segment pinned, got \
+             {published_arn:?} against {modelled_arn:?}"
+        );
     }
 
     /// An enumerated type the service does not word a sentence of its own for keeps the

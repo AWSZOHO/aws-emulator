@@ -14,8 +14,9 @@
 //!
 //! Two of the tests are about the generic report's ORDER rather than its words: the order an
 //! enumerated type's value set is listed in, and the order the clauses of one member are
-//! stated in. The last three are the forecast `Metric` member's own value set, on both sides:
-//! every value the model declares reaching the operation, every value outside it refused
+//! stated in. Two more are about WHAT one clause quotes and WHICH operations word a request's
+//! period themselves. The last three are the forecast `Metric` member's own value set, on both
+//! sides: every value the model declares reaching the operation, every value outside it refused
 //! against the whole set, and the catalog this crate renders from the model being that set.
 //!
 //! Every test drives the service over its real wire protocol through the shared
@@ -1683,7 +1684,382 @@ async fn every_admitted_dimension_key_passes_the_boundary() {
 }
 
 // ---------------------------------------------------------------------------------------
-// The forecast `Metric` member's value set, moved here from the router's test target.
+// WHAT a constraint clause quotes, and WHICH operations word a request's period themselves.
+// ---------------------------------------------------------------------------------------
+
+/// The expression Cost Explorer publishes for the shape every member naming one of its own
+/// resources targets (a `CostCategoryArn`, a `ResourceArn`): the modelled ARN expression
+/// (`smithy_query(query="shape", shape="Arn")`) narrowed to this service's own namespace and
+/// without the `^`…`$` pair a whole-value expression is wrapped in. Written out rather than
+/// read off the crate, so the text is pinned.
+const PUBLISHED_ARN_EXPRESSION: &str =
+    r"arn:aws[-a-z0-9]*:(ce):[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+";
+
+/// The expression Cost Explorer publishes for the date shape both ends of a period target
+/// (`smithy_query(query="shape", shape="YearMonthDay")`): the modelled expression without
+/// that pair.
+const PUBLISHED_DATE_EXPRESSION: &str = r"(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}:\d{2}Z)?";
+
+/// The expression it publishes for the timestamp shape (`smithy_query(query="shape",
+/// shape="ZonedDateTime")`), which is the model's own text, pair included.
+const PUBLISHED_TIMESTAMP_EXPRESSION: &str = r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(([+-]\d\d:\d\d)|Z)$";
+
+/// The expression it publishes for the recommendation detail id (`smithy_query(query="shape",
+/// shape="RecommendationDetailId")`), the model's own text as well.
+const PUBLISHED_DETAIL_ID_EXPRESSION: &str =
+    r"^[\S\s]{8}-[\S\s]{4}-[\S\s]{4}-[\S\s]{4}-[\S\s]{12}$";
+
+/// The requirement clause a value outside an expression fails, quoting that expression.
+fn pattern_requirement(expression: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {expression}")
+}
+
+/// RULE: the expression a `@pattern` clause quotes is the one the SERVICE publishes for the
+/// shape the value was checked against — for an ARN of one of its own resources, the modelled
+/// expression narrowed to its namespace and unwrapped; for a period's date, the modelled
+/// expression unwrapped; and for every other shape the model's own text, pair included.
+///
+/// The table spans the shapes (this service's ARN, the period date, the timestamp, the
+/// recommendation id), the operations the member is reached through, the member paths
+/// (top-level and nested in a period or an anomaly interval), and the form of the rejected
+/// value (no ARN at all, a truncated ARN, a date in another order, a month name, a slashed
+/// date, text where a timestamp belongs, an id of the right length and the wrong shape).
+#[tokio::test]
+async fn a_constraint_clause_quotes_the_expression_the_service_publishes() {
+    // (case, operation, body, member path, published expression) — each body breaks exactly
+    // one constraint, so the report names one validation error.
+    let cases: [(&str, &str, Value, &str, &str); 10] = [
+        (
+            "a cost category ARN that is no ARN",
+            "DescribeCostCategoryDefinition",
+            json!({"CostCategoryArn": "costcategory-not-an-arn-value"}),
+            "costCategoryArn",
+            PUBLISHED_ARN_EXPRESSION,
+        ),
+        (
+            "a cost category ARN missing its resource segment",
+            "ListCostCategoryResourceAssociations",
+            json!({"CostCategoryArn": "arn:aws:ce:us-east-1:000000000000"}),
+            "costCategoryArn",
+            PUBLISHED_ARN_EXPRESSION,
+        ),
+        (
+            "a cost category ARN on the delete",
+            "DeleteCostCategoryDefinition",
+            json!({"CostCategoryArn": "costcategory-not-an-arn-value"}),
+            "costCategoryArn",
+            PUBLISHED_ARN_EXPRESSION,
+        ),
+        (
+            "the ARN of a resource being read for its tags",
+            "ListTagsForResource",
+            json!({"ResourceArn": "not-an-arn-but-long-enough-value"}),
+            "resourceArn",
+            PUBLISHED_ARN_EXPRESSION,
+        ),
+        (
+            "the ARN of a resource being tagged",
+            "TagResource",
+            json!({"ResourceArn": "not-an-arn-but-long-enough-value", "ResourceTags": []}),
+            "resourceArn",
+            PUBLISHED_ARN_EXPRESSION,
+        ),
+        (
+            "the first date an anomaly was observed",
+            "GetAnomalies",
+            json!({"DateInterval": {"StartDate": "first-of-the-month"}}),
+            "dateInterval.startDate",
+            PUBLISHED_DATE_EXPRESSION,
+        ),
+        (
+            "the last date an anomaly was observed",
+            "GetAnomalies",
+            json!({"DateInterval": {"StartDate": "2026-01-01", "EndDate": "01/02/2026"}}),
+            "dateInterval.endDate",
+            PUBLISHED_DATE_EXPRESSION,
+        ),
+        (
+            "the start of a savings plans utilization period",
+            "GetSavingsPlansUtilizationDetails",
+            json!({"TimePeriod": {"Start": "2019/01/01", "End": "2026-02-01"}}),
+            "timePeriod.start",
+            PUBLISHED_DATE_EXPRESSION,
+        ),
+        (
+            "the end of a usage forecast period",
+            "GetUsageForecast",
+            json!({
+                "TimePeriod": {"Start": "2026-01-01", "End": "Jan-2026"},
+                "Granularity": "MONTHLY",
+                "Metric": "USAGE_QUANTITY",
+            }),
+            "timePeriod.end",
+            PUBLISHED_DATE_EXPRESSION,
+        ),
+        (
+            "a recommendation detail id of the right length and the wrong shape",
+            "GetSavingsPlanPurchaseRecommendationDetails",
+            json!({"RecommendationDetailId": "0123456789abcdef0123456789abcdef0123"}),
+            "recommendationDetailId",
+            PUBLISHED_DETAIL_ID_EXPRESSION,
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (case, operation, body, path, expression) in cases {
+        let value = submitted_value(&body, path);
+        let (status, answered) = emulator.call(operation, &body).await;
+        let message = error_message(&answered);
+        assert_eq!(
+            (status, error_code(&answered).as_str(), message.as_str()),
+            (
+                400,
+                "ValidationException",
+                one_violation_report(&value, path, &pattern_requirement(expression)).as_str()
+            ),
+            "case {case:?} ({operation} {path}={value:?}): expected the clause to quote \
+             {expression:?}, got {status}: {answered}"
+        );
+    }
+
+    // The timestamp shape is reached through an OPTIONAL member, so its row carries the
+    // operation's other members as well; asserted the same way.
+    let (status, answered) = emulator
+        .call(
+            "ListCostCategoryDefinitions",
+            &json!({"EffectiveOn": "not-a-zoned-date-time"}),
+        )
+        .await;
+    assert_eq!(
+        (
+            status,
+            error_code(&answered).as_str(),
+            error_message(&answered).as_str()
+        ),
+        (
+            400,
+            "ValidationException",
+            one_violation_report(
+                "not-a-zoned-date-time",
+                "effectiveOn",
+                &pattern_requirement(PUBLISHED_TIMESTAMP_EXPRESSION)
+            )
+            .as_str()
+        ),
+        "case \"a timestamp that is not one\" (ListCostCategoryDefinitions effectiveOn): \
+         expected the model's own expression, pair included, got {status}: {answered}"
+    );
+
+    // The other half: a value the modelled expression ADMITS is not refused against it — the
+    // published expression is what a clause QUOTES, never a second check at the boundary. Such
+    // a value is answered by the READ that follows instead, which for an ARN of this service's
+    // namespace naming nothing is this service's `ResourceNotFoundException`
+    // (`crate::resource_tagging`, `crate::cost_category_definitions` pin that answer).
+    let absent = format!(
+        "arn:aws:ce::{}:costcategory/00000000-0000-8000-8000-000000000000",
+        engine::emulator_account_id()
+    );
+    for (case, operation, body) in [
+        (
+            "an ARN of this service naming no cost category",
+            "DescribeCostCategoryDefinition",
+            json!({"CostCategoryArn": absent}),
+        ),
+        (
+            "an ARN of this service naming no tagged resource",
+            "ListTagsForResource",
+            json!({"ResourceArn": absent}),
+        ),
+    ] {
+        let (status, answered) = emulator.call(operation, &body).await;
+        assert_eq!(
+            (status, error_code(&answered).as_str()),
+            (400, "ResourceNotFoundException"),
+            "case {case:?} ({operation}): a value the modelled expression admits is answered by \
+             the read, not refused against an expression, got {status}: {answered}"
+        );
+        assert!(
+            !error_message(&answered).contains("regular expression pattern"),
+            "case {case:?} ({operation}): the read's own refusal states no expression, \
+             got {status}: {answered}"
+        );
+    }
+}
+
+/// The value the request carried at `path`, as a clause echoes it: the dotted member path
+/// walked over the JSON body, whose keys are the model's own PascalCase spellings.
+fn submitted_value(body: &Value, path: &str) -> String {
+    let mut at = body;
+    for segment in path.split('.') {
+        let member = pascal(segment);
+        at = at
+            .get(&member)
+            .unwrap_or_else(|| panic!("the body carries {member} of {path}"));
+    }
+    at.as_str()
+        .unwrap_or_else(|| panic!("the member at {path} is a string"))
+        .to_string()
+}
+
+/// The operations whose own sentences word a request's time period, from their recorded
+/// refusals: the reads that query the cost and usage index over a billing period. Every other
+/// report carrying the same `DateInterval` member keeps the generic constraint report, which
+/// is what its own recorded refusals show.
+const OPERATIONS_WORDING_THEIR_PERIOD: &[&str] = &[
+    "GetCostAndUsage",
+    "GetCostAndUsageWithResources",
+    "GetCostCategories",
+    "GetDimensionValues",
+    "GetTags",
+];
+/// The reports that keep the generic constraint report for the same member paths.
+const OPERATIONS_KEEPING_THE_PERIOD_REPORT: &[&str] = &[
+    "GetUsageForecast",
+    "GetSavingsPlansUtilizationDetails",
+    "GetCostForecast",
+    "GetSavingsPlansUtilization",
+    "GetReservationUtilization",
+];
+
+/// A request body for `operation` whose every member other than `TimePeriod` is valid, with
+/// the period set to `period` when one is given.
+fn period_request(operation: &str, period: Option<Value>) -> Value {
+    let mut body = match operation {
+        "GetCostAndUsage" => json!({"Granularity": "MONTHLY", "Metrics": ["UnblendedCost"]}),
+        // `Filter` is required here, and is an `Expression`.
+        "GetCostAndUsageWithResources" => json!({
+            "Granularity": "MONTHLY",
+            "Filter": {"Dimensions": {"Key": "SERVICE", "Values": ["Amazon Simple Storage Service"]}},
+        }),
+        // `Dimension` is required and targets its own enum.
+        "GetDimensionValues" => json!({"Dimension": "SERVICE"}),
+        "GetCostForecast" | "GetUsageForecast" => {
+            json!({"Granularity": "MONTHLY", "Metric": "USAGE_QUANTITY"})
+        }
+        "GetCostCategories"
+        | "GetTags"
+        | "GetSavingsPlansUtilizationDetails"
+        | "GetSavingsPlansUtilization"
+        | "GetReservationUtilization" => json!({}),
+        other => panic!("no request body is defined for {other}"),
+    };
+    if let Some(period) = period {
+        body["TimePeriod"] = period;
+    }
+    body
+}
+
+/// RULE: WHICH refusals of a request's time period are worded in the service's own sentences —
+/// the period absent, one of its two ends absent, an end that is not a date — follows the
+/// OPERATION the request named and not the member, since every one of these reports binds the
+/// same `DateInterval` shape under the same member path: the reads that query the index over a
+/// billing period state them, and every other report keeps the front door's generic constraint
+/// report naming the member path and the requirement the value failed.
+///
+/// The table spans both sides of that division (five reports on the keeping side, five on the
+/// stating side), which part of the period is at fault, and the form of an end that is no date.
+#[tokio::test]
+async fn a_time_period_refusal_follows_the_operation_that_words_it() {
+    // (case, the period the request carries, the member the report names, the requirement the
+    // keeping side states, the sentence the stating side answers)
+    let faults: [(&str, Option<Value>, &str, String, String); 5] = [
+        (
+            "the whole period absent",
+            None,
+            "timePeriod",
+            "Member must not be null".to_string(),
+            MISSING_TIME_PERIOD_REFUSAL.to_string(),
+        ),
+        (
+            "the period present without its start",
+            Some(json!({"End": "2026-02-01"})),
+            "timePeriod.start",
+            "Member must not be null".to_string(),
+            missing_time_period_end_refusal("Start"),
+        ),
+        (
+            "the period present without its end",
+            Some(json!({"Start": "2026-01-01"})),
+            "timePeriod.end",
+            "Member must not be null".to_string(),
+            missing_time_period_end_refusal("End"),
+        ),
+        (
+            "a start written with slashes",
+            Some(json!({"Start": "2019/01/01", "End": "2026-02-01"})),
+            "timePeriod.start",
+            pattern_requirement(PUBLISHED_DATE_EXPRESSION),
+            invalid_time_period_date("Start"),
+        ),
+        (
+            "an end naming its month",
+            Some(json!({"Start": "2026-01-01", "End": "Jan-2026"})),
+            "timePeriod.end",
+            pattern_requirement(PUBLISHED_DATE_EXPRESSION),
+            invalid_time_period_date("End"),
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for operation in OPERATIONS_KEEPING_THE_PERIOD_REPORT {
+        for (case, period, path, requirement, _) in &faults {
+            let body = period_request(operation, period.clone());
+            let value = period
+                .as_ref()
+                .and_then(|_| path.rsplit('.').next())
+                .and_then(|end| body["TimePeriod"].get(pascal(end)))
+                .and_then(Value::as_str)
+                .map_or_else(|| "null".to_string(), |sent| format!("'{sent}'"));
+            let (status, answered) = emulator.call(operation, &body).await;
+            let message = error_message(&answered);
+            assert_eq!(
+                (status, error_code(&answered).as_str(), message.as_str()),
+                (
+                    400,
+                    "ValidationException",
+                    format!(
+                        "1 validation error detected: Value {value} at '{path}' failed to \
+                         satisfy constraint: {requirement}"
+                    )
+                    .as_str()
+                ),
+                "case {case:?} ({operation}): expected the generic constraint report, \
+                 got {status}: {answered}"
+            );
+        }
+    }
+
+    // The other side of the division: the index reads word the same faults themselves, in
+    // sentences that carry neither a member path nor any constraint vocabulary.
+    for operation in OPERATIONS_WORDING_THEIR_PERIOD {
+        for (case, period, path, _, sentence) in &faults {
+            let body = period_request(operation, period.clone());
+            let (status, answered) = emulator.call(operation, &body).await;
+            let message = error_message(&answered);
+            assert_eq!(
+                (status, error_code(&answered).as_str(), message.as_str()),
+                (400, "ValidationException", sentence.as_str()),
+                "case {case:?} ({operation}): expected the service's own sentence, \
+                 got {status}: {answered}"
+            );
+            assert!(
+                !message.contains(path) && !message.contains("failed to satisfy constraint"),
+                "case {case:?} ({operation}): a service sentence names no member path and no \
+                 constraint, got {status}: {answered}"
+            );
+        }
+    }
+}
+
+/// A member name as the wire spells it, from the lowerCamel segment a validation path carries.
+fn pascal(segment: &str) -> String {
+    let mut characters = segment.chars();
+    characters
+        .next()
+        .map(|first| first.to_uppercase().chain(characters).collect())
+        .unwrap_or_default()
+}
+
 //
 // The rule is this service's alone — a modelled enum member admits on the wire exactly the
 // value set its enum shape declares — so it belongs in this crate rather than in the target
