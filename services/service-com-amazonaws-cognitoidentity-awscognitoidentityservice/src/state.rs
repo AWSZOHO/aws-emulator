@@ -64,6 +64,10 @@ use emulator_server::CredentialStore;
 /// names it rather than keeping a second copy of it
 /// ([`IntegratedUserPools`]).
 pub use ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::PresentedTokenUser;
+/// What that pool says about the SIGNATURE such a token carries, re-exported for the same
+/// reason: the keys a user pool's tokens verify against are that service's record
+/// ([`IntegratedUserPools::presented_token_signature`]).
+pub use ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice::state::PresentedTokenSignature;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -442,23 +446,27 @@ impl IdentityPool {
     }
 
     /// Why the `Logins` map of a request authorizes nothing, if so: what the PRESENTED
-    /// TOKENS themselves say, then what this pool's stored configuration trusts
-    /// ([`PoolLoginTrust::refuse`]), and last what the user pool a token was issued by says
-    /// about the user it stands for ([`Self::refuse_server_side_token_check`]).
+    /// TOKENS themselves say, then what their issuers' published keys say about the
+    /// signatures they carry ([`Self::refuse_unverified_signature`]), then what this pool's
+    /// stored configuration trusts ([`PoolLoginTrust::refuse`]), and last what the user pool
+    /// a token was issued by says about the user it stands for
+    /// ([`Self::refuse_server_side_token_check`]).
     ///
     /// The entries are decided in a stable order, so a map that breaks the rule in two
-    /// places is refused the same way every time, and the token's own form and issuer are
-    /// decided BEFORE the pool's configuration: a value that is not the kind of token its
-    /// provider issues, or that was issued by someone other than the provider it is
-    /// presented under, authorizes nothing whatever the pool trusts.
+    /// places is refused the same way every time, and the token's own form, issuer and
+    /// signature are decided BEFORE the pool's configuration: a value that is not the kind
+    /// of token its provider issues, one that was issued by someone other than the provider
+    /// it is presented under, and one whose issuer did not sign the bytes presented
+    /// authorize nothing whatever the pool trusts.
     ///
     /// The reading is [`::service_common::jwt::read`], the tree's one bounded reading of a
     /// compact JWS, through the reader a service presented ANOTHER party's token calls: a
     /// value that is no JSON Web Token, or one nothing signed, is no identity token however
-    /// the provider would have decided it. The signature itself is not verified — that needs
-    /// the issuer's published verification key, which this emulator makes no outbound
-    /// connection to fetch — so what is decided here is decided from the presented value
-    /// alone, and only ever to REFUSE it.
+    /// the provider would have decided it. WHETHER the signature checks out is decided only
+    /// for an issuer whose verification keys this emulator holds — the user pools of
+    /// `cognito-idp` are such an issuer — since for every other the key is published
+    /// somewhere this emulator makes no outbound connection to fetch, and what is decided
+    /// from the presented value alone is only ever a REFUSAL.
     pub fn refuse_logins(
         &self,
         registered: &RegisteredOidcProviders,
@@ -470,12 +478,48 @@ impl IdentityPool {
         presented
             .iter()
             .find_map(|(provider_name, token)| self.refuse_presented_token(provider_name, token))
+            .or_else(|| {
+                presented.iter().find_map(|(provider_name, _)| {
+                    Self::refuse_unverified_signature(integrated, provider_name)
+                })
+            })
             .or_else(|| self.login_trust(registered).refuse(logins))
             .or_else(|| {
                 presented.iter().find_map(|(provider_name, _)| {
                     self.refuse_server_side_token_check(integrated, provider_name)
                 })
             })
+    }
+
+    /// Why the login presented under `provider_name` is refused by the ISSUER whose
+    /// verification keys this emulator holds, if so: the signature it carries is not one of
+    /// that issuer's.
+    ///
+    /// An identity provider signs the tokens it issues and publishes the verifying half of
+    /// that key, so anyone holding one legitimate token can rewrite any part of it — and the
+    /// signature over the rewritten bytes no longer checks out against what the issuer
+    /// publishes. Checking it is therefore the whole of what tells a token OF that
+    /// provider's user from a value the holder wrote itself, and it is checked before an
+    /// identity is resolved or anything is linked or minted: a login whose signature the
+    /// issuer's published keys do not verify authorizes nothing
+    /// ([`INVALID_TOKEN_SIGNATURE_MESSAGE`]).
+    ///
+    /// The issuers this emulator can ask are the ones it HOLDS: an Amazon Cognito user pool
+    /// of this account answers for the tokens it minted ([`IntegratedUserPools`], whose
+    /// verdict is that service's own reading of its published key set). Every other issuer
+    /// publishes its keys somewhere this emulator makes no outbound connection to fetch, so
+    /// nothing about those entries is decided here — and neither is an entry its own issuer
+    /// could decide nothing about ([`PresentedTokenSignature::Undecided`]), which leaves
+    /// such a value to the readings that judge its form and its claims.
+    fn refuse_unverified_signature(
+        integrated: &IntegratedUserPools,
+        provider_name: &str,
+    ) -> Option<LoginProviderRefusal> {
+        matches!(
+            integrated.presented_token_signature(provider_name),
+            Some(PresentedTokenSignature::NotVerified)
+        )
+        .then_some(LoginProviderRefusal::UnverifiedSignature)
     }
 
     /// Why the `Logins` map of a request presented to a pool configured with NO identity
@@ -769,6 +813,7 @@ pub fn registered_oidc_providers<Eng: Send + Sync + 'static>(engine: &Eng) -> Re
 #[derive(Debug, Default, Clone)]
 pub struct IntegratedUserPools {
     presented: BTreeMap<String, PresentedTokenUser>,
+    signatures: BTreeMap<String, PresentedTokenSignature>,
 }
 
 impl IntegratedUserPools {
@@ -778,12 +823,27 @@ impl IntegratedUserPools {
     pub fn presented_token_user(&self, provider_name: &str) -> Option<PresentedTokenUser> {
         self.presented.get(provider_name).copied()
     }
+
+    /// What that pool says about the SIGNATURE the token presented under `provider_name`
+    /// carries, or `None` when no integrated pool answered for the entry at all.
+    ///
+    /// [`PresentedTokenSignature::Undecided`] for an entry the pool answered but could
+    /// decide nothing about — a value that is no compact JWS, one naming an algorithm or
+    /// key family no signature is checked under, and a token of a user pool this emulator
+    /// does not hold.
+    pub fn presented_token_signature(
+        &self,
+        provider_name: &str,
+    ) -> Option<PresentedTokenSignature> {
+        self.signatures.get(provider_name).copied()
+    }
 }
 
 /// What the account's Amazon Cognito user pools say about the user-pool tokens `logins`
 /// presents ([`IntegratedUserPools`]), read through the user-pools service's OWN state
-/// accessor in the same engine: the user a token stands for, and whether that pool has
-/// signed it out, is that service's record.
+/// accessor in the same engine: the user a token stands for, whether that pool has
+/// signed it out, and whether the signature it carries is one of that pool's keys are all
+/// that service's record.
 ///
 /// Only an entry whose provider name names a user pool
 /// ([`names_cognito_user_pool`]) is asked about — every other provider is decided by the
@@ -802,6 +862,7 @@ pub fn user_pool_logins<Eng: Send + Sync + 'static>(
     };
     let user_pools = user_pools.lock();
     let mut presented = BTreeMap::new();
+    let mut signatures = BTreeMap::new();
     for (provider_name, token) in logins {
         let Some((_, user_pool_id)) = cognito_user_pool_named(login_provider_issuer(provider_name))
         else {
@@ -811,8 +872,15 @@ pub fn user_pool_logins<Eng: Send + Sync + 'static>(
             provider_name.clone(),
             user_pools.presented_token_user(user_pool_id, token),
         );
+        signatures.insert(
+            provider_name.clone(),
+            user_pools.presented_token_signature(user_pool_id, token),
+        );
     }
-    IntegratedUserPools { presented }
+    IntegratedUserPools {
+        presented,
+        signatures,
+    }
 }
 
 /// The audiences the trusts an identity pool states for ONE issuer accept.
@@ -980,6 +1048,11 @@ pub enum LoginProviderRefusal {
     /// It is one, and it was issued by another issuer than the provider name it is
     /// presented under.
     IssuerMismatch,
+    /// The provider it is presented under is an issuer whose verification keys this
+    /// emulator holds, and the signature the value carries is not one of that issuer's
+    /// keys': the bytes presented were not signed by the provider, or were rewritten after
+    /// it signed them.
+    UnverifiedSignature,
     /// The pool states no trust for the token's issuer.
     UnsupportedProvider,
     /// The pool states no trust for ANY issuer: it names no identity provider at all.
@@ -1003,6 +1076,7 @@ impl LoginProviderRefusal {
         match self {
             Self::NotAnIdentityToken => Cow::Borrowed(INVALID_OPEN_ID_CONNECT_TOKEN_MESSAGE),
             Self::IssuerMismatch => Cow::Borrowed(MISMATCHED_TOKEN_ISSUER_MESSAGE),
+            Self::UnverifiedSignature => Cow::Borrowed(INVALID_TOKEN_SIGNATURE_MESSAGE),
             Self::UnsupportedProvider => Cow::Borrowed(UNSUPPORTED_LOGIN_PROVIDER_MESSAGE),
             Self::NoIdentityProviders => {
                 Cow::Owned(no_identity_providers_message(identity_pool_id))
@@ -2367,6 +2441,20 @@ pub const EXPIRED_LOGIN_TOKEN_MESSAGE: &str = "Invalid login token. Token is exp
 /// service, and nothing here vouches for it, so nothing in it authorizes anything.
 pub const UNVERIFIABLE_LOGIN_TOKEN_MESSAGE: &str =
     "Invalid login token. Couldn't verify signed token.";
+
+/// How AWS words the refusal of a `Logins` entry whose provider is an identity provider
+/// whose published verification keys this emulator holds — an Amazon Cognito user pool of
+/// this account — and whose signature is not one of those keys': the bytes presented were
+/// not signed by that provider, or were rewritten after it signed them
+/// ([`LoginProviderRefusal::UnverifiedSignature`]).
+///
+/// Fixed text with no request- or state-derived part, as the other refusals of a presented
+/// token are: it names neither the provider the entry was made under, nor the key the token
+/// claimed, nor the identity or pool the call addressed. Told apart from the refusal of a
+/// value that is no identity token at all ([`INVALID_OPEN_ID_CONNECT_TOKEN_MESSAGE`]), which
+/// is about the token's FORM: this one is a well-formed token of the provider's own kind,
+/// carrying a signature that is not the provider's.
+pub const INVALID_TOKEN_SIGNATURE_MESSAGE: &str = "Invalid login token. Token signature invalid.";
 
 /// How AWS words the refusal of a value presented under this service's own provider name
 /// that is no Cognito token of the pool the call addresses AT ALL: a value that does not even

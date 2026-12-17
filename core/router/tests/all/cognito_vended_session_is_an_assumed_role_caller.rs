@@ -46,6 +46,10 @@ const EMULATOR_HOST: &str = "127.0.0.1:9297";
 /// it the contrast case: it resolves to a user principal, not to a role session.
 const SETUP_KEY_ID: &str = "AKIDTEST";
 
+/// The password the pool's user signs in with: Amazon Cognito's default policy asks for
+/// eight characters with an uppercase letter, a lowercase letter, a number and a symbol.
+const USER_PASSWORD: &str = "Str0ng!pass";
+
 /// The `RoleSessionName` every session an identity pool vends carries, written here as AWS
 /// publishes it in the caller ARN of such a session
 /// (`arn:aws:sts::<account>:assumed-role/<role>/CognitoIdentityCredentials`) rather than
@@ -213,32 +217,77 @@ struct Row<'a> {
 }
 
 /// The identity token an Amazon Cognito user pool issues, as the `Logins` entry made under
-/// its provider name carries it: a compact JWS whose header names a signing algorithm, whose
-/// claim set names that provider as the issuer (`iss`) and a user as the subject, and whose
-/// signature segment is filled (RFC 7515 §3.1, RFC 7519 §4.1). Nothing in the emulator
-/// verifies the signature — that needs the issuer's published key — so what a presented
-/// login is decided by is this form and these claims.
-fn id_token_of(provider_name: &str) -> String {
-    let segment = |value: &str| {
-        aws_smithy_types::base64::encode(value.as_bytes())
-            .trim_end_matches('=')
-            .replace('+', "-")
-            .replace('/', "_")
-    };
-    format!(
-        "{}.{}.{}",
-        segment(r#"{"alg":"RS256","kid":"kid-1","typ":"JWT"}"#),
-        segment(
-            &json!({
-                "iss": format!("https://{provider_name}"),
-                "sub": "a-user-of-the-pool",
-                "token_use": "id",
-                "exp": 4_102_444_800u64,
-            })
-            .to_string()
+/// its provider name carries it: the id token of a real sign-in of one of that pool's users,
+/// signed with the key the pool publishes at its `jwks.json` — which is what makes it a login
+/// OF that provider rather than a value its holder wrote.
+///
+/// The user is created and signed in through the administrative password flow, so the token
+/// comes from `cognito-idp` on this same engine.
+fn id_token_of(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    user_pool_id: &str,
+    client_id: &str,
+    username: &str,
+) -> String {
+    for (operation, body) in [
+        (
+            "AdminCreateUser",
+            json!({"UserPoolId": user_pool_id, "Username": username}),
         ),
-        segment("a-signature-nothing-here-verifies")
-    )
+        (
+            "AdminSetUserPassword",
+            json!({
+                "UserPoolId": user_pool_id,
+                "Username": username,
+                "Password": USER_PASSWORD,
+                "Permanent": true,
+            }),
+        ),
+    ] {
+        let answer = rpc(
+            router,
+            runtime,
+            Some("cognito-idp"),
+            &format!("AWSCognitoIdentityProviderService.{operation}"),
+            &body,
+        );
+        assert_eq!(
+            answer.status,
+            200,
+            "setup: {operation}({username:?}) must succeed, got {} with {:?}",
+            answer.status,
+            answer.text()
+        );
+    }
+    let signed_in = rpc(
+        router,
+        runtime,
+        Some("cognito-idp"),
+        "AWSCognitoIdentityProviderService.AdminInitiateAuth",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "ClientId": client_id,
+            "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
+            "AuthParameters": {"USERNAME": username, "PASSWORD": USER_PASSWORD},
+        }),
+    );
+    assert_eq!(
+        signed_in.status,
+        200,
+        "setup: AdminInitiateAuth({username:?}) must succeed, got {} with {:?}",
+        signed_in.status,
+        signed_in.text()
+    );
+    signed_in.json()["AuthenticationResult"]["IdToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "AdminInitiateAuth reports an IdToken, got {}",
+                signed_in.text()
+            )
+        })
+        .to_string()
 }
 
 /// `iam:CreateRole` with a trust policy admitting `audience`'s users.
@@ -311,7 +360,13 @@ fn create_user_pool_client(
         runtime,
         Some("cognito-idp"),
         "AWSCognitoIdentityProviderService.CreateUserPoolClient",
-        &json!({"UserPoolId": user_pool_id, "ClientName": client_name}),
+        &json!({
+            "UserPoolId": user_pool_id,
+            "ClientName": client_name,
+            // The flow the sign-in below uses, plus the refresh flow AWS requires beside
+            // any other `ALLOW_` flow.
+            "ExplicitAuthFlows": ["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
+        }),
     );
     assert_eq!(
         created.status,
@@ -540,10 +595,19 @@ fn a_vended_session_resolves_to_its_assumed_role_caller() {
             );
 
             // The `Logins` entry the authenticated rows present: the identity token that
-            // user pool issues, under the user pool's own provider name — a compact JWS
-            // naming that provider as its issuer, which is what a login of a user pool is.
+            // user pool issued to one of its own users, under the user pool's own provider
+            // name — the compact JWS that pool signed, which is what a login of a user pool
+            // is.
             let provider = provider_name.clone();
-            let login = json!({provider: id_token_of(&provider_name)});
+            let login = json!({
+                provider: id_token_of(
+                    &router,
+                    &runtime,
+                    &user_pool_id,
+                    &client_id,
+                    "a-user-of-the-pool",
+                )
+            });
             // The rows differ along what the rule generalises over: which role the pool
             // resolves for the request — the flow it is in, and whether it names a
             // `CustomRoleArn` among the roles the pool holds — and the form of that role's

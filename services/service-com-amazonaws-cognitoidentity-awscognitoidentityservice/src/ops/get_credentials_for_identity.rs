@@ -440,7 +440,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetCredentialsFor
             // issuer decides it — a `CognitoIdentityProviders` entry, or an
             // `OpenIdConnectProviderARNs` entry that still resolves to an IAM OIDC
             // provider — together with the audience that trust accepts, and the token the
-            // entry presents is decided before either.
+            // entry presents — its form, its issuer, and the signature that issuer wrote
+            // over the bytes presented — is decided before either.
             if !logins.is_empty() {
                 if let Some(refusal) = pool.refuse_logins(&registered, &integrated, &logins) {
                     return Err(GetCredentialsForIdentityErrorModeled::NotAuthorizedException(

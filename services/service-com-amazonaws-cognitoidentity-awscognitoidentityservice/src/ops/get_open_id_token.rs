@@ -300,8 +300,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetOpenIdToken<En
 
         // A `Logins` entry is decided by the pool the identity belongs to, exactly as it is
         // wherever else this service is handed one: the entry carries its issuer in the
-        // provider name, so the trust that pool states for the issuer — and the audience
-        // that trust accepts — decides it.
+        // provider name, so the SIGNATURE that issuer wrote over the value — for an issuer
+        // whose published keys this emulator holds — and the trust that pool states for the
+        // issuer, with the audience that trust accepts, decide it.
         let Some(pool) = store.identity_pools.get(&identity_pool_id) else {
             return Err(GetOpenIdTokenErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

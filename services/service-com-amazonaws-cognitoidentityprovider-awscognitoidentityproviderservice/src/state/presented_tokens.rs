@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a pool of this service says about a token ANOTHER service was presented:
-//! the server-side validation an integrated identity pool asks a user pool for.
+//! whether the signature it carries is one of this pool's keys, and the server-side
+//! validation an integrated identity pool asks a user pool for.
 
 use super::*;
 
@@ -27,6 +28,25 @@ pub enum PresentedTokenUser {
     /// token: what such a token says is the pool's to decide, wherever that pool
     /// is held.
     Unknown,
+}
+
+/// What the user pool a presented token names says about the SIGNATURE that token
+/// carries — the question a party holding the pool's published key set answers for
+/// itself, asked here by the services this pool's tokens are presented to as logins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentedTokenSignature {
+    /// The signature checks out over the bytes presented, against a key this pool
+    /// publishes: these bytes are the ones the pool signed.
+    Verified,
+    /// It does not: the key the token names is one the pool publishes and did not
+    /// sign these bytes, or the pool publishes no key of the id the token names. A
+    /// token rewritten after it was signed, and one signed by a key of the holder's
+    /// own, are each this.
+    NotVerified,
+    /// Nothing about the signature is decided: this service holds no pool of that
+    /// id, the value is no compact JWS to check at all, or it names an algorithm or
+    /// a key family a signature is not checked under here.
+    Undecided,
 }
 
 /// The claim naming "the principal that is the subject of the JWT" (RFC 7519
@@ -73,6 +93,43 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         match claimed_subject(token).and_then(|subject| pool.user_of_sub(&subject)) {
             Some(user) => user_activity(user),
             None => PresentedTokenUser::Inactive,
+        }
+    }
+
+    /// What the pool `user_pool_id` says about the SIGNATURE of `token`, presented to
+    /// another service as the login of one of this pool's users.
+    ///
+    /// A pool signs every token it issues with its own key and publishes the verifying
+    /// half at `<iss>/.well-known/jwks.json` ([`UserPool::jwks`]), so the check made here
+    /// is the one RFC 7515 §5.2 defines and any third party holding that document makes
+    /// ([`::service_common::jwt::verify`]): the signature over the bytes PRESENTED,
+    /// against the key the token's header names. A token rewritten after the pool signed
+    /// it, and one signed by a key of the holder's own, each fail it — which is what tells
+    /// a token of this pool's user from a value anybody could have written.
+    ///
+    /// Only an answer AGAINST the token is reported: a value that is no compact JWS, one
+    /// naming an algorithm or a key family a signature is not checked under here, and a
+    /// token of a pool this service does not hold leave the question undecided
+    /// ([`PresentedTokenSignature::Undecided`]) rather than refused, so what such a value
+    /// is stays the reading of whoever was presented it.
+    ///
+    /// A PURE read: the published key set is rendered from the stored pool and nothing is
+    /// written, so asking changes nothing a later caller sees.
+    pub fn presented_token_signature(
+        &self,
+        user_pool_id: &str,
+        token: &str,
+    ) -> PresentedTokenSignature {
+        let Some(pool) = self.pool(user_pool_id) else {
+            return PresentedTokenSignature::Undecided;
+        };
+        match ::service_common::jwt::verify(token, &pool.jwks()) {
+            Ok(_) => PresentedTokenSignature::Verified,
+            Err(
+                ::service_common::jwt::SignatureDefect::Invalid
+                | ::service_common::jwt::SignatureDefect::UnknownKey,
+            ) => PresentedTokenSignature::NotVerified,
+            Err(_) => PresentedTokenSignature::Undecided,
         }
     }
 }

@@ -36,7 +36,6 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::identity_pool_flow::{cognito_trust_policy, error_code, seed_role, seeded_role_arn};
 use crate::vended_role_session::{element, expected_session_arn};
-use service_com_amazonaws_cognitoidentity_awscognitoidentityservice::state::base64_url;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615 as sts;
 
 /// The Region every call below is signed for, and the one the user pool's issuer names.
@@ -203,7 +202,10 @@ impl Emulator {
     /// `server_side_token_check` (left out when `None`); its authenticated role is seeded
     /// into the IAM store of the same engine and configured on the pool, so the pool is in
     /// the shape it has to be in to vend at all. Answers its `IdentityPoolId`.
-    async fn identity_pool(
+    ///
+    /// `pub(crate)` for the same reason the harness is: a sibling suite needing an identity
+    /// pool fronted by a real user pool builds it here rather than in a second copy of this.
+    pub(crate) async fn identity_pool(
         &self,
         name: &str,
         provider_name: &str,
@@ -363,35 +365,26 @@ pub(crate) fn logins(pool: &UserPool, id_token: &str) -> Value {
     json!({&pool.provider_name: id_token})
 }
 
-/// `id_token` with its `sub` claim replaced by `subject`, every other claim and its
-/// signature segment kept — so the only difference from the minted token is WHICH user it
-/// names ("the principal that is the subject of the JWT", RFC 7519 §4.1.2).
-fn with_subject(id_token: &str, subject: &str) -> String {
-    let segments: Vec<&str> = id_token.split('.').collect();
-    assert_eq!(
-        segments.len(),
-        3,
-        "a minted id token is a compact JWS of three segments, got {}",
-        segments.len()
-    );
-    let mut padded = segments[1].replace('-', "+").replace('_', "/");
-    while !padded.len().is_multiple_of(4) {
-        padded.push('=');
-    }
-    let decoded = aws_smithy_types::base64::decode(&padded)
-        .unwrap_or_else(|error| panic!("a minted token's claims are base64url ({error})"));
-    let mut claims: Value = serde_json::from_slice(&decoded)
-        .unwrap_or_else(|error| panic!("a minted token's claims are JSON ({error})"));
-    claims
-        .as_object_mut()
-        .expect("a claim set is an object")
-        .insert("sub".to_string(), json!(subject));
-    format!(
-        "{}.{}.{}",
-        segments[0],
-        base64_url(claims.to_string().as_bytes()),
-        segments[2]
-    )
+/// A token `pool` really minted for `username`, whose user it then DELETED: a live
+/// signature of the pool over a claim set whose subject ("the principal that is the subject
+/// of the JWT", RFC 7519 §4.1.2) the pool now holds no user for.
+///
+/// The subject cannot be rewritten into a token instead: a pool signs the bytes it issued
+/// and publishes the verifying key, so a claim set edited afterwards carries no signature of
+/// that pool and is refused as the unsigned value it is, whatever its subject names.
+async fn token_of_a_user_the_pool_dropped(
+    emulator: &Emulator,
+    pool: &UserPool,
+    username: &str,
+) -> String {
+    let id_token = signed_in_user(emulator, pool, username).await;
+    emulator
+        .user_pools_ok(
+            "AdminDeleteUser",
+            &json!({"UserPoolId": &pool.user_pool_id, "Username": username}),
+        )
+        .await;
+    id_token
 }
 
 /// Assert that a vend was SERVED: a complete credential set for `identity_id`.
@@ -726,10 +719,10 @@ async fn a_checked_pool_decides_the_token_against_the_user_pool_it_names() {
         );
     }
 
-    // The same token with another SUBJECT: of the pool's own issuer, of the right form, and
-    // naming a user that pool holds none of — so the pool it is checked with stands behind
-    // nobody for it.
-    let stranger = with_subject(&id_token, "7f3a1c2e-0000-4000-8000-0123456789ab");
+    // Another token of the pool's own issuer, of the right form and carrying the pool's own
+    // signature, whose SUBJECT names a user that pool holds none of — so the pool it is
+    // checked with stands behind nobody for it.
+    let stranger = token_of_a_user_the_pool_dropped(&emulator, &pool, "stranger-user").await;
     let (status, body) = emulator
         .identity(
             "GetId",

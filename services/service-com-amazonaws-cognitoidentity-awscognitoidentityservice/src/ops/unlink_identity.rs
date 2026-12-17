@@ -290,11 +290,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UnlinkIdentity<En
 
         // A `Logins` entry is decided by the pool the identity belongs to, exactly as it is
         // wherever else this service is handed one: the TOKEN it presents first — a value
-        // that is not the kind of token its provider issues, and one issued by someone other
-        // than the provider it is presented under, authorize nothing — and then the trust
-        // that pool states for the token's issuer, with the audience that trust accepts, and
-        // last what the user pool an entry asking for server-side token validation names
-        // says about the user its token stands for.
+        // that is not the kind of token its provider issues, one issued by someone other
+        // than the provider it is presented under, and one whose signature is not that
+        // provider's, authorize nothing — and then the trust that pool states for the
+        // token's issuer, with the audience that trust accepts, and last what the user pool
+        // an entry asking for server-side token validation names says about the user its
+        // token stands for.
         if let Some(refusal) = pool.refuse_logins(&registered, &integrated, &input.logins) {
             return Err(UnlinkIdentityErrorModeled::NotAuthorizedException(
                 NotAuthorizedException {
