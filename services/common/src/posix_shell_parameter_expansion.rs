@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The parameter expansions a bounded shell session COMPUTES from the value a variable holds:
-//! the LENGTH of that value, and the value with a PREFIX or a SUFFIX matching a shell pattern
-//! removed.
+//! The parameter expansions a bounded shell session COMPUTES from the value a parameter holds —
+//! a variable, a positional parameter or a special one: the LENGTH of that value, and the value
+//! with a PREFIX or a SUFFIX matching a shell pattern removed.
 //!
 //! # Why they belong to a session at all
 //!
@@ -100,13 +100,16 @@ impl Steps {
     }
 }
 
-/// What one parameter expansion COMPUTES from the value `value_of` answers for the variable it
+/// What one parameter expansion COMPUTES from the value `value_of` answers for the PARAMETER it
 /// names, and `None` for an expansion this reading does not perform.
 ///
-/// `value_of` is the session's own variable table, asked for the NAME the expansion carries; a
-/// variable the session holds none of has no value, so the length of it is zero and removing
-/// anything from it leaves the empty string — which is what a shell substitutes for an unset
-/// variable.
+/// `value_of` resolves a parameter in the session asking: "parameter: … a variable, … a
+/// positional parameter or … a special parameter" (POSIX, Parameter Expansion) — every form here
+/// is defined over a PARAMETER, so a program's `${1#*=}` reads the operand it was given exactly as
+/// `${LINE#*=}` reads a variable. A parameter the session holds nothing for has no value, so the
+/// length of it is zero and removing anything from it leaves the empty string — which is what a
+/// shell substitutes for an unset parameter — and `None` is a parameter that session resolves
+/// nothing for at all, which makes the expansion one it does not perform.
 ///
 /// It is the ONE reading of these forms in this workspace: both of its shell sessions — the one
 /// every service drives ([`crate::posix_shell_session`]) and the container shell of Amazon ECS —
@@ -114,51 +117,50 @@ impl Steps {
 /// whichever session performs it.
 pub fn computed<Value>(parameter: &ParameterExpr, value_of: Value) -> Option<String>
 where
-    Value: Fn(&str) -> Option<String>,
+    Value: Fn(&Parameter) -> Option<String>,
 {
     match parameter {
         // "${#parameter}: String Length. The length in characters of the value of parameter
         // shall be substituted." In CHARACTERS, not bytes, which is what a program counting a
         // token's length reads.
         ParameterExpr::ParameterLength {
-            parameter: Parameter::Named(name),
+            parameter,
             indirect: false,
-        } => Some(held(name, &value_of).chars().count().to_string()),
+        } => Some(value_of(parameter)?.chars().count().to_string()),
         // "${parameter%word}: Remove Smallest Suffix Pattern" and "${parameter%%word}: Remove
         // Largest Suffix Pattern".
         ParameterExpr::RemoveSmallestSuffixPattern {
-            parameter: Parameter::Named(name),
+            parameter,
             indirect: false,
             pattern,
-        } => without_suffix(&held(name, &value_of), readable(pattern.as_deref())?, false),
+        } => without_suffix(
+            &value_of(parameter)?,
+            readable(pattern.as_deref())?,
+            false,
+        ),
         ParameterExpr::RemoveLargestSuffixPattern {
-            parameter: Parameter::Named(name),
+            parameter,
             indirect: false,
             pattern,
-        } => without_suffix(&held(name, &value_of), readable(pattern.as_deref())?, true),
+        } => without_suffix(&value_of(parameter)?, readable(pattern.as_deref())?, true),
         // "${parameter#word}: Remove Smallest Prefix Pattern" and "${parameter##word}: Remove
         // Largest Prefix Pattern".
         ParameterExpr::RemoveSmallestPrefixPattern {
-            parameter: Parameter::Named(name),
+            parameter,
             indirect: false,
             pattern,
-        } => without_prefix(&held(name, &value_of), readable(pattern.as_deref())?, false),
+        } => without_prefix(
+            &value_of(parameter)?,
+            readable(pattern.as_deref())?,
+            false,
+        ),
         ParameterExpr::RemoveLargestPrefixPattern {
-            parameter: Parameter::Named(name),
+            parameter,
             indirect: false,
             pattern,
-        } => without_prefix(&held(name, &value_of), readable(pattern.as_deref())?, true),
+        } => without_prefix(&value_of(parameter)?, readable(pattern.as_deref())?, true),
         _ => None,
     }
-}
-
-/// The value the session holds for `name`, which is the empty string for a variable it holds
-/// none of.
-fn held<Value>(name: &str, value_of: &Value) -> String
-where
-    Value: Fn(&str) -> Option<String>,
-{
-    value_of(name).unwrap_or_default()
 }
 
 /// `pattern` as this reading compares it, and `None` for one it does not resolve.
@@ -240,12 +242,32 @@ fn splits(value: &str, ascending: bool) -> Box<dyn Iterator<Item = usize> + '_> 
 mod tests {
     use super::*;
 
-    /// A session holding one variable, which is the table every case below reads.
-    fn value_of(name: &str) -> Option<String> {
-        match name {
-            "ANSWERED" => Some("i-0123456789abcdef0__http200".to_string()),
-            "PATH_LIKE" => Some("/tmp/one/two.tar.gz".to_string()),
-            "WIDE" => Some("zürich".to_string()),
+    /// A session holding three variables and two operands, which is the table every case below
+    /// reads: a parameter it holds nothing for has no value (the empty string), and a parameter it
+    /// resolves nothing for at all — a special one — has none.
+    fn value_of(parameter: &Parameter) -> Option<String> {
+        match parameter {
+            Parameter::Named(name) => Some(
+                match name.as_str() {
+                    "ANSWERED" => "i-0123456789abcdef0__http200",
+                    "PATH_LIKE" => "/tmp/one/two.tar.gz",
+                    "WIDE" => "zürich",
+                    _ => "",
+                }
+                .to_string(),
+            ),
+            // The operands such a session was invoked with, which every form here is defined
+            // over as much as it is over a variable.
+            Parameter::Positional(position) => Some(
+                match position {
+                    1 => "eth0=10.0.4.17",
+                    2 => "/tmp/one/two.tar.gz",
+                    _ => "",
+                }
+                .to_string(),
+            ),
+            Parameter::Special(_) => None,
+            // An array element, which this reading's sessions hold no arrays for.
             _ => None,
         }
     }
@@ -265,12 +287,14 @@ mod tests {
     }
 
     /// RULE: each form computes what POSIX defines it to compute, over the value the session
-    /// holds. The rows differ along the form, which end it works from, how much of the value the
-    /// pattern can match and whether it matches at all.
+    /// holds for the PARAMETER it names — a variable, a positional parameter, or one it resolves
+    /// nothing for. The rows differ along the form, which end it works from, how much of the
+    /// value the pattern can match, whether it matches at all, and which kind of parameter the
+    /// form names.
     #[test]
     fn each_form_computes_what_posix_defines_it_to() {
         // (case, the expansion as a program writes it, what it computes)
-        let rows: [(&str, &str, &str); 12] = [
+        let rows: [(&str, &str, &str); 16] = [
             (
                 "the length of a value in characters",
                 "${#ANSWERED}",
@@ -331,6 +355,25 @@ mod tests {
                 "${PATH_LIKE%}",
                 "/tmp/one/two.tar.gz",
             ),
+            // The same forms over a POSITIONAL parameter, which is a parameter as much as a
+            // variable is: a program reads a field out of the operand it was given exactly as it
+            // reads one out of a variable.
+            ("the length of an operand", "${#1}", "14"),
+            (
+                "the smallest prefix of an operand the pattern matches",
+                "${1#*=}",
+                "10.0.4.17",
+            ),
+            (
+                "the largest suffix of an operand the pattern matches",
+                "${2%%.*}",
+                "/tmp/one/two",
+            ),
+            (
+                "the length of an operand the program was not given",
+                "${#9}",
+                "0",
+            ),
         ];
         for (case, written, expected) in rows {
             let computed = computed(&expansion(written), value_of);
@@ -347,7 +390,7 @@ mod tests {
     #[test]
     fn a_form_this_reading_does_not_perform_is_answered_by_nothing() {
         // (case, the expansion as a program writes it)
-        let rows: [(&str, &str); 3] = [
+        let rows: [(&str, &str); 4] = [
             (
                 "a pattern naming an expansion of its own",
                 "${ANSWERED%$MARKER}",
@@ -357,6 +400,12 @@ mod tests {
                 "${ANSWERED%[0-9]}",
             ),
             ("a substring, which is no form of this reading", "${ANSWERED:2:4}"),
+            (
+                // A parameter the session resolves nothing for leaves the form unperformed,
+                // rather than computing over the empty string.
+                "a special parameter the session resolves nothing for",
+                "${#?}",
+            ),
         ];
         for (case, written) in rows {
             let computed = computed(&expansion(written), value_of);
@@ -421,7 +470,10 @@ mod tests {
         ];
         for (case, length, pattern, performed) in rows {
             let held = "x".repeat(length);
-            let value_of = |name: &str| (name == "LONG").then(|| held.clone());
+            let value_of = |parameter: &Parameter| match parameter {
+                Parameter::Named(name) if name == "LONG" => Some(held.clone()),
+                _ => Some(String::new()),
+            };
             let written = format!("${{LONG%{pattern}}}");
             let stripped = computed(&expansion(&written), value_of);
             assert_eq!(

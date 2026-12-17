@@ -365,8 +365,8 @@ fn only_the_catalog_is_performed() {
     }
     assert_eq!(
         BUILT_IN_COMMANDS.len(),
-        17,
-        "case the catalog: expected the seventeen session-local utilities, got \
+        18,
+        "case the catalog: expected the eighteen session-local utilities, got \
          {BUILT_IN_COMMANDS:?}"
     );
 }
@@ -3787,6 +3787,168 @@ fn errexit_passes_over_a_status_it_passes_over_wherever_it_is_answered_from() {
         assert_eq!(
             held.output(),
             expected_output,
+            "case {case:?}: expected {expected_output:?}, got {:?}",
+            held.output()
+        );
+    }
+}
+
+/// RULE: a variable a function declares `local` is the SESSION's for the duration of that
+/// invocation — the body and anything it calls read it — and the value the session held for that
+/// name is back in place once the invocation answers.
+///
+/// The rows differ along what the declaration carries and what the program around it held: a
+/// declaration with a value and one without, a name the program held a value for and one it did
+/// not, a declaration inside a function another function calls, the same name declared twice in
+/// one invocation, a function that answers through `return` rather than by running out, and a
+/// declaration written outside any function at all — which has no invocation to give anything
+/// back to, so it simply assigns.
+#[test]
+fn a_local_declaration_lasts_as_long_as_the_function_invocation() {
+    let statuses = Statuses::default();
+    // (case, the program, the status, the lines it wrote)
+    let rows: &[(&str, &str, i32, &[&str])] = &[
+        (
+            "a declaration with a value, over a name the program did not hold",
+            "f() { local n=inner; echo \"in=$n\"; }\nf\necho \"out=$n\"",
+            statuses.success,
+            &["in=inner", "out="],
+        ),
+        (
+            "a declaration with a value, over a name the program held",
+            "n=outer\nf() { local n=inner; echo \"in=$n\"; }\nf\necho \"out=$n\"",
+            statuses.success,
+            &["in=inner", "out=outer"],
+        ),
+        (
+            // `local n` starts the invocation holding NOTHING, which is what lets a counter
+            // written this way count from nothing rather than from what the program left.
+            "a declaration without a value, over a name the program held",
+            "n=outer\nf() { local n; n=$((n+1)); echo \"in=$n\"; }\nf\necho \"out=$n\"",
+            statuses.success,
+            &["in=1", "out=outer"],
+        ),
+        (
+            // The value is the session's while the invocation runs, so a function the body
+            // calls reads it — "the function shall be executed in the current shell execution
+            // environment".
+            "a declaration a function the body calls reads",
+            "inner() { echo \"seen=$n\"; }\nouter() { local n=held; inner; }\nn=outer\nouter\n\
+             echo \"out=$n\"",
+            statuses.success,
+            &["seen=held", "out=outer"],
+        ),
+        (
+            "the same name declared twice in one invocation",
+            "n=outer\nf() { local n=first; local n=second; echo \"in=$n\"; }\nf\n\
+             echo \"out=$n\"",
+            statuses.success,
+            &["in=second", "out=outer"],
+        ),
+        (
+            "an invocation that answers through return",
+            "n=outer\nf() { local n=inner; echo \"in=$n\"; return 0; }\nf\necho \"out=$n\"",
+            statuses.success,
+            &["in=inner", "out=outer"],
+        ),
+        (
+            // The value a function computed and wrote is what a command substitution over it
+            // reads, which is the whole reason a script writes such a helper.
+            "a helper whose working variable is local, read through a substitution",
+            "count() { local n=0; for w in a b c; do n=$((n+1)); done; echo \"$n\"; }\n\
+             total=$(count)\necho \"total=$total\"",
+            statuses.success,
+            &["total=3"],
+        ),
+        (
+            "a declaration outside any function",
+            "local n=plain\necho \"out=$n\"",
+            statuses.success,
+            &["out=plain"],
+        ),
+    ];
+    for (case, program, expected_status, expected_output) in rows {
+        // A function definition and a loop are compound commands, which a session working over a
+        // TREE performs, so every row is driven on one of those.
+        let mut held = in_volume();
+        let status = held.run(program);
+        assert_eq!(
+            status, *expected_status,
+            "case {case:?}: expected status {expected_status}, got {status} with output {:?}",
+            held.output()
+        );
+        assert_eq!(
+            held.output(),
+            *expected_output,
+            "case {case:?}: expected {expected_output:?}, got {:?}",
+            held.output()
+        );
+    }
+}
+
+/// RULE: a parameter expansion's `parameter` is a PARAMETER of any kind — "a variable, … a
+/// positional parameter or … a special parameter" (POSIX, Parameter Expansion) — so every form is
+/// resolved over the value the session holds for it, and a form over `$1` reads the operand the
+/// program was given exactly as the same form over a variable reads its value.
+///
+/// The rows differ along the kind of parameter the form names (a variable, an operand the program
+/// was given, an operand it was not, a special one), along the form (a default value with and
+/// without the colon, a length, a prefix removal) and along whether the parameter is set, null or
+/// unset.
+#[test]
+fn a_parameter_expansion_reads_the_parameter_of_any_kind_it_names() {
+    let statuses = Statuses::default();
+    // (case, the program, the lines it wrote)
+    let rows: &[(&str, &str, &[&str])] = &[
+        (
+            "a default value over an operand the program was given",
+            "set -- eth0=10.0.4.17 second\necho \"${1:-none}\"",
+            &["eth0=10.0.4.17"],
+        ),
+        (
+            "a default value over an operand the program was not given",
+            "set -- only\necho \"${2:-none}\"",
+            &["none"],
+        ),
+        (
+            // `${parameter-WORD}` takes the default only for an UNSET parameter, so a null one
+            // keeps its own empty value.
+            "the colonless default over a null variable and over a missing operand",
+            "EMPTY=\nset -- only\necho \"[${EMPTY-none}][${2-none}]\"",
+            &["[][none]"],
+        ),
+        (
+            "a default value over a variable the session holds none of",
+            "echo \"${MISSING:-none}\"",
+            &["none"],
+        ),
+        (
+            "a length and a prefix removal over an operand",
+            "set -- eth0=10.0.4.17\necho \"${#1} ${1#*=}\"",
+            &["14 10.0.4.17"],
+        ),
+        (
+            // A special parameter this session resolves is always set, so the default is not
+            // taken: the program was given two operands.
+            "a default value over a special parameter",
+            "set -- one two\necho \"${#:-none}\"",
+            &["2"],
+        ),
+    ];
+    for (case, program, expected_output) in rows {
+        // `set --` and the expansions below are performed by any session; a tree-backed one is
+        // used so a multi-line program is read as one program.
+        let mut held = in_volume();
+        let status = held.run(program);
+        assert_eq!(
+            status, statuses.success,
+            "case {case:?}: expected status {}, got {status} with output {:?}",
+            statuses.success,
+            held.output()
+        );
+        assert_eq!(
+            held.output(),
+            *expected_output,
             "case {case:?}: expected {expected_output:?}, got {:?}",
             held.output()
         );

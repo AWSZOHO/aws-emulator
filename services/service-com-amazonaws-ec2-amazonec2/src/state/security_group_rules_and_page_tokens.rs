@@ -3271,6 +3271,8 @@ pub fn prepared_user_id_group_pair<E>(
         }
     }
 
+    let mut referenced_vpc_id: Option<String> = None;
+    let mut joining_peering: Option<String> = None;
     let group_id = match (
         pair.group_id.as_deref().filter(|id| !id.is_empty()),
         pair.group_name.as_deref().filter(|name| !name.is_empty()),
@@ -3284,19 +3286,22 @@ pub fn prepared_user_id_group_pair<E>(
             let owned_here = user_id == ::engine::emulator_account_id();
             if owned_here {
                 // "A security group and the referenced security group must be in the same VPC,
-                // or in peered VPCs" (the EC2 User Guide's security group rules): a rule of a
-                // group of one VPC cannot reference a group of another, because the reference
-                // is not VISIBLE from inside that network. So the lookup is scoped to the
-                // rule's own VPC, and a group outside it is reported as not existing IN that
-                // VPC — which is exactly what it is.
+                // or in peered VPCs" (the EC2 User Guide's security group rules): the group is
+                // resolved across every VPC of the account, and whether the rule's own network
+                // can SEE it is then asked of the two networks — the same group is a legitimate
+                // reference from a peered VPC and no reference at all from an unrelated one.
                 //
-                // The two members that make a reference to ANOTHER network legitimate are the
-                // ones that identify it: "the ID of the VPC for the referenced security group"
-                // (`UserIdGroupPair$VpcId`) — which has to be the VPC that group is really in
-                // — and "the ID of the VPC peering connection, if applicable"
-                // (`$VpcPeeringConnectionId`), which has to be a connection this account holds
-                // BETWEEN the two VPCs ([`ComAmazonawsEc2Amazonec2State::vpc_peering_connection_between`],
-                // the one reader of that question). A value naming neither is not permission.
+                // What makes the other network reachable is a VPC peering connection in the
+                // state that carries traffic between the two
+                // ([`ComAmazonawsEc2Amazonec2State::active_vpc_peering_connection_between`], the
+                // one reader of that question), whether or not the request names it: "the ID of
+                // the VPC peering connection, if applicable"
+                // (`UserIdGroupPair$VpcPeeringConnectionId`) is a fact of the reference the
+                // service fills in, not something the caller has to supply. A request that DOES
+                // name one names the connection joining the pair, so a value naming another
+                // connection is not permission. "The ID of the VPC for the referenced security
+                // group" (`UserIdGroupPair$VpcId`) identifies the other network the same way,
+                // and has to be the VPC that group is really in.
                 let held = store
                     .security_groups
                     .get(group_id)
@@ -3306,25 +3311,40 @@ pub fn prepared_user_id_group_pair<E>(
                     .vpc_id
                     .as_deref()
                     .is_some_and(|named| !named.is_empty() && named == group_vpc_id);
-                let joined_by_a_peering = pair
+                let joined_by_a_peering = match pair
                     .vpc_peering_connection_id
                     .as_deref()
                     .filter(|peering| !peering.is_empty())
-                    .is_some_and(|peering| {
-                        store.vpc_peering_connection_between(vpc_id, &group_vpc_id)
-                            == Some(peering)
-                    });
+                {
+                    Some(named) => {
+                        store.vpc_peering_connection_between(vpc_id, &group_vpc_id) == Some(named)
+                    }
+                    None => store
+                        .active_vpc_peering_connection_between(vpc_id, &group_vpc_id)
+                        .is_some(),
+                };
                 let visible = vpc_id.is_empty()
                     || group_vpc_id == vpc_id
                     || names_the_groups_vpc
                     || joined_by_a_peering;
                 if !visible {
-                    // The group exists, in another network the request did not identify, so
-                    // from the rule's VPC there is no such group — in EC2's own wording for
-                    // this class, the generic sentence it answers whenever two resources a
-                    // request names sit in different networks, which names neither the group
-                    // nor either network.
+                    // The group exists, in another network this one cannot reach, so from the
+                    // rule's VPC there is no such group — in EC2's own wording for this class,
+                    // the generic sentence it answers whenever two resources a request names
+                    // sit in different networks, which names neither the group nor either
+                    // network.
                     return Err(resources_in_different_networks());
+                }
+                // A reference that CROSSES networks records which network it reaches into and
+                // the connection it reaches over, so every later reader of the rule — the
+                // group's own `IpPermissions`, and the references the referenced group reports
+                // (`DescribeSecurityGroupReferences`) — names them without resolving the
+                // peering again.
+                if !group_vpc_id.is_empty() && group_vpc_id != vpc_id {
+                    joining_peering = store
+                        .active_vpc_peering_connection_between(vpc_id, &group_vpc_id)
+                        .map(str::to_string);
+                    referenced_vpc_id = Some(group_vpc_id);
                 }
             }
             group_id.to_string()
@@ -3355,9 +3375,23 @@ pub fn prepared_user_id_group_pair<E>(
         group_name: pair.group_name.clone(),
         user_id: Some(user_id),
         description: pair.description.clone(),
-        vpc_id: pair.vpc_id.clone(),
-        vpc_peering_connection_id: pair.vpc_peering_connection_id.clone(),
-        peering_status: pair.peering_status.clone(),
+        // "The ID of the VPC for the referenced security group, if applicable"
+        // (`UserIdGroupPair$VpcId`) and "the ID of the VPC peering connection, if applicable"
+        // (`$VpcPeeringConnectionId`) with "the status of a VPC peering connection, if
+        // applicable" (`$PeeringStatus`): "if applicable" is what a reference reaching into
+        // ANOTHER network is, and the facts are the store's — the VPC the referenced group is
+        // really in and the connection that carries traffic to it — so they are recorded on the
+        // rule whether or not the request spelled them. A request that spelled a value keeps
+        // it; a reference inside the rule's own network crosses no connection and records
+        // none.
+        vpc_id: pair.vpc_id.clone().or(referenced_vpc_id),
+        vpc_peering_connection_id: pair
+            .vpc_peering_connection_id
+            .clone()
+            .or_else(|| joining_peering.clone()),
+        peering_status: pair.peering_status.clone().or_else(|| {
+            joining_peering.map(|_| VPC_PEERING_CONNECTION_STATE_ACTIVE.to_string())
+        }),
     })
 }
 

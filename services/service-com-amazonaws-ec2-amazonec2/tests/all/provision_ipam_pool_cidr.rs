@@ -12,9 +12,11 @@
 //! cleared, so one range cannot be spelled two ways in one pool. A request that names a SIZE
 //! instead of a range asks the service to choose the range, which it can only do out of space
 //! the pool holds: the source pool's for a pool within one, Amazon's own IPv6 space for a
-//! top-level IPv6 pool. Anything the pool could never hand out — a range of the other family,
-//! a range meeting one the pool already holds, a range outside the source pool's space — is
-//! refused before anything is stored.
+//! top-level IPv6 pool. A range the pool could never hold at all — one of the other family, or
+//! one meeting a range the pool already holds — is refused before anything is stored; space the
+//! source pool merely cannot supply at this instant is ACCEPTED and settles as a failed
+//! provision instead, because that is a fact about the source pool rather than about the
+//! request.
 //!
 //! The rows of each table differ along what that rule generalises over: the address family,
 //! the size of the range, how the request spells it, whether the request names a range or a
@@ -301,6 +303,27 @@ async fn provision(
     )
     .await;
     reported_one(case, &body)
+}
+
+/// The ranges `GetIpamPoolAllocations` reports the pool `pool_id` holds, sorted — the one read
+/// of whether a provision took space OUT of a pool, since "a CIDR assignment from an IPAM pool
+/// to another IPAM pool" is an allocation the source pool holds.
+async fn allocated_ranges(case: &str, router: &MultiServiceRouter, pool_id: &str) -> Vec<String> {
+    let body = ok(
+        case,
+        router,
+        "GetIpamPoolAllocations",
+        &[param("IpamPoolId", pool_id)],
+    )
+    .await;
+    let parsed = document(case, &body);
+    let mut ranges: Vec<String> = parsed
+        .descendants()
+        .filter(|node| node.is_element() && child_text(*node, "ipamPoolAllocationId").is_some())
+        .filter_map(|node| child_text(node, "cidr"))
+        .collect();
+    ranges.sort();
+    ranges
 }
 
 /// A well-formed IPAM pool id the account holds no pool for: the prefix the service mints with
@@ -1000,83 +1023,37 @@ async fn a_pool_id_that_resolves_to_nothing_is_refused_in_its_own_words() {
     }
 }
 
-/// A pool within another may only be given space its SOURCE pool holds, and a size it has no
-/// free block for is refused: "transfer a CIDR from a top-level pool to a pool within it"
-/// (`smithy_query(query="doc",shape="ProvisionIpamPoolCidr")`).
+/// A SIZE that is no netmask length of the pool's address family names no block at all, which
+/// is a property of the REQUEST rather than of the space the source pool holds — so it is
+/// refused at the request boundary instead of being accepted and settled as a failed provision.
 ///
-/// The rows differ along whether the request names a range outside the source pool's space or a
-/// size the source pool holds no free block of, and along the size of that space.
+/// The rows differ along how far past the longest netmask of the family the size reaches.
 #[tokio::test]
-async fn space_the_source_pool_does_not_hold_is_refused() {
+async fn a_size_no_address_of_the_family_has_is_refused() {
     // (case, the source pool's range, the provision's parameters, the code, the message)
     type Refusal = (
         &'static str,
         &'static str,
         &'static [(&'static str, &'static str)],
         &'static str,
-        fn(&str) -> String,
+        &'static str,
     );
-    let rows: [Refusal; 5] = [
+    let rows: [Refusal; 2] = [
         (
-            // A SIZE no address of the pool's family has names no block at all, which is a
-            // property of the request rather than of the space the source pool holds — so it
-            // is refused here instead of being accepted and settled as a failed provision.
             "a size one bit past the longest IPv4 netmask",
             "10.68.0.0/16",
             &[("NetmaskLength", "33")],
             INVALID_PARAMETER_VALUE,
-            |_| {
-                "Invalid value '33' for netmaskLength. An ipv4 CIDR has a netmask length \
-                 between 0 and 32"
-                    .to_string()
-            },
+            "Invalid value '33' for netmaskLength. An ipv4 CIDR has a netmask length between 0 \
+             and 32",
         ),
         (
             "a size no IPv4 address has at all",
             "10.69.0.0/16",
             &[("NetmaskLength", "40")],
             INVALID_PARAMETER_VALUE,
-            |_| {
-                "Invalid value '40' for netmaskLength. An ipv4 CIDR has a netmask length \
-                 between 0 and 32"
-                    .to_string()
-            },
-        ),
-        (
-            "a range of altogether different space",
-            "10.70.0.0/16",
-            &[("Cidr", "192.0.2.0/24")],
-            INVALID_PARAMETER_VALUE,
-            |source| {
-                format!(
-                    "Invalid value '192.0.2.0/24' for cidr. It is not within a CIDR \
-                     provisioned to the source IPAM pool '{source}'"
-                )
-            },
-        ),
-        (
-            "a range the source pool's own space lies inside",
-            "10.71.0.0/16",
-            &[("Cidr", "10.0.0.0/8")],
-            INVALID_PARAMETER_VALUE,
-            |source| {
-                format!(
-                    "Invalid value '10.0.0.0/8' for cidr. It is not within a CIDR provisioned \
-                     to the source IPAM pool '{source}'"
-                )
-            },
-        ),
-        (
-            "a range straddling the edge of the source pool's space",
-            "10.72.0.0/16",
-            &[("Cidr", "10.72.0.0/15")],
-            INVALID_PARAMETER_VALUE,
-            |source| {
-                format!(
-                    "Invalid value '10.72.0.0/15' for cidr. It is not within a CIDR \
-                     provisioned to the source IPAM pool '{source}'"
-                )
-            },
+            "Invalid value '40' for netmaskLength. An ipv4 CIDR has a netmask length between 0 \
+             and 32",
         ),
     ];
 
@@ -1096,7 +1073,7 @@ async fn space_the_source_pool_does_not_hold_is_refused() {
 
         let mut params = vec![param("IpamPoolId", &child)];
         params.extend(extra.iter().map(|(name, value)| param(name, value)));
-        refused(case, &router, PROVISION, &params, code, &message(&source)).await;
+        refused(case, &router, PROVISION, &params, code, message).await;
 
         let after = held(case, &router, &child).await;
         assert!(
@@ -1106,45 +1083,86 @@ async fn space_the_source_pool_does_not_hold_is_refused() {
     }
 }
 
-/// A SIZE the source pool holds no free block of is ACCEPTED, and the range it would have
-/// created settles as a failed provision — the refusal is the state of the range, not the
-/// answer to the call.
+/// Space the source pool CANNOT supply is ACCEPTED, and the range it would have created settles
+/// as a failed provision — the refusal is the state of the range, not the answer to the call.
 ///
-/// The request names a size the pool's own rules admit; what is missing is SPACE, which is a
-/// property of the source pool at that instant rather than of the request. So the provision is
-/// served, the record starts `pending-provision` carrying the size asked for and no range at
-/// all, and the clock settles it as `failed-provision` with the failure catalog's own code for
-/// a range that could not be had.
+/// The request names a size the pool's own rules admit, or a range of the pool's own family;
+/// what is missing is SPACE, which is a property of the source pool at that instant rather than
+/// of the request — the source pool could hold that space tomorrow without the caller changing
+/// a thing. So the provision is served, the record starts `pending-provision`, and the clock
+/// settles it as `failed-provision` with the failure catalog's own code for a range that could
+/// not be had. Nothing is assigned out of the source pool for it.
 ///
-/// The rows differ along WHY there is no free block: a size larger than the whole of the source
-/// pool's space, a size one bit larger than it, and a size that would fit if another pool had
-/// not already been given every address of it.
+/// The rows differ along how the request asks for the space — a SIZE or an explicit RANGE — and
+/// along why the source pool cannot supply it: a size larger than the whole of its space, a size
+/// one bit larger than it, a size that would fit if another pool had not already been given
+/// every address of it, a range of altogether different space, a range its own space lies
+/// inside, and a range straddling the edge of its space.
 #[tokio::test]
-async fn a_size_the_source_pool_has_no_free_block_for_is_accepted_and_settles_as_failed() {
-    // (case, the source pool's range, the netmask length asked for, whether another pool is
-    //  given the whole of the source pool's space first)
-    let rows: [(&str, &str, &str, bool); 3] = [
+async fn space_the_source_pool_cannot_supply_is_accepted_and_settles_as_failed() {
+    // (case, the source pool's range, the provision's parameters, the range the record reports,
+    //  the netmask length it reports, whether another pool is given the whole of the source
+    //  pool's space first)
+    type Accepted = (
+        &'static str,
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+        bool,
+    );
+    let rows: [Accepted; 6] = [
         (
             "a size larger than the whole of the source pool's space",
             "10.73.0.0/24",
+            &[("NetmaskLength", "16")],
+            "",
             "16",
             false,
         ),
         (
             "a size one bit larger than the source pool's space",
             "10.74.0.0/24",
+            &[("NetmaskLength", "23")],
+            "",
             "23",
             false,
         ),
         (
             "a size the source pool has already given every address of away",
             "10.75.0.0/24",
+            &[("NetmaskLength", "24")],
+            "",
             "24",
             true,
         ),
+        (
+            "a range of altogether different space",
+            "10.70.0.0/16",
+            &[("Cidr", "192.0.2.0/24")],
+            "192.0.2.0/24",
+            "24",
+            false,
+        ),
+        (
+            "a range the source pool's own space lies inside",
+            "10.71.0.0/16",
+            &[("Cidr", "10.0.0.0/8")],
+            "10.0.0.0/8",
+            "8",
+            false,
+        ),
+        (
+            "a range straddling the edge of the source pool's space",
+            "10.72.0.0/16",
+            &[("Cidr", "10.72.0.0/15")],
+            "10.72.0.0/15",
+            "15",
+            false,
+        ),
     ];
 
-    for (case, source_range, netmask_length, already_taken) in rows {
+    for (case, source_range, extra, reported_range, netmask_length, already_taken) in rows {
         let (router, _engine) = emulator();
         let scope = create_scope(case, &router).await;
         let source = create_pool(case, &router, &scope, ADDRESS_FAMILY_IPV4, None).await;
@@ -1168,17 +1186,11 @@ async fn a_size_the_source_pool_has_no_free_block_for_is_accepted_and_settles_as
             Some(source.as_str()),
         )
         .await;
+        let allocated_before = allocated_ranges(case, &router, &source).await;
 
-        let body = ok(
-            case,
-            &router,
-            PROVISION,
-            &[
-                param("IpamPoolId", &child),
-                param("NetmaskLength", netmask_length),
-            ],
-        )
-        .await;
+        let mut params = vec![param("IpamPoolId", &child)];
+        params.extend(extra.iter().map(|(name, value)| param(name, value)));
+        let body = ok(case, &router, PROVISION, &params).await;
         let answered = reported_one(case, &body);
         assert_eq!(
             answered.state, IPAM_POOL_CIDR_STATE_PENDING_PROVISION,
@@ -1188,12 +1200,13 @@ async fn a_size_the_source_pool_has_no_free_block_for_is_accepted_and_settles_as
         assert_eq!(
             answered.netmask_length.as_deref(),
             Some(netmask_length),
-            "case {case:?}: expected the size asked for to be reported, got {answered:?}"
+            "case {case:?}: expected the netmask length {netmask_length:?} to be reported, got \
+             {answered:?}"
         );
-        assert!(
-            answered.cidr.is_empty(),
-            "case {case:?}: expected no range at all on a provision nothing could be chosen \
-             for, got {answered:?}"
+        assert_eq!(
+            answered.cidr, reported_range,
+            "case {case:?}: expected the range {reported_range:?} on the accepted provision, got \
+             {answered:?}"
         );
         assert!(
             answered.failure_code.is_none(),
@@ -1227,12 +1240,13 @@ async fn a_size_the_source_pool_has_no_free_block_for_is_accepted_and_settles_as
              {FAILURE_MESSAGE_NOT_AVAILABLE:?}, got {settled:?}"
         );
 
-        // The failed provision gave the pool no space: a range it holds is one a later
-        // allocation could come out of, and this one holds none.
-        let after = held(case, &router, &child).await;
-        assert!(
-            after.iter().all(|reported| reported.cidr.is_empty()),
-            "case {case:?}: expected the pool to hold no range, got {after:?}"
+        // The failed provision took nothing out of the SOURCE pool: an assignment to a pool
+        // within it is an allocation that pool holds, and this provision made none.
+        let allocated_after = allocated_ranges(case, &router, &source).await;
+        assert_eq!(
+            allocated_after, allocated_before,
+            "case {case:?}: expected the source pool to hold the allocations it held before, \
+             got {allocated_after:?}"
         );
     }
 }

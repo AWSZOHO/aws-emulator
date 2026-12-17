@@ -178,9 +178,52 @@ impl ShellSession {
         self.config.statuses.success
     }
 
-    /// Hold `operands` as this session's positional parameters, keeping the name the program
-    /// was invoked under (`$0`), which is not one of them.
+    /// Perform `local`: declare each `name[=value]` operand a variable the FUNCTION being
+    /// performed owns, so the value the session held for it is back in place once that
+    /// invocation answers ([`LOCAL_COMMAND`]).
     ///
+    /// The assignment itself is the ordinary one — the same writer every other assignment of a
+    /// session goes through, so what it costs is charged and bounded exactly as any other value
+    /// is — and a name given WITHOUT a value starts the invocation holding none, which is what
+    /// makes `local n` followed by `n=$((n+1))` count from nothing rather than from whatever the
+    /// program around it left. What the invocation puts back is recorded here and applied by
+    /// [`ShellSession::run_function`]: the FIRST declaration of a name in one invocation is the
+    /// one that records it, so declaring the same name twice still gives back the value the
+    /// invocation found.
+    ///
+    /// Outside a function there is no invocation to give anything back to, so the declaration
+    /// assigns and nothing more — which is what the enclosing program would have seen anyway.
+    pub(super) fn run_local(&mut self, arguments: &[String]) -> i32 {
+        for argument in arguments {
+            let (name, value) = match argument.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_string())),
+                None => (argument.as_str(), None),
+            };
+            // A word that names no variable at all declares nothing, which is a usage failure of
+            // the built-in rather than a command the session could not run.
+            if name.is_empty() {
+                return self.config.statuses.failure;
+            }
+            let held = self.variables.get(name).cloned();
+            if let Some(frame) = self.local_frames.last_mut() {
+                if !frame.iter().any(|(declared, _)| declared == name) {
+                    frame.push((name.to_string(), held));
+                }
+            }
+            match value {
+                Some(value) => {
+                    if !self.set_variable(name.to_string(), value) {
+                        return self.config.statuses.could_not_run;
+                    }
+                }
+                None => self.unset_variable(name),
+            }
+        }
+        self.config.statuses.success
+    }
+
+    /// Hold `operands` as this session's positional parameters, keeping the name the program
+    /// was invoked under (`$0`), which is not one of them.    ///
     /// The one place those parameters are replaced, so `set` and `shift` leave a program
     /// reading one row of values rather than two notions of it.
     fn set_positional_parameters(&mut self, operands: Vec<String>) {

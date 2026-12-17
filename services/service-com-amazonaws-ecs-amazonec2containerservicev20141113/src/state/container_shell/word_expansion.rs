@@ -253,19 +253,19 @@ impl ContainerShell {
                 )
             }
             ::brush_parser::word::ParameterExpr::UseDefaultValues {
-                parameter: ::brush_parser::word::Parameter::Named(name),
+                parameter,
                 indirect: false,
                 test_type,
                 default_value,
             } => {
-                let drawn = self.named_value(name);
+                let drawn = self.parameter_state(parameter)?;
                 let held = drawn.as_deref();
                 let defaulted = match test_type {
-                    // `${NAME:-WORD}`: unset OR null takes the default.
+                    // `${parameter:-WORD}`: unset OR null takes the default.
                     ::brush_parser::word::ParameterTestType::UnsetOrNull => {
                         held.is_none_or(str::is_empty)
                     }
-                    // `${NAME-WORD}`: only unset takes it.
+                    // `${parameter-WORD}`: only unset takes it.
                     ::brush_parser::word::ParameterTestType::Unset => held.is_none(),
                 };
                 if defaulted {
@@ -274,12 +274,69 @@ impl ContainerShell {
                     Some(held.unwrap_or_default().to_string())
                 }
             }
-            // The forms that compute from the value a variable holds — its length, and the
+            // The forms that compute from the value a parameter holds — its length, and the
             // value with a prefix or a suffix matching a pattern removed — read by the ONE
             // reading of them this workspace has.
-            other => ::service_common::posix_shell_parameter_expansion::computed(other, |name| {
-                self.named_value(name)
-            }),
+            other => ::service_common::posix_shell_parameter_expansion::computed(
+                other,
+                |parameter| {
+                    self.parameter_state(parameter)
+                        .map(Option::unwrap_or_default)
+                },
+            ),
+        }
+    }
+
+    /// What this session holds for the PARAMETER an expansion names: `Some(Some(value))` for one
+    /// it is set to, `Some(None)` for one it is UNSET, and `None` for a parameter it resolves
+    /// nothing for at all.
+    ///
+    /// "parameter: … a variable, … a positional parameter or … a special parameter" (POSIX,
+    /// Parameter Expansion): every form that names a parameter is defined over a parameter of any
+    /// of those kinds, so this is the ONE place one is resolved for them — which is what makes
+    /// `${1:-none}` read the argument the container's program was given exactly as
+    /// `${NAME:-none}` reads a variable.
+    fn parameter_state(
+        &self,
+        parameter: &::brush_parser::word::Parameter,
+    ) -> Option<Option<String>> {
+        match parameter {
+            ::brush_parser::word::Parameter::Named(name) => Some(self.named_value(name)),
+            // A position the program was given no argument at is unset, which is what a
+            // default-value form over it names a word for.
+            ::brush_parser::word::Parameter::Positional(position) => {
+                Some(self.positional.get(*position as usize).cloned())
+            }
+            // A special parameter this session resolves is always SET: what it is about is a fact
+            // of the session rather than a value it holds.
+            ::brush_parser::word::Parameter::Special(
+                ::brush_parser::word::SpecialParameter::LastExitStatus,
+            ) => Some(Some(self.last_status.to_string())),
+            ::brush_parser::word::Parameter::Special(
+                ::brush_parser::word::SpecialParameter::ShellName,
+            ) => Some(Some(
+                self.positional
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| SHELL_NAME.to_string()),
+            )),
+            ::brush_parser::word::Parameter::Special(
+                ::brush_parser::word::SpecialParameter::PositionalParameterCount,
+            ) => Some(Some(self.positional.len().saturating_sub(1).to_string())),
+            ::brush_parser::word::Parameter::Special(
+                ::brush_parser::word::SpecialParameter::AllPositionalParameters { .. },
+            ) => Some(Some(
+                self.positional
+                    .iter()
+                    .skip(1)
+                    .cloned()
+                    .collect::<Vec<String>>()
+                    .join(" "),
+            )),
+            ::brush_parser::word::Parameter::Special(_) => None,
+            // An ARRAY element, which is no parameter of a POSIX shell: this session holds no
+            // array, so it resolves nothing for one.
+            _ => None,
         }
     }
 }

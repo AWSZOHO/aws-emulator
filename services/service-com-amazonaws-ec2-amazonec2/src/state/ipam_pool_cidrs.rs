@@ -373,31 +373,35 @@ impl ComAmazonawsEc2Amazonec2State {
         Some(view)
     }
 
-    /// Record a provision of a range of `netmask_length` bits the pool CANNOT be given, and
-    /// answer the CIDR as the store then holds it — `None` when the store is at its ceiling
-    /// and NOTHING was stored.
+    /// Record a provision of `cidr` — or of a range of `netmask_length` bits when the request
+    /// named a size rather than a range — that the pool CANNOT be given, and answer the CIDR as
+    /// the store then holds it; `None` when the store is at its ceiling and NOTHING was stored.
     ///
-    /// A request that names a SIZE asks the service to choose the range, and the space it
-    /// would choose out of may hold no free block of that size. That is not something wrong
-    /// with the REQUEST — it names a size the pool's own rules admit, and the space a pool
-    /// holds changes without the caller — so the provision is accepted and the range it would
-    /// have created settles as a failure: the record starts
+    /// A provision the pool cannot be given is not something wrong with the REQUEST whenever
+    /// what is missing is SPACE rather than a member's value: the space a pool draws on changes
+    /// without the caller, so the same call could succeed later without a thing being corrected.
+    /// Both shapes of that condition come here — a size no free block of the source pool fits,
+    /// and a range outside everything the source pool holds — so the provision is accepted and
+    /// the range it would have created settles as a failure: the record starts
     /// [`IPAM_POOL_CIDR_STATE_PENDING_PROVISION`] like any other and the clock owes it
     /// [`IPAM_POOL_CIDR_STATE_FAILED_PROVISION`] with `reason` beside it, rather than
     /// `provisioned`.
     ///
-    /// Nothing is assigned out of any pool for it: no range was chosen, so the record carries
-    /// no `Cidr` at all and no source pool gives up space for one.
+    /// Nothing is assigned out of any pool for it: the range was never given to this pool, so no
+    /// source pool gives up space for one and the record holds none
+    /// ([`ipam_pool_cidr_holds_space`] reads a settled failure as holding nothing).
     pub fn provision_failing_ipam_pool_cidr(
         &mut self,
         pool_id: &str,
+        cidr: Option<&str>,
         netmask_length: Option<i32>,
         reason: IpamPoolCidrFailureReason,
     ) -> Option<IpamPoolCidr> {
         let view = IpamPoolCidr {
-            // No range was chosen, so there is none to report: the size asked for is the only
-            // thing this record knows about the range it would have held.
-            cidr: None,
+            // The range the request NAMED, and nothing at all for a request that named a size
+            // instead: no range was then chosen, so the size asked for is the only thing such a
+            // record knows about the range it would have held.
+            cidr: cidr.map(str::to_string),
             state: Some(IPAM_POOL_CIDR_STATE_PENDING_PROVISION.to_string()),
             // Reported once the failure has SETTLED, which is the move recorded below.
             failure_reason: None,

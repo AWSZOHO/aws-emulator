@@ -733,10 +733,43 @@ impl ComAmazonawsEc2Amazonec2State {
         vpc_id: &str,
         peer_vpc_id: &str,
     ) -> Option<&str> {
+        self.peering_connection_between(vpc_id, peer_vpc_id, vpc_peering_connection_holds_its_pair)
+    }
+
+    /// The id of the ACTIVE connection joining `vpc_id` and `peer_vpc_id`, if this account
+    /// holds one — the question "is traffic actually carried between these two networks".
+    ///
+    /// The stricter reading of [`Self::vpc_peering_connection_between`]: a request that is
+    /// still waiting to be accepted, or a connection still being set up, holds the pair — so a
+    /// second request to peer the same two VPCs is a duplicate — but it carries nothing
+    /// between them yet. "A VPC peering connection … to route traffic between them"
+    /// (`CreateVpcPeeringConnection`) is what the `active` state of the connection reports, so
+    /// a resource of one VPC may only reach ACROSS to the other once the connection is in it.
+    pub fn active_vpc_peering_connection_between(
+        &self,
+        vpc_id: &str,
+        peer_vpc_id: &str,
+    ) -> Option<&str> {
+        self.peering_connection_between(vpc_id, peer_vpc_id, |code| {
+            code == Some(VPC_PEERING_CONNECTION_STATE_ACTIVE)
+        })
+    }
+
+    /// The id of the connection joining `vpc_id` and `peer_vpc_id` whose status `admits`
+    /// answers for, if this account holds one.
+    ///
+    /// The ONE walk of the store both readers above take, so "which connection joins these two
+    /// VPCs" is answered in one place however strictly the caller reads its status.
+    fn peering_connection_between(
+        &self,
+        vpc_id: &str,
+        peer_vpc_id: &str,
+        admits: impl Fn(Option<&str>) -> bool,
+    ) -> Option<&str> {
         self.vpc_peering_connections
             .iter()
             .filter(|(_id, record)| {
-                vpc_peering_connection_holds_its_pair(
+                admits(
                     record
                         .view
                         .status

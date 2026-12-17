@@ -452,9 +452,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // cannot go together — the scope is named by the request and the source
                     // pool carries its own — so what is wrong is the combination rather than
                     // either value, which is the class EC2 answers for a cross-scope source.
+                    //
+                    // The sentence names all THREE ids the caller has to reconcile: the source
+                    // pool, the scope that pool is really in — read off the pool's own
+                    // `IpamScopeArn`, which is the only place a pool records its scope — and
+                    // the scope the request asked for. Everything around them is fixed text.
+                    let source_scope_id = source
+                        .ipam_scope_arn
+                        .as_deref()
+                        .and_then(state::ipam_arn_resource_id)
+                        .unwrap_or_default();
                     return Err(state::invalid_parameter_combination(format!(
-                        "The source IPAM pool '{source_pool_id}' is not in the IPAM scope \
-                         '{scope_id}'"
+                        "The sourcePoolId {source_pool_id} has a scope {source_scope_id} \
+                         different from input scope {scope_id}."
                     )));
                 }
                 let source_family = source.address_family.as_deref().unwrap_or_default();

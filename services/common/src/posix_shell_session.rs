@@ -511,6 +511,13 @@ pub struct ShellSession {
     /// How many FUNCTIONS are being performed inside one another right now, which is what
     /// bounds a function that calls itself ([`Self::run_function`]).
     function_depth: usize,
+    /// One frame per function invocation being performed, each holding the variables that
+    /// invocation declared LOCAL and the value the session held for each when it did — which is
+    /// what the invocation puts back when it answers ([`Self::run_local`]).
+    ///
+    /// Empty outside a function, which is why a `local` written outside one declares nothing to
+    /// put back and simply sets the variable.
+    local_frames: Vec<Vec<(String, Option<String>)>>,
     /// Where every WAIT of this program is reported, for an environment that asked to be told
     /// ([`Self::reporting_waits`]); `None` for one that takes what the whole run left at once.
     waits: Option<::std::sync::Arc<dyn ProgramWaits>>,
@@ -758,6 +765,7 @@ impl ShellSession {
             functions: BTreeMap::new(),
             returned: false,
             function_depth: 0,
+            local_frames: Vec::new(),
             waits: None,
             config,
         };
@@ -1551,7 +1559,9 @@ impl ShellSession {
     /// the positional parameters for the duration of the function's execution" — so `$1` and
     /// the ones after it are the words this invocation carried, `$0` stays the name the program
     /// itself was invoked under, and the program's own operands are back in place once the
-    /// function has answered, whatever it answered.
+    /// function has answered, whatever it answered. A variable the body declares LOCAL is the
+    /// other thing the invocation does not leave behind ([`Self::run_local`]): the value the
+    /// session held for it is put back here, for the same reason and at the same moment.
     ///
     /// A `return` ends the body with the status it names ([`RETURN_COMMAND`]), which is what the
     /// invocation then answers; an `exit` inside the body ends the whole program, as it does
@@ -1589,7 +1599,22 @@ impl ShellSession {
         let held = ::std::mem::replace(&mut self.positional, positional);
         let held_exit = self.exit_status;
         self.function_depth = self.function_depth.saturating_add(1);
+        // The frame this invocation's own `local` declarations are recorded on, so the values
+        // the session held for them are put back when the invocation answers, whatever it
+        // answered ([`Self::run_local`]).
+        self.local_frames.push(Vec::new());
         let status = self.run_compound(&body.0);
+        for (name, held) in self.local_frames.pop().unwrap_or_default() {
+            match held {
+                // Put back what the session held, through the one writer of a variable, so the
+                // bytes this invocation's value held are released and the ones it displaced are
+                // charged again. The value was held before, so it fits.
+                Some(value) => {
+                    let _ = self.set_variable(name, value);
+                }
+                None => self.unset_variable(&name),
+            }
+        }
         self.function_depth = self.function_depth.saturating_sub(1);
         self.positional = held;
         // A `return` ends the FUNCTION and not the program around it, so what ended the body is
@@ -3172,6 +3197,7 @@ impl ShellSession {
             }
             SET_COMMAND => self.run_set(arguments, redirections),
             SHIFT_COMMAND => self.run_shift(arguments),
+            LOCAL_COMMAND => self.run_local(arguments),
             BREAK_COMMAND | CONTINUE_COMMAND => self.run_loop_control(name, arguments),
             RETURN_COMMAND => self.run_return(arguments, redirections),
             SEQUENCE_COMMAND => self.run_sequence(arguments, redirections),
@@ -3560,8 +3586,12 @@ impl ShellSession {
     /// The value a parameter expansion resolves to in this session.
     ///
     /// The plain form (`$NAME`, `${NAME}`) is the variable's value, empty when the session
-    /// holds none, and the default-value form (`${NAME:-WORD}`) is that value or the default
-    /// the expansion names. A POSITIONAL parameter (`$1`, `${11}`) is the operand the program
+    /// holds none, and the default-value form (`${parameter:-WORD}`, `${parameter-WORD}`) is
+    /// that value or the default the expansion names — over ANY parameter, since "parameter: …
+    /// a variable, … a positional parameter or … a special parameter" (POSIX, Parameter
+    /// Expansion), so `${1:-none}` reads the operand the program was given
+    /// ([`Self::parameter_state`]). A POSITIONAL parameter (`$1`, `${11}`) is the operand the
+    /// program
     /// was given at that position ([`Self::with_arguments`]), and the special parameters a
     /// program reads its own operands through are the three that are about them: `$#` is how
     /// many it was given, `$*` is those operands joined by one space, and `$@` is resolved
@@ -3608,24 +3638,69 @@ impl ShellSession {
                 indirect: false,
             } => self.special_parameter(special),
             ::brush_parser::word::ParameterExpr::UseDefaultValues {
-                parameter: ::brush_parser::word::Parameter::Named(name),
+                parameter,
                 indirect: false,
+                test_type,
                 default_value,
-                ..
             } => {
-                let held = self.variable(name).unwrap_or_default();
-                if held.is_empty() {
+                let held = self.parameter_state(parameter)?;
+                let defaulted = match test_type {
+                    // `${parameter:-WORD}`: unset OR null takes the default.
+                    ::brush_parser::word::ParameterTestType::UnsetOrNull => {
+                        held.as_deref().is_none_or(str::is_empty)
+                    }
+                    // `${parameter-WORD}`: only unset takes it.
+                    ::brush_parser::word::ParameterTestType::Unset => held.is_none(),
+                };
+                if defaulted {
                     Some(default_value.clone().unwrap_or_default())
                 } else {
-                    Some(held.to_string())
+                    Some(held.unwrap_or_default())
                 }
             }
-            // The forms that compute from the value a variable holds, read by this workspace's
+            // The forms that compute from the value a parameter holds, read by this workspace's
             // one reading of them — so a program's own arithmetic over its text is performed
             // here the same way the other session of this workspace performs it.
-            other => crate::posix_shell_parameter_expansion::computed(other, |name| {
-                self.variable(name).map(str::to_string)
+            other => crate::posix_shell_parameter_expansion::computed(other, |parameter| {
+                self.parameter_state(parameter).map(Option::unwrap_or_default)
             }),
+        }
+    }
+
+    /// What this session holds for the PARAMETER a parameter expansion names: `Some(Some(value))`
+    /// for one it is set to, `Some(None)` for one it is UNSET, and `None` for a parameter this
+    /// session resolves nothing for at all — which makes the expansion carrying it one it does not
+    /// perform.
+    ///
+    /// "parameter: … a variable, … a positional parameter or … a special parameter" (POSIX,
+    /// Parameter Expansion): every form is defined over a parameter of any of those kinds, so
+    /// this is the ONE place a form's parameter is resolved — which is what makes `${1:-none}`
+    /// read the operand the program was given exactly as `${NAME:-none}` reads a variable. The
+    /// unset-or-set distinction is kept here because the forms that name a default word are
+    /// defined on it, and no nounset refusal is made: the forms reaching this are the ones that
+    /// SAY what an unset parameter comes to.
+    fn parameter_state(
+        &self,
+        parameter: &::brush_parser::word::Parameter,
+    ) -> Option<Option<String>> {
+        match parameter {
+            ::brush_parser::word::Parameter::Named(name) => {
+                Some(self.variable(name).map(str::to_string))
+            }
+            // A position the program was given nothing at is unset, which is what a default-value
+            // form over it names a word for.
+            ::brush_parser::word::Parameter::Positional(position) => {
+                Some(self.positional.get(*position as usize).cloned())
+            }
+            // A special parameter this session resolves is always SET: what it is about — how
+            // many operands the program was given, what they are, what the last command answered
+            // — is a fact of the session rather than something it holds a value for.
+            ::brush_parser::word::Parameter::Special(special) => {
+                self.special_parameter(special).map(Some)
+            }
+            // An ARRAY element, which is no parameter of a POSIX shell: this session holds no
+            // array, so it resolves nothing for one.
+            _ => None,
         }
     }
 

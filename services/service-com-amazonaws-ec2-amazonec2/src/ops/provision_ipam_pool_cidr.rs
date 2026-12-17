@@ -307,6 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 return store
                                     .provision_failing_ipam_pool_cidr(
                                         pool_id,
+                                        None,
                                         Some(requested_length),
                                         state::ipam_pool_cidr_not_available(),
                                     )
@@ -429,28 +430,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // The netmask length the range itself names, which is what the pool reports for it
+        // ("the netmask length of the CIDR you'd like to provision to a pool") — derived from
+        // the range rather than taken from the request, which named none.
+        let netmask_length = state::cidr_block_prefix_length(&canonical)
+            .and_then(|length| i32::try_from(length).ok());
+
         // "You can use this action to provision new CIDRs to a top-level pool or to TRANSFER
         // A CIDR FROM A TOP-LEVEL POOL TO A POOL WITHIN IT" (`ProvisionIpamPoolCidr`): a pool
         // created within another draws its space from that pool, so a range outside
-        // everything the source pool holds is space this pool could never hand out.
+        // everything the source pool holds is space this pool cannot be given.
+        //
+        // What is missing is SPACE, which is a property of the source pool at this instant
+        // rather than of the request — the source pool could be provisioned that range
+        // tomorrow without the caller changing a thing — so this is the SAME condition a
+        // request that names a size no free block fits meets above, and it is answered the
+        // same way: "details related to why an IPAM pool CIDR failed to be provisioned"
+        // (`IpamPoolCidr$FailureReason`) and the modelled `failed-provision` state exist
+        // because provisioning is asynchronous, so the request is ACCEPTED in
+        // `pending-provision` and the range settles as a failure the caller reads off the
+        // pool's CIDRs. Nothing is assigned out of the source pool for it.
         if let Some(source_pool_id) = pool.source_ipam_pool_id.as_deref() {
             let from_source = store
                 .ipam_pool_provisioned_cidrs(source_pool_id)
                 .into_iter()
                 .any(|source| state::cidr_block_contains_block(&source, &canonical));
             if !from_source {
-                return Err(state::invalid_parameter_value(format!(
-                    "Invalid value '{canonical}' for cidr. It is not within a CIDR \
-                     provisioned to the source IPAM pool '{source_pool_id}'"
-                )));
+                return store
+                    .provision_failing_ipam_pool_cidr(
+                        pool_id,
+                        Some(&canonical),
+                        netmask_length,
+                        state::ipam_pool_cidr_not_available(),
+                    )
+                    .map(|ipam_pool_cidr| ProvisionIpamPoolCidrOutput {
+                        ipam_pool_cidr: Some(ipam_pool_cidr),
+                    })
+                    .ok_or_else(|| {
+                        state::resource_limit_exceeded(format!(
+                            "This emulator holds {max} IPAM pool CIDRs, which is as many as it \
+                             stores",
+                            max = state::MAX_STORED_RECORDS_PER_STORE,
+                        ))
+                    });
             }
         }
-
-        // The netmask length the range itself names, which is what the pool reports for it
-        // ("the netmask length of the CIDR you'd like to provision to a pool") — derived from
-        // the range rather than taken from the request, which named none.
-        let netmask_length = state::cidr_block_prefix_length(&canonical)
-            .and_then(|length| i32::try_from(length).ok());
 
         // Stored through the one writer of this store, which mints the id and the
         // `pending-provision` state and records the move to `provisioned` the clock owes it;

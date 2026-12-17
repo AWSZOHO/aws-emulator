@@ -41,7 +41,21 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     EXPRESSION_COMMAND,
     REPEAT_COMMAND,
     COMMAND_COMMAND,
+    LOCAL_COMMAND,
 ];
+
+/// The built-in that declares a variable the FUNCTION being performed owns: `local [name[=value]
+/// …]` — "create a local variable called name, and assign it value" (bash, `local`), which the
+/// shell `AWS-RunShellScript` and the other run-a-script plugins of these services execute with
+/// provides. It is how a function that computes something keeps its working variables out of the
+/// program around it, which is why nearly every helper function in a real bootstrap script opens
+/// with one.
+///
+/// What it changes is how long the assignment LASTS, not what it assigns: the value is the
+/// session's for the rest of the invocation — so the commands the body runs, and the functions
+/// it calls, read it — and the value the session held before is back in place once the
+/// invocation answers ([`ShellSession::run_local`], [`ShellSession::run_function`]).
+pub(super) const LOCAL_COMMAND: &str = "local";
 
 /// The built-in that RESOLVES a command name, and runs one without the function of that name:
 /// "command [-p] command_name [argument…]" runs the utility rather than a function, and
