@@ -339,7 +339,8 @@ async fn every_drawn_launch_publishes_hosts_that_name_it_alone() {
             ] {
                 assert_ne!(
                     value, address,
-                    "case {case}: the published {member} is a host, not {what}"
+                    "case {case}: the published {member} is an address of this emulator's own, \
+                     not {what}"
                 );
             }
             // IDENTITY: this emulator answers that address, and answers it for
