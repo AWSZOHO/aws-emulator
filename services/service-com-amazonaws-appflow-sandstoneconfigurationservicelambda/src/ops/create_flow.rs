@@ -252,9 +252,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &mut tasks,
             &mut metadata_catalog_config,
         );
+        // The key a flow naming none is encrypted under is the Amazon Web Services managed
+        // key of this service, which KMS owns: resolved through that service's own store, so
+        // the ARN this flow reports is one `kms:DescribeKey` resolves.
         let kms_arn = match input.kms_arn {
             Some(requested) => requested,
-            None => store.managed_kms_key_arn(&region),
+            None => crate::state::managed_kms_key_arn(&*self.engine, &mut store, &region),
         };
         // The definition this request carries, as one comparable value. A definition
         // this service cannot render is a fault in the service, not in the request, so

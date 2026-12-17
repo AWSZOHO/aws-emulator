@@ -125,8 +125,8 @@ pub struct ConnectorProfileRecord {
     /// `@idempotencyToken` ([`connector_profile_descriptor`]).
     pub connector_profile_credentials: Option<crate::ops::types::ConnectorProfileCredentials>,
     /// The KMS key the profile's credentials are encrypted with: the one the create named, or
-    /// the AppFlow-managed key of the account
-    /// ([`super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState::managed_kms_key_arn`]).
+    /// the Amazon Web Services managed key of this service for the account
+    /// ([`super::managed_kms_key_arn`]).
     pub kms_arn: String,
     /// The opaque id Secrets Manager holds this profile's credentials secret under the NAME
     /// built from ([`connector_profile_credentials_secret_name`]): minted once for the profile,

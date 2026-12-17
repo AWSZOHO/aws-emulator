@@ -48,6 +48,9 @@ mod profiles_destination;
 /// The flow another Amazon Web Services service has AppFlow create on a customer's behalf
 /// as part of configuring its own ingestion.
 mod managed_flow;
+/// The Amazon Web Services managed key of this service, which a flow or a connector profile
+/// created with no key of its own is encrypted under.
+mod managed_kms_key;
 /// The sentences this service refuses a request with.
 mod refusals;
 
@@ -59,6 +62,7 @@ pub use service_principal_call::*;
 pub use flow_run::*;
 pub use profiles_destination::*;
 pub use managed_flow::*;
+pub use managed_kms_key::*;
 pub use refusals::*;
 
 /// The region an ARN carries when the request is not SigV4-signed (an anonymous
@@ -215,7 +219,7 @@ pub fn materialize_definition_containers(
     metadata_catalog_config.get_or_insert_default();
 }
 
-/// The KMS key AppFlow manages for an account, as the key ARN a flow reports.
+/// A KMS key ARN of this account, as the key ARN a flow reports.
 ///
 /// "This is required if you do not want to use the Amazon AppFlow-managed KMS key. If
 /// you don't provide anything here, Amazon AppFlow uses the Amazon AppFlow-managed KMS
@@ -223,13 +227,13 @@ pub fn materialize_definition_containers(
 /// every flow has a key, and a read of a flow reports the key that encrypts it rather
 /// than only a key the caller chose to name.
 ///
-/// The key ID is the one KMS minted for the key, so it is opaque: this emulator mints it
-/// ONCE for the account (see
-/// [`ComAmazonawsAppflowSandstoneconfigurationservicelambdaState::managed_kms_key_arn`])
-/// and every flow that names no key of its own reports that same key, which is what
-/// makes it the account's managed key rather than a value made up per flow. The ARN
-/// satisfies `KMSArn`'s `^arn:aws:kms:.*:[0-9]+:`
-/// (`smithy_query(query="shape", shape="KMSArn")`).
+/// WHICH key that is, for a flow naming none, is KMS's to answer: it is the key behind
+/// the predefined alias of this service ([`managed_kms_key_arn`]), so the ARN a flow
+/// reports is one `kms:DescribeKey` resolves. This renders a key id into the ARN form
+/// only, for the key
+/// [`ComAmazonawsAppflowSandstoneconfigurationservicelambdaState::minted_kms_key_arn`]
+/// keeps where no KMS store on the engine can answer at all. The ARN satisfies `KMSArn`'s
+/// `^arn:aws:kms:.*:[0-9]+:` (`smithy_query(query="shape", shape="KMSArn")`).
 pub fn kms_key_arn(region: &str, key_id: &str) -> String {
     ::emulator_server::emulator_arn("kms", region, &format!("key/{key_id}"))
 }
@@ -899,9 +903,10 @@ pub struct ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
     /// Reserved for the connector-registration slice (`RegisterConnector`), which is
     /// still scaffolded. Keyed by `connectorLabel`.
     pub registered_connectors: BTreeMap<String, crate::ops::types::ConnectorDetail>,
-    /// The key id of the AppFlow-managed KMS key this account's flows are encrypted
-    /// with, minted on the first flow that names no key of its own (see
-    /// [`Self::managed_kms_key_arn`]). ONE id for the account, so nothing a request can
+    /// The key id of the KMS key this account's flows fall back to where no KMS store on
+    /// this engine can resolve the service's predefined alias at all (see
+    /// [`managed_kms_key_arn`]), minted on the first flow that names no key of its own
+    /// (see [`Self::minted_kms_key_arn`]). ONE id for the account, so nothing a request can
     /// choose — the region it is signed for, the number of flows — grows this store.
     pub managed_kms_key_id: Option<String>,
 }
@@ -980,14 +985,17 @@ impl ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
             .find(|name| !self.connector_profiles.contains_key(*name))
     }
 
-    /// The ARN of the AppFlow-managed KMS key for a flow in `region`, minting the key on
-    /// first use.
+    /// The ARN of the key this service keeps for the account where KMS cannot be asked for
+    /// the Amazon Web Services managed key at all, minting the key id on first use.
     ///
-    /// The key belongs to the ACCOUNT rather than to a flow, so it is minted once and
-    /// then reported by every flow created without a key of its own: two flows cannot
-    /// report two different managed keys, and a flow reports the same key every time it
-    /// is read. See [`kms_key_arn`] for why the key id is opaque.
-    pub fn managed_kms_key_arn(&mut self, region: &str) -> String {
+    /// The LAST resort of [`managed_kms_key_arn`], not the rule: the key a resource naming
+    /// none is encrypted under is KMS's own, and this is what a flow reports when no KMS
+    /// store on the engine can answer, so a create AWS serves is served here too. The key
+    /// belongs to the ACCOUNT rather than to a flow, so it is minted once and then reported
+    /// by every flow created without a key of its own: two flows cannot report two different
+    /// keys, and a flow reports the same key every time it is read. See [`kms_key_arn`] for
+    /// why the key id is opaque.
+    pub fn minted_kms_key_arn(&mut self, region: &str) -> String {
         let key_id = self.managed_kms_key_id.get_or_insert_with(new_key_id);
         kms_key_arn(region, key_id)
     }

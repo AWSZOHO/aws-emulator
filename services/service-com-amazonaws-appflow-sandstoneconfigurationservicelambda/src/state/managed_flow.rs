@@ -85,6 +85,11 @@ pub enum ManagedFlowWrite {
 impl super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
     /// Store the flow `definition` describes as a flow of this account, answering its ARN.
     ///
+    /// `engine` is the shared engine this store lives on, so a definition naming no `kmsArn`
+    /// is encrypted under the same Amazon Web Services managed key a flow created through
+    /// `CreateFlow` is ([`super::managed_kms_key_arn`]) rather than under a second key only
+    /// this path knows.
+    ///
     /// `redefining` is the flow name this write may REPLACE the definition of: the name
     /// the asking service's own record already says it had this flow created under, or
     /// `None` for a write that may only create. A name the account holds and this write
@@ -95,8 +100,9 @@ impl super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
     /// created, the principal that created it and the runs it has recorded — and advances
     /// `schemaVersion` only when the data schema itself changed, exactly as a caller's own
     /// `UpdateFlow` does.
-    pub fn put_managed_flow(
+    pub fn put_managed_flow<Eng: Send + Sync + 'static>(
         &mut self,
+        engine: &Eng,
         region: &str,
         now: SystemTime,
         redefining: Option<&str>,
@@ -124,7 +130,7 @@ impl super::ComAmazonawsAppflowSandstoneconfigurationservicelambdaState {
         );
         let kms_arn = Some(match kms_arn {
             Some(named) => named,
-            None => self.managed_kms_key_arn(region),
+            None => super::managed_kms_key_arn(engine, self, region),
         });
 
         if let Some(held) = self.flows.get_mut(&flow_name) {

@@ -119,7 +119,7 @@ pub fn put_integration_flow<Eng: Send + Sync + 'static>(
     };
     let written = flows
         .lock()
-        .put_managed_flow(region, now, target.redefining, definition);
+        .put_managed_flow(engine, region, now, target.redefining, definition);
     match written {
         appflow_state::ManagedFlowWrite::Stored(flow_arn) => {
             IntegrationFlowWrite::Stored(flow_arn)

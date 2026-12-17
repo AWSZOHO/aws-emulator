@@ -260,10 +260,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut store = state.lock();
             // The key the profile's credentials are encrypted with, resolved BEFORE the
             // configuration is compared, so a retry carrying the same body renders the same
-            // configuration the first call stored.
+            // configuration the first call stored. A profile naming no key is encrypted under
+            // the Amazon Web Services managed key of this service, which KMS owns, so the ARN
+            // the profile reports is one `kms:DescribeKey` resolves.
             let kms_arn = match input.kms_arn.clone() {
                 Some(requested) => requested,
-                None => store.managed_kms_key_arn(&region),
+                None => crate::state::managed_kms_key_arn(&*self.engine, &mut store, &region),
             };
             let requested = crate::state::connector_profile_descriptor(
                 &input.connector_profile_name,

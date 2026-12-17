@@ -41,6 +41,11 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # `iam_authorization`: the one reading of a resource-based policy, shared with every other
 # service that asks whether a bucket policy admits what it is about to do.
 service-common = { path = "../common" }
+# The KMS service crate, for the Amazon Web Services managed key a flow or a connector
+# profile created with no `kmsArn` is encrypted under: the key behind the predefined
+# `alias/aws/appflow` alias is resolved in the KMS store on the shared engine, so the ARN a
+# flow reports is one `kms:DescribeKey` resolves (`state::managed_kms_key`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 # The order-preserving map a record a run moves is held in, so the fields of each record
 # reach the destination file in the order the source presented them.
 indexmap = { version = "2.14", features = ["serde"] }
