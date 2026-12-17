@@ -28,15 +28,16 @@ pub const IPAM_POOL_CIDR_ID_PREFIX: &str = "ipam-pool-cidr";
 /// How many lowercase hexadecimal digits an `IpamPoolCidr$IpamPoolCidrId` carries after
 /// [`IPAM_POOL_CIDR_ID_PREFIX`].
 ///
-/// A provisioned CIDR is reported by an id of the EC2 RESOURCE id form — the prefix, a hyphen
-/// and ONE fixed-width run of lowercase hexadecimal digits, the width
-/// [`ComAmazonawsEc2Amazonec2State::next_id`] mints ([`LONG_RESOURCE_ID_DIGITS`], so this and
-/// that mint cannot drift) — because that is the form the recorded response for this member
-/// carries, and the form anything that stores, validates or round-trips an EC2 identifier
-/// reads. So the id goes through the crate's resource-id mint rather than through the wider
-/// opaque one, and every reader of it sees an id of the same family as every other id this
-/// service hands out.
-pub const IPAM_POOL_CIDR_ID_DIGITS: usize = LONG_RESOURCE_ID_DIGITS;
+/// A provisioned CIDR is a record INSIDE a pool rather than a resource a request names by id,
+/// and IPAM mints the id of such a record as an OPAQUE identifier: the prefix, a hyphen and one
+/// run of lowercase hexadecimal digits WIDER than the 8- and 17-digit resource-id forms, of the
+/// one width this family of ids takes ([`IPAM_POOL_ALLOCATION_ID_DIGITS`], the width the pool's
+/// other inner record — an allocation — is recorded at, so the two cannot drift apart). The
+/// digits carry no ordinal a reader could count with or guess the next of, which is what tells
+/// an identifier of this family apart from a resource id, so the mint goes through
+/// [`ComAmazonawsEc2Amazonec2State::mint_opaque_hex_id`] rather than through the resource-id
+/// counter.
+pub const IPAM_POOL_CIDR_ID_DIGITS: usize = IPAM_POOL_ALLOCATION_ID_DIGITS;
 
 /// A CIDR whose provisioning has been asked for and has not settled yet: the
 /// `IpamPoolCidrState` enum's `pending-provision` member
@@ -262,10 +263,11 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// The ONE mint of this id, so every stored pool CIDR — a provision that settles as a
     /// success and one that settles as a failure alike — is reported by an id of one form. It
-    /// goes through the crate's resource-id mint ([`Self::next_id`]), so a pool CIDR's id has
-    /// the prefix-and-one-hex-run shape every other id of this service has.
+    /// goes through the crate's OPAQUE identifier mint ([`Self::mint_opaque_hex_id`]), the same
+    /// one an allocation's id is minted by, so the digits carry no ordinal a reader could count
+    /// with and no two provisions of one run share them.
     fn mint_ipam_pool_cidr_id(&mut self) -> String {
-        self.next_id(IPAM_POOL_CIDR_ID_PREFIX)
+        self.mint_opaque_hex_id(IPAM_POOL_CIDR_ID_PREFIX, IPAM_POOL_CIDR_ID_DIGITS)
     }
 
     /// Whether another IPAM pool CIDR fits inside the store's ceiling

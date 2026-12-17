@@ -12,10 +12,11 @@
 //! scopes it contained, nor the pools created in them resolve any more. It refuses rather than
 //! reporting a deletion it did not perform: a value that is not an IPAM id at all with that
 //! resource's `Malformed` code, a well-formed id the account holds no IPAM for with its
-//! `NotFound` code, an IPAM a delete has already started on with `IncorrectState`, and an IPAM
-//! that still holds a pool with `DependencyViolation` — `Cascade` deleting the pools in the
-//! private scopes with it, and refusing while a pool is in the public scope. A dry run reports
-//! the permitted outcome and writes nothing.
+//! `NotFound` code, and an IPAM that still holds a pool with `DependencyViolation` — `Cascade`
+//! deleting the pools in the private scopes with it, and refusing while a pool is in the public
+//! scope. An IPAM whose deletion is already under way is a delete the service has already
+//! accepted, so it is answered as that call was rather than refused. A dry run reports the
+//! permitted outcome and writes nothing.
 //!
 //! Every table row is a distinct input along what that rule generalises over: what the IPAM
 //! still holds when the delete arrives (nothing, one private-scope pool, two of them, a pool
@@ -32,7 +33,7 @@ use std::time::{Duration, Instant};
 use ec2::ops::types::{IPAM_POOL_STATE_VALUES, IPAM_STATE_VALUES};
 use ec2::state::{
     ADDRESS_FAMILY_IPV4, DEPENDENCY_VIOLATION, DRY_RUN_OPERATION, DRY_RUN_OPERATION_MESSAGE,
-    DRY_RUN_OPERATION_STATUS, INCORRECT_STATE, INVALID_IPAM_ID_MALFORMED,
+    DRY_RUN_OPERATION_STATUS, INVALID_IPAM_ID_MALFORMED,
     INVALID_IPAM_ID_NOT_FOUND, INVALID_IPAM_POOL_ID_NOT_FOUND, INVALID_IPAM_SCOPE_ID_NOT_FOUND,
     IPAM_POOL_STATE_DELETE_COMPLETE, IPAM_POOL_STATE_DELETE_IN_PROGRESS,
     IPAM_STATE_CREATE_COMPLETE, IPAM_STATE_CREATE_IN_PROGRESS, IPAM_STATE_DELETE_IN_PROGRESS,
@@ -806,12 +807,15 @@ async fn an_ipam_that_still_holds_a_pool_cannot_be_deleted() {
 // A delete of an IPAM a delete has already started on
 // ---------------------------------------------------------------------------
 
-/// The rule: a delete is asked for ONCE — an IPAM a delete has already started on is refused
-/// with EC2's own wording for a resource refused solely for the state it is in, rather than
-/// having the clock on its removal restarted, and once that removal is due the id is refused as
-/// one the account holds no IPAM for.
+/// The rule: an IPAM a delete has already been accepted for is answered as that call was — the
+/// IPAM in its transient state — rather than refused for being in it or having the clock on its
+/// removal restarted, and once that removal is due the id is refused as one the account holds no
+/// IPAM for.
+///
+/// The repeat's whole table lives in `ipam_delete_repeated_while_deleting`; what this row adds
+/// is the refusal the delete answers once the clock has taken the record away.
 #[tokio::test]
-async fn a_second_delete_of_the_same_ipam_is_refused() {
+async fn a_second_delete_of_the_same_ipam_is_answered_as_the_first_was() {
     let case = "an IPAM already being deleted";
     let router = emulator();
     let fixture = create_ipam(case, &router).await;
@@ -825,31 +829,36 @@ async fn a_second_delete_of_the_same_ipam_is_refused() {
         "case {case:?}: expected the first delete to answer the transient state, got {answered:?}"
     );
 
-    // While the delete is under way the second one is refused for the state the IPAM is in; once
-    // the removal has fallen due, for the id naming no IPAM at all. Which of the two a given
-    // look sees depends only on how far the clock has run, so both are accepted here and the
-    // state-refusal is the one asserted in full while the IPAM is still there.
+    // While the removal is still owed, the second delete is answered exactly as the first was:
+    // the deletion it asks for is the one already under way. Which of the two answers a given
+    // look sees depends only on how far the clock has run, so the not-found refusal the removal
+    // brings about is accepted here too, and the accepted answer is the one asserted in full
+    // while the IPAM is still there.
     let (status, body) = invoke(&router, ACTION, &[param("IpamId", &fixture.id)]).await;
-    assert_eq!(
-        status, REFUSAL_STATUS,
-        "case {case:?}: expected the second delete to be refused, got HTTP {status} with {body}"
-    );
-    let code = error_code(&body);
-    if code == INCORRECT_STATE {
+    if status == 200 {
+        let repeated = required_ipam(case, &body);
         assert_eq!(
-            error_message(&body),
-            format!(
-                "IPAM '{ipam}' is in the '{IPAM_STATE_DELETE_IN_PROGRESS}' state.",
-                ipam = fixture.id
-            ),
-            "case {case:?}: expected EC2's own sentence for a resource refused for its state, \
-             got {body}"
+            repeated.ipam_id.as_deref(),
+            Some(fixture.id.as_str()),
+            "case {case:?}: expected the second delete to answer the same IPAM, got {repeated:?}"
+        );
+        assert_eq!(
+            repeated.state.as_deref(),
+            Some(IPAM_STATE_DELETE_IN_PROGRESS),
+            "case {case:?}: expected the second delete to answer the transient state, got \
+             {repeated:?}"
         );
     } else {
         assert_eq!(
-            code, INVALID_IPAM_ID_NOT_FOUND,
-            "case {case:?}: expected the second delete to be refused for the state of the IPAM \
-             or for the removal that had already fallen due, got {body}"
+            status, REFUSAL_STATUS,
+            "case {case:?}: expected the second delete to be accepted or refused as absent, got \
+             HTTP {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            INVALID_IPAM_ID_NOT_FOUND,
+            "case {case:?}: expected the only refusal of a repeated delete to be the removal \
+             that had already fallen due, got {body}"
         );
     }
 

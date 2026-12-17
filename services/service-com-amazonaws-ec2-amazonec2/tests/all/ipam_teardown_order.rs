@@ -14,8 +14,8 @@
 //! 2. A request's own parameter COMBINATION is answered before any id it names is read, so a
 //!    `ProvisionIpamPoolCidr` carrying neither a `Cidr` nor a `NetmaskLength` is told what it
 //!    has to carry whatever the pool id beside it looks like.
-//! 3. A provisioned CIDR is reported by an id of the EC2 RESOURCE id form AWS mints for it —
-//!    the `ipam-pool-cidr` prefix and [`POOL_CIDR_ID_DIGITS`] hexadecimal digits — unique per
+//! 3. A provisioned CIDR is reported by the OPAQUE identifier AWS mints for it — the
+//!    `ipam-pool-cidr` prefix and [`POOL_CIDR_ID_DIGITS`] hexadecimal digits — unique per
 //!    record and stable across reads.
 //!
 //! Once every dependency has been taken away in order, each delete SUCCEEDS and the IPAM stops
@@ -55,9 +55,10 @@ const MISSING_CIDR_AND_NETMASK: &str = "The request must contain either a CIDR o
 
 /// How many hexadecimal digits an `IpamPoolCidr$IpamPoolCidrId` carries after its prefix:
 /// written out here rather than read off the service's own constant, so a change to the width
-/// the service mints fails this suite instead of being re-asserted by it. It is the width of
-/// an EC2 resource id, which is the form the recorded response for this member carries.
-const POOL_CIDR_ID_DIGITS: usize = 17;
+/// the service mints fails this suite instead of being re-asserted by it. It is the width of the
+/// OPAQUE identifier IPAM names a record inside a pool by, which is wider than an EC2 resource
+/// id.
+const POOL_CIDR_ID_DIGITS: usize = 33;
 
 /// The deadline the polls below give up at: a large multiple of the service's own transition
 /// span, so an assertion is about the state the clock owes and never about how fast the host
@@ -599,8 +600,8 @@ async fn deprovisioning_a_range_the_pool_never_held_is_refused_for_its_state() {
 // The id a provisioned CIDR is reported by
 // ---------------------------------------------------------------------------
 
-/// The rule: every provisioned CIDR is reported by an id of the EC2 RESOURCE id form AWS mints
-/// for it — the `ipam-pool-cidr` prefix and [`POOL_CIDR_ID_DIGITS`] hexadecimal digits — unique
+/// The rule: every provisioned CIDR is reported by the OPAQUE identifier AWS mints for it — the
+/// `ipam-pool-cidr` prefix and [`POOL_CIDR_ID_DIGITS`] hexadecimal digits — unique
 /// across records and the same on a read back.
 ///
 /// The rows differ along the family, the size and the spelling of the range provisioned, which
@@ -639,8 +640,8 @@ async fn every_provisioned_cidr_carries_an_opaque_pool_cidr_id() {
                  digits, got {id:?}"
             );
             assert!(
-                is_long_id(IPAM_POOL_CIDR_ID_PREFIX, &id),
-                "case {case:?}: expected an id of the EC2 resource id form for {range}, got \
+                !is_long_id(IPAM_POOL_CIDR_ID_PREFIX, &id),
+                "case {case:?}: expected an id wider than an EC2 resource id for {range}, got \
                  {id:?}"
             );
             assert!(
@@ -652,15 +653,18 @@ async fn every_provisioned_cidr_carries_an_opaque_pool_cidr_id() {
         }
 
         // The ids a read reports are the ids the provisions answered, so a client that kept one
-        // can still find its range — and they sort in the order the ranges were provisioned,
-        // which is the order a page of them is reported in.
+        // can still find its range. The id carries no ordinal, so the order a page reports them
+        // in is the order of the ids themselves rather than the order the ranges were
+        // provisioned in: what a read has to report is the same SET of ids.
         let reported = held(case, &router, &pool_id).await;
         let mut read_ids: Vec<String> = reported.iter().map(|(id, _, _)| id.clone()).collect();
         read_ids.sort();
+        let mut answered_ids = minted.clone();
+        answered_ids.sort();
         assert_eq!(
-            read_ids, minted,
-            "case {case:?}: expected the read to report the ids the provisions answered, in \
-             provisioning order, got {reported:?}"
+            read_ids, answered_ids,
+            "case {case:?}: expected the read to report the ids the provisions answered, got \
+             {reported:?}"
         );
     }
 }

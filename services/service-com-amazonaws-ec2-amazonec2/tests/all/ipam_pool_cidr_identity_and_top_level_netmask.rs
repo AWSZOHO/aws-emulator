@@ -13,9 +13,10 @@
 //!    Amazon-provided space behind it must be given the range itself, and asking it for a size
 //!    is refused as a bad value of that one member, in a sentence naming the pool the request
 //!    asked so that a caller provisioning to several pools can tell which one refused.
-//! 2. A PROVISIONED CIDR IS REPORTED BY AN ID OF THE EC2 RESOURCE ID FAMILY: the
-//!    `ipam-pool-cidr` prefix and one fixed-width run of lowercase hexadecimal digits, as every
-//!    other id this service hands out — unique per record, and the same on a read back.
+//! 2. A PROVISIONED CIDR IS REPORTED BY AN OPAQUE IDENTIFIER: the `ipam-pool-cidr` prefix and
+//!    one fixed-width run of lowercase hexadecimal digits WIDER than an EC2 resource id, the
+//!    form IPAM names a record inside a pool by — unique per record, and the same on a read
+//!    back.
 //!
 //! The rows differ along what the rules generalise over: the pool's family and scope, the size
 //! asked for, and the family, size and spelling of the ranges a served provision is given.
@@ -34,8 +35,9 @@ const REFUSED: u16 = 400;
 
 /// How many hexadecimal digits an `IpamPoolCidr$IpamPoolCidrId` carries after its prefix,
 /// written out here rather than read off the service, so a change to the width the service
-/// mints fails this suite instead of being re-asserted by it: the width of an EC2 resource id.
-const POOL_CIDR_ID_DIGITS: usize = 17;
+/// mints fails this suite instead of being re-asserted by it: the width of the OPAQUE
+/// identifier IPAM names a record inside a pool by, which is wider than an EC2 resource id.
+const POOL_CIDR_ID_DIGITS: usize = 33;
 
 /// One call that has to succeed, and the body it answered.
 async fn ok(
@@ -231,13 +233,13 @@ async fn a_top_level_pool_with_no_amazon_space_is_told_to_name_the_cidr() {
     }
 }
 
-/// RULE 2: every provisioned CIDR is reported by an id of the EC2 resource id family, unique
-/// per record and the same on a read back.
+/// RULE 2: every provisioned CIDR is reported by an id of the OPAQUE identifier form IPAM mints
+/// for a record inside a pool, unique per record and the same on a read back.
 ///
 /// The rows differ along the family, the size and the spelling of the ranges provisioned,
 /// which is what the minted id has to be independent of.
 #[tokio::test]
-async fn a_provisioned_cidr_is_reported_by_a_resource_id() {
+async fn a_provisioned_cidr_is_reported_by_an_opaque_id() {
     let rows: [(&str, &str, &[&str]); 3] = [
         (
             "two IPv4 ranges of different sizes",
@@ -282,8 +284,8 @@ async fn a_provisioned_cidr_is_reported_by_a_resource_id() {
                 ec2::state::IPAM_POOL_CIDR_ID_PREFIX
             );
             assert!(
-                is_long_id(ec2::state::IPAM_POOL_CIDR_ID_PREFIX, &id),
-                "case {case:?}: expected an id of the EC2 resource id form for {range}, got \
+                !is_long_id(ec2::state::IPAM_POOL_CIDR_ID_PREFIX, &id),
+                "case {case:?}: expected an id WIDER than an EC2 resource id for {range}, got \
                  {id:?}"
             );
             assert!(

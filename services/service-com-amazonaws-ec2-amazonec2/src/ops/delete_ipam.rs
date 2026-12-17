@@ -17,7 +17,10 @@
 //! carries, with the clock owing its REMOVAL one [`crate::state::TRANSITION_DELAY`] later
 //! ([`crate::state::ComAmazonawsEc2Amazonec2State::begin_ipam_deletion`]) — recorded rather
 //! than slept for, so a caller that reads straight back still sees the delete under way and a
-//! later one finds the IPAM gone.
+//! later one finds the IPAM gone. A delete that arrives while that removal is still owed is
+//! answered the same way, with the IPAM as the store holds it: the deletion the request asks
+//! for is already under way, so it is reported as accepted for as long as the record is there,
+//! and only once the removal has fallen due does the id answer `InvalidIpamId.NotFound`.
 //!
 //! ## Reaching this service's state
 //!
@@ -175,15 +178,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(ipam_id)
             .cloned()
             .ok_or_else(|| state::invalid_ipam_id_not_found(ipam_id))?;
-        // An IPAM a delete has already been asked for has nothing left to delete, so a second
-        // delete is refused rather than restarting the clock on it — in EC2's own wording for
-        // a resource refused SOLELY for the state it is in.
+        // An IPAM whose deletion is ALREADY under way is answered exactly as the call that
+        // started it was: the request asks for the state the service is already bringing about,
+        // so for as long as the record is still there the delete is reported as accepted — the
+        // IPAM in its transient `delete-in-progress` state — rather than refused for being in
+        // it. Nothing is written: the removal keeps the instant the FIRST delete recorded for
+        // it, so a repeat neither puts it off nor brings it forward, and once that instant has
+        // fallen due the lookup above answers the IPAM's own not-found refusal instead.
         if state::ipam_is_deleting(&ipam) {
-            return Err(state::incorrect_state_of(
-                "IPAM",
-                ipam_id,
-                ipam.state.as_deref().unwrap_or_default(),
-            ));
+            return Ok(DeleteIpamOutput { ipam: Some(ipam) });
         }
 
         // The pools the IPAM still holds, by the scope they are in: what decides whether this
