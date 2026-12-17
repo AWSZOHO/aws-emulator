@@ -229,14 +229,13 @@ async fn a_recycled_image_is_restored_and_reported_again() {
         );
         let (status, body) = describe_one(&router, &image_id).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: a recycled AMI must not resolve as an image, got {status} with \
-             body {body}"
+            status, 200,
+            "case {case:?}: a recycled AMI's own id is still one this service reads, got \
+             {status} with body {body}"
         );
-        assert_eq!(
-            error_code(&body),
-            "InvalidAMIID.NotFound",
-            "case {case:?}: expected InvalidAMIID.NotFound for a recycled AMI, got {body}"
+        assert!(
+            elements(&body, "imageId").is_empty(),
+            "case {case:?}: a recycled AMI selects no image, got {body}"
         );
 
         let (status, body) = restore(&router, &image_id, None).await;

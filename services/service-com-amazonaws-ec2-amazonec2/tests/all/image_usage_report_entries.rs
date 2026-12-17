@@ -22,13 +22,12 @@
 //! 3. The set is NARROWED by the `ReportIds`, `ImageIds` and `Filters` the request names and
 //!    cut into `MaxResults`-sized pages, resumed from the token the previous page answered.
 //! 4. A member a request may get wrong is REFUSED with EC2's own code: a `ReportId` EC2 could
-//!    never have issued (`InvalidImageUsageReportId.Malformed`, before any lookup) as against
-//!    one it could but the account holds no report for
-//!    (`InvalidImageUsageReportId.NotFound`), something that is not an AMI id, a token the
-//!    service never issued, `DryRun`, and a filter name this operation documents none of —
-//!    which AWS answers with the `InternalError` server fault its own contract unit
-//!    (`ec2.op-contract-describe-image-usage-report-entries`) records, rather than with a
-//!    parameter-class refusal.
+//!    never have issued (`InvalidImageUsageReportId.Malformed`, before any lookup), something
+//!    that is not an AMI id, a token the service never issued, `DryRun`, and a filter name this
+//!    operation documents none of — which AWS answers with the `InternalError` server fault its
+//!    own contract unit (`ec2.op-contract-describe-image-usage-report-entries`) records, rather
+//!    than with a parameter-class refusal. A well-formed id of either kind that names no record
+//!    the account holds is not a refusal: both id members only NARROW what is reported.
 //!
 //! Every table row is a distinct input along what those rules generalise over — which
 //! resource types a report was created over, which version depth, which accounts, which
@@ -1010,18 +1009,6 @@ async fn a_member_a_request_may_get_wrong_is_refused() {
             "InvalidImageUsageReportId.Malformed",
         ),
         (
-            "a report id the account holds no report for",
-            indexed("ReportId", &[UNKNOWN_REPORT_ID]),
-            400,
-            "InvalidImageUsageReportId.NotFound",
-        ),
-        (
-            "a held report named beside an unknown one",
-            indexed("ReportId", &[held.as_str(), UNKNOWN_REPORT_ID]),
-            400,
-            "InvalidImageUsageReportId.NotFound",
-        ),
-        (
             "something that is not an AMI id",
             indexed("ImageId", &[MALFORMED_IMAGE_ID]),
             400,
@@ -1064,6 +1051,27 @@ async fn a_member_a_request_may_get_wrong_is_refused() {
             code_due,
             "case {case:?}: expected {code_due}, got {}",
             unescaped(&body)
+        );
+    }
+
+    // `ReportIds` only NARROWS, so an id the account holds no report for selects no entry
+    // instead of refusing — alone and beside an id that does resolve.
+    for (case, params, expected) in [
+        (
+            "a report id the account holds no report for",
+            indexed("ReportId", &[UNKNOWN_REPORT_ID]),
+            Vec::new(),
+        ),
+        (
+            "a held report named beside an unknown one",
+            indexed("ReportId", &[held.as_str(), UNKNOWN_REPORT_ID]),
+            vec![(TYPE_INSTANCE.to_string(), 3)],
+        ),
+    ] {
+        let reported = described_usage(&fixture.router, case, &params).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {expected:?}, got {reported:?}"
         );
     }
 

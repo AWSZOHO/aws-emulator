@@ -608,10 +608,29 @@ async fn refuses_what_it_cannot_report() {
             attribute: "blockDeviceMapping",
             extra: Vec::new(),
             status: 400,
-            code: "Client.AuthFailure",
-            message: "The blockDeviceMapping attribute is deprecated. To get information \
-                      about the block device mappings for an AMI, describe the image instead"
-                .to_string(),
+            code: "AuthFailure",
+            message: "Unauthorized attempt to access restricted resource".to_string(),
+        },
+        // The same refusal whatever image is asked about: the attribute is deprecated, not
+        // the caller's permission on one AMI — so the account's own PUBLIC image and another
+        // account's public image answer the one bare code and the one sentence too.
+        Refusal {
+            case: "the deprecated attribute on the account's own public image",
+            image_id: images.public.clone(),
+            attribute: "blockDeviceMapping",
+            extra: Vec::new(),
+            status: 400,
+            code: "AuthFailure",
+            message: "Unauthorized attempt to access restricted resource".to_string(),
+        },
+        Refusal {
+            case: "the deprecated attribute on another account's public image",
+            image_id: images.partner_public.clone(),
+            attribute: "blockDeviceMapping",
+            extra: Vec::new(),
+            status: 400,
+            code: "AuthFailure",
+            message: "Unauthorized attempt to access restricted resource".to_string(),
         },
         Refusal {
             case: "a dry run of a request that would have succeeded",

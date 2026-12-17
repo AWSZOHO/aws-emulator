@@ -19,7 +19,12 @@
 //!    the bin rather than permanently deleted, exactly as one `DeleteSnapshot` deletes is;
 //! 3. a request this account cannot serve is refused and deregisters nothing — an id that is
 //!    no AMI id, a well-formed id the account holds no image under, an image the account does
-//!    not own, and a `DryRun` of a request that WOULD have succeeded.
+//!    not own, and a `DryRun` of a request that WOULD have succeeded;
+//! 4. a DEREGISTERED id stays an id this service reads: "recently deregistered images appear
+//!    in the returned results for a short interval and then return empty results"
+//!    (`DescribeImages`), so a read naming it answers its page with that image absent, and a
+//!    second deregistration of it is refused as a resource that is no longer AVAILABLE rather
+//!    than as a value that is no AMI id.
 //!
 //! Each table row is a distinct input along what the rules generalise over — how many devices
 //! the AMI maps, whether another AMI shares a snapshot with it, whether the deletion is asked
@@ -28,10 +33,11 @@
 
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, DRY_RUN_OPERATION, INSTANCE_STORE_ROOT_DEVICE_NAME,
-    INVALID_SNAPSHOT_IN_USE, LINUX_ROOT_DEVICE_NAME, SNAPSHOT_RETURN_CODE_SKIPPED,
-    SNAPSHOT_RETURN_CODE_SUCCESS,
+    INVALID_AMI_ID_UNAVAILABLE, INVALID_SNAPSHOT_IN_USE, LINUX_ROOT_DEVICE_NAME,
+    SNAPSHOT_RETURN_CODE_SKIPPED, SNAPSHOT_RETURN_CODE_SUCCESS,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
+use service_com_amazonaws_rbin_amazonrecyclebin as rbin;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_query::{call, element, elements, error_code, error_message};
@@ -54,6 +60,14 @@ const DRY_RUN_STATUS: u16 = 412;
 /// EC2's code for a value that is not an id of the resource kind the request names it as, and
 /// the one this operation answers for a well-formed AMI id the account holds no image under.
 const INVALID_AMI_ID_MALFORMED: &str = "InvalidAMIID.Malformed";
+
+/// EC2's code for a well-formed AMI id the account can see no image for, which is what a read
+/// of the account's images answers one with.
+const INVALID_AMI_ID_NOT_FOUND: &str = "InvalidAMIID.NotFound";
+
+/// The `ResourceType` an AMI retention rule names, as the service that OWNS rules spells it
+/// (`rbin::state::RESOURCE_TYPE_EC2_IMAGE`).
+const RESOURCE_TYPE_IMAGE: &str = rbin::state::RESOURCE_TYPE_EC2_IMAGE;
 
 /// EC2's code for a request the caller may not make.
 const AUTH_FAILURE: &str = "AuthFailure";
@@ -598,4 +612,187 @@ async fn a_deregister_this_account_cannot_serve_is_refused() {
         "case {case:?}: a refused deregister changes nothing, so a second read must report \
          {own_image} too"
     );
+}
+
+/// One `DescribeImages` call narrowed to the ids it names.
+async fn describe_images_by_id(
+    router: &MultiServiceRouter,
+    image_ids: &[&str],
+) -> (u16, String) {
+    let params: Params = image_ids
+        .iter()
+        .enumerate()
+        .map(|(index, image_id)| p(&format!("ImageId.{}", index + 1), *image_id))
+        .collect();
+    op(router, "DescribeImages", &params).await
+}
+
+/// The image ids a successful `DescribeImages` narrowed to `image_ids` reports.
+async fn described_ids(
+    router: &MultiServiceRouter,
+    case: &str,
+    image_ids: &[&str],
+) -> Vec<String> {
+    let (status, body) = describe_images_by_id(router, image_ids).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeImages of {image_ids:?}, got {status} \
+         with body {body}"
+    );
+    elements(&body, "imageId")
+}
+
+/// RULE: a DEREGISTERED AMI's id stays an id this service reads. A read that names it answers
+/// the page it asked for with that image absent — "recently deregistered images appear in the
+/// returned results for a short interval and then return empty results" (`DescribeImages`) —
+/// and a second deregistration of it is refused `InvalidAMIID.Unavailable`, never as a value
+/// that is not an AMI id, so a caller retrying one can read it as "already done".
+///
+/// The rows differ along how the deregistration ENDED, which is what the rule generalises over:
+/// an instance store-backed AMI, an Amazon EBS-backed one whose snapshot stays, one that
+/// deletes its snapshot with it, and one a Recycle Bin retention rule moves into the bin
+/// instead of deleting permanently. The three id classes are separated in the same table: an
+/// id of a live image, a deregistered one, a well-formed id nothing of this account was ever
+/// stored under, and a value that is no AMI id at all.
+#[tokio::test]
+async fn a_deregistered_ami_id_selects_no_image_and_is_no_longer_available() {
+    // `(case, how many snapshots the AMI maps, whether the deregister deletes them, whether a
+    //  Region-level retention rule retains the AMI)`.
+    let rows: Vec<(&str, usize, bool, bool)> = vec![
+        ("an instance store-backed AMI", 0, false, false),
+        ("an EBS-backed AMI whose snapshot stays", 1, false, false),
+        ("an EBS-backed AMI that deletes its snapshot", 1, true, false),
+        ("an EBS-backed AMI a retention rule retains", 1, false, true),
+    ];
+
+    for (index, (case, devices, delete_snapshots, retained)) in rows.into_iter().enumerate() {
+        // One emulator per row, so the rule of the last row decides only that row.
+        let (router, _engine) = emulator_with_retention_rules();
+        if retained {
+            create_available_rule(
+                &router,
+                case,
+                &RetentionRule {
+                    resource_type: RESOURCE_TYPE_IMAGE,
+                    // Long enough that nothing here reaches its end.
+                    retention_days: 1,
+                    resource_tags: &[],
+                    exclude_resource_tags: &[],
+                    region: REGION,
+                },
+            )
+            .await;
+        }
+
+        let mut snapshots = Vec::new();
+        for device in 0..devices {
+            let size = 8 + i32::try_from(device).unwrap_or_default();
+            snapshots.push(snapshot_of(&router, case, size).await);
+        }
+        let image_id = register(
+            &router,
+            case,
+            &format!("deregistered-id-row-{index}"),
+            &snapshots,
+        )
+        .await;
+        // A second AMI of the account, left registered, so a read naming BOTH ids shows the
+        // deregistered one selecting nothing while the live one is still reported.
+        let live = register(
+            &router,
+            case,
+            &format!("deregistered-id-row-{index}-live"),
+            &[],
+        )
+        .await;
+
+        // Before the deregistration the id names an image the account can see.
+        let reported = described_ids(&router, case, &[image_id.as_str()]).await;
+        assert_eq!(
+            reported,
+            vec![image_id.clone()],
+            "case {case:?}: the registered AMI must be reported, got {reported:?}"
+        );
+
+        let extra = if delete_snapshots {
+            vec![p("DeleteAssociatedSnapshots", "true")]
+        } else {
+            Vec::new()
+        };
+        let (status, body) = deregister(&router, &image_id, &extra).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DeregisterImage of {image_id}, got {status} \
+             with body {body}"
+        );
+
+        // The read a client polls with: 200 with that image absent, immediately and on every
+        // later call, and the id is out of the account's own images too.
+        for attempt in 1..=2 {
+            let reported = described_ids(&router, case, &[image_id.as_str()]).await;
+            assert!(
+                reported.is_empty(),
+                "case {case:?}: read {attempt} of the deregistered {image_id} must report no \
+                 image, got {reported:?}"
+            );
+        }
+        let owned = own_image_ids(&router, case).await;
+        assert!(
+            !owned.contains(&image_id),
+            "case {case:?}: expected {image_id} to be gone from the account's images, got \
+             {owned:?}"
+        );
+        // Named BESIDE a live image, it narrows that id away and nothing else.
+        let reported = described_ids(&router, case, &[image_id.as_str(), live.as_str()]).await;
+        assert_eq!(
+            reported,
+            vec![live.clone()],
+            "case {case:?}: expected only the live {live}, got {reported:?}"
+        );
+
+        // And the deregistration itself is refused as a resource that is no longer available,
+        // however often it is retried.
+        for attempt in 1..=2 {
+            let (status, body) = deregister(&router, &image_id, &[]).await;
+            assert_eq!(
+                status, REFUSAL_STATUS,
+                "case {case:?}: retry {attempt} expected HTTP {REFUSAL_STATUS}, got {status} \
+                 with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                INVALID_AMI_ID_UNAVAILABLE,
+                "case {case:?}: retry {attempt} expected {INVALID_AMI_ID_UNAVAILABLE}, got \
+                 {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!("The image ID '{image_id}' is no longer available"),
+                "case {case:?}: retry {attempt} expected AWS's sentence for an id that is no \
+                 longer available, got {body}"
+            );
+        }
+
+        // The other two id classes are still told apart: a well-formed AMI id nothing of this
+        // account was ever stored under, and a value that is no AMI id at all.
+        let (status, body) = describe_images_by_id(&router, &["ami-0ffffffffffffffff"]).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (REFUSAL_STATUS, INVALID_AMI_ID_NOT_FOUND),
+            "case {case:?}: an id nothing was stored under is absent, got {status} with {body}"
+        );
+        let (status, body) = describe_images_by_id(&router, &["not-an-ami"]).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (REFUSAL_STATUS, INVALID_AMI_ID_MALFORMED),
+            "case {case:?}: a value that is no AMI id is malformed, got {status} with {body}"
+        );
+        let (status, body) = deregister(&router, "not-an-ami", &[]).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (REFUSAL_STATUS, INVALID_AMI_ID_MALFORMED),
+            "case {case:?}: deregistering a value that is no AMI id is malformed, got {status} \
+             with {body}"
+        );
+    }
 }

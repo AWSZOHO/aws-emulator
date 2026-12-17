@@ -17,10 +17,12 @@
 //!    delete the report (30 days after the report was created)" — and nothing else a
 //!    describe does changes what a later caller sees.
 //! 3. A member a request may get wrong is REFUSED with EC2's own code: a `ReportId` EC2
-//!    could never have issued (`InvalidImageUsageReportId.Malformed`, before any lookup) as
-//!    against one it could but the account holds no report for
-//!    (`InvalidImageUsageReportId.NotFound`), something that is not an AMI id, a filter this
-//!    operation does not document, a token the service never issued, and `DryRun`.
+//!    could never have issued (`InvalidImageUsageReportId.Malformed`, before any lookup),
+//!    something that is not an AMI id, a filter whose NAME this operation documents none of
+//!    (`InvalidFilter`), a token the service never issued, and `DryRun`. A well-formed id of
+//!    either kind that names no record the account holds is NOT a refusal: both id members
+//!    only NARROW what is reported, so such an id selects nothing — the not-found refusal of
+//!    a report id belongs to `DeleteImageUsageReport`, the call that acts on the report.
 //!
 //! Every table row is a distinct input along what those rules generalise over — which
 //! documented filter, how many values, how many filters, which ids, which page size, where
@@ -146,8 +148,18 @@ type FilterCase<'a> = (&'a str, Vec<(&'a str, Vec<&'a str>)>, Vec<usize>);
 /// the image ids `ImageIds` names, and the seeded positions the response must report.
 type NarrowingCase<'a> = (&'a str, Vec<usize>, Vec<&'a str>, Vec<usize>);
 
-/// One refusal-table row: the case name and the `Filters` entries the request carries.
+/// One refusal-table row: the case name, the `Filters` entries the request carries, and the
+/// error code due.
 type RefusedFilterCase<'a> = (&'a str, Vec<(&'a str, Vec<&'a str>)>, &'a str);
+
+/// EC2's code for a `Filters` entry naming a filter the operation does not document: the fault
+/// of the NAME, which EC2 keeps apart from the out-of-range VALUES `InvalidParameterValue`
+/// covers.
+const INVALID_FILTER: &str = "InvalidFilter";
+
+/// The fixed sentence EC2 answers [`INVALID_FILTER`] with here: no variable part at all.
+const INVALID_FILTER_MESSAGE: &str =
+    "An invalid filter name was provided. Remove the filter and try again.";
 
 /// One dry-run-table row: the case name, the parameters the request carries beside
 /// `DryRun`, and the HTTP status and error code due.
@@ -776,8 +788,9 @@ async fn documented_filters_select_on_the_stored_report() {
     }
 }
 
-/// A filter this operation does not document, and one larger than the service will
-/// evaluate, are refused with `InvalidParameterValue` rather than read as "no results".
+/// A filter whose NAME this operation documents none of is refused `InvalidFilter`, and one
+/// larger than the service will evaluate is refused on its size — neither is read as "no
+/// results".
 #[tokio::test]
 async fn an_undocumented_or_oversized_filter_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
@@ -795,22 +808,35 @@ async fn an_undocumented_or_oversized_filter_is_refused() {
         (
             "a name this operation documents no filter for",
             vec![("sim2real-not-a-real-filter", vec!["anything"])],
-            "InvalidParameterValue",
+            INVALID_FILTER,
         ),
         (
             "a filter name that is documented for another operation",
             vec![("image-id", vec![IMAGE_A])],
-            "InvalidParameterValue",
+            INVALID_FILTER,
         ),
         (
             "a tag filter with no key after the prefix",
             vec![("tag:", vec!["weekly"])],
-            "InvalidParameterValue",
+            INVALID_FILTER,
         ),
         (
             "a documented name in the wrong case — filter names are case-sensitive",
             vec![("State", vec![STATE_AVAILABLE])],
-            "InvalidParameterValue",
+            INVALID_FILTER,
+        ),
+        (
+            "an undocumented name beside a documented one",
+            vec![
+                ("state", vec![STATE_AVAILABLE]),
+                ("sim2real-not-a-real-filter", vec!["anything"]),
+            ],
+            INVALID_FILTER,
+        ),
+        (
+            "a filter carrying no name at all",
+            vec![("", vec!["anything"])],
+            INVALID_FILTER,
         ),
         (
             "one filter more than the service evaluates",
@@ -849,12 +875,22 @@ async fn an_undocumented_or_oversized_filter_is_refused() {
             expected_code,
             "case {case:?}: expected {expected_code}, got {body}"
         );
+        // The name fault carries EC2's own fixed sentence, which names no filter at all; the
+        // size faults word their own figures, so only the name rows are held to it.
+        if expected_code == INVALID_FILTER {
+            let message = unescaped(&element(&body, "Message").unwrap_or_default());
+            assert_eq!(
+                message, INVALID_FILTER_MESSAGE,
+                "case {case:?}: expected {INVALID_FILTER_MESSAGE:?}, got {message:?}"
+            );
+        }
     }
 }
 
-/// A `ReportId` the account holds no report for is refused the way `DeleteImageUsageReport`
-/// refuses one; something that is not a report id, or not an AMI id, at all is refused
-/// before any lookup; and a well-formed AMI id no report names simply selects nothing.
+/// A `ReportId` the account holds no report for NARROWS this read to nothing — it is answered
+/// as the empty page it is, which is how a client confirms a delete — while something that is
+/// not a report id, or not an AMI id, at all is refused before any lookup, and a well-formed
+/// AMI id no report names simply selects nothing.
 #[tokio::test]
 async fn unresolvable_ids_are_answered_with_ec2s_own_codes() {
     let (router, engine) = super::ec2_query::emulator();
@@ -862,12 +898,6 @@ async fn unresolvable_ids_are_answered_with_ec2s_own_codes() {
 
     // `(case, the member, the value, the code due)`.
     let cases: Vec<(&str, &str, &str, &str)> = vec![
-        (
-            "a report id nothing was stored under",
-            "ReportId",
-            UNKNOWN_REPORT_ID,
-            "InvalidImageUsageReportId.NotFound",
-        ),
         (
             "a report id that is not a report id at all",
             "ReportId",
@@ -901,32 +931,30 @@ async fn unresolvable_ids_are_answered_with_ec2s_own_codes() {
         );
     }
 
-    // A well-formed image id no report names is NOT an error: `ImageIds` narrows the
-    // reports, and a report outlives the image it was created for.
-    let reported = described_ids(
-        &router,
-        "a well-formed image id no report names",
-        &indexed("ImageId", &[UNNAMED_IMAGE_ID]),
-    )
-    .await;
-    assert!(
-        reported.is_empty(),
-        "a well-formed image id no report names: expected no report, got {reported:?}"
-    );
+    // A well-formed id of either kind that names no record the account holds is NOT an error:
+    // both members only narrow the reports — a report outlives the image it was created for,
+    // and a report id a delete has removed is the id a client reads back to confirm it.
+    for (case, member, value) in [
+        ("a well-formed image id no report names", "ImageId", UNNAMED_IMAGE_ID),
+        ("a well-formed report id nothing was stored under", "ReportId", UNKNOWN_REPORT_ID),
+    ] {
+        let reported = described_ids(&router, case, &indexed(member, &[value])).await;
+        assert!(
+            reported.is_empty(),
+            "case {case:?}: expected no report, got {reported:?}"
+        );
+    }
 
-    // One unresolvable id among resolvable ones still refuses the call.
+    // One such id BESIDE resolvable ones narrows to the ones that do resolve, rather than
+    // refusing the whole page.
     let mut params = indexed("ReportId", &[seeded[0].as_str(), UNKNOWN_REPORT_ID]);
     params.extend(indexed("ImageId", &[IMAGE_A]));
-    let (status, body) = describe(&router, &params).await;
+    let reported = described_ids(&router, "one unknown id among known ones", &params).await;
     assert_eq!(
-        status, 400,
-        "one unknown id among known ones: expected HTTP 400, got {status} with body {body}"
-    );
-    assert_eq!(
-        error_code(&body),
-        "InvalidImageUsageReportId.NotFound",
-        "one unknown id among known ones: expected InvalidImageUsageReportId.NotFound, got \
-         {body}"
+        reported,
+        vec![seeded[0].clone()],
+        "one unknown id among known ones: expected only the report that resolves, got \
+         {reported:?}"
     );
 }
 
@@ -949,9 +977,10 @@ fn report_id_param(report_id: &str) -> Vec<(String, String)> {
 type ReportIdCase<'a> = (&'a str, &'a str, bool);
 
 /// A report id EC2 could never have ISSUED is refused `InvalidImageUsageReportId.Malformed`
-/// before anything is looked up, and only a well-formed id the account holds no report for
-/// is `InvalidImageUsageReportId.NotFound` — on `DeleteImageUsageReport` and
-/// `DescribeImageUsageReports` alike, since both read one id space.
+/// before anything is looked up — on `DeleteImageUsageReport` and `DescribeImageUsageReports`
+/// alike, since both read one id space — while a well-formed id the account holds no report
+/// for is `InvalidImageUsageReportId.NotFound` on the DELETE, the call that acts on the
+/// report, and an empty page on the describe, which the id only narrows.
 ///
 /// Every row differs along what the id rule generalises over — the prefix, the separator,
 /// the digit count at each accepted bound and one past it, the digit alphabet, the case of
@@ -986,43 +1015,73 @@ async fn a_report_id_outside_the_id_space_is_refused_malformed_before_any_lookup
     ];
 
     for (case, report_id, well_formed) in cases {
+        // The DELETE acts on the report the id names, so it answers about the resource: the
+        // malformed class for a value outside the id space, and the not-found class for a
+        // readable id this account holds no report under.
         let expected_code = if well_formed {
             "InvalidImageUsageReportId.NotFound"
         } else {
             "InvalidImageUsageReportId.Malformed"
         };
-        for (action, params) in [
-            ("DeleteImageUsageReport", report_id_param(report_id)),
-            (
-                "DescribeImageUsageReports",
-                indexed("ReportId", &[report_id]),
-            ),
-        ] {
-            let (status, body) = if action == "DeleteImageUsageReport" {
-                delete(&router, &params).await
-            } else {
-                describe(&router, &params).await
-            };
+        let (status, body) = delete(&router, &report_id_param(report_id)).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?} on DeleteImageUsageReport: expected HTTP 400, got {status} with \
+             body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            expected_code,
+            "case {case:?} on DeleteImageUsageReport: expected {expected_code}, got {body}"
+        );
+        let message = unescaped(&element(&body, "Message").unwrap_or_default());
+        let expected_message = if well_formed {
+            format!("The image-usage-report ID '{report_id}' does not exist")
+        } else {
+            format!("The image-usage-report ID '{report_id}' is malformed")
+        };
+        assert_eq!(
+            message, expected_message,
+            "case {case:?} on DeleteImageUsageReport: expected {expected_message:?}, got \
+             {message:?}"
+        );
+
+        // The DESCRIBE reads the id as a narrowing of what it reports: a value outside the id
+        // space is still refused before any lookup, and a readable id nothing is held under
+        // selects nothing.
+        let (status, body) = describe(&router, &indexed("ReportId", &[report_id])).await;
+        if well_formed {
+            assert_eq!(
+                status, 200,
+                "case {case:?} on DescribeImageUsageReports: expected HTTP 200, got {status} \
+                 with body {body}"
+            );
+            assert!(
+                elements(&body, "reportId").is_empty(),
+                "case {case:?} on DescribeImageUsageReports: expected no report, got {body}"
+            );
+        } else {
             assert_eq!(
                 status, 400,
-                "case {case:?} on {action}: expected HTTP 400, got {status} with body {body}"
+                "case {case:?} on DescribeImageUsageReports: expected HTTP 400, got {status} \
+                 with body {body}"
             );
             assert_eq!(
                 error_code(&body),
-                expected_code,
-                "case {case:?} on {action}: expected {expected_code}, got {body}"
+                "InvalidImageUsageReportId.Malformed",
+                "case {case:?} on DescribeImageUsageReports: expected the malformed class, \
+                 got {body}"
             );
-            if !well_formed {
-                let message = unescaped(&element(&body, "Message").unwrap_or_default());
-                assert_eq!(
-                    message,
-                    format!("The image-usage-report ID '{report_id}' is malformed"),
-                    "case {case:?} on {action}: the message names the id the request carried, \
-                     got {message:?}"
-                );
-            }
+            let message = unescaped(&element(&body, "Message").unwrap_or_default());
+            assert_eq!(
+                message,
+                format!("The image-usage-report ID '{report_id}' is malformed"),
+                "case {case:?} on DescribeImageUsageReports: the message names the id the \
+                 request carried, got {message:?}"
+            );
         }
-        // A refused call writes nothing: the store still holds every seeded report.
+
+        // Neither call wrote: the store still holds every seeded report.
         assert_eq!(
             stored_ids(&engine),
             seeded,
@@ -1031,7 +1090,8 @@ async fn a_report_id_outside_the_id_space_is_refused_malformed_before_any_lookup
     }
 
     // The same id space resolves a report that IS held: the delete removes the one it names
-    // — read back through `DescribeImageUsageReports` — and the id it removed is then
+    // — read back through `DescribeImageUsageReports`, which answers the removed id as the
+    // empty page a client confirms the delete with — and the DELETE of that id is then
     // answered NotFound rather than Malformed, which is the half of the rule the refusals
     // above cannot show.
     let (status, body) = delete(&router, &report_id_param(&seeded[0])).await;
@@ -1050,6 +1110,16 @@ async fn a_report_id_outside_the_id_space_is_refused_malformed_before_any_lookup
         seeded[1..].to_vec(),
         "after the delete: expected the other reports, got {remaining:?}"
     );
+    let confirmed = described_ids(
+        &router,
+        "the deleted report read back by its own id",
+        &indexed("ReportId", &[seeded[0].as_str()]),
+    )
+    .await;
+    assert!(
+        confirmed.is_empty(),
+        "the deleted report read back by its own id: expected no report, got {confirmed:?}"
+    );
     let (status, body) = delete(&router, &report_id_param(&seeded[0])).await;
     assert_eq!(
         status, 400,
@@ -1059,6 +1129,13 @@ async fn a_report_id_outside_the_id_space_is_refused_malformed_before_any_lookup
         error_code(&body),
         "InvalidImageUsageReportId.NotFound",
         "deleting it twice: expected InvalidImageUsageReportId.NotFound, got {body}"
+    );
+    let message = unescaped(&element(&body, "Message").unwrap_or_default());
+    assert_eq!(
+        message,
+        format!("The image-usage-report ID '{}' does not exist", seeded[0]),
+        "deleting it twice: expected AWS's sentence for the id it could not resolve, got \
+         {message:?}"
     );
 }
 
@@ -1167,13 +1244,21 @@ async fn dry_run_answers_whether_the_request_would_have_succeeded() {
             "a request whose filter is undocumented",
             filters(&[("sim2real-not-a-real-filter", &["anything"])]),
             400,
-            "InvalidParameterValue",
+            INVALID_FILTER,
         ),
         (
+            // The id only NARROWS, so such a request would have SUCCEEDED with an empty page:
+            // the dry run answers that verdict rather than a refusal.
             "a request whose report id resolves to nothing",
             indexed("ReportId", &[UNKNOWN_REPORT_ID]),
+            412,
+            "DryRunOperation",
+        ),
+        (
+            "a request whose report id is no report id at all",
+            indexed("ReportId", &["not-a-report"]),
             400,
-            "InvalidImageUsageReportId.NotFound",
+            "InvalidImageUsageReportId.Malformed",
         ),
     ];
 
@@ -1399,27 +1484,20 @@ async fn a_report_past_its_expiration_is_gone() {
 
     for (case, report_id, survives) in &seeded {
         let (status, body) = describe(&router, &indexed("ReportId", &[report_id.as_str()])).await;
-        if *survives {
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected HTTP 200, got {status} with body {body}"
-            );
-            assert_eq!(
-                elements(&body, "reportId"),
-                vec![report_id.clone()],
-                "case {case:?}: expected the report to be reported, got {body}"
-            );
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with body {body}"
+        );
+        let reported = elements(&body, "reportId");
+        let expected_ids = if *survives {
+            vec![report_id.clone()]
         } else {
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected HTTP 400, got {status} with body {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "InvalidImageUsageReportId.NotFound",
-                "case {case:?}: expected InvalidImageUsageReportId.NotFound, got {body}"
-            );
-        }
+            Vec::new()
+        };
+        assert_eq!(
+            reported, expected_ids,
+            "case {case:?}: expected {expected_ids:?}, got {body}"
+        );
     }
 }
 
@@ -1451,7 +1529,7 @@ async fn a_describe_leaves_the_store_as_it_found_it() {
         ("one page", max_results_param(2)),
         (
             "a call that is refused",
-            indexed("ReportId", &[UNKNOWN_REPORT_ID]),
+            indexed("ReportId", &["not-a-report"]),
         ),
     ];
 

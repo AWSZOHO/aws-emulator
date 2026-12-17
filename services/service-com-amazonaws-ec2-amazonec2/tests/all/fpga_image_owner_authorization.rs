@@ -319,7 +319,7 @@ async fn changing_an_afi_the_account_does_not_own_is_an_authorization_refusal() 
             let message = error_message(&body);
             assert_eq!(
                 message,
-                format!("Not authorized for images: [{fpga_image_id}]"),
+                format!("Not authorized for image:{fpga_image_id}"),
                 "case {case:?}: expected the refusal to name the image, got {message:?}"
             );
             assert!(

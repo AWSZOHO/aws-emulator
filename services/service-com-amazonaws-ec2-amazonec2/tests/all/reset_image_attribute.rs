@@ -451,7 +451,7 @@ async fn refuses_what_it_cannot_reset() {
             params: attribute.clone(),
             status: 400,
             code: "AuthFailure",
-            message: format!("Not authorized for images: [{partner_public}]"),
+            message: format!("Not authorized for image:{partner_public}"),
         },
         Refusal {
             // A word outside the modelled `ResetImageAttributeName` catalog is refused by the

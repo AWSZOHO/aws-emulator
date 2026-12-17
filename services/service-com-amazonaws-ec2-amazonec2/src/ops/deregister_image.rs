@@ -12,6 +12,11 @@
 //! value the store does not back: `Return` is answered for a deregistration this store
 //! carried out, and each snapshot result for a snapshot this store held.
 //!
+//! A SECOND deregistration of the same id is refused as a resource that is no longer
+//! AVAILABLE rather than as a wrong id: the id was issued to an AMI of this account, so it is
+//! still an id the service reads
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::image_was_deregistered`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -185,11 +190,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // anybody called, so those moves are applied before this call reads it.
         store.materialize_due_transitions();
 
-        // An id this account holds no image for has nothing to deregister. THIS operation
-        // answers such an id as MALFORMED rather than as not found — its recorded refusal for
-        // a well-formed AMI id the account holds no image under carries the malformed code,
-        // so a caller cannot learn from it which AMI ids exist — and both halves say the same
-        // thing about the same value, through the one place this crate words that refusal.
+        // An id this account holds no image for has nothing to deregister, and WHICH refusal
+        // that earns depends on what the id is. An id this service ISSUED to an image of this
+        // account that has since been deregistered is not a wrong id: "a deregistered AMI
+        // can't be used to launch new instances" (`DeregisterImage`), so a second
+        // deregistration of it is refused as a resource that is no longer AVAILABLE
+        // ([`crate::state::invalid_ami_id_unavailable`]), which is what lets a retrying caller
+        // read it as "already done". Any other well-formed id the account holds no image under
+        // keeps this operation's recorded MALFORMED refusal — a caller cannot learn from it
+        // which AMI ids exist — worded through the one place this crate words that refusal.
+        if !store.images.contains_key(&input.image_id) {
+            if store.image_was_deregistered(&input.image_id) {
+                return Err(state::invalid_ami_id_unavailable(&input.image_id));
+            }
+            return Err(state::invalid_ami_id_malformed(&input.image_id));
+        }
         let image = store
             .images
             .get(&input.image_id)

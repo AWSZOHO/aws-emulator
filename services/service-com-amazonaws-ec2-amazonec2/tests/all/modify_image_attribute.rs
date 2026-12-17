@@ -731,7 +731,7 @@ async fn refuses_what_it_cannot_modify() {
             params: vec![p("LaunchPermission.Add.1.UserId", GRANTEE_ACCOUNT)],
             status: 400,
             code: "AuthFailure",
-            message: format!("Not authorized for images: [{partner_public}]"),
+            message: format!("Not authorized for image:{partner_public}"),
         },
         Refusal {
             case: "a dry run of a request that would have succeeded",
@@ -804,6 +804,93 @@ async fn refuses_what_it_cannot_modify() {
         "false",
         "the refused calls must leave the image private"
     );
+}
+
+/// Rule: an image of ANOTHER account is not the caller's to change — every operation that
+/// changes one refuses it `AuthFailure`, in AWS's singular sentence naming the one image at
+/// fault, and changes nothing.
+///
+/// The rows differ along what the rule generalises over: WHICH image the request names (another
+/// account's own public AMI, and one of the AMIs Amazon publishes, read out of the service's own
+/// state so the test cannot invent an id) and WHICH operation names it — the two attribute
+/// writers and the deregistration, the operations of this crate that resolve an image they may
+/// change.
+#[tokio::test]
+async fn changing_an_image_the_account_does_not_own_names_the_one_image() {
+    let (router, engine) = super::ec2_query::emulator();
+    let partner_public = engine.state::<Ec2State>().lock().insert_image(ImageSpec {
+        name: "modify-image-attribute-foreign-public".to_string(),
+        description: "Another account's public image".to_string(),
+        public: true,
+        owner_id: PARTNER_ACCOUNT.to_string(),
+        ..ImageSpec::default()
+    });
+    // An AMI this account can SEE and does not own without any seeding at all: one of the
+    // images a fresh account's state publishes.
+    let published = engine
+        .state::<Ec2State>()
+        .lock()
+        .images
+        .iter()
+        .find(|(_, image)| image.image_owner_alias.is_some())
+        .map(|(image_id, _)| image_id.clone())
+        .expect("a fresh account must publish at least one image");
+
+    // `(action, the members beside ImageId)`: the change each operation makes.
+    let actions: Vec<(&str, Vec<(String, String)>)> = vec![
+        (
+            "ModifyImageAttribute",
+            vec![p("LaunchPermission.Add.1.UserId", GRANTEE_ACCOUNT)],
+        ),
+        (
+            "ResetImageAttribute",
+            vec![p("Attribute", "launchPermission")],
+        ),
+        ("DeregisterImage", Vec::new()),
+    ];
+
+    for image_id in [partner_public.as_str(), published.as_str()] {
+        for (action, params) in &actions {
+            let case = format!("{action} on {image_id}");
+            let mut body = vec![p("ImageId", image_id)];
+            body.extend_from_slice(params);
+            let (status, response) = call(&router, REGION, action, &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {response}"
+            );
+            assert_eq!(
+                error_code(&response),
+                "AuthFailure",
+                "case {case:?}: expected AuthFailure, got body {response}"
+            );
+            assert_eq!(
+                error_message(&response),
+                format!("Not authorized for image:{image_id}"),
+                "case {case:?}: expected AWS's singular sentence, got body {response}"
+            );
+        }
+        // Nothing changed: the image is still one the account can see, still public and with
+        // no launch permission granted to the account the modify named.
+        let (status, response) = call(
+            &router,
+            REGION,
+            "DescribeImages",
+            &[p("ImageId.1", image_id)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {image_id:?}: the refused calls must leave the image readable, got {status} \
+             with body {response}"
+        );
+        assert_eq!(
+            element(&response, "imageId").as_deref(),
+            Some(image_id),
+            "case {image_id:?}: the refused calls must leave the image where it was, got body \
+             {response}"
+        );
+    }
 }
 
 /// Rule: public sharing is refused for an image that cannot be made public and in a Region that

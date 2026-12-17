@@ -31,6 +31,30 @@
 
 use super::*;
 
+/// The code EC2 answers for a well-formed AMI id whose image THIS account has deregistered:
+/// the image is not gone as far as the id is concerned, it is no longer usable.
+///
+/// Kept apart from [`INVALID_AMI_ID_NOT_FOUND`] (a well-formed id no image of this account was
+/// ever stored under) and [`INVALID_AMI_ID_MALFORMED`] (a value that is no AMI id at all), so
+/// a caller retrying a deregistration can tell "already done" from "your id is wrong".
+pub const INVALID_AMI_ID_UNAVAILABLE: &str = "InvalidAMIID.Unavailable";
+
+/// Refuse an operation on an AMI this account has already deregistered: HTTP 400
+/// [`INVALID_AMI_ID_UNAVAILABLE`], `The image ID '<id>' is no longer available`.
+///
+/// The fixed text is EC2's; its one variable part is the id the REQUEST carried, echoed under
+/// the bound every quoted id of this crate is held to ([`echoed_resource_id`]).
+pub fn invalid_ami_id_unavailable<E>(image_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_AMI_ID_UNAVAILABLE,
+        400,
+        format!(
+            "The image ID '{}' is no longer available",
+            echoed_resource_id(image_id)
+        ),
+    )
+}
+
 /// The `success` member of [`crate::ops::types::SNAPSHOT_RETURN_CODES_VALUES`]:
 /// "`success` - The snapshot was successfully deleted"
 /// (`DeleteSnapshotReturnCode$ReturnCode`).
@@ -161,6 +185,39 @@ impl ComAmazonawsEc2Amazonec2State {
         Some(ImageDeregistration {
             delete_snapshot_results,
         })
+    }
+
+    /// Has the AMI `image_id` names been DEREGISTERED by this account — is it an id this
+    /// store SPENT on an image of its own that is no longer one of the images it holds?
+    ///
+    /// "Recently deregistered images appear in the returned results for a short interval and
+    /// then return empty results. After all instances that reference a deregistered AMI are
+    /// terminated, specifying the ID of the image will eventually return an error indicating
+    /// that the AMI ID cannot be found" (`DescribeImages`): a deregistered id is therefore
+    /// neither a live image nor an unreadable value — it is an id the service still reads,
+    /// which selects no image.
+    ///
+    /// Read off the record of the spends themselves ([`Self::issued_image_identifiers`], which
+    /// the one writer of an image keeps and bounds, so an id let go of long enough ago falls
+    /// back to being the id of an image that is not there) rather than off the wider reading
+    /// [`Self::image_id_was_issued`] makes: that one admits every identifier inside the BLOCK
+    /// the mint last allotted from, which is the conservative answer for "could this have been
+    /// an AMI id" but would make a neighbour of a live AMI's id read as a deregistration. An
+    /// AMI in the Recycle Bin is deregistered too — a deregistration is exactly what puts one
+    /// there — so the bin answers for the ones still held.
+    ///
+    /// An image the account can SEE but does not own is not this: it is still held, so the
+    /// readers that resolve one answer about the image rather than about a deregistration.
+    pub fn image_was_deregistered(&self, image_id: &str) -> bool {
+        if !image_id_is_well_formed(image_id) || self.images.contains_key(image_id) {
+            return false;
+        }
+        if self.images_in_recycle_bin.contains_key(image_id) {
+            return true;
+        }
+        long_form_identifier(image_id)
+            .and_then(|identifier| u64::try_from(identifier).ok())
+            .is_some_and(|spent| self.issued_image_identifiers.contains(&spent))
     }
 
     /// The snapshots the AMI `image_id` restores its Amazon EBS devices from, in mapping order

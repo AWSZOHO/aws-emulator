@@ -30,8 +30,9 @@
 //!    way every other attribute report of this crate refuses one.
 //! 3. "The blockDeviceMapping attribute is deprecated. Using this attribute returns the
 //!    Client.AuthFailure error" (`Attribute`), so that one attribute is refused
-//!    ([`image_attribute_deprecated`]) rather than served, and the modelled
-//!    `BlockDeviceMappings` member is therefore never reported.
+//!    ([`image_attribute_deprecated`]) rather than served — with the BARE `AuthFailure` code
+//!    AWS answers on the wire — and the modelled `BlockDeviceMappings` member is therefore
+//!    never reported.
 //! 4. `DryRun` sits after everything that would refuse the request, because the flag asks
 //!    whether the request WOULD have succeeded.
 //!
@@ -231,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // catalog this operation refuses instead of serving, which is why the modelled
         // `BlockDeviceMappings` member of the result is never reported.
         if attribute == IMAGE_ATTRIBUTE_BLOCK_DEVICE_MAPPING {
-            return Err(image_attribute_deprecated(attribute));
+            return Err(image_attribute_deprecated());
         }
 
         // `DryRun` sits AFTER everything that would refuse the request: the flag asks
@@ -266,37 +267,41 @@ const IMAGE_ATTRIBUTE_BLOCK_DEVICE_MAPPING: &str = "blockDeviceMapping";
 /// attribute is deprecated. Using this attribute returns the Client.AuthFailure error"
 /// (`DescribeImageAttributeRequest$Attribute`).
 ///
-/// The `Client.`-prefixed spelling of EC2's authorization refusal, which is the spelling the
-/// model names for THIS refusal, rather than the bare code an unauthorized RESOURCE is
-/// refused with ([`crate::scaffolded::Scaffolded::auth_failure`]).
-const CLIENT_AUTH_FAILURE: &str = "Client.AuthFailure";
+/// The code on the WIRE is the BARE one, the same code an unauthorized RESOURCE is refused
+/// with ([`crate::scaffolded::Scaffolded::auth_failure`]): the `Client.` the member's own
+/// sentence writes is how the management-event record names the CLASS of a refusal the caller
+/// caused (`crate::service::management_events`), not part of the code a client matches on.
+const DEPRECATED_ATTRIBUTE_AUTH_FAILURE: &str = "AuthFailure";
 
-/// Refuse an AMI attribute the service no longer serves: HTTP 400 [`CLIENT_AUTH_FAILURE`].
+/// EC2's sentence for that code: the fixed text it answers a request the caller may not make
+/// with, naming neither the attribute asked for nor the image it was asked about.
+const DEPRECATED_ATTRIBUTE_AUTH_FAILURE_MESSAGE: &str =
+    "Unauthorized attempt to access restricted resource";
+
+/// Refuse an AMI attribute the service no longer serves: HTTP 400
+/// [`DEPRECATED_ATTRIBUTE_AUTH_FAILURE`], with EC2's own sentence for that code.
 ///
-/// `blockDeviceMapping` is the one attribute of an AMI this is answered for, and the message
-/// names the attribute the request asked for together with the read that replaces it, as the
-/// member documents it: "To get information about the block device mappings for an AMI,
-/// describe the image instead" (`DescribeImageAttributeRequest$Attribute`).
+/// `blockDeviceMapping` is the one attribute of an AMI this is answered for: "the
+/// blockDeviceMapping attribute is deprecated. Using this attribute returns the
+/// Client.AuthFailure error" (`DescribeImageAttributeRequest$Attribute`), whatever image is
+/// asked about and whatever permission the caller has on it.
 ///
-/// WHERE THE WORDING COMES FROM: the model's own sentence about this attribute, which is the
-/// only statement of this refusal available — no unit of the corpus this crate replays
-/// exercises it, so there is no recorded message to match. The CODE is the one that same
-/// sentence states; the variable part of the message is the attribute the request sent. A
-/// later fixer who finds a recording of it should align the text with that recording and cite
-/// it here.
+/// WHERE THE WORDING COMES FROM: the corpus unit `ec2.op-contract-describe-image-attribute`,
+/// which records what AWS answers this request with — the bare `AuthFailure` code every client
+/// matches on, and EC2's fixed sentence for a request the caller may not make
+/// ([`DEPRECATED_ATTRIBUTE_AUTH_FAILURE_MESSAGE`]). The sentence has NO variable part: the
+/// refusal names neither the attribute nor the image, so nothing of one request or one run is
+/// written into it.
 ///
 /// It lives in this file rather than in `crate::state` because `DescribeImageAttribute` is
 /// the only operation that answers it — the same reason
 /// `crate::ops::copy_fpga_image::unresolvable_source_fpga_image_id` lives in its own
 /// operation's file.
-fn image_attribute_deprecated<E>(attribute: &str) -> crate::scaffolded::Scaffolded<E> {
+fn image_attribute_deprecated<E>() -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::service_error(
-        CLIENT_AUTH_FAILURE,
+        DEPRECATED_ATTRIBUTE_AUTH_FAILURE,
         400,
-        format!(
-            "The {attribute} attribute is deprecated. To get information about the block \
-             device mappings for an AMI, describe the image instead"
-        ),
+        DEPRECATED_ATTRIBUTE_AUTH_FAILURE_MESSAGE,
     )
 }
 

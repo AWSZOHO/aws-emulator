@@ -11,6 +11,12 @@
 //! so that move is applied before this report is built and is owed at the same instant
 //! whether or not anybody called. Nothing else here changes what a later caller sees.
 //!
+//! An `ImageIds` entry this account DEREGISTERED selects no image rather than refusing the
+//! page — "recently deregistered images appear in the returned results for a short interval
+//! and then return empty results" — while a value that is no AMI id at all is
+//! `InvalidAMIID.Malformed` and a well-formed id no image of this account was ever stored
+//! under is `InvalidAMIID.NotFound`.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -305,11 +311,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // "The image IDs" (`DescribeImagesRequest$ImageIds`): an id that is not an image
-        // id at all is malformed, and a well-formed one the account can see no image for
-        // does not exist — neither is an absent row. A LONG-form id whose identifier names
-        // another of this service's resources is in the FIRST class, not the second: EC2's
-        // long id form is an identifier the service decodes before it looks anything up, so
-        // a value that decodes to something which is no AMI is no AMI id
+        // id at all is malformed, a well-formed one this account DEREGISTERED selects no
+        // image, and a well-formed one the account can see no image for and never had does
+        // not exist — none of the three is an absent row. A LONG-form id whose identifier
+        // names another of this service's resources is in the FIRST class, not the last:
+        // EC2's long id form is an identifier the service decodes before it looks anything up,
+        // so a value that decodes to something which is no AMI is no AMI id
         // (`image_id_identifies_another_resource`) — the same answer this operation already
         // gives a value in another resource's printed prefix.
         for image_id in requested_ids {
@@ -318,13 +325,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(invalid_ami_id_malformed(image_id));
             }
-            if !store
+            if store
                 .images
                 .get(image_id.as_str())
                 .is_some_and(|image| image_is_visible(image, account))
             {
-                return Err(invalid_ami_id_not_found(image_id));
+                continue;
             }
+            // "Recently deregistered images appear in the returned results for a short
+            // interval and then return empty results" (`DescribeImages`): an AMI this account
+            // DEREGISTERED is still an id this service reads
+            // ([`ComAmazonawsEc2Amazonec2State::image_was_deregistered`]), so it selects no
+            // image and this report answers the page the rest of the request asks for —
+            // which is how a caller polling after a deregistration sees it is gone instead of
+            // a refusal. Only an id no image of this account was ever stored under is absent.
+            if store.image_was_deregistered(image_id) {
+                continue;
+            }
+            return Err(invalid_ami_id_not_found(image_id));
         }
 
         // `DryRun` sits after every member has been validated and every named image

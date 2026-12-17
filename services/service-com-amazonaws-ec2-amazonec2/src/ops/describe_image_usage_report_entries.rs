@@ -30,15 +30,14 @@
 //! before it answers: each was owed at this instant whether or not anybody called, so it
 //! changes nothing a later caller would otherwise have seen.
 //!
-//! `ReportIds` names this operation's own resource, so something that is not a report id at
-//! all is refused with `InvalidImageUsageReportId.Malformed` before any lookup and a
-//! well-formed id the account holds no report for with `InvalidImageUsageReportId.NotFound` —
-//! the two answers `DeleteImageUsageReport` and the report describe give the same id; `ImageIds`
-//! only NARROWS ("if specified, only report entries containing these images are returned"), so
-//! a well-formed AMI id no report names selects nothing, while something that is not an AMI id
-//! at all is refused with `InvalidAMIID.Malformed`, the way this service answers every
-//! malformed resource id. A filter name this operation documents none of is answered with the
-//! server fault AWS itself answers it with ([`unreadable_filter_name`]).
+//! `ReportIds` and `ImageIds` only NARROW what is reported, so a well-formed id of either kind
+//! that the account holds no record for selects nothing — the NOT-FOUND refusal of a report id
+//! belongs to `DeleteImageUsageReport`, the call that acts on the report — while something that
+//! is not a report id at all is refused with `InvalidImageUsageReportId.Malformed` before any
+//! lookup, and something that is not an AMI id at all with `InvalidAMIID.Malformed`, the way
+//! this service answers every malformed resource id. A filter name this operation documents
+//! none of is answered with the server fault AWS itself answers it with
+//! ([`unreadable_filter_name`]).
 //!
 //! ## Shape of an operation
 //!
@@ -186,8 +185,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_FILTERS, MAX_PAGE_SIZE, MAX_RESOURCE_IDS, MatchBudget, decode_page_token,
             encode_page_token, image_id_is_well_formed, image_usage_report_id_is_well_formed,
             invalid_ami_id_malformed, invalid_image_usage_report_id_malformed,
-            invalid_image_usage_report_id_not_found, invalid_pagination_token_for,
-            require_service_state,
+            invalid_pagination_token_for, require_service_state,
         };
 
         // An entry carries no Region member of its own — the report it belongs to does not
@@ -306,14 +304,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_due_image_usage_reports(::std::time::SystemTime::now());
         store.materialize_due_image_usage_reports(::std::time::Instant::now());
 
-        // "The IDs of the usage reports" (`ReportIds`) name this operation's own resource, so
-        // one the account holds no report for is an error rather than an absent row — the
-        // answer `DeleteImageUsageReport` gives the same id.
-        for report_id in &named_reports {
-            if !store.image_usage_reports.contains_key(*report_id) {
-                return Err(invalid_image_usage_report_id_not_found(report_id));
-            }
-        }
+        // "The IDs of the usage reports" (`ReportIds`) NARROW this report: an id the account
+        // holds no report for selects no entry and is reported as the empty page it is, the
+        // same reading `DescribeImageUsageReports` gives the member. The refusal for such an
+        // id belongs to the call that ACTS on the report (`DeleteImageUsageReport`).
 
         // DryRun sits AFTER every parameter has been validated and every named report
         // resolved: the flag asks whether the request WOULD have succeeded, so one that would

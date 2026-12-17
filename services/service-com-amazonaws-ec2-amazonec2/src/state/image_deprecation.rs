@@ -165,12 +165,13 @@ pub fn deprecation_date_beyond_limit<E>(public: bool) -> Scaffolded<E> {
     ))
 }
 
-/// Refuse a request to change an AMI the calling account does not own: HTTP 400
-/// `AuthFailure`, worded the way EC2 words an image request the caller is not authorized
-/// for — the ids it was not authorized for, as a bracketed list.
+/// Refuse a request to change an image the calling account does not own: HTTP 400
+/// `AuthFailure`, worded the way EC2 words an image request the caller is not authorized for —
+/// the fixed `Not authorized for image:` followed immediately by the id the request named, no
+/// space and no brackets, naming the ONE image at fault.
 pub fn not_authorized_for_image<E>(image_id: &str) -> Scaffolded<E> {
     Scaffolded::auth_failure(format!(
-        "Not authorized for images: [{}]",
+        "Not authorized for image:{}",
         echoed_resource_id(image_id)
     ))
 }

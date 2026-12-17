@@ -1741,6 +1741,24 @@ pub fn unsupported_filter<E>(name: &str) -> crate::scaffolded::Scaffolded<E> {
     )
 }
 
+/// Refuse a `Filters` entry naming a filter the operation does not document, in the wording
+/// EC2 answers on the surfaces whose refusal names NO filter at all: HTTP 400
+/// [`INVALID_FILTER`], `An invalid filter name was provided. Remove the filter and try again.`
+///
+/// The sentence is ENTIRELY fixed — it tells the caller what to do about the request rather
+/// than quoting what the request sent — so no caller-supplied text reaches it. WHICH of this
+/// module's sentences and codes a read answers for an unrecognised filter NAME is a fact of
+/// that read recorded by its callers, the rule [`unsupported_filter`] and
+/// [`invalid_id_parameter_value`] both state: this is the one the image-usage-report reads
+/// were recorded answering.
+pub fn invalid_filter_remove_and_retry<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_FILTER,
+        400,
+        "An invalid filter name was provided. Remove the filter and try again.",
+    )
+}
+
 /// The most characters of a caller-chosen value a refusal of this crate repeats back.
 ///
 /// The crate's ceiling for echoing a value the caller chose the length of — a filter name, or

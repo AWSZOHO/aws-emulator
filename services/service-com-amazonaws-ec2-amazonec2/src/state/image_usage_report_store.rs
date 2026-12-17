@@ -59,11 +59,15 @@ pub fn image_usage_report_id_is_well_formed(id: &str) -> bool {
 
 /// Refuse a request that named a report id the account holds no AMI usage report for: HTTP
 /// 400 `InvalidImageUsageReportId.NotFound`.
+///
+/// The wording is AWS's own for this resource, the way the malformed sentence beside it is —
+/// "The image-usage-report ID '<id>' does not exist" — built from the id the request carried,
+/// so one resource reads one way across both of its id refusals.
 pub fn invalid_image_usage_report_id_not_found<E>(report_id: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_IMAGE_USAGE_REPORT_ID_NOT_FOUND,
         400,
-        format!("The image usage report id '{report_id}' does not exist"),
+        format!("The image-usage-report ID '{report_id}' does not exist"),
     )
 }
 

@@ -7,15 +7,16 @@
 //!
 //! The answer is COMPUTED FROM THE STORE: `CreateImageUsageReport` is what adds a report
 //! and `DeleteImageUsageReport` what removes one, so a fresh account reports an empty set
-//! rather than a refusal. `ReportIds` names this operation's own resource, so something that
-//! is not a report id at all is refused with `InvalidImageUsageReportId.Malformed` before
-//! any lookup and a well-formed id the account holds no report for with
-//! `InvalidImageUsageReportId.NotFound`, the two answers `DeleteImageUsageReport` gives the
-//! same id; `ImageIds` only NARROWS ("the IDs of the images
-//! for filtering the reports. If specified, only reports containing these images are
-//! returned"), so a well-formed AMI id no report names selects nothing, while something
-//! that is not an AMI id at all is refused with `InvalidAMIID.Malformed` before any lookup,
-//! the way this service answers every malformed resource id.
+//! rather than a refusal. `ReportIds` and `ImageIds` only NARROW what is reported, so a
+//! well-formed id of either kind that the account holds no record for selects nothing —
+//! which is how a client confirms the delete it has just made — while something that is not
+//! a report id at all is refused with `InvalidImageUsageReportId.Malformed` and something
+//! that is not an AMI id at all with `InvalidAMIID.Malformed`, before any lookup, the way
+//! this service answers every malformed resource id. The NOT-FOUND refusal of a report id
+//! belongs to `DeleteImageUsageReport`, the call that acts on the report.
+//!
+//! A filter name this operation documents none of is the fault of the NAME, which EC2 keeps
+//! in `InvalidFilter` rather than among the parameter values `InvalidParameterValue` covers.
 //!
 //! A report whose `ExpirationTime` has passed is GONE — "the date and time when Amazon EC2
 //! will delete the report (30 days after the report was created)" — and a report
@@ -174,8 +175,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             CompiledFilter, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES,
             MAX_FILTERS, MAX_PAGE_SIZE, MAX_RESOURCE_IDS, MatchBudget, decode_page_token,
             encode_page_token, image_id_is_well_formed, image_usage_report_id_is_well_formed,
-            invalid_ami_id_malformed, invalid_image_usage_report_id_malformed,
-            invalid_image_usage_report_id_not_found, invalid_pagination_token_for,
+            invalid_ami_id_malformed, invalid_filter_remove_and_retry,
+            invalid_image_usage_report_id_malformed, invalid_pagination_token_for,
             require_service_state,
         };
 
@@ -217,14 +218,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A filter name this operation does not document is refused whether or not any
         // report would have matched it, so an unsupported filter can never read as "no
-        // results".
+        // results" — as the fault of the NAME it is, which EC2 keeps in a code of its own
+        // ([`crate::state::invalid_filter_remove_and_retry`]) rather than among the
+        // out-of-range VALUES `InvalidParameterValue` covers.
         let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
         let mut selectors: Vec<CompiledFilter> = Vec::with_capacity(filters.len());
         for filter in filters {
             let name = filter.name.as_deref().unwrap_or_default();
-            let canonical = canonical_filter_name(name).ok_or_else(|| {
-                Scaffolded::invalid_parameter_value(format!("The filter '{name}' is invalid"))
-            })?;
+            let canonical = canonical_filter_name(name).ok_or_else(invalid_filter_remove_and_retry)?;
             let values = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {
                 return Err(Scaffolded::filter_limit_exceeded());
@@ -296,14 +297,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_due_image_usage_reports(::std::time::SystemTime::now());
         store.materialize_due_image_usage_reports(::std::time::Instant::now());
 
-        // "The IDs of the image usage reports" (`ReportIds`) name this operation's own
-        // resource, so one the account holds no report for is an error rather than an
-        // absent row — the answer `DeleteImageUsageReport` gives the same id.
-        for report_id in &named_reports {
-            if !store.image_usage_reports.contains_key(*report_id) {
-                return Err(invalid_image_usage_report_id_not_found(report_id));
-            }
-        }
+        // "The IDs of the image usage reports" (`ReportIds`) NARROW this report: an id the
+        // account holds no report for selects nothing and is reported as the empty page it
+        // is, which is how a client confirms a `DeleteImageUsageReport` it has just made.
+        // The refusal for such an id belongs to the call that ACTS on the report
+        // (`DeleteImageUsageReport`, which answers `InvalidImageUsageReportId.NotFound`), not
+        // to this read.
 
         // DryRun sits AFTER every parameter has been validated and every named report
         // resolved: the flag asks whether the request WOULD have succeeded, so one that

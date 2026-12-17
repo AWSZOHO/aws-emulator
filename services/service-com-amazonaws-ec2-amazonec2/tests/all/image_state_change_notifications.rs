@@ -362,20 +362,19 @@ async fn an_ami_created_from_an_instance_publishes_available_and_then_deregister
              images: {owned}"
         );
         // And the id itself still READS as an AMI id: this service issued it as one, so a
-        // question about it is a question about an image the account cannot see rather than
-        // about a value that cannot be read.
-        let (status, body) = ec2_refused(
+        // read that names it answers the page it asked for with that image absent rather than
+        // refusing — "recently deregistered images appear in the returned results for a short
+        // interval and then return empty results" (`DescribeImages`).
+        let reported = ec2_ok(
             &router,
             case,
             "DescribeImages",
             &indexed("ImageId", &[&image_id]),
         )
         .await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (400, "InvalidAMIID.NotFound"),
-            "case {case:?}: a deregistered AMI's own id names an image that is not there, got \
-             {status} with {body}"
+        assert!(
+            elements(&reported, "imageId").is_empty(),
+            "case {case:?}: a deregistered AMI's own id selects no image, got {reported}"
         );
     }
 }
