@@ -210,6 +210,37 @@ impl Emulator {
         operation: &str,
         body: Value,
     ) -> (u16, Value) {
+        self.call_signed(region, "AKIDEXAMPLE", operation, body)
+            .await
+    }
+
+    /// Call `operation` with `body` as a request signed with `access_key_id`,
+    /// answering its HTTP status and parsed body.
+    ///
+    /// The access key id is what this service resolves the CALLING PRINCIPAL from,
+    /// so a case about what a least-privilege identity may do presents the very key
+    /// IAM minted for it; the suite verifies no signature, so the signature field is
+    /// not one.
+    pub(crate) async fn call_as(
+        &self,
+        access_key_id: &str,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
+        self.call_signed(Some(DEFAULT_REGION), access_key_id, operation, body)
+            .await
+    }
+
+    /// The one request builder behind both: `region` names the SigV4 credential
+    /// scope (absent for a request that carries no credential at all) and
+    /// `access_key_id` the key that scope presents.
+    async fn call_signed(
+        &self,
+        region: Option<&str>,
+        access_key_id: &str,
+        operation: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let mut builder = ::http::Request::builder()
             .method("POST")
             .uri("/")
@@ -219,7 +250,7 @@ impl Emulator {
             builder = builder.header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/codedeploy/\
+                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/{region}/codedeploy/\
                      aws4_request, SignedHeaders=host, Signature=0000"
                 ),
             );

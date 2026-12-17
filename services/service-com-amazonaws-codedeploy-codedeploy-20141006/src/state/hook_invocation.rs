@@ -60,9 +60,33 @@ const EVENT_HOOK_EXECUTION_ID: &str = "LifecycleEventHookExecutionId";
 /// in this process and far below a span a client would call stuck.
 const HOOK_RUN_BUDGET: Duration = Duration::from_secs(60);
 
+/// How long this service HOLDS the lifecycle event open for the function's report
+/// once the function has run.
+///
+/// The result of a lifecycle event hook is the report the function makes through
+/// `PutLifecycleEventHookExecutionStatus`, NOT the value the invocation answered:
+/// "Sets the result of a Lambda validation function"
+/// (`smithy_query(query="doc",shape="PutLifecycleEventHookExecutionStatus")`), and
+/// that report is a separate call, made under the execution id the event carried —
+/// by the handler itself, or by whatever the handler handed the pair on to. So a
+/// run that ENDED has not answered the lifecycle event, and the event waits for the
+/// report exactly as it waited for the run; a deployment that ends the event with
+/// the run would refuse the report its own hook is about to make.
+///
+/// The span is this emulator's own: long enough for a caller that has been handed
+/// the execution id to report under it, and short enough that a lifecycle event
+/// nothing ever reports for does not hold its deployment in flight indefinitely —
+/// at which point the event has no result, which is what
+/// [`lifecycle_hook::no_result_message`] is for.
+const HOOK_REPORT_WAIT: Duration = Duration::from_secs(15);
+
+/// How often that wait looks for the report. Short enough that a deployment goes on
+/// close to the instant its hook reports, and long enough that waiting costs a
+/// handful of reads rather than a spin.
+const HOOK_REPORT_POLL: Duration = Duration::from_millis(25);
+
 /// How long this service waits before asking AWS Lambda AGAIN for a validation
 /// function it refused to run because the function was still being provisioned.
-///
 /// A function AWS Lambda is provisioning runs nothing yet, and the refusal it
 /// answers with says to wait for it and make the call again — so the invocation
 /// has not happened and the lifecycle event has no result YET, which is not the
@@ -145,26 +169,45 @@ pub fn dispatch_due_hooks<Eng: Send + Sync + 'static>(
     }
 }
 
-/// Invoke one claimed hook's validation function and record what came of the run.
+/// Invoke one claimed hook's validation function, hold the lifecycle event open for
+/// the result that function reports, and record what came of the run.
 ///
 /// The result itself arrives through this service's own
-/// `PutLifecycleEventHookExecutionStatus`, made by the function while it runs, so
-/// what is recorded HERE is only the case where no result arrived at all: a
-/// function that could not be invoked, that raised, or that returned without
-/// reporting leaves its lifecycle event with no result, and a deployment never
-/// reports success for a validation that did not happen.
+/// `PutLifecycleEventHookExecutionStatus`, under the execution id the event carried,
+/// so what is recorded HERE is only the case where no result arrived at all: a
+/// function that could not be invoked, and one whose run ended with the lifecycle
+/// event still unreported for ([`HOOK_REPORT_WAIT`]), leave the event with no
+/// result, and a deployment never reports success for a validation that did not
+/// happen.
+///
+/// A run that ENDED is not itself a result: the report is a separate call, which the
+/// handler may make at any point of its run and which anything the handler handed
+/// the event's pair on to may make after it, so the event is held open for
+/// [`HOOK_REPORT_WAIT`] once the run is over. The deployment stays in flight
+/// throughout, which is the window its hook is holding it in.
 ///
 /// An invocation AWS Lambda has not RUN the function for, and answers by telling
 /// the caller to wait and ask again ([`WAIT_AND_RETRY_FAILURES`] — a function it is
-/// still provisioning, most of all), is not such a case: the validation has not
+/// still provisioning, most of all), is not a run at all: the validation has not
 /// happened yet, so it is asked for again until the function runs or this
-/// service's budget for the lifecycle event runs out. The deployment stays in
-/// flight throughout, which is the window its hook is holding it in.
+/// service's budget for the lifecycle event runs out.
 async fn run_hook<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     callback: &EmbeddedEmulator,
     dispatch: &Dispatch,
 ) {
+    if invoke_function(callback, dispatch).await {
+        await_report(engine, dispatch).await;
+    }
+    settle_unreported(engine, dispatch);
+}
+
+/// Invoke `dispatch`'s validation function, answering whether AWS Lambda RAN it —
+/// which is what decides whether there is a report to wait for ([`run_hook`]).
+///
+/// A function that raised counts as run: the handler may have reported before it
+/// raised, and whatever it handed the event's pair on to may still report.
+async fn invoke_function(callback: &EmbeddedEmulator, dispatch: &Dispatch) -> bool {
     let event = ::serde_json::json!({
         EVENT_DEPLOYMENT_ID: dispatch.deployment_id,
         EVENT_HOOK_EXECUTION_ID: dispatch.lifecycle_event_hook_execution_id,
@@ -184,7 +227,7 @@ async fn run_hook<Eng: Send + Sync + 'static>(
                 function = %dispatch.function_name,
                 "the validation function did not run inside this service's budget"
             );
-            break;
+            return false;
         }
         let invoked = client
             .invoke()
@@ -200,10 +243,10 @@ async fn run_hook<Eng: Send + Sync + 'static>(
                         lifecycle_event = %dispatch.lifecycle_event_name,
                         function = %dispatch.function_name,
                         function_error,
-                        "the validation function raised, so this lifecycle event has no result"
+                        "the validation function raised"
                     );
                 }
-                break;
+                return true;
             }
             Ok(Err(error)) if not_run_yet(&error) => {
                 // Nothing ran, and the refusal says to ask again: the lifecycle
@@ -222,7 +265,7 @@ async fn run_hook<Eng: Send + Sync + 'static>(
                     "the validation function could not be invoked, so this lifecycle event has \
                      no result"
                 );
-                break;
+                return false;
             }
             Err(_elapsed) => {
                 ::tracing::warn!(
@@ -231,11 +274,44 @@ async fn run_hook<Eng: Send + Sync + 'static>(
                     function = %dispatch.function_name,
                     "the validation function did not finish inside this service's budget"
                 );
-                break;
+                return false;
             }
         }
     }
-    settle_unreported(engine, dispatch);
+}
+
+/// Hold `dispatch`'s lifecycle event open until its result is reported, for at most
+/// [`HOOK_REPORT_WAIT`].
+///
+/// Looking for the REPORT rather than sleeping a span: the wait ends the instant the
+/// report lands, and also the instant there is nothing left to wait for — a
+/// deployment another caller stopped, or one this store no longer holds. The store
+/// is only READ here, so waiting materialises nothing and shows a later caller
+/// nothing of its own.
+async fn await_report<Eng: Send + Sync + 'static>(engine: &Arc<Eng>, dispatch: &Dispatch) {
+    let deadline = Instant::now() + HOOK_REPORT_WAIT;
+    loop {
+        let Some(state) = crate::state::service_state(&**engine) else {
+            return;
+        };
+        let waiting = {
+            let store = state.lock();
+            match store.deployments.get(&dispatch.deployment_id) {
+                Some(deployment) => {
+                    !crate::state::deployment_is_terminal(&deployment.status)
+                        && !lifecycle_hook::execution_has_reported(
+                            deployment,
+                            &dispatch.lifecycle_event_hook_execution_id,
+                        )
+                }
+                None => false,
+            }
+        };
+        if !waiting || Instant::now() >= deadline {
+            return;
+        }
+        ::tokio::time::sleep(HOOK_REPORT_POLL).await;
+    }
 }
 
 /// Whether `error` says AWS Lambda has not run the function at all and the call is
@@ -263,11 +339,10 @@ fn settle_unreported<Eng: Send + Sync + 'static>(engine: &Arc<Eng>, dispatch: &D
             .deployments
             .get(&dispatch.deployment_id)
             .is_some_and(|deployment| {
-                deployment.hook_executions.iter().any(|hook| {
-                    hook.lifecycle_event_hook_execution_id.as_deref()
-                        == Some(dispatch.lifecycle_event_hook_execution_id.as_str())
-                        && hook.reported()
-                })
+                lifecycle_hook::execution_has_reported(
+                    deployment,
+                    &dispatch.lifecycle_event_hook_execution_id,
+                )
             });
         if reported {
             return;

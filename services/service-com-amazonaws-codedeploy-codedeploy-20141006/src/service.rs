@@ -60,6 +60,11 @@ pub mod role_precedence;
 /// member's maximum length: the application itself.
 pub mod application_precedence;
 
+/// Whether IAM lets the principal that signed a request perform the action it asked
+/// for, on the resource it addressed: who the caller is, what the account's IAM
+/// records say it may do, and the sentence a refusal is worded with.
+pub mod caller_authorization;
+
 /// The answer for a member the request did not give: the modelled error's code,
 /// and the fixed sentence that error carries.
 type AbsentAnswer = Option<(&'static str, &'static str)>;

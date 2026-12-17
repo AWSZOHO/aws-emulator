@@ -41,8 +41,13 @@ service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
 # A deployment group's `serviceRoleArn` is resolved against the account's IAM
 # records before the group is stored — the trust policy of the very role
 # `CreateRole` wrote — which needs the owning service's state TYPE
-# (`state::service_role`).
+# (`state::service_role`). The same records are what a signed request is
+# AUTHORIZED against (`service::caller_authorization`).
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# WHO a signed request speaks for is the session the token service minted its
+# access key for, read through that service's own registry so this service and
+# `sts:GetCallerIdentity` name one principal (`service::caller_authorization`).
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # A deployment group's `autoScalingGroups` name Amazon EC2 Auto Scaling groups,
 # which are that service's resources: each name is resolved against the store that
 # service's own handlers write — the very records `CreateAutoScalingGroup` wrote —

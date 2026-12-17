@@ -170,7 +170,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         // `deploymentId` carries neither `@required` nor a modelled length, so an
         // absent or blank one reaches the handler and is what
         // `DeploymentIdRequiredException` is for. Anything that is not in
@@ -203,6 +202,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let status = input.status.unwrap_or_default();
         let hook_execution_id = input.lifecycle_event_hook_execution_id.unwrap_or_default();
 
+        // IAM's decision, taken before anything about the report is judged and
+        // before anything is written: a report the caller's policies do not allow
+        // changes nothing, so the lifecycle event keeps waiting for a result and
+        // the deployment does not advance. The resource is the DEPLOYMENT GROUP
+        // the addressed deployment belongs to — the resource of this service a
+        // grant over a deployment's progress is scoped to — read off the stored
+        // deployment because the request names it by deployment id alone. This
+        // store is not held while the account's IAM records are read: the two
+        // locks are never taken at once.
+        let addressed_group = crate::state::service_state(&*self.engine)
+            .and_then(|state| {
+                let store = state.lock();
+                let deployment = store.deployments.get(&deployment_id)?;
+                let group = deployment.deployment_group_name.clone()?;
+                Some(crate::state::deployment_group_arn(
+                    &deployment.region,
+                    &deployment.application_name,
+                    &group,
+                ))
+            });
+        if let Some(resource) = addressed_group {
+            if let Some(denial) = crate::service::caller_authorization::caller_action_denial(
+                &*self.engine,
+                ctx,
+                Self::NAME,
+                &resource,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::access_denied(denial));
+            }
+        }
+
         let outcome = crate::state::with_state(&*self.engine, |state| {
             let Some(deployment) = state.deployments.get(&deployment_id) else {
                 return Err(
@@ -225,24 +255,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let hooks = crate::state::lifecycle_hook::platform_hooks(&deployment.compute_platform)
                 .unwrap_or_default();
             // A validation function reports a RESULT, so only the two terminal
-            // lifecycle statuses are reportable.
+            // lifecycle statuses are reportable; every other value of the enum is
+            // refused naming the value the request carried
+            // (`crate::state::lifecycle_hook::unsupported_hook_status_message`).
             if status != crate::state::LIFECYCLE_EVENT_STATUS_SUCCEEDED
                 && status != crate::state::LIFECYCLE_EVENT_STATUS_FAILED
             {
-                let reported = if status.trim().is_empty() {
-                    "<not specified>"
-                } else {
-                    status.as_str()
-                };
                 return Err(
                     PutLifecycleEventHookExecutionStatusErrorModeled::InvalidLifecycleEventHookExecutionStatusException(
                         InvalidLifecycleEventHookExecutionStatusException {
-                            message: Some(format!(
-                                "The lifecycle event hook execution status {reported} is \
-                                 invalid: it should be {} or {}",
-                                crate::state::LIFECYCLE_EVENT_STATUS_SUCCEEDED,
-                                crate::state::LIFECYCLE_EVENT_STATUS_FAILED,
-                            )),
+                            message: Some(
+                                crate::state::lifecycle_hook::unsupported_hook_status_message(
+                                    &status,
+                                ),
+                            ),
                         },
                     ),
                 );
@@ -266,7 +292,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A hook execution that already reported its result cannot report a
             // second one: its lifecycle event completed with that result. This is
             // judged on the id the request carried, before anything about how far
-            // the deployment itself has got.
+            // the deployment itself has got — and the refusal states WHERE the
+            // deployment is, which is the state the lifecycle event completed with.
+            let deployment_status = deployment.status.clone();
             let already_reported = deployment
                 .lifecycle_hook_executions
                 .iter()
@@ -279,7 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         LifecycleEventAlreadyCompletedException {
                             message: Some(crate::state::lifecycle_event_already_completed(
                                 &deployment_id,
-                                &hook_execution_id,
+                                &deployment_status,
                             )),
                         },
                     ),
@@ -332,8 +360,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     PutLifecycleEventHookExecutionStatusErrorModeled::LifecycleEventAlreadyCompletedException(
                         LifecycleEventAlreadyCompletedException {
-                            message: Some(crate::state::lifecycle_events_already_completed(
+                            message: Some(crate::state::lifecycle_event_already_completed(
                                 &deployment_id,
+                                &deployment_status,
                             )),
                         },
                     ),
@@ -366,7 +395,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                         message: Some(
                                             crate::state::lifecycle_event_already_completed(
                                                 &deployment_id,
-                                                &hook_execution_id,
+                                                &deployment_status,
                                             ),
                                         ),
                                     },

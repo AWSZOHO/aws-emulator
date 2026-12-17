@@ -280,6 +280,18 @@ pub fn hooks_are_complete(deployment: &Deployment) -> bool {
     deployment.hook_executions.iter().all(HookExecution::succeeded)
 }
 
+/// Whether the hook execution `execution_id` of `deployment` has reported a result.
+///
+/// The ONE reading of "this lifecycle event has its result", so the wait that holds
+/// the event open and the settlement that fails a deployment short of a result ask
+/// one question ([`super::hook_invocation`]).
+#[must_use]
+pub fn execution_has_reported(deployment: &Deployment, execution_id: &str) -> bool {
+    deployment.hook_executions.iter().any(|hook| {
+        hook.lifecycle_event_hook_execution_id.as_deref() == Some(execution_id) && hook.reported()
+    })
+}
+
 /// Whether a hook of `deployment` reported `Failed`, which is what fails it.
 #[must_use]
 pub fn a_hook_failed(deployment: &Deployment) -> bool {
@@ -414,6 +426,20 @@ pub fn record_report(
 /// That a hook execution had already reported its result; see [`record_report`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AlreadyReported;
+
+/// The sentence CodeDeploy refuses a reported `LifecycleEventStatus` that is not a
+/// validation RESULT with (`InvalidLifecycleEventHookExecutionStatusException`,
+/// HTTP 400): fixed text plus the status value the request carried.
+///
+/// "Lambda validation functions return Succeeded or Failed"
+/// (`smithy_query(query="doc",shape="PutLifecycleEventHookExecutionStatus")`), so
+/// every other value — a member of the enum that is not terminal, and a value
+/// outside it — is a status the hook execution cannot be completed with, and the
+/// refusal names the value the caller has to change.
+#[must_use]
+pub fn unsupported_hook_status_message(status: &str) -> String {
+    format!("Unsupported Container lifecycle event hook execution status {status}")
+}
 
 /// The sentence `errorInformation.message` carries for a deployment a validation
 /// function failed, naming the lifecycle event it was validating and the hook

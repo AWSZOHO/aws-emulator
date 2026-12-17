@@ -464,6 +464,19 @@ pub fn deployment_already_completed(deployment_id: &str, status: &str) -> String
 /// state it is already in, so it is answered rather than refused
 /// (`crate::ops::stop_deployment`).
 pub fn deployment_stop_already_completed(deployment_id: &str, status: &str) -> String {
+    deployment_is_already_in_state(deployment_id, status)
+}
+
+/// The sentence CodeDeploy refuses a call about a deployment's PROGRESS with when
+/// there is nothing left for that call to do: the deployment id the request named
+/// and the INTERNAL state the deployment is in ([`deployment_internal_state`]).
+///
+/// Held in one place because two refusals carry it — a stop of a deployment that
+/// has already settled ([`deployment_stop_already_completed`]) and a report for a
+/// lifecycle event that has already completed
+/// ([`lifecycle_event_already_completed`]) — so the sentence and the state token in
+/// it cannot differ between them.
+fn deployment_is_already_in_state(deployment_id: &str, status: &str) -> String {
     format!(
         "The deployment {deployment_id} is already in state {}",
         deployment_internal_state(status)
@@ -488,21 +501,18 @@ pub fn deployment_already_active(
     )
 }
 
-/// `LifecycleEventAlreadyCompletedException` (HTTP 400): the hook execution of a
-/// deployment that has already reported its result, so its lifecycle event
-/// completed with that result and there is none left to report.
-pub fn lifecycle_event_already_completed(deployment_id: &str, hook_execution_id: &str) -> String {
-    format!(
-        "The lifecycle event of deployment {deployment_id} reported by hook execution \
-         {hook_execution_id} has already completed"
-    )
-}
-
-/// `LifecycleEventAlreadyCompletedException` (HTTP 400): the deployment itself
-/// reached a terminal status, so every lifecycle event of it completed with the
-/// deployment and none has a result left to report.
-pub fn lifecycle_events_already_completed(deployment_id: &str) -> String {
-    format!("The lifecycle events of deployment {deployment_id} have already completed with it")
+/// `LifecycleEventAlreadyCompletedException` (HTTP 400): a lifecycle event of the
+/// deployment named has already completed, so there is no result left to report
+/// for it — the hook execution reported one already, or the deployment itself has
+/// moved past the event.
+///
+/// The sentence states WHERE the deployment is ([`deployment_is_already_in_state`],
+/// the one place it is worded): a lifecycle event completes with a state of the
+/// deployment, so the state is what a caller branches on — a duplicate report of a
+/// hook that failed the deployment reads the failure, and one of a hook the
+/// deployment went on from reads the progress it made.
+pub fn lifecycle_event_already_completed(deployment_id: &str, status: &str) -> String {
+    deployment_is_already_in_state(deployment_id, status)
 }
 
 /// `UnsupportedActionForDeploymentTypeException` (HTTP 400): the deployment id
