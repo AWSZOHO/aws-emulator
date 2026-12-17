@@ -89,8 +89,7 @@ impl SesStatus {
     /// process failed") and `TEMPORARY_FAILURE` ("a temporary issue is preventing
     /// Amazon SES from determining the verification status"). A process that has not
     /// been initiated, one still running and one that completed have all failed at
-    /// nothing, so what a read reports about a failure is reported for these two
-    /// states alone.
+    /// nothing.
     pub fn is_failure(self) -> bool {
         matches!(self, Self::Failed | Self::TemporaryFailure)
     }
@@ -809,25 +808,53 @@ impl EmailIdentityRecord {
         self.identity_kind != IdentityKind::Domain || dns_zone_can_exist(identity_domain(&self.name))
     }
 
+    /// Whether the LAST search of this identity's DNS records failed to find them.
+    ///
+    /// Every value the model's `VerificationError` publishes is a reading of one DNS
+    /// lookup ("the queried hostname does not exist", "the queried hostname exists but
+    /// does not have the requested type of DNS record"), so what decides whether there
+    /// is a reason to report is the state of the search, not the state of the
+    /// verification: a search has run at all only once one has been materialised
+    /// ([`Self::last_checked_at`]), and it failed only while the records it looks for
+    /// are not there.
+    ///
+    /// False therefore for an identity no search has run for yet, for one whose records
+    /// the search FOUND ([`Self::dkim_records_found_at`]), for one whose verification
+    /// completed — SES verified the identity, so nothing failed to verify it — and for
+    /// one whose verification was never initiated (`NOT_STARTED`), which SES is
+    /// searching no zone for. True while the records are not found, whether the
+    /// identity is still waiting on them (`PENDING`) or its verification has ended in
+    /// failure.
+    pub(super) fn dkim_search_failed(&self) -> bool {
+        self.last_checked_at.is_some()
+            && self.dkim_records_found_at.is_none()
+            && !matches!(
+                self.verification_status,
+                SesStatus::Success | SesStatus::NotStarted
+            )
+    }
+
     /// The modelled `VerificationInfo` view of the search for this identity's DNS
     /// records: when it last ran, when it last succeeded, and the reason the last one
     /// failed while it is failing.
     ///
     /// `ErrorType` is "the reason for the failure describing why Amazon SES was not
-    /// able to successfully verify the identity", so it is reported only once the
-    /// verification has FAILED ([`SesStatus::is_failure`]) and never while it has not
-    /// been initiated, is still running or has completed — a verification nothing has
-    /// failed at has no reason for a failure to report. Which reason it is is the
-    /// reading of a failed lookup this name answers ([`dkim_lookup_error`]). No
-    /// `SOARecord`: SES reports the start-of-authority record it read out of the
-    /// zone, and nothing here reads a zone.
+    /// able to successfully verify the identity", and each value it can take states
+    /// what one lookup of the records answered — so it is reported once a search HAS
+    /// run and has not found them ([`Self::dkim_search_failed`]), which is the state a
+    /// domain waiting on records nobody published is in, and not only once the
+    /// verification itself has ended in failure. An identity no search has run for, one
+    /// whose records were found and one whose verification completed report none:
+    /// nothing has failed to find anything. Which reason it is is the reading of a
+    /// failed lookup this name answers ([`dkim_lookup_error`]). No `SOARecord`: SES
+    /// reports the start-of-authority record it read out of the zone, and nothing here
+    /// reads a zone.
     pub fn verification_info(&self) -> crate::ops::types::VerificationInfo {
         crate::ops::types::VerificationInfo {
             last_checked_timestamp: self.last_checked_at.map(::aws_smithy_types::DateTime::from),
             last_success_timestamp: self.last_success_at.map(::aws_smithy_types::DateTime::from),
             error_type: self
-                .verification_status
-                .is_failure()
+                .dkim_search_failed()
                 .then(|| dkim_lookup_error(identity_domain(&self.name)).to_string()),
             soa_record: None,
         }

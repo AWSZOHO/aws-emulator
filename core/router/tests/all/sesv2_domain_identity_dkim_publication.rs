@@ -23,6 +23,10 @@
 //! how many of the tokens are published (none, some, all), whether the record published
 //! carries the value SES names, and whether the zone that carries it is one the public DNS
 //! can see at all. The domain names are this suite's own; the rule names none.
+//!
+//! Where the search stands is also what `VerificationInfo$ErrorType` reports: a search that
+//! has not found the records answers a reason a client can diagnose the stalled setup by,
+//! and one that found them answers none.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -434,6 +438,14 @@ async fn a_domain_identity_is_verified_only_once_its_easy_dkim_records_are_publi
                         "case {case:?}: the records SES looked for were found, so DKIM is set \
                          up, got {read}"
                     );
+                    // `VerificationInfo$ErrorType` is the reason a search failed to find
+                    // the records; this one found them, so there is none to report.
+                    assert_eq!(
+                        read["VerificationInfo"].get("ErrorType"),
+                        None,
+                        "case {case:?}: a search that found the records reports no reason for \
+                         a failure, got {read}"
+                    );
                     break;
                 }
                 assert!(
@@ -459,6 +471,16 @@ async fn a_domain_identity_is_verified_only_once_its_easy_dkim_records_are_publi
                     json!("PENDING"),
                     "case {case:?}: read {read_number} must report the verification still \
                      PENDING, got {read}"
+                );
+                // The search ran and did not find the records SES is waiting for, so the
+                // read tells a client diagnosing the stalled setup WHY — while the
+                // verification itself is still running.
+                assert!(
+                    read["VerificationInfo"]["ErrorType"]
+                        .as_str()
+                        .is_some_and(|reason| !reason.is_empty()),
+                    "case {case:?}: read {read_number} must report the reason the search for \
+                     the records failed, got {read}"
                 );
             }
         }

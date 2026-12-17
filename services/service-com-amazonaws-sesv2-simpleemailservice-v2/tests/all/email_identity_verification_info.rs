@@ -9,27 +9,32 @@
 //!
 //! The rule these cases pin: a domain identity is verified by records published in
 //! that domain's own DNS zone, so every read of one reports where the search for
-//! those records stands — when it last ran and when it last succeeded. The reason a
-//! failure happened is reported only once the verification HAS failed: `ErrorType` is
-//! "the reason for the failure describing why Amazon SES was not able to successfully
-//! verify the identity", so a verification that has not been initiated, is still
-//! running or has completed reports none. A name no DNS zone can cover never finishes
-//! verifying — the search keeps answering "no such name" — so its verification fails
-//! once the window SES searches in runs out, and the read then carries which of the
-//! model's two readings of a failed lookup applies: `HOST_NOT_FOUND` ("the queried
-//! hostname does not exist") for a name no zone can cover, `TYPE_NOT_FOUND` ("the
-//! queried hostname exists but does not have the requested type of DNS record") for a
-//! name under a zone that may exist. Every identity has a verification state to
-//! report, so the object itself is always there; an identity no zone was searched for
-//! carries it with every member unset.
+//! those records stands — when it last ran, when it last succeeded, and the reason the
+//! last one failed. `ErrorType` is "the reason for the failure describing why Amazon
+//! SES was not able to successfully verify the identity", and every value it can take
+//! states what one DNS lookup answered, so it is reported once a search HAS run and
+//! has not found the records — while the identity is still `PENDING` and not sending —
+//! and reported for no identity a search has not run for, whose records the search
+//! found, or whose verification completed. Which reading it is is the model's two
+//! readings of a failed lookup: `HOST_NOT_FOUND` ("the queried hostname does not
+//! exist") for a name no zone can cover, `TYPE_NOT_FOUND` ("the queried hostname
+//! exists but does not have the requested type of DNS record") for a name under a zone
+//! that may exist, and the two never collapse to one value. A name no DNS zone can
+//! cover never finishes verifying — the search keeps answering "no such name" — so its
+//! verification fails once the window SES searches in runs out, with the same reading
+//! beside it. Every identity has a verification state to report, so the object itself
+//! is always there; an identity no zone was searched for carries it with every member
+//! unset. The half where the lookup FINDS the records needs the account's own DNS to
+//! carry them, which is the cross-service suite's
+//! (`core/router/tests/all/sesv2_domain_identity_dkim_publication.rs`).
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
-    identity_key, ComAmazonawsSesv2SimpleemailserviceV2State, VERIFICATION_PROBE_INTERVAL,
-    VERIFICATION_SETTLE,
+    identity_key, ComAmazonawsSesv2SimpleemailserviceV2State, EmailIdentityRecord,
+    VERIFICATION_PROBE_INTERVAL, VERIFICATION_SETTLE,
 };
 use service_com_amazonaws_sesv2_simpleemailservice_v2::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -179,6 +184,28 @@ impl Ses {
         record.verification_due_at = due_at;
     }
 
+    /// Put the identity back where it stands before SES has looked for its records at
+    /// all: no search materialised, and the next one not due yet.
+    fn hold_search_unrun(&self, identity: &str) {
+        self.with_record(identity, |record| {
+            record.last_checked_at = None;
+            record.next_check_due_at = SystemTime::now() + Duration::from_secs(3600);
+        });
+    }
+
+    /// Apply `change` to the stored record of `identity`.
+    fn with_record(&self, identity: &str, change: impl FnOnce(&mut EmailIdentityRecord)) {
+        let state = self
+            .engine
+            .state::<ComAmazonawsSesv2SimpleemailserviceV2State>();
+        let mut store = state.lock();
+        let record = store
+            .identities
+            .get_mut(&identity_key(identity))
+            .unwrap_or_else(|| panic!("case {identity:?}: the identity must exist in the store"));
+        change(record);
+    }
+
     /// Bring the next search's due instant into the past, so the next read
     /// materialises a fresh one.
     fn make_search_due(&self, identity: &str) {
@@ -215,8 +242,8 @@ const DOMAIN_CASES: &[(&str, &str)] = &[
 ];
 
 #[tokio::test]
-async fn a_verification_that_has_not_failed_reports_no_reason_for_a_failure() {
-    for (identity, _) in DOMAIN_CASES {
+async fn a_pending_verification_reports_the_reason_the_last_search_failed() {
+    for (identity, expected) in DOMAIN_CASES {
         let ses = Ses::new();
         let created = ses.create(identity).await;
         assert_eq!(
@@ -232,12 +259,20 @@ async fn a_verification_that_has_not_failed_reports_no_reason_for_a_failure() {
             "case {identity:?}: expected the identity to be readable, got {} {:?}",
             read.status, read.body
         );
-        // The verification is still running, so nothing has failed and there is no
-        // reason for a failure to report.
+        // A search has run and has not found the records, so the read carries the
+        // reading that search answered with — while the verification is still running
+        // and the identity cannot send.
         assert_eq!(
-            (read.text("VerificationStatus"), read.error_type()),
-            ("PENDING".to_string(), String::new()),
-            "case {identity:?}: expected no VerificationInfo.ErrorType while the verification is still running, got {:?}",
+            (
+                read.text("VerificationStatus"),
+                read.error_type(),
+                read.body
+                    .get("VerifiedForSendingStatus")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true)
+            ),
+            ("PENDING".to_string(), expected.to_string(), false),
+            "case {identity:?}: expected the pending verification to report {expected}, got {:?}",
             read.body
         );
         // "An object that contains information about the start of authority (SOA)
@@ -272,6 +307,41 @@ async fn a_verification_that_has_not_failed_reports_no_reason_for_a_failure() {
             None,
             "case {identity:?}: expected no LastSuccessTimestamp while the records are not found, got {:?}",
             read.info()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_search_that_has_not_run_reports_no_reason() {
+    // The other half of the same rule: `ErrorType` states what one lookup answered, so
+    // an identity no lookup has run for has no reason to report. (The half where the
+    // lookup FINDS the records needs the account's DNS to carry them, which is the
+    // cross-service suite's.)
+    for (identity, _) in DOMAIN_CASES {
+        let ses = Ses::new();
+        ses.create(identity).await;
+        ses.hold_verification_pending(identity);
+        ses.hold_search_unrun(identity);
+
+        let unrun = ses.get(identity).await;
+        assert_eq!(
+            (
+                unrun.info().get("ErrorType"),
+                unrun.info().get("LastCheckedTimestamp")
+            ),
+            (None, None),
+            "case {identity:?}: expected no reason reported before any search has run, got {:?}",
+            unrun.info()
+        );
+
+        // And once a search HAS run, the same read carries the reason it failed.
+        ses.make_search_due(identity);
+        let after = ses.get(identity).await;
+        assert!(
+            after.info().get("ErrorType").is_some()
+                && after.stamp("LastCheckedTimestamp").is_some(),
+            "case {identity:?}: expected the search that has now run to report its reason, got {:?}",
+            after.info()
         );
     }
 }

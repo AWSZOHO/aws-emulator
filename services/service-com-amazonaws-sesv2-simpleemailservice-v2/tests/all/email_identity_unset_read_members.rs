@@ -19,9 +19,11 @@
 //!   `PENDING` state its MX search begins in, and disabling the configuration takes both
 //!   members away again.
 //! * `VerificationInfo$ErrorType` is "the reason for the failure describing why Amazon
-//!   SES was not able to successfully verify the identity", so a read reports it only
-//!   once the verification HAS failed, and reports none while it is still running or has
-//!   completed.
+//!   SES was not able to successfully verify the identity", and every value it can take
+//!   states what one DNS lookup answered, so a read reports it once a search HAS run and
+//!   has not found the records — while the identity is still waiting on them as much as
+//!   once its verification has ended in failure — and reports none for an identity whose
+//!   verification completed.
 //!
 //! The rows span what the rules generalise over: both identity kinds, a second-level
 //! name, subdomains several labels deep and mixed-case spellings, each state the
@@ -283,21 +285,12 @@ async fn a_configured_custom_mail_from_domain_is_the_only_one_reported() {
 }
 
 #[tokio::test]
-async fn a_verification_that_has_not_failed_reports_no_error_type() {
-    // While it is still running, and once it has completed: nothing has failed in either
-    // state, so there is no reason for a failure to report.
+async fn a_completed_verification_reports_no_error_type() {
+    // The search found what it was looking for and the verification completed, so
+    // nothing failed to verify the identity and there is no reason to report.
     for (identity, _) in IDENTITIES {
         let ses = Ses::new();
         ses.create(identity).await;
-        ses.hold_transitions_pending(identity);
-
-        let running = ses.get(identity).await;
-        assert_eq!(
-            (running.text("VerificationStatus"), running.info().get("ErrorType").cloned()),
-            ("PENDING".to_string(), None),
-            "case {identity:?}: expected no ErrorType while the verification is still running, got {:?}",
-            running.body
-        );
 
         ses.make_verification_due(identity);
         let settled = ses.get(identity).await;
@@ -311,7 +304,7 @@ async fn a_verification_that_has_not_failed_reports_no_error_type() {
 }
 
 #[tokio::test]
-async fn a_failed_verification_reports_the_reason_the_lookup_failed() {
+async fn a_search_that_has_not_found_the_records_reports_why() {
     // `(the identity, the reading of a failed lookup its name answers)`: `HOST_NOT_FOUND`
     // for a name no DNS zone can cover ("the queried hostname does not exist"),
     // `TYPE_NOT_FOUND` for a name under a zone that may exist ("the queried hostname
@@ -324,8 +317,13 @@ async fn a_failed_verification_reports_the_reason_the_lookup_failed() {
         ("nowhere.invalid", "HOST_NOT_FOUND"),
         ("Mail.Nowhere.INVALID", "HOST_NOT_FOUND"),
     ];
-    // Both states the model states a failure in.
-    for status in [SesStatus::Failed, SesStatus::TemporaryFailure] {
+    // Every state in which the records the search looks for are not there: the identity
+    // still waiting on them, and both states the model states a failure in.
+    for status in [
+        SesStatus::Pending,
+        SesStatus::Failed,
+        SesStatus::TemporaryFailure,
+    ] {
         for (identity, expected) in names {
             let ses = Ses::new();
             ses.create(identity).await;
@@ -342,7 +340,7 @@ async fn a_failed_verification_reports_the_reason_the_lookup_failed() {
                         .to_string()
                 ),
                 (status.as_str().to_string(), expected.to_string()),
-                "case ({identity:?}, {:?}): expected the failed verification to report {expected}, got {:?}",
+                "case ({identity:?}, {:?}): expected the failed search to report {expected}, got {:?}",
                 status.as_str(),
                 read.body
             );
