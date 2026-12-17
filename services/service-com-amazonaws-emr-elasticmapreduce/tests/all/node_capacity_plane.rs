@@ -925,7 +925,12 @@ async fn managed_scaling_adds_the_fleet_units_its_ceiling_admits() {
         "ModifyInstanceFleet",
         json!({
             "ClusterId": &cluster_id,
-            "InstanceFleet": { "InstanceFleetId": &core, "TargetOnDemandCapacity": 0 },
+            // Both capacities: a modification that leaves either unsaid is refused.
+            "InstanceFleet": {
+                "InstanceFleetId": &core,
+                "TargetOnDemandCapacity": 0,
+                "TargetSpotCapacity": 0,
+            },
         }),
     )
     .await;

@@ -109,7 +109,10 @@ const NOT_EXECUTED: &str = "FAILED";
 
 /// The smallest `StartNotebookExecution` request that satisfies the operation's required
 /// members, running `name` on the cluster `engine_id` for `editor_id`.
-fn start_request(name: &str, engine_id: &str, editor_id: Option<&str>) -> Value {
+///
+/// `pub(crate)` so a sibling suite starts an execution through one request shape rather than
+/// its own copy.
+pub(crate) fn start_request(name: &str, engine_id: &str, editor_id: Option<&str>) -> Value {
     let mut request = json!({
         "NotebookExecutionName": name,
         "RelativePath": "notebooks/demo.ipynb",

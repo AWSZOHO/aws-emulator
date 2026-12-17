@@ -447,6 +447,8 @@ async fn adding_or_modifying_a_fleet_holds_it_to_the_same_instance_type_bound() 
 
     // ModifyInstanceFleet: the PRIMARY fleet names no allocation strategy, so a merge that
     // would leave it listing six types is refused and it keeps the one it launched with.
+    // The modifications below state no target capacity at all, so they ask for no resize and
+    // the list of types is the only thing being judged.
     let case = "ModifyInstanceFleet past the shorter list";
     let primary = fleets_of(&emr, case, &cluster_id)
         .await

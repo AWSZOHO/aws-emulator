@@ -17,6 +17,11 @@
 //! layer in [`crate::service`] for a value the modelled `@range(min: 0)` makes the generic
 //! request validator reach first — so the two cannot word one refusal differently.
 //!
+//! The two capacities are also ONE statement of what a fleet is to hold, so a modification
+//! that ASKS for a resize has to state both of them
+//! ([`instance_fleet_missing_capacity_violation`]); one that states neither asks for no
+//! resize and merges the other members it carries.
+//!
 //! Capacities are bounded ABOVE as well, by the instances one fleet is provisioned at most
 //! ([`MAX_INSTANCES_PER_FLEET`]): a request that would take a fleet past that ceiling is
 //! refused with Amazon EMR's own fixed sentence for it
@@ -118,6 +123,61 @@ pub fn instance_fleet_capacity_violation(
         .flatten()
         .find(|capacity| *capacity < 0)
         .map(|capacity| invalid_instance_fleet_capacity(capacity, instance_fleet_id))
+}
+
+/// How Amazon EMR refuses a fleet resize that states one target capacity and not the other:
+/// the fleet the request named, in parentheses, and the two members a resize has to carry.
+///
+/// Recorded behavior for the text. Its one variable part is the fleet id, taken from the
+/// REQUEST, because a caller fixing the call has to know which fleet it left without a
+/// capacity; the member names are the ones the sentence states, in the lower-camel casing
+/// Amazon EMR words them in.
+pub fn missing_instance_fleet_capacity_message(instance_fleet_id: &str) -> String {
+    format!(
+        "The instance fleet ({instance_fleet_id}) should have both targetOnDemandCapacity \
+         and targetSpotCapacity specified."
+    )
+}
+
+/// Why a fleet modification that states ONE target capacity and not the other cannot be
+/// accepted.
+///
+/// `ModifyInstanceFleet` "modifies the target On-Demand and target Spot capacities for the
+/// instance fleet" and "the call either succeeds or fails atomically" (that operation's doc,
+/// Smithy model): the two capacities are ONE statement of the capacity a fleet is to hold and
+/// they travel in one call, so a modification that ASKS for a resize — one that states a
+/// target capacity at all — has to state both, and one that states a single capacity leaves
+/// the fleet's capacity in the other market unsaid and is refused with nothing applied.
+///
+/// A modification that states NEITHER capacity asks for no resize: it carries the other
+/// members of `InstanceFleetModifyConfig` — the resize specification, the instance type
+/// configurations, the reserved context — and is the merge that leaves every member it omits,
+/// the two capacities included, exactly as the fleet holds it
+/// ([`InstanceFleetRecord::apply_modification`]). A value of 0 IS a stated capacity ("if not
+/// specified or set to 0, only Spot Instances are provisioned",
+/// `InstanceFleetConfig$TargetOnDemandCapacity` doc), so a resize asking a market for no units
+/// states that market's capacity.
+///
+/// The refusal carries the discriminator the fleet surface publishes for the class
+/// ([`error_code::MISSING_CAPACITY_FOR_INSTANCE_FLEET_MODIFICATION`]), paired with its
+/// wording here the way every other class of this surface is ([`unknown_instance_fleet`]).
+///
+/// Takes the capacities as `Option<i64>` for the same reason
+/// [`instance_fleet_capacity_violation`] does: one rule serves the typed handler input and
+/// the raw request body alike.
+pub fn instance_fleet_missing_capacity_violation(
+    instance_fleet_id: &str,
+    target_on_demand_capacity: Option<i64>,
+    target_spot_capacity: Option<i64>,
+) -> Option<InvalidRequestException> {
+    (target_on_demand_capacity.is_some() != target_spot_capacity.is_some()).then(|| {
+        InvalidRequestException {
+            error_code: Some(
+                error_code::MISSING_CAPACITY_FOR_INSTANCE_FLEET_MODIFICATION.to_string(),
+            ),
+            message: Some(missing_instance_fleet_capacity_message(instance_fleet_id)),
+        }
+    })
 }
 
 /// The greatest number of Amazon EC2 instances Amazon EMR provisions for ONE instance

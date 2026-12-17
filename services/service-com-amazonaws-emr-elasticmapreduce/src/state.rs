@@ -476,6 +476,12 @@ mod persistent_app_ui;
 /// WHICH resource a tag operation is about, out of the two members that name one; split out
 /// of this root as its own concern, and reached as a method of the state struct.
 mod tag_targets;
+
+/// The tag namespace AWS keeps for its own services, which every path that takes a tag from
+/// a caller is held to; split out of this root as its own concern and re-exported the same
+/// way.
+mod reserved_tag_namespace;
+pub use reserved_tag_namespace::*;
 pub use persistent_app_ui::*;
 pub use added_instance_groups::*;
 pub use step_failure_actions::*;
@@ -770,6 +776,16 @@ pub mod error_code {
     /// The code for a `SecurityConfiguration` document the service will not store
     /// ([`super::invalid_security_configuration`]).
     pub const INVALID_SECURITY_CONFIGURATION: &str = "INVALID_SECURITY_CONFIGURATION";
+
+    /// The code the INSTANCE FLEET surface publishes for a modification that names the fleet
+    /// but neither of the target capacities it would resize
+    /// ([`super::instance_fleet_missing_capacity_violation`]) — the class that tells a
+    /// caller the resize was incomplete from the one that rejects a capacity it did send
+    /// (which carries no code at all).
+    ///
+    /// Recorded behavior for the value, on the fleet resize.
+    pub const MISSING_CAPACITY_FOR_INSTANCE_FLEET_MODIFICATION: &str =
+        "MISSING_CAPACITY_FOR_INSTANCE_FLEET_MODIFICATION";
 
     /// The code for a creation-date window whose beginning is after its end
     /// ([`super::inverted_created_window_message`]). The code names the two members and

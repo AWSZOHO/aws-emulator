@@ -181,15 +181,18 @@ async fn a_resize_records_why_the_fleet_moved_and_a_call_that_resizes_nothing_do
             NO_EXPLANATION,
         ),
         (
-            "the On-Demand target alone",
+            // A resize states the capacity the fleet is to hold in BOTH markets: one that
+            // states a single capacity is refused, so the market this row is not moving is
+            // restated at the value the fleet holds.
+            "the On-Demand target moved",
             "core",
-            json!({ "TargetOnDemandCapacity": 4 }),
+            json!({ "TargetOnDemandCapacity": 4, "TargetSpotCapacity": 1 }),
             RESIZED_MESSAGE,
         ),
         (
-            "the Spot target alone",
+            "the Spot target moved",
             "workers",
-            json!({ "TargetSpotCapacity": 3 }),
+            json!({ "TargetOnDemandCapacity": 0, "TargetSpotCapacity": 3 }),
             RESIZED_MESSAGE,
         ),
         (
@@ -199,10 +202,10 @@ async fn a_resize_records_why_the_fleet_moved_and_a_call_that_resizes_nothing_do
             RESIZED_MESSAGE,
         ),
         (
-            // A capacity the fleet already holds is still a resize the caller asked for.
-            "a target the fleet already holds",
+            // Capacities the fleet already holds are still a resize the caller asked for.
+            "targets the fleet already holds",
             "core",
-            json!({ "TargetOnDemandCapacity": 2 }),
+            json!({ "TargetOnDemandCapacity": 2, "TargetSpotCapacity": 2 }),
             RESIZED_MESSAGE,
         ),
         (

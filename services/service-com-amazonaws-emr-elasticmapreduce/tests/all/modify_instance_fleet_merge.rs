@@ -186,9 +186,15 @@ async fn fleet(emr: &Emr, case: &str, cluster_id: &str, name: &str) -> Value {
 /// the named fleet holds for it, and a member it omits leaves that part of the fleet
 /// exactly as it was — so a sequence of modifications accumulates and `ListInstanceFleets`
 /// reports what they left. The rows span the subsets of the configuration's members a
-/// caller sends: each target alone, both at once, each half of the resize specification,
+/// caller sends: each target moved in turn, each half of the resize specification,
 /// both halves, the reserved context, the per-instance-type configurations, and a
 /// configuration carrying nothing but the fleet id.
+///
+/// A row that moves a target states BOTH of them, because a modification that asks for a
+/// resize and states only one capacity is refused
+/// (`tests/all/modification_refusal_sentences.rs` owns that rule); a row that is about
+/// another member states neither, which asks for no resize at all and leaves both capacities
+/// where they were.
 #[tokio::test]
 async fn a_modification_replaces_the_members_it_carries_and_keeps_the_rest() {
     let emr = Emr::new();
@@ -231,8 +237,8 @@ async fn a_modification_replaces_the_members_it_carries_and_keeps_the_rest() {
             ),
         ),
         (
-            "one target alone",
-            json!({ "TargetOnDemandCapacity": 7 }),
+            "one target moved, the other restated",
+            json!({ "TargetOnDemandCapacity": 7, "TargetSpotCapacity": 1 }),
             expect(
                 (7, 1),
                 (DEFAULT_SPOT_RESIZE_TIMEOUT, None),
@@ -242,8 +248,8 @@ async fn a_modification_replaces_the_members_it_carries_and_keeps_the_rest() {
             ),
         ),
         (
-            "the other target alone",
-            json!({ "TargetSpotCapacity": 4 }),
+            "the other target moved",
+            json!({ "TargetOnDemandCapacity": 7, "TargetSpotCapacity": 4 }),
             expect(
                 (7, 4),
                 (DEFAULT_SPOT_RESIZE_TIMEOUT, None),
@@ -470,17 +476,19 @@ async fn a_modification_reaches_only_the_fleet_the_request_names() {
                 "InstanceFleet": {
                     "InstanceFleetId": &id,
                     "TargetOnDemandCapacity": units,
+                    "TargetSpotCapacity": 0,
                     "Context": &context,
                 },
             }),
         )
         .await;
 
-        // Only the named fleet's expectation moves, and only in the two members the call
+        // Only the named fleet's expectation moves, and only in the members the call
         // carried.
         for (name, _, fleet) in expected.iter_mut() {
             if name == named {
                 fleet.targets.0 = Some(units);
+                fleet.targets.1 = Some(0);
                 fleet.context = Some(context.clone());
             }
         }

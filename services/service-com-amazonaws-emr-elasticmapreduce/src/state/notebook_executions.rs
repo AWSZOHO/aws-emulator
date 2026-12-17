@@ -27,6 +27,57 @@ pub fn notebook_execution_arn(region: &str, execution_id: &str) -> String {
     )
 }
 
+/// The prefix every editor id carries: an EMR Studio editor (the workspace a notebook runs
+/// in) is identified by this prefix and a body of letters and digits, the same way a cluster
+/// id is [`CLUSTER_ID_PREFIX`] and a body ([`is_editor_id_shaped`]).
+pub const EDITOR_ID_PREFIX: &str = "e-";
+
+/// The widest body an editor id carries.
+///
+/// An editor id is MINTED — "the unique identifier of the editor associated with the notebook
+/// execution" (`ListNotebookExecutionsInput$EditorId` doc, Smithy model) — and Amazon EMR
+/// mints it as [`EDITOR_ID_PREFIX`] followed by a fixed-width body of letters and digits, 26
+/// of them in the editor ids of an EMR Studio workspace. It is read as a MAXIMUM rather than
+/// as that exact width: what is recorded is that a value far past it is refused, and holding
+/// the shape to the widest body Amazon EMR is known to mint is what that refusal needs, while
+/// a shorter body is left to the editor lookups. The modelled `@length` on the member is
+/// `XmlStringMaxLen256`'s 256 characters, an order of magnitude above any id, so the boundary
+/// passes values no editor id could be and this is the class the service itself then enforces.
+pub const MAX_EDITOR_ID_BODY_CHARS: usize = 26;
+
+/// Whether `editor_id` could be an editor id at all: the editor prefix
+/// ([`EDITOR_ID_PREFIX`]) followed by a non-empty body of at most
+/// [`MAX_EDITOR_ID_BODY_CHARS`] ASCII letters and digits.
+///
+/// A value of any other form — another resource's prefix, no prefix, a bare prefix, an ARN, a
+/// path, a space, a body wider than any id Amazon EMR mints — names no editor Amazon EMR
+/// could ever have minted, so it is refused on its SHAPE rather than used as a filter nothing
+/// matches (see [`malformed_editor_id_message`]). This is the division the cluster and
+/// session surfaces of this service already follow ([`is_cluster_id_shaped`],
+/// [`is_session_id_shaped`]).
+pub fn is_editor_id_shaped(editor_id: &str) -> bool {
+    match editor_id.strip_prefix(EDITOR_ID_PREFIX) {
+        Some(body) => {
+            !body.is_empty()
+                && body.chars().count() <= MAX_EDITOR_ID_BODY_CHARS
+                && body.chars().all(|c| c.is_ascii_alphanumeric())
+        }
+        None => false,
+    }
+}
+
+/// How an operation that takes an `EditorId` refuses one that is not an editor id at all.
+///
+/// Recorded behavior for the text: Amazon EMR states the MEMBER the value came in on, named
+/// in the lower-camel casing the refusal uses for it, then the value exactly as the request
+/// sent it, then that it is not valid — the same form the cluster and session surfaces state
+/// a malformed identifier in ([`malformed_cluster_id_message`],
+/// [`malformed_session_id_message`]), through the tail every quoted-value sentence of this
+/// service ends in ([`not_valid_message`]).
+pub fn malformed_editor_id_message(editor_id: &str) -> String {
+    format!("editorId {}", not_valid_message(editor_id))
+}
+
 /// `ListNotebookExecutions` page size: "Returns a maximum of 50 notebook executions and
 /// a marker to track the paging of a longer notebook execution list across multiple
 /// `ListNotebookExecutions` calls." (`ListNotebookExecutions` doc, Smithy model.)

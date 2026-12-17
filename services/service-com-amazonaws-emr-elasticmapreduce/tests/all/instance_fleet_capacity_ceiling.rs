@@ -239,7 +239,9 @@ async fn modify_instance_fleet_holds_a_resize_to_the_per_fleet_instance_ceiling(
                     "case {label:?}: a refused resize leaves {member} at {expected}, got {after}"
                 );
             }
-            // And a resize INSIDE the ceiling still succeeds on that same fleet.
+            // And a resize INSIDE the ceiling still succeeds on that same fleet. Both
+            // capacities travel with it: a modification that leaves either unsaid is refused
+            // for that instead.
             let (status, payload) = emr
                 .call(
                     "ModifyInstanceFleet",
@@ -248,6 +250,7 @@ async fn modify_instance_fleet_holds_a_resize_to_the_per_fleet_instance_ceiling(
                         "InstanceFleet": {
                             "InstanceFleetId": fleet_id.clone(),
                             "TargetOnDemandCapacity": 2,
+                            "TargetSpotCapacity": 0,
                         },
                     }),
                 )

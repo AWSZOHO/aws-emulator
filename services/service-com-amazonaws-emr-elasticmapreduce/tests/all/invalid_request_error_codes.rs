@@ -360,12 +360,18 @@ async fn every_unresolvable_instance_fleet_id_is_refused_with_the_fleet_code() {
     assert_no_code(case, status, &payload);
 
     // The real fleet is still resizable, so every refusal above was a lookup: the resize
-    // reaches the fleet and `ListInstanceFleets` reports what it asked for.
+    // reaches the fleet and `ListInstanceFleets` reports what it asked for. Both capacities
+    // travel with it, because a modification that leaves either unsaid is refused for THAT
+    // (`tests/all/modification_refusal_sentences.rs` owns the rule).
     emr.ok(
         "ModifyInstanceFleet",
         json!({
             "ClusterId": &cluster_id,
-            "InstanceFleet": { "InstanceFleetId": &core_id, "TargetOnDemandCapacity": 3 },
+            "InstanceFleet": {
+                "InstanceFleetId": &core_id,
+                "TargetOnDemandCapacity": 3,
+                "TargetSpotCapacity": 0,
+            },
         }),
     )
     .await;

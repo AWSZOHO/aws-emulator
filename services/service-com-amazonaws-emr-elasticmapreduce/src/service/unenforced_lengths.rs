@@ -1,25 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The string members whose modelled `@length` Amazon EMR does NOT enforce, and how a value
-//! past one of them reaches the handler anyway.
+//! The string members whose modelled `@length` Amazon EMR does not apply the way the
+//! boundary would, and how the value the caller sent reaches the handler anyway.
 //!
 //! ## The rule
 //!
 //! A `@length` the model writes on a member is a bound on what the member may CARRY, and
-//! Amazon EMR enforces it where the member decides the answer. A few members decide nothing
-//! the service has to bound, and are recorded being served as sent whatever their length:
+//! Amazon EMR enforces it where the member decides the answer. Two classes of member are not
+//! answered by the boundary's constraint envelope at all:
 //!
-//! * `CreateStudio$IdpRelayStateParameterName` — "the name that your identity provider (IdP)
-//!   uses for its RelayState parameter" — is stored and read back byte for byte, at 256
-//!   characters and past them, and the Studio is created either way;
-//! * the `ClusterId` that "scopes the tag operation" on `AddTags` / `RemoveTags` is not the
-//!   resource being tagged: when the `ResourceId` names a resource this account holds, the
-//!   scoping member is not resolved at all
+//! * a member that decides nothing the service has to bound, recorded being served as sent
+//!   whatever its length —
+//!   `CreateStudio$IdpRelayStateParameterName` ("the name that your identity provider (IdP)
+//!   uses for its RelayState parameter") is stored and read back byte for byte, at 256
+//!   characters and past them, and the Studio is created either way; and the `ClusterId` that
+//!   "scopes the tag operation" on `AddTags` / `RemoveTags` is not the resource being tagged:
+//!   when the `ResourceId` names a resource this account holds, the scoping member is not
+//!   resolved at all
 //!   ([`crate::state::ComAmazonawsEmrElasticmapreduceState::tag_target_mut`]), so a value of
-//!   any length is accepted and the tag is applied.
+//!   any length is accepted and the tag is applied;
+//! * an IDENTIFIER member Amazon EMR refuses with its OWN sentence rather than with the
+//!   boundary's counted constraint envelope: the `EditorId` the notebook surface takes names
+//!   an editor Amazon EMR MINTED, so a value no editor id could be — one past the width of a
+//!   minted id, which is every value past this bound — is refused as the identifier it is
+//!   not ([`crate::state::malformed_editor_id_message`]), recorded naming the member and
+//!   quoting the value, which is the refusal the handler answers once the value reaches it.
 //!
-//! Every other member of this service keeps its bound: a value past it is refused by the
-//! framework's own walk, in this service's wording.
+//! Every other member of this service keeps its bound as the boundary states it: a value past
+//! it is refused by the framework's own walk, in this service's wording.
 //!
 //! ## Why a seam in front of the walk
 //!
@@ -66,12 +74,17 @@ pub const IDP_RELAY_STATE_PARAMETER_NAME: &str = "IdpRelayStateParameterName";
 /// same reason.
 pub const SCOPING_CLUSTER_ID: &str = "ClusterId";
 
-/// Every member of this service that is served as sent past its modelled bound.
+/// The member the notebook surface names an EMR Studio editor by, as the wire spells it,
+/// named here for the same reason.
+pub const EDITOR_ID: &str = "EditorId";
+
+/// Every member of this service that is carried past its modelled bound to the handler.
 ///
-/// Source: `smithy_query(query="operation", operation="CreateStudio,AddTags,RemoveTags")` —
-/// `IdpRelayStateParameterName` targets `XmlStringMaxLen256` and the tag operations'
-/// `ClusterId` targets `ClusterId`, both `@length {min: 0, max: 256}`. Each row's recorded
-/// behaviour is written in this module's docs.
+/// Source: `smithy_query(query="operation", operation="CreateStudio,AddTags,RemoveTags,
+/// ListNotebookExecutions,StartNotebookExecution")` — `IdpRelayStateParameterName` and
+/// `EditorId` target `XmlStringMaxLen256` and the tag operations' `ClusterId` targets
+/// `ClusterId`, all `@length {min: 0, max: 256}`. Each row's recorded behaviour is written in
+/// this module's docs.
 const UNENFORCED_LENGTHS: &[UnenforcedLength] = &[
     UnenforcedLength {
         operation: "CreateStudio",
@@ -86,6 +99,16 @@ const UNENFORCED_LENGTHS: &[UnenforcedLength] = &[
     UnenforcedLength {
         operation: "RemoveTags",
         member: SCOPING_CLUSTER_ID,
+        longest: 256,
+    },
+    UnenforcedLength {
+        operation: "ListNotebookExecutions",
+        member: EDITOR_ID,
+        longest: 256,
+    },
+    UnenforcedLength {
+        operation: "StartNotebookExecution",
+        member: EDITOR_ID,
         longest: 256,
     },
 ];
@@ -273,6 +296,24 @@ mod tests {
                 "a scoping cluster id past the bound on the removal",
                 "RemoveTags",
                 format!(r#"{{"ResourceId":"j-1","ClusterId":"{past_bound}"}}"#),
+                Some(past_bound.clone()),
+            ),
+            (
+                "an editor id past the bound on the listing",
+                "ListNotebookExecutions",
+                format!(r#"{{"EditorId":"{past_bound}"}}"#),
+                Some(past_bound.clone()),
+            ),
+            (
+                "an editor id the bound admits on the listing",
+                "ListNotebookExecutions",
+                format!(r#"{{"EditorId":"{at_bound}"}}"#),
+                None,
+            ),
+            (
+                "an editor id past the bound on the start",
+                "StartNotebookExecution",
+                format!(r#"{{"EditorId":"{past_bound}","RelativePath":"n.ipynb"}}"#),
                 Some(past_bound.clone()),
             ),
             (

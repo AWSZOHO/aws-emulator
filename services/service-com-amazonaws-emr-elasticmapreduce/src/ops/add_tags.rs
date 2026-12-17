@@ -7,8 +7,9 @@
 //! `DescribeStudio` / `GetSession` reports exactly the merged set. A key the resource
 //! already carries takes the submitted value rather than being added twice, an id
 //! naming no resource this account holds is refused with `InvalidRequestException`, and
-//! so is a request that names no tag to add at all and a tag Amazon EMR would not have
-//! held (see [`crate::state::validate_tags`]). The resource is resolved BEFORE the
+//! so is a request that names no tag to add at all, a tag key in the namespace AWS keeps
+//! for its own services (see [`crate::state::reserved_tag_key`]) and a tag Amazon EMR would
+//! not have held (see [`crate::state::validate_tags`]). The resource is resolved BEFORE the
 //! submitted list is judged, so a call that gets both wrong is refused for the resource.
 //!
 //! Which resource the request names is resolved by
@@ -188,6 +189,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rather than answered as a change that happened.
         if input.tags.is_empty() {
             return Err(refuse(crate::state::empty_tag_list_message()));
+        }
+
+        // A key of the namespace AWS keeps for its own services is not a tag a caller may
+        // set, so it is refused — with the discriminator Amazon EMR publishes for the class,
+        // built where its wording is ([`crate::state::reserved_tag_key`]) — and the
+        // resource's tag set is left exactly as it was. Judged on the key's NAMESPACE before
+        // the pair is judged as a tag, because the class is the key's opening whatever else
+        // the pair carries.
+        if let Some(key) = crate::state::reserved_tag_key_violation(&input.tags) {
+            return Err(AddTagsErrorModeled::InvalidRequestException(
+                crate::state::reserved_tag_key(key),
+            )
+            .into());
         }
 
         // What a submitted tag has to be is the same whichever resource it is for, so one

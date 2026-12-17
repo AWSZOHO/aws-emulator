@@ -545,7 +545,9 @@ async fn an_out_of_range_step_concurrency_level_is_refused_per_class() {
 async fn a_submitted_target_capacity_is_what_the_fleet_requests() {
     let emr = Emr::new();
     let cluster_id = emr.run_job_flow(fleet_launch("resized")).await;
-    tokio::time::sleep(PAST_TRANSITION).await;
+    // No wait: a fleet is listed with its id and its target capacities from the moment the
+    // launch records it, and what every row below reads is those targets — not a state the
+    // clock has to make due — so there is no condition here to look again for.
     let core_id = fleets_by_name(&emr, "resized", &cluster_id).await["core"]["Id"]
         .as_str()
         .expect("a listed fleet carries an Id")
@@ -553,22 +555,40 @@ async fn a_submitted_target_capacity_is_what_the_fleet_requests() {
 
     // `(case, the modification, the targets the core fleet must then report)`. The fleet
     // launched asking for 2 On-Demand and 1 Spot unit, and each row starts from what the
-    // row before it left.
+    // row before it left. A row that moves a target states BOTH of them, because a resize
+    // that states one capacity and not the other is refused
+    // (`a_resize_that_states_one_capacity_and_not_the_other_is_refused` below).
     let rows: Vec<(&str, Value, (i64, i64))> = vec![
-        ("up, On-Demand only", json!({ "TargetOnDemandCapacity": 5 }), (5, 1)),
-        ("up, Spot only", json!({ "TargetSpotCapacity": 4 }), (5, 4)),
+        (
+            "up, On-Demand only",
+            json!({ "TargetOnDemandCapacity": 5, "TargetSpotCapacity": 1 }),
+            (5, 1),
+        ),
+        (
+            "up, Spot only",
+            json!({ "TargetOnDemandCapacity": 5, "TargetSpotCapacity": 4 }),
+            (5, 4),
+        ),
         (
             "both markets at once",
             json!({ "TargetOnDemandCapacity": 3, "TargetSpotCapacity": 7 }),
             (3, 7),
         ),
-        ("down to the documented floor", json!({ "TargetOnDemandCapacity": 0 }), (0, 7)),
+        (
+            "down to the documented floor",
+            json!({ "TargetOnDemandCapacity": 0, "TargetSpotCapacity": 7 }),
+            (0, 7),
+        ),
         (
             "no units of either market",
             json!({ "TargetOnDemandCapacity": 0, "TargetSpotCapacity": 0 }),
             (0, 0),
         ),
-        ("far up", json!({ "TargetSpotCapacity": 1_000 }), (0, 1_000)),
+        (
+            "far up",
+            json!({ "TargetOnDemandCapacity": 0, "TargetSpotCapacity": 1_000 }),
+            (0, 1_000),
+        ),
         ("nothing but the fleet id", json!({}), (0, 1_000)),
     ];
 
@@ -603,7 +623,8 @@ async fn a_submitted_target_capacity_is_what_the_fleet_requests() {
     }
 
     // An instance type the fleet did not hold a configuration for is added to it, and one
-    // it did holds the submitted configuration from then on.
+    // it did holds the submitted configuration from then on. The modification states no
+    // capacity, so it asks for no resize at all.
     let case = "an added instance type";
     emr.ok(
         "ModifyInstanceFleet",
@@ -828,9 +849,186 @@ async fn a_resize_of_a_fleet_the_service_cannot_reach_is_refused() {
 }
 
 // ---------------------------------------------------------------------------
-// The tag operations: the resource is resolved before the call's payload is judged
+// ModifyInstanceFleet: a resize that states one capacity and not the other
 // ---------------------------------------------------------------------------
 
+/// The sentence Amazon EMR refuses a fleet modification that does not state both target
+/// capacities with, and the discriminator it publishes for the class. Spelled out here rather
+/// than read from the service, so a drift in either fails these cases.
+fn missing_capacity_sentence(instance_fleet_id: &str) -> String {
+    format!(
+        "The instance fleet ({instance_fleet_id}) should have both targetOnDemandCapacity \
+         and targetSpotCapacity specified."
+    )
+}
+
+const MISSING_CAPACITY_CODE: &str = "MISSING_CAPACITY_FOR_INSTANCE_FLEET_MODIFICATION";
+
+/// THE RULE: a `ModifyInstanceFleet` that ASKS for a resize states the capacity the fleet is
+/// to hold in BOTH markets, so a configuration stating `TargetOnDemandCapacity` without
+/// `TargetSpotCapacity`, or the other way round, leaves one market's capacity unsaid and is
+/// refused — the identity the operation models, the fleet surface's own discriminator for the
+/// class, and the sentence naming the fleet the request named — with the fleet left exactly as
+/// it was. A configuration stating BOTH is a resize and is applied; one stating NEITHER asks
+/// for no resize and merges the members it does carry, which is what
+/// `tests/all/modify_instance_fleet_merge.rs` reads back.
+///
+/// The rows span what the rule generalises over: which of the two capacities is the one
+/// stated, the values it takes (a move, the value the fleet already holds, the explicit zero
+/// that states a market's capacity rather than leaving it unsaid), and the other members of
+/// `InstanceFleetModifyConfig` travelling beside a single capacity.
+#[tokio::test]
+async fn a_resize_that_states_one_capacity_and_not_the_other_is_refused() {
+    let emr = Emr::new();
+    let cluster_id = emr.run_job_flow(fleet_launch("one capacity")).await;
+    // No wait, for the reason `a_submitted_target_capacity_is_what_the_fleet_requests` states:
+    // a fleet carries its id and its target capacities from the moment the launch records it.
+    let core_id = fleets_by_name(&emr, "one capacity", &cluster_id).await["core"]["Id"]
+        .as_str()
+        .expect("a listed fleet carries an Id")
+        .to_string();
+
+    // `(case, the configuration beside the fleet id)` — every one of them stating exactly one
+    // of the two capacities.
+    let refused: Vec<(&str, Value)> = vec![
+        (
+            "the On-Demand capacity alone",
+            json!({ "TargetOnDemandCapacity": 4 }),
+        ),
+        ("the Spot capacity alone", json!({ "TargetSpotCapacity": 5 })),
+        (
+            "an explicit zero of one capacity alone",
+            json!({ "TargetSpotCapacity": 0 }),
+        ),
+        (
+            "the capacity the fleet already holds, alone",
+            json!({ "TargetOnDemandCapacity": 2 }),
+        ),
+        (
+            "one capacity beside a resize specification",
+            json!({
+                "TargetSpotCapacity": 6,
+                "ResizeSpecifications": {
+                    "SpotResizeSpecification": { "TimeoutDurationMinutes": 30 },
+                },
+            }),
+        ),
+        (
+            "one capacity beside instance type configurations",
+            json!({
+                "TargetOnDemandCapacity": 3,
+                "InstanceTypeConfigs": [{ "InstanceType": "m5.xlarge" }],
+            }),
+        ),
+        (
+            "one capacity beside the reserved context",
+            json!({ "TargetOnDemandCapacity": 4, "Context": "half-a-resize" }),
+        ),
+    ];
+
+    for (case, modification) in refused {
+        let mut fleet = modification.clone();
+        fleet["InstanceFleetId"] = json!(&core_id);
+        let (status, payload) = emr
+            .call(
+                "ModifyInstanceFleet",
+                json!({ "ClusterId": &cluster_id, "InstanceFleet": fleet }),
+            )
+            .await;
+        assert_says(
+            case,
+            status,
+            &payload,
+            INVALID_REQUEST_EXCEPTION,
+            &missing_capacity_sentence(&core_id),
+            &[],
+        );
+        assert_eq!(
+            at(&payload, &["ErrorCode"]).as_str(),
+            Some(MISSING_CAPACITY_CODE),
+            "case {case:?}: expected the missing-capacity code, got {payload}"
+        );
+        // Refused means unchanged: the fleet still asks for what it launched with.
+        let listed = fleets_by_name(&emr, case, &cluster_id).await;
+        assert_eq!(
+            targets(case, &listed["core"]),
+            (2, 1),
+            "case {case:?}: a refused modification must leave the fleet alone, got {:?}",
+            listed["core"]
+        );
+    }
+
+    // THE OTHER HALF: a configuration stating BOTH capacities is a resize and is applied —
+    // including the explicit zero of a market, which states that market's capacity — and one
+    // stating NEITHER asks for no resize, so it leaves both capacities where they are.
+    let accepted: Vec<(&str, Value, (i64, i64))> = vec![
+        (
+            "both capacities moved",
+            json!({ "TargetOnDemandCapacity": 4, "TargetSpotCapacity": 5 }),
+            (4, 5),
+        ),
+        (
+            "an explicit zero of one market",
+            json!({ "TargetOnDemandCapacity": 4, "TargetSpotCapacity": 0 }),
+            (4, 0),
+        ),
+        (
+            "an explicit zero of both markets",
+            json!({ "TargetOnDemandCapacity": 0, "TargetSpotCapacity": 0 }),
+            (0, 0),
+        ),
+        (
+            "both capacities beside another member",
+            json!({
+                "TargetOnDemandCapacity": 2,
+                "TargetSpotCapacity": 1,
+                "Context": "resized",
+            }),
+            (2, 1),
+        ),
+        ("nothing but the fleet id", json!({}), (2, 1)),
+        (
+            "the reserved context and no capacity at all",
+            json!({ "Context": "no-resize" }),
+            (2, 1),
+        ),
+        (
+            "a resize specification and no capacity at all",
+            json!({
+                "ResizeSpecifications": {
+                    "SpotResizeSpecification": { "TimeoutDurationMinutes": 30 },
+                },
+            }),
+            (2, 1),
+        ),
+    ];
+
+    for (case, modification, expected) in accepted {
+        let mut fleet = modification.clone();
+        fleet["InstanceFleetId"] = json!(&core_id);
+        let out = emr
+            .ok(
+                "ModifyInstanceFleet",
+                json!({ "ClusterId": &cluster_id, "InstanceFleet": fleet }),
+            )
+            .await;
+        assert!(
+            out.as_object().is_some_and(serde_json::Map::is_empty) || out.is_null(),
+            "case {case:?}: ModifyInstanceFleet answers a body with no members, got {out}"
+        );
+        let listed = fleets_by_name(&emr, case, &cluster_id).await;
+        assert_eq!(
+            targets(case, &listed["core"]),
+            expected,
+            "case {case:?}: the fleet must request what the resize asked for, got {:?}",
+            listed["core"]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The tag operations: the resource is resolved before the call's payload is judged
+// ---------------------------------------------------------------------------
 /// THE RULE: a tag operation resolves the resource its `ResourceId` names BEFORE it judges
 /// what the call carries, so an id naming no resource of this account is refused for the
 /// resource — naming the id — whatever payload travels with it, and a present but EMPTY

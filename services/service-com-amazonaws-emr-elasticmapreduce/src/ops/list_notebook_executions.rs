@@ -7,7 +7,10 @@
 //! of the record `StartNotebookExecution` wrote
 //! ([`crate::state::NotebookExecutionRecord::to_summary`]). A `Marker` this listing did not
 //! mint is refused as a bad REQUEST — the request-validation envelope, HTTP 400, carrying
-//! this service's marker sentence ([`crate::state::malformed_marker_message`]).
+//! this service's marker sentence ([`crate::state::malformed_marker_message`]) — and so is an
+//! `EditorId` that is not an editor id at all
+//! ([`crate::state::malformed_editor_id_message`]), which is judged before the state is
+//! queried.
 //!
 //! ## Shape of an operation
 //!
@@ -171,6 +174,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // each owed at this instant whether or not anybody listed the executions.
         let _ = ctx;
         let now = ::std::time::SystemTime::now();
+
+        // The SHAPE of the editor id is settled BEFORE the state query: a value no editor id
+        // could be ([`crate::state::is_editor_id_shaped`]) names no editor this service could
+        // hold, so it is refused as a bad REQUEST — naming the member the caller has to fix —
+        // rather than used as a filter that quietly matches nothing and answers an empty
+        // page.
+        //
+        // The value is taken as the caller SENT it: Amazon EMR answers a value past the
+        // modelled bound on this member with THIS refusal rather than with the boundary's
+        // constraint envelope, so such a value is carried past the framework's walk
+        // ([`crate::service::unenforced_lengths`]) and is judged here as every shorter one is.
+        let editor_id = input.editor_id.clone().or_else(|| {
+            crate::service::unenforced_lengths::value_as_sent(
+                crate::service::unenforced_lengths::EDITOR_ID,
+            )
+        });
+        if let Some(editor_id) = editor_id.as_deref() {
+            if !crate::state::is_editor_id_shaped(editor_id) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::malformed_editor_id_message(editor_id),
+                ));
+            }
+        }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListNotebookExecutionsErrorModeled::InternalServerError(

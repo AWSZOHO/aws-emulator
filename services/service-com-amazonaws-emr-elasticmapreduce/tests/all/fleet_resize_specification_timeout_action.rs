@@ -273,8 +273,10 @@ async fn an_added_or_modified_fleet_reports_the_timeout_action_it_holds() {
             OTHER_TIMEOUT_ACTION,
         ),
         (
+            // A resize states both capacities (one that states a single capacity is
+            // refused), and it carries no resize specification at all.
             "a resize carrying no resize specification",
-            json!({ "TargetOnDemandCapacity": 3 }),
+            json!({ "TargetOnDemandCapacity": 3, "TargetSpotCapacity": 0 }),
             OTHER_TIMEOUT_ACTION,
         ),
     ];

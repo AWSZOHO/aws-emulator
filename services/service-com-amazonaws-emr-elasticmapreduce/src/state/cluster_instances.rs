@@ -548,11 +548,6 @@ pub(super) const CLUSTER_ID_TAG: &str = "aws:elasticmapreduce:job-flow-id";
 /// rule: `MASTER`, `CORE` or `TASK`.
 const INSTANCE_ROLE_TAG: &str = "aws:elasticmapreduce:instance-group-role";
 
-/// The prefix AWS reserves for the tags its own services set, which is why a cluster's own
-/// tags are filtered through it before they are propagated: the keys this service sets under
-/// it are its own.
-const RESERVED_TAG_PREFIX: &str = "aws:";
-
 /// The placement strategy Amazon EMR applies to the primary instance group of a cluster
 /// with more than one primary node, when its launch configured none of its own.
 ///
@@ -587,7 +582,11 @@ impl LaunchPlacement {
                 .tags
                 .iter()
                 .filter_map(|tag| Some((tag.key.clone()?, tag.value.clone().unwrap_or_default())))
-                .filter(|(key, _)| !key.starts_with(RESERVED_TAG_PREFIX))
+                // A key of the reserved namespace is the service's own
+                // ([`super::is_reserved_tag_key`], the one statement of that namespace):
+                // what this service sets under it are the tags it manages itself
+                // ([`CLUSTER_ID_TAG`], [`INSTANCE_ROLE_TAG`]) and not a caller's key.
+                .filter(|(key, _)| !super::is_reserved_tag_key(key))
                 .collect(),
         }
     }

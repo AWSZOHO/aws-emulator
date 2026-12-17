@@ -12,8 +12,10 @@
 //! written: a cluster id this account holds no cluster under, a cluster that is shutting
 //! down or gone (the legacy surface's fixed sentence,
 //! [`crate::state::job_flow_not_modifiable_message`]), an `InstanceFleetId` that cluster
-//! carries no fleet for, and a NEGATIVE target capacity — which names no number of
-//! Amazon EC2 units, and whose refusal
+//! carries no fleet for, a resize that states ONE target capacity and not the other — which
+//! leaves the fleet's capacity in that market unsaid
+//! ([`crate::state::instance_fleet_missing_capacity_violation`]) — and a
+//! NEGATIVE target capacity — which names no number of Amazon EC2 units, and whose refusal
 //! ([`crate::state::instance_fleet_capacity_violation`]) names the value the request sent
 //! and the fleet it sent it for. A target capacity at the other end is refused too: one
 //! that would need more instances than Amazon EMR provisions for one instance fleet
@@ -248,6 +250,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // A modification that ASKS for a resize states the capacities the fleet is to hold,
+        // and the two are one statement: one that states a single capacity leaves the other
+        // market's capacity unsaid, so it is refused with the fleet surface's own
+        // discriminator for the class and the sentence naming the fleet
+        // ([`crate::state::instance_fleet_missing_capacity_violation`]), and the fleet is left
+        // exactly as it was. A modification that states NEITHER asks for no resize and is the
+        // merge of the members it does carry. Judged once the fleet the request names has been
+        // resolved — the sentence names that fleet — so a request that also names no such
+        // fleet, or a cluster on its way out, is refused for that first.
+        if let Some(refusal) = crate::state::instance_fleet_missing_capacity_violation(
+            &fleet_id,
+            input
+                .instance_fleet
+                .target_on_demand_capacity
+                .map(i64::from),
+            input.instance_fleet.target_spot_capacity.map(i64::from),
+        ) {
+            return Err(ModifyInstanceFleetErrorModeled::InvalidRequestException(refusal).into());
+        }
 
         // Bounded: the configurations the merge would leave on the fleet are what every
         // later read of it reports, so a request that would take the fleet past the
