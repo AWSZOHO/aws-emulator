@@ -7,10 +7,10 @@
 //! token returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token returned from a previous call to indicate where to
 //! continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a value no position of
-//! that enumeration can be read out of is a continuation the listing can place nowhere inside its
-//! selection, and a listing that serves such a token rather than refusing it places it at the END:
-//! the empty final page of that selection, with no token, which terminates the walk carrying it
-//! instead of handing it the items it already has. A listing whose model declares the
+//! that enumeration can be read out of is no continuation at all, and a listing that serves such a
+//! value rather than refusing it reads the member as ABSENT: the FIRST page of the selection is
+//! answered, the token it owes included, exactly as it is to the same request without the member.
+//! A listing whose model declares the
 //! refusal it words itself still REFUSES such a value — the rule is about what a listing that
 //! serves a page does with it, not about which value it is.
 //!
@@ -213,7 +213,7 @@ fn locating_nothing(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serves_one() {
+async fn a_next_token_locating_nothing_asks_for_the_first_page_of_every_listing_that_serves_one() {
     // The page sizes: the member left out, one, and a size that cuts the three items in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -235,8 +235,8 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
 
         for page_size in page_sizes {
             // What the request is answered carrying NO token: the first page of the selection,
-            // which is what the EMPTY member is answered too — and which a value that locates no
-            // position is NOT answered, since it names the end instead.
+            // which is what the EMPTY member is answered too — and what a value that locates no
+            // position is answered, since it is no continuation at all.
             let baseline = ok(
                 &router,
                 listing.operation(),
@@ -255,9 +255,9 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
                 .await;
                 let served = (listing.delivered(&answered), next_token(&answered));
                 assert_eq!(
-                    served,
-                    (Vec::new(), None),
-                    "case {case:?}: expected the empty final page, got {served:?} in {answered}"
+                    served, first_page,
+                    "case {case:?}: expected the first page {first_page:?}, got {served:?} in \
+                     {answered}"
                 );
                 // Reading a position consumes nothing: the same request answers the same page.
                 let again = ok(
@@ -268,9 +268,8 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
                 .await;
                 let served = (listing.delivered(&again), next_token(&again));
                 assert_eq!(
-                    served,
-                    (Vec::new(), None),
-                    "case {case:?}: expected the same empty page twice, got {served:?} in {again}"
+                    served, first_page,
+                    "case {case:?}: expected the same page twice, got {served:?} in {again}"
                 );
             }
 
@@ -293,8 +292,8 @@ async fn a_next_token_locating_nothing_ends_the_walk_of_every_listing_that_serve
         }
 
         // The other half of the rule: a cursor the listing MINTED names a position INSIDE the
-        // enumeration, so it is answered the remainder from there rather than its end — which is
-        // what makes the pages above an answer to a value that locates nothing and not to every
+        // enumeration, so it is answered the remainder from there rather than the beginning — which
+        // is what makes the pages above an answer to a value that locates nothing and not to every
         // token.
         let whole = listing.delivered(
             &ok(&router, listing.operation(), &listing.request(None, None)).await,

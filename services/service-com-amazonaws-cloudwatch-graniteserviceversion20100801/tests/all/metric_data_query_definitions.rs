@@ -847,8 +847,8 @@ async fn the_listing_pages_through_every_definition_in_path_order() {
         );
     }
 
-    // A token this listing did not mint can be placed nowhere among its definitions, so it names
-    // the END of the enumeration and is answered the empty final page — the one rule every
+    // A token this listing did not mint names no position of its enumeration, so the member is
+    // read as ABSENT and the FIRST page is answered — the one rule every
     // listing of this service that SERVES such a token follows.
     let served = ok(
         &router,
@@ -858,13 +858,13 @@ async fn the_listing_pages_through_every_definition_in_path_order() {
     .await;
     assert_eq!(
         listed_paths(&served),
-        Vec::<String>::new(),
-        "a token this listing cannot read a cursor out of is answered the empty final page, got \
+        expected,
+        "a token this listing cannot read a cursor out of is answered the first page, got \
          {served}"
     );
     assert!(
         served.get("NextToken").is_none(),
-        "a page at the end of the enumeration owes no token, got {served}"
+        "the whole listing fits in the page asked for, so no token is owed, got {served}"
     );
     // The definitions themselves survive that reading.
     let baseline = ok(&router, "ListMetricDataQueryDefinitions", &json!({})).await;

@@ -3,17 +3,18 @@
 //! What the END of a paginated walk of this service looks like: which page owes a token, what
 //! the page past the last item holds, and what a token the listing cannot place is answered.
 //!
-//! The rule under test: a `NextToken` is a POSITION a walk already REACHED, so a continuation is
-//! served the REMAINDER of the listing from there on and never an item a page already delivered.
+//! The rule under test: a `NextToken` is a POSITION a walk already REACHED, so a continuation
+//! carrying a cursor is served the REMAINDER of the listing from there on and never an item a page
+//! already delivered.
 //! A page owes a token only while an item is left over beyond it ("The token returned by a
 //! previous call to indicate that there is more data available.",
 //! `DescribeAlarmsInput$NextToken`; "If this field is absent, there are no more results to
 //! retrieve.", `ListAlarmMuteRulesOutput$NextToken`), so the last page carrying items ends the
-//! walk — even one the listing filled exactly. A cursor naming a position past every item is the
-//! END of a walk: the page served holds no item and owes no token, and a continuation this
-//! listing can place nowhere inside its selection — a value it reads no cursor of its own out of
-//! — names that same end rather than the beginning. So no page of a walk ever delivers an item
-//! the walk already delivered, and every walk terminates.
+//! walk — even one the listing filled exactly. A cursor whose key sorts past every item the
+//! selection still holds is the END of a walk: the page served holds no item and owes no token.
+//! A value the listing can read NO cursor of its own out of names no position at all, so the
+//! member is read as absent and the first page is served — the other half of the rule, held by
+//! `tests/all/unresumable_page_token.rs`.
 //!
 //! The rows differ along what the rule generalises over: how many items the listing holds (none
 //! through more than one page's worth), the page size the request asks for (each published bound
@@ -212,29 +213,16 @@ async fn a_mute_rule_walk_ends_on_the_last_page_carrying_items() {
     }
 }
 
-/// A cursor of this service's own naming a position past every item of the selection is the END
-/// of that walk on both listings: the page delivers nothing and owes no token, so a client that
-/// walks while a token is present stops there, having seen each item once. A continuation NO
-/// cursor of this listing's own can be read out of can be placed nowhere inside the selection
-/// either, so it names that same end and is answered the same empty page.
+/// A cursor of this service's own naming a position past every item the selection still holds is
+/// the END of that walk on both listings: the page delivers nothing and owes no token, so a client
+/// that walks while a token is present stops there, having seen each item once. Such a cursor is
+/// made the way a client meets one — a page of one mints it, then the item it points at is deleted,
+/// so the cursor the client still holds names a key no item of the selection sits at or after.
 #[tokio::test]
-async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
+async fn a_cursor_past_the_end_of_a_walk_is_answered_the_empty_page() {
     let router = build_router();
     let names = given_alarms(&router, 2).await;
     let arns = given_rules(&router, 2).await;
-
-    // (case, the token the continuation carries) — a token this service never minted, in the two
-    // forms one can take, which it can place nowhere inside the selection and so names its end;
-    // and one of its OWN tokens whose cursor is past every item, which is that same end.
-    let past_every_alarm = ::hex::encode("exhausted-alarm-zzz");
-    let past_every_rule = ::hex::encode("exhausted-rule-zzz");
-    let unreadable: [(&str, &str); 2] = [
-        ("a value that is no cursor at all", "not-a-cursor"),
-        (
-            "an opaque blob of the form AWS mints a token in",
-            "eyJhIjoxfQ==",
-        ),
-    ];
 
     // The listing really does hold the items, so an empty page below is the walk's end rather
     // than an empty store.
@@ -250,20 +238,18 @@ async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
         first.token
     );
 
-    for (case, token) in unreadable {
-        let page = alarm_page(&router, 2, Some(token)).await;
-        assert!(
-            page.items.is_empty() && page.token.is_none(),
-            "case {case:?}: expected the empty page with no token, got {:?} with {:?}",
-            page.items,
-            page.token
-        );
-    }
-    let page = alarm_page(&router, 2, Some(&past_every_alarm)).await;
+    // The cursor a page of one mints names the SECOND alarm; deleting that alarm leaves the
+    // cursor naming a key past every alarm the prefix still holds.
+    let page = alarm_page(&router, 1, None).await;
+    let cursor = page
+        .token
+        .expect("a page of one of two alarms owes a token");
+    ok(&router, "DeleteAlarms", &json!({"AlarmNames": [&names[1]]})).await;
+    let page = alarm_page(&router, 2, Some(&cursor)).await;
     assert!(
         page.items.is_empty() && page.token.is_none(),
-        "case \"a cursor of its own, past every alarm\": expected the empty page with no token, \
-         got {:?} with {:?}",
+        "case \"a cursor of its own, past every alarm left\": expected the empty page with no \
+         token, got {:?} with {:?}",
         page.items,
         page.token
     );
@@ -280,36 +266,38 @@ async fn a_token_past_the_end_of_a_walk_is_answered_the_empty_page() {
         first.token
     );
 
-    for (case, token) in unreadable {
-        let page = rule_page(&router, 2, Some(token)).await;
-        assert!(
-            page.items.is_empty() && page.token.is_none(),
-            "case {case:?}: expected the empty page with no token, got {:?} with {:?}",
-            page.items,
-            page.token
-        );
-    }
-    let page = rule_page(&router, 2, Some(&past_every_rule)).await;
+    // The same, through the mute rule listing: the cursor of a page of one names the second rule,
+    // which is then deleted.
+    let page = rule_page(&router, 1, None).await;
+    let cursor = page.token.expect("a page of one of two rules owes a token");
+    ok(
+        &router,
+        "DeleteAlarmMuteRule",
+        &json!({"AlarmMuteRuleName": "exhausted-rule-001"}),
+    )
+    .await;
+    let page = rule_page(&router, 2, Some(&cursor)).await;
     assert!(
         page.items.is_empty() && page.token.is_none(),
-        "case \"a cursor of its own, past every rule\": expected the empty page with no token, \
-         got {:?} with {:?}",
+        "case \"a cursor of its own, past every rule left\": expected the empty page with no \
+         token, got {:?} with {:?}",
         page.items,
         page.token
     );
 
-    // None of those readings removed an item: the pages above answered a POSITION, not a store
-    // the walk emptied.
+    // Those readings answered a POSITION: the items the rows did not delete are still listed.
     let whole = alarm_page(&router, 100, None).await;
     assert_eq!(
-        whole.items, names,
-        "expected every alarm to survive the readings, got {:?}",
+        whole.items,
+        names.get(..1).unwrap_or_default(),
+        "expected the alarm the row did not delete to survive the readings, got {:?}",
         whole.items
     );
     let whole = rule_page(&router, 100, None).await;
     assert_eq!(
-        whole.items, arns,
-        "expected every mute rule to survive the readings, got {:?}",
+        whole.items,
+        arns.get(..1).unwrap_or_default(),
+        "expected the rule the row did not delete to survive the readings, got {:?}",
         whole.items
     );
 }

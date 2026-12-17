@@ -9,26 +9,25 @@
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of returned
 //! results." (`DescribeAlarmsOutput$NextToken`), "The token returned from a previous call to
 //! indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
-//! continuation is served the REMAINDER of the enumeration from that position on, and a value this
-//! listing can read no position out of is a continuation it can place NOWHERE inside its
-//! selection: it names the END of it, so the walk resuming with it is served the empty final page
-//! and stops — "If this field is absent, there are no more results to retrieve."
-//! (`ListAlarmMuteRulesOutput$NextToken`) — rather than being handed the first page again. An
-//! absent or empty member is no continuation at all and asks for the first page. The position a
-//! READABLE cursor past every item names is that same end.
+//! continuation carrying a cursor is served the REMAINDER of the enumeration from that position
+//! on, while a value this listing can read no position out of is no continuation at all: the
+//! member is read as ABSENT, so the walk resuming with it is served the FIRST page and runs from
+//! there, delivering each item exactly once before it ends — "If this field is absent, there are no
+//! more results to retrieve." (`ListAlarmMuteRulesOutput$NextToken`). An
+//! absent or empty member asks for that same first page.
 //!
-//! What a client gets from it: a caller holding a stale, truncated or rewritten token is told the
-//! walk is over instead of being served items it has already ingested, so its paginator
-//! terminates rather than looping or double-counting.
+//! What a client gets from it: a caller holding a stale, truncated or rewritten token is served
+//! the items its request selects rather than a successful answer saying there are none, and its
+//! walk still terminates.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the three reads of this
 //! service that serve such a token — the alarm listing, the alarm mute rule listing and the metric
 //! data query definition listing), the FORM the value takes (a word, a hexadecimal value whose
 //! bytes are no text, a padded base64 blob of the form a token travels in, an unpadded URL-safe
-//! blob, and a long opaque value), and the page size the request asks for (the member left out, one
-//! and a size that cuts the selection) — beside the two values that DO name a position: a cursor
-//! this listing minted, which resumes where it points, and a cursor past every item, which is the
-//! same end.
+//! blob, a long opaque value, and a hand-written value in this service's own cursor encoding) and
+//! the page size the request asks for (the member left out, one
+//! and a size that cuts the selection) — beside the value that DOES name a position: a cursor
+//! this listing minted, which resumes where it points.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -195,15 +194,16 @@ fn continuations_naming_no_position() -> [(&'static str, String); 5] {
     ]
 }
 
-/// A cursor of this service's own form naming a key PAST every item this suite writes: `~` is the
-/// last printable ASCII character, so no name it writes sorts at or after it. The readable way to
-/// name the end of one of these enumerations.
-fn past_every_item() -> String {
+/// A value written by hand in the hexadecimal ENCODING this service carries its cursors in, naming
+/// a key past every item this suite writes: `~` is the last printable ASCII character, so no name
+/// it writes sorts at or after it. It carries no authentication tag of this service's own, so it is
+/// a cursor no listing of it ever issued.
+fn hand_written_cursor() -> String {
     ::hex::encode(format!("{PREFIX}~").as_bytes())
 }
 
 #[tokio::test]
-async fn a_walk_resumed_with_a_continuation_naming_no_position_terminates_at_once() {
+async fn a_walk_resumed_with_a_continuation_naming_no_position_starts_at_the_first_page() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -233,26 +233,27 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_terminates_at_onc
         .unwrap_or_else(|| panic!("case {listing:?}: a page of one of {HELD} items owes a token"));
 
         for page_size in page_sizes {
-            // The terminal page, named the READABLE way: a cursor of this service's own form past
-            // every item. That position, and no unreadable value, is what ends a walk.
-            let end = ok(
-                &router,
-                listing.operation(),
-                &listing.request(page_size, Some(&past_every_item())),
-            )
-            .await;
-            let terminal = (listing.delivered(&end), next_token(&end));
-            assert_eq!(
-                terminal,
-                (Vec::new(), None),
-                "case {listing:?} in pages of {page_size:?}: a cursor past every item names the \
-                 end of the enumeration, got {terminal:?} in {end}"
+            // The FIRST page of this listing at this page size: what a request carrying no member
+            // at all is answered, and so what every value below is answered too.
+            let first = listing.delivered(
+                &ok(
+                    &router,
+                    listing.operation(),
+                    &listing.request(page_size, None),
+                )
+                .await,
             );
 
-            for (form, token) in continuations_naming_no_position() {
+            let mut rows: Vec<(&str, String)> = continuations_naming_no_position().to_vec();
+            // A value in this service's own cursor encoding is no cursor of its own either.
+            rows.push((
+                "a hand-written value in this service's cursor encoding",
+                hand_written_cursor(),
+            ));
+            for (form, token) in rows {
                 let case = format!("{listing:?} in pages of {page_size:?} resumed with {form}");
                 // A client's walk: it loops while it is handed a token. Resumed with this value,
-                // it is served one empty page and stops, having been handed nothing twice.
+                // it is served the first page and walks the selection to its end from there.
                 let mut collected: Vec<String> = Vec::new();
                 let mut carried = Some(token.clone());
                 let mut pages = 0_usize;
@@ -269,19 +270,25 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_terminates_at_onc
                         "case {case:?}: the walk must end rather than loop, it was served \
                          {pages} pages holding {collected:?}"
                     );
+                    if pages == 1 {
+                        assert_eq!(
+                            listing.delivered(&answered),
+                            first,
+                            "case {case:?}: expected the first page {first:?}, got {answered}"
+                        );
+                    }
                     collected.extend(listing.delivered(&answered));
                     carried = next_token(&answered);
                 }
                 assert_eq!(
-                    (collected, pages),
-                    (Vec::new(), 1),
-                    "case {case:?}: expected one empty page and no further call"
+                    collected, whole,
+                    "case {case:?}: expected the walk to deliver each item exactly once over \
+                     {pages} pages"
                 );
             }
 
-            // The EMPTY member is no continuation at all and asks for the FIRST page, wherever
-            // the listing's own member admits an empty value — which is what makes the pages
-            // above an answer to a CONTINUATION and not to every request.
+            // The EMPTY member is no continuation at all and asks for that same FIRST page,
+            // wherever the listing's own member admits an empty value.
             if listing.admits_an_empty_token() {
                 let empty = ok(
                     &router,
@@ -289,12 +296,6 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_terminates_at_onc
                     &listing.request(page_size, Some("")),
                 )
                 .await;
-                let first = listing.delivered(&ok(
-                    &router,
-                    listing.operation(),
-                    &listing.request(page_size, None),
-                )
-                .await);
                 assert_eq!(
                     listing.delivered(&empty),
                     first,

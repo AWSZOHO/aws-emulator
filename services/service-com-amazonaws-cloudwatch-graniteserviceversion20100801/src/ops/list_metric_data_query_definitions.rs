@@ -90,8 +90,8 @@ pub enum ListMetricDataQueryDefinitionsErrorModeled {
     // `InternalServiceFault` is widened in through `extra_errors`: this SERVICE models it and
     // other operations declare it, so an unreachable store has a modelled server failure to
     // answer with rather than the scaffold's 501. The model declares this listing no error of its
-    // own, so a `NextToken` it cannot place among its definitions is served the empty final page
-    // rather than refused (`crate::state::ResumedAt`).
+    // own, so a `NextToken` it can read no cursor of its own out of is read as an absent member
+    // and served the first page rather than refused (`crate::state::ResumedAt`).
     InternalServiceFault(InternalServiceFault),
 }
 
@@ -176,9 +176,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this page resumes from, read off the token the request offered
         // (`crate::state::ResumedAt`, the one rule every listing of this service that SERVES an
         // unplaceable token shares): a value this listing can read a cursor out of names the
-        // definition the page starts at, and one it cannot names the END of the enumeration, so
-        // the walk carrying it is answered the empty final page rather than definitions it has
-        // already been given.
+        // definition the page starts at, and one it cannot names no position of the enumeration at
+        // all, so the member is read as ABSENT and the first page of the listing answered.
         let resume = crate::state::ResumedAt::of(LISTING, input.next_token.as_deref());
 
         let store = state.lock();
@@ -213,8 +212,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// This operation, as the listing its continuation tokens are bound to names it
 /// ([`crate::state::encode_page_token`]): a cursor another operation's walk minted is no cursor
-/// of this enumeration, so this read places it nowhere and answers the empty final page
-/// (`crate::state::ResumedAt`).
+/// of this enumeration, so this read names no position for it and answers the first page, the
+/// member read as absent (`crate::state::ResumedAt`).
 const LISTING: &str = "ListMetricDataQueryDefinitions";
 
 /// The page size an omitted `MaxResults` asks for: "The default is 100."

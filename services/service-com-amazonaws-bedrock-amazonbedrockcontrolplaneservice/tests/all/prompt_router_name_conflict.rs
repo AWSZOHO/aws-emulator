@@ -4,14 +4,16 @@
 //! answered with, driven end to end over the same `MultiServiceRouter` the emulator boots.
 //!
 //! RULE under test: **a create asking for a name the account already holds in the region is
-//! refused with HTTP 400 `ValidationException`
+//! refused with HTTP 400 `ConflictException`
 //! (`smithy_query(query="operation",operation="CreatePromptRouter")` declares the shape with
-//! `@httpError 400`), and the sentence names the name the request asked for** — the value of
-//! its own request the caller has to change. `promptRouterName` "must be unique within your
+//! `@httpError 400`), and the sentence names the name the request asked for AND the id of the
+//! router holding it** — the resource the create collided with. `promptRouterName` "must be
+//! unique within your
 //! Amazon Web Services account in the current region"
 //! (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-//! which is the rule the refusal reports; the class and the wording are the ones
-//! [`crate::prompt_router_name_collision_is_an_input_refusal`] holds over the whole shape of
+//! which is the rule the refusal reports; the class and the wording are the recorded wire
+//! answer's, which
+//! [`crate::prompt_router_name_collision_is_a_conflict`] holds over the whole shape of
 //! the member.
 //!
 //! The rows span what the rule generalises over: the FORM and LENGTH of the name (one word,
@@ -29,7 +31,7 @@ const MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova
 const FALLBACK_MODEL_ARN: &str = "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0";
 
 /// The class a create whose `promptRouterName` the account already holds is refused under.
-const REFUSAL: &str = "ValidationException";
+const REFUSAL: &str = "ConflictException";
 
 /// A create body carrying only the required members.
 fn create_body(name: &str) -> Value {
@@ -82,10 +84,7 @@ async fn a_duplicate_name_conflicts_with_the_router_already_holding_it() {
             "case {name:?}: expected {REFUSAL}, got {code:?} in {:?}",
             again.body
         );
-        let expected = format!(
-            "Failed to create the resource because the prompt router with name {name} already \
-             exists."
-        );
+        let expected = format!("A router named {name} already exists: {held_by}.");
         let stated = again.text("message");
         assert_eq!(
             stated, expected,

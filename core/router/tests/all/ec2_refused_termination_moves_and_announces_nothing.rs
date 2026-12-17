@@ -326,29 +326,7 @@ async fn watched_queue(router: &MultiServiceRouter, case: &str) -> String {
 
 /// Every envelope waiting on the queue at `url` right now, DELETING what it hands over.
 async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
-    let received = sqs(
-        router,
-        case,
-        "ReceiveMessage",
-        &json!({"QueueUrl": url, "MaxNumberOfMessages": 10, "WaitTimeSeconds": 0}),
-    )
-    .await;
-    let messages = received["Messages"].as_array().cloned().unwrap_or_default();
-    let mut envelopes = Vec::with_capacity(messages.len());
-    for message in &messages {
-        if let Some(handle) = message["ReceiptHandle"].as_str() {
-            sqs(
-                router,
-                case,
-                "DeleteMessage",
-                &json!({"QueueUrl": url, "ReceiptHandle": handle}),
-            )
-            .await;
-        }
-        let raw = message["Body"].as_str().unwrap_or_default();
-        envelopes.push(serde_json::from_str::<Value>(raw).unwrap_or(Value::Null));
-    }
-    envelopes
+    crate::sqs_envelope_reader::drain(router, case, url).await
 }
 
 /// Read the queue until the caller's OWN event carrying `nonce` comes back off it, filing every

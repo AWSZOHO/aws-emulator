@@ -267,29 +267,7 @@ async fn rule(
 
 /// Every envelope now waiting on the queue at `url`, taken off it.
 async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
-    let received = sqs(
-        router,
-        case,
-        "ReceiveMessage",
-        &json!({"QueueUrl": url, "MaxNumberOfMessages": 10}),
-    )
-    .await;
-    let messages = received["Messages"].as_array().cloned().unwrap_or_default();
-    let mut envelopes = Vec::new();
-    for message in messages {
-        if let Some(handle) = message["ReceiptHandle"].as_str() {
-            sqs(
-                router,
-                case,
-                "DeleteMessage",
-                &json!({"QueueUrl": url, "ReceiptHandle": handle}),
-            )
-            .await;
-        }
-        let raw = message["Body"].as_str().unwrap_or_default();
-        envelopes.push(serde_json::from_str::<Value>(raw).unwrap_or(Value::Null));
-    }
-    envelopes
+    crate::sqs_envelope_reader::drain(router, case, url).await
 }
 
 /// Whether `envelope` names `snapshot_arn` among its `resources`.

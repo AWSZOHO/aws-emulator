@@ -9,31 +9,30 @@
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`), "The token returned from a previous call
 //! to indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
-//! continuation is served the REMAINDER of the selection from that position on and NEVER an item
-//! a page already delivered. A position the listing can place nowhere inside the selection is
-//! therefore at or past its END, and the page cut there holds no item and owes no token: "The
-//! token to use when requesting the next set of results. If this field is absent, there are no
-//! more results to retrieve." (`ListAlarmMuteRulesOutput$NextToken`). An ABSENT or EMPTY member is
-//! no continuation at all and asks for the first page.
+//! continuation carrying a cursor is served the REMAINDER of the selection from that position on
+//! and NEVER an item that page already delivered. A value a listing can read NO CURSOR OF ITS OWN
+//! out of names no position of the enumeration at all, so it is no continuation: the member is
+//! read as ABSENT and the FIRST page of the selection is answered, the token that page owes
+//! included — the same answer the request without the member gets. An ABSENT or EMPTY member asks
+//! for that same first page.
 //!
-//! What a client gets from it: an SDK paginator loops while it is handed a token, so a
-//! continuation answered with the FIRST page either loops forever or ingests the same resources
-//! twice. Answered the empty final page, the walk terminates — the same way it terminates against
-//! AWS, whose recorded answer to the terminal call of such a walk carries no item at all.
+//! What a client gets from it: a caller resuming with a token another walk, another system or a
+//! rewriting proxy left it is served the items its request selects rather than a successful answer
+//! saying the selection is empty, so nothing concludes that resources are gone because a cursor was
+//! not understood.
 //!
 //! The rows span what the rule generalises over: WHICH listing is read (the three reads of this
 //! service that SERVE such a token rather than refusing one — the alarm listing, the alarm mute
-//! rule listing and the metric data query definition listing), the FORM the continuation takes (a
+//! rule listing and the metric data query definition listing), the FORM the value takes (a
 //! word, a hexadecimal value whose bytes are no text, a padded base64 blob of the form a token
-//! travels in, an unpadded URL-safe blob, a long opaque value, a cursor this listing really
+//! travels in, an unpadded URL-safe blob, a long opaque value, a hand-written value in this
+//! service's own hexadecimal encoding, a cursor this listing really
 //! minted with a character cut off, and one with text appended), the page size the request asks
 //! for (the member left out, one, and a size that cuts the selection), and — for the alarm
 //! listing — the SELECTORS the request narrows the enumeration by (none, a name list, a name
 //! prefix, a state, an action prefix, each alarm type and all three together, and each of the two
-//! composite-alarm relationship reads). Beside them the values that DO name a position: a cursor
-//! the listing minted, which delivers the remainder from where it points, a cursor of this
-//! service's own form naming a key past every item, which is the same end, and the empty or
-//! absent member, which is the beginning.
+//! composite-alarm relationship reads). Beside them the value that DOES name a position: a cursor
+//! the listing minted, which delivers the remainder from where it points.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -221,15 +220,17 @@ fn continuations_naming_no_position(minted: &str) -> Vec<(String, String)> {
     forms
 }
 
-/// A cursor of this service's own form naming a key PAST every item this suite writes: `~` is the
-/// last printable ASCII character, so no name it writes sorts at or after it. The READABLE way to
-/// name the end of one of these enumerations, which the rows above must be answered like.
-fn past_every_item() -> String {
+/// A value of this service's own hexadecimal ENCODING naming a key past every item this suite
+/// writes: `~` is the last printable ASCII character, so no name it writes sorts at or after it.
+/// Written out by hand, so it carries no authentication tag of this service's own and is a cursor
+/// no listing of it ever issued — which is what the rows above show it is answered like, whatever
+/// key its bytes happen to name.
+fn hand_written_cursor() -> String {
     ::hex::encode(format!("{PREFIX}~").as_bytes())
 }
 
 #[tokio::test]
-async fn a_continuation_a_listing_cannot_place_is_answered_the_empty_final_page() {
+async fn a_continuation_a_listing_cannot_place_asks_for_the_first_page() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -261,12 +262,34 @@ async fn a_continuation_a_listing_cannot_place_is_answered_the_empty_final_page(
         .unwrap_or_else(|| panic!("case {listing:?}: a page of one of {HELD} items owes a token"));
 
         for page_size in page_sizes {
+            // What the request is answered carrying NO continuation at all: the FIRST page of the
+            // selection, which is the page every row below must be answered too, the token it
+            // owes included.
+            let baseline = ok(
+                &router,
+                listing.operation(),
+                &listing.request(page_size, None),
+            )
+            .await;
+            let first = (listing.delivered(&baseline), next_token(&baseline));
+            let asked_for = page_size.map_or(HELD, |size| {
+                usize::try_from(size).unwrap_or(HELD).min(HELD)
+            });
+            assert_eq!(
+                first.0,
+                whole.get(..asked_for).unwrap_or_default(),
+                "case {listing:?} in pages of {page_size:?}: a request carrying no continuation \
+                 asks for the first page, got {:?}",
+                first.0
+            );
+
             let mut rows = continuations_naming_no_position(&minted);
-            // The end of the enumeration named the READABLE way, which every row above must be
-            // answered exactly like.
+            // A value written in this service's own cursor ENCODING is no cursor of its own
+            // either, however the key its bytes name sorts, so it is answered exactly like the
+            // rows above.
             rows.push((
-                "a cursor of this service's form past every item".to_string(),
-                past_every_item(),
+                "a hand-written value in this service's cursor encoding".to_string(),
+                hand_written_cursor(),
             ));
             for (form, token) in rows {
                 let case = format!("{listing:?} in pages of {page_size:?} continued with {form}");
@@ -278,34 +301,14 @@ async fn a_continuation_a_listing_cannot_place_is_answered_the_empty_final_page(
                 .await;
                 let served = (listing.delivered(&answered), next_token(&answered));
                 assert_eq!(
-                    served,
-                    (Vec::new(), None),
-                    "case {case:?}: expected the empty final page with no token, got {served:?} \
-                     in {answered}"
+                    served, first,
+                    "case {case:?}: expected the first page {first:?}, got {served:?} in \
+                     {answered}"
                 );
             }
 
-            // The other half of the rule: a request carrying NO continuation asks for the first
-            // page, and so does one carrying an empty member wherever the listing's own member
-            // admits an empty value — which is what makes the pages above an answer to a
-            // CONTINUATION and not to every request.
-            let first = listing.delivered(
-                &ok(
-                    &router,
-                    listing.operation(),
-                    &listing.request(page_size, None),
-                )
-                .await,
-            );
-            let asked_for = page_size.map_or(HELD, |size| {
-                usize::try_from(size).unwrap_or(HELD).min(HELD)
-            });
-            assert_eq!(
-                first,
-                whole.get(..asked_for).unwrap_or_default(),
-                "case {listing:?} in pages of {page_size:?}: a request carrying no continuation \
-                 asks for the first page, got {first:?}"
-            );
+            // The same page is what an EMPTY member asks for wherever the listing's own member
+            // admits an empty value.
             if listing.admits_an_empty_token() {
                 let empty = listing.delivered(
                     &ok(
@@ -316,16 +319,17 @@ async fn a_continuation_a_listing_cannot_place_is_answered_the_empty_final_page(
                     .await,
                 );
                 assert_eq!(
-                    empty, first,
+                    empty, first.0,
                     "case {listing:?} in pages of {page_size:?} with an empty NextToken: expected \
-                     the first page {first:?}, got {empty:?}"
+                     the first page {:?}, got {empty:?}",
+                    first.0
                 );
             }
         }
 
         // And a cursor this listing MINTED names a position INSIDE the enumeration, so it is
-        // served the remainder from there — which is what makes the empty pages above an answer
-        // to a position it cannot place and not to every token.
+        // served the remainder from there — which is what makes the pages above an answer to a
+        // value carrying no cursor of its own and not to every token.
         let resumed = listing.delivered(
             &ok(
                 &router,
@@ -353,13 +357,17 @@ async fn a_continuation_a_listing_cannot_place_is_answered_the_empty_final_page(
 }
 
 #[tokio::test]
-async fn a_walk_resumed_with_such_a_continuation_stops_instead_of_redelivering() {
-    // The invariant a paginating client depends on: it loops while it is handed a token, and no
-    // page of a walk ever delivers an item the walk already has. Rows differ along the listing
-    // walked, the page size and the form the continuation takes.
+async fn a_walk_resumed_with_such_a_continuation_starts_over_and_still_terminates() {
+    // The invariant a paginating client depends on: it loops while it is handed a token, and a
+    // walk always terminates. Resumed with a value carrying no cursor of the listing's own, the
+    // walk is served the FIRST page — the member is read as absent — and runs to its end from
+    // there, delivering each item exactly once. Rows differ along the listing walked, the page
+    // size and the form the value takes.
     for listing in LISTINGS {
         let router = build_router();
         listing.given(&router).await;
+        let whole =
+            listing.delivered(&ok(&router, listing.operation(), &listing.request(None, None)).await);
 
         for page_size in [1_i64, 2] {
             // A walk from the beginning: every item exactly once, in the listing's order, and it
@@ -393,8 +401,8 @@ async fn a_walk_resumed_with_such_a_continuation_stops_instead_of_redelivering()
                  exactly once over {pages} pages, got {collected:?}"
             );
 
-            // The same walk resumed with a continuation this listing cannot place: it is handed
-            // nothing and stops at once, rather than being handed the items it already has.
+            // The same walk resumed with a value this listing can read no cursor out of: it is
+            // served the first page and walks the selection from there, each item exactly once.
             for (form, token) in continuations_naming_no_position("") {
                 let case = format!("{listing:?} in pages of {page_size} resumed with {form}");
                 let mut delivered: Vec<String> = Vec::new();
@@ -417,9 +425,9 @@ async fn a_walk_resumed_with_such_a_continuation_stops_instead_of_redelivering()
                     carried = next_token(&answered);
                 }
                 assert_eq!(
-                    (delivered, pages),
-                    (Vec::new(), 1),
-                    "case {case:?}: expected one empty page and no further call"
+                    delivered, whole,
+                    "case {case:?}: expected the walk to deliver each of the {HELD} items exactly \
+                     once over {pages} pages"
                 );
             }
         }
@@ -427,9 +435,9 @@ async fn a_walk_resumed_with_such_a_continuation_stops_instead_of_redelivering()
 }
 
 #[tokio::test]
-async fn the_alarm_listing_ends_such_a_walk_whatever_the_request_selects() {
+async fn the_alarm_listing_answers_such_a_continuation_whatever_the_request_selects() {
     // The rule reaches the SELECTION the request names, not just the unfiltered listing: the page
-    // a continuation it cannot place is answered is the END of whatever selection the request's
+    // a value carrying no cursor is answered is the FIRST page of whatever selection the request's
     // own selectors name. The alarm states are forced rather than evaluated, so the state row
     // selects a known alarm: "Temporarily sets the state of an alarm for testing purposes."
     // (`SetAlarmState`).
@@ -545,19 +553,19 @@ async fn the_alarm_listing_ends_such_a_walk_whatever_the_request_selects() {
             .await;
             for member in members {
                 // The answer is a PAGE, not a refusal: every list the read reports is present,
-                // and empty.
+                // and holds what the same request without the member is answered.
                 assert_eq!(
                     answered.get(member).and_then(Value::as_array),
-                    Some(&Vec::new()),
-                    "case {case:?} continued with {form}: expected {member} present and empty, \
-                     got {answered}"
+                    baseline.get(member).and_then(Value::as_array),
+                    "case {case:?} continued with {form}: expected {member} as the request \
+                     without the member is answered, got {answered}"
                 );
             }
             assert_eq!(
                 next_token(&answered),
-                None,
-                "case {case:?} continued with {form}: a page at the end of the selection owes no \
-                 token, got {answered}"
+                next_token(&baseline),
+                "case {case:?} continued with {form}: expected the first page's own token, got \
+                 {answered}"
             );
         }
 
