@@ -64,8 +64,9 @@ const ICON_URL_VALIDITY: Duration = Duration::from_secs(60 * 60);
 /// The ONE statement of that layout: [`icon_url`] signs this path and
 /// [`workload_in_icon_path`] reads it back, so an address handed out and an address served
 /// cannot drift apart. The name is placed in the path as written, which is a round trip
-/// because a catalogue key is a `WorkloadName` ([`is_workload_name`]) and so is one path
-/// segment carrying no character a URL encodes.
+/// because a catalogue key is a `WorkloadName` ([`super::is_workload_name`]) and so is one
+/// path segment carrying no character a URL encodes — every character that rule admits is
+/// one a URL path carries as written.
 pub fn icon_path(workload_name: &str) -> String {
     format!("/{ICON_PATH_ROOT}/{workload_name}/{ICON_FILE_NAME}")
 }
@@ -73,34 +74,21 @@ pub fn icon_path(workload_name: &str) -> String {
 /// The `workloadName` whose icon `segments` addresses — the decoded path segments of a
 /// request, in order — or `None` when the path is not an icon address at all.
 ///
-/// The name segment has to have the shape of a `WorkloadName` ([`is_workload_name`]): it is
-/// the only form [`icon_path`] can have written there, so anything else is a path this
-/// service never handed out, refused before any store is reached.
+/// The name segment has to have the shape of a `WorkloadName` ([`super::is_workload_name`],
+/// the one statement of that rule this crate holds): it is the only form [`icon_path`] can
+/// have written there, so anything else is a path this service never handed out, refused
+/// before any store is reached.
 pub fn workload_in_icon_path(segments: &[String]) -> Option<&str> {
     match segments {
         [root, workload_name, file]
             if root == ICON_PATH_ROOT
                 && file == ICON_FILE_NAME
-                && is_workload_name(workload_name) =>
+                && super::is_workload_name(workload_name) =>
         {
             Some(workload_name)
         }
         _ => None,
     }
-}
-
-/// Whether `label` has the shape of a `WorkloadName`: len 1..100, `^[A-Za-z][a-zA-Z0-9-_]*$`
-/// (`smithy_query(query="shape", shape="WorkloadName")`).
-///
-/// Every character that admits is one a URL path carries as written, so a name of this shape
-/// is one path segment that survives being signed into an address and read back out of the
-/// request that fetches it.
-fn is_workload_name(label: &str) -> bool {
-    (1..=100).contains(&label.len())
-        && label.starts_with(|c: char| c.is_ascii_alphabetic())
-        && label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// `WorkloadData$iconUrl` for the catalogue entry `workload_name`: the signed address of

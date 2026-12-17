@@ -1547,19 +1547,40 @@ pub const SPECIFICATION_KEY_MAX_LEN: i64 = 256;
 /// See [`SPECIFICATION_KEY_MIN_LEN`].
 pub const SPECIFICATION_KEY_PATTERN: &str = "^[a-zA-Z0-9-:]+$";
 
+/// The modelled `WorkloadName` rules, from
+/// `smithy_query(query="shape", shape="WorkloadName")`: `@length(min: 1, max: 100)`
+/// with `@pattern("^[A-Za-z][a-zA-Z0-9-_]*$")`.
+///
+/// Restated here because the value judged by them is not one a request carries on an
+/// input member: it is the catalogue key in the path of an icon address this service
+/// issued ([`workload_icons::workload_in_icon_path`]), read off the request path before
+/// any input shape — and so before any generated schema — exists for it. Pinned to the
+/// model by `tests/all/workload_name_rule_single_source.rs`.
+///
+/// This is the ONE statement of those rules in this crate, judged by the same constraint
+/// walk every other restated rule here is judged by ([`WORKLOAD_NAME_SCHEMA`]).
+pub const WORKLOAD_NAME_MIN_LEN: i64 = 1;
+/// See [`WORKLOAD_NAME_MIN_LEN`].
+pub const WORKLOAD_NAME_MAX_LEN: i64 = 100;
+/// See [`WORKLOAD_NAME_MIN_LEN`].
+pub const WORKLOAD_NAME_PATTERN: &str = "^[A-Za-z][a-zA-Z0-9-_]*$";
+
 /// A leaf string schema for a rule this crate RESTATES: one string member carrying the
 /// `@length` and/or `@pattern` the restatement is made of.
 ///
-/// Two kinds of rule need one. A map's KEY constraints are the one part of a shape the
+/// Three kinds of rule need one. A map's KEY constraints are the one part of a shape the
 /// generated schemas do not carry (codegen captures a collection's element/value
 /// constraints only), so a map key is the one thing the constraint walk over an input
 /// cannot judge — it judges a key against the member's schema, which composes the VALUE
-/// shape's constraints. And a rule the SERVICE applies to a member beyond the modelled
-/// shape ([`DEPLOYMENT_NAME_SERVER_PATTERN`]) is not in the model at all. Either way the
+/// shape's constraints. A rule the SERVICE applies to a member beyond the modelled
+/// shape ([`DEPLOYMENT_NAME_SERVER_PATTERN`]) is not in the model at all. And a value
+/// that reaches this service outside an operation input — the catalogue key in the path
+/// of an icon address ([`WORKLOAD_NAME_SCHEMA`]) — has a modelled shape but no input
+/// member, so no generated schema carries that shape's constraints for it. Each way the
 /// value is judged by the framework's own constraint walk — one regex engine, one length
 /// comparison — rather than by a hand-rolled character walk beside it. `member` is the
-/// INPUT member the value arrived on, so a refusal worded from a violation names what
-/// the caller sent.
+/// member the value is named by, so a refusal worded from a violation names what the
+/// caller sent.
 fn restated_member_schema(
     shape_id: &'static str,
     member: &'static str,
@@ -1574,10 +1595,10 @@ fn restated_member_schema(
     .with_traits(traits)
 }
 
-/// A key shape's `@length` and `@pattern` as the trait map the framework's constraint
-/// walk reads. Each key shape holds its own in a static, because
+/// A restated shape's `@length` and `@pattern` as the trait map the framework's
+/// constraint walk reads. Each restated shape holds its own in a static, because
 /// [`restated_member_schema`] composes a `&'static` one.
-fn map_key_traits(
+fn length_and_pattern_traits(
     min_len: i64,
     max_len: i64,
     pattern: &'static str,
@@ -1603,14 +1624,14 @@ fn pattern_traits(pattern: &'static str) -> ::aws_smithy_schema::TraitMap {
 /// [`TAG_KEY_MIN_LEN`]/[`TAG_KEY_MAX_LEN`]/[`TAG_KEY_PATTERN`] as the walk reads them.
 static TAG_KEY_TRAITS: ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
     ::std::sync::LazyLock::new(|| {
-        map_key_traits(TAG_KEY_MIN_LEN, TAG_KEY_MAX_LEN, TAG_KEY_PATTERN)
+        length_and_pattern_traits(TAG_KEY_MIN_LEN, TAG_KEY_MAX_LEN, TAG_KEY_PATTERN)
     });
 
 /// [`SPECIFICATION_KEY_MIN_LEN`]/[`SPECIFICATION_KEY_MAX_LEN`]/
 /// [`SPECIFICATION_KEY_PATTERN`] as the walk reads them.
 static SPECIFICATION_KEY_TRAITS: ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
     ::std::sync::LazyLock::new(|| {
-        map_key_traits(
+        length_and_pattern_traits(
             SPECIFICATION_KEY_MIN_LEN,
             SPECIFICATION_KEY_MAX_LEN,
             SPECIFICATION_KEY_PATTERN,
@@ -1638,6 +1659,38 @@ static SPECIFICATION_KEY_SCHEMA: ::std::sync::LazyLock<::aws_smithy_schema::Sche
             &SPECIFICATION_KEY_TRAITS,
         )
     });
+
+/// [`WORKLOAD_NAME_MIN_LEN`]/[`WORKLOAD_NAME_MAX_LEN`]/[`WORKLOAD_NAME_PATTERN`] as the
+/// walk reads them.
+static WORKLOAD_NAME_TRAITS: ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
+    ::std::sync::LazyLock::new(|| {
+        length_and_pattern_traits(
+            WORKLOAD_NAME_MIN_LEN,
+            WORKLOAD_NAME_MAX_LEN,
+            WORKLOAD_NAME_PATTERN,
+        )
+    });
+
+/// A catalogue key, as the member every request names a workload on carries it. See
+/// [`restated_member_schema`] and [`is_workload_name`].
+static WORKLOAD_NAME_SCHEMA: ::std::sync::LazyLock<::aws_smithy_schema::Schema> =
+    ::std::sync::LazyLock::new(|| {
+        restated_member_schema(
+            "com.amazonaws.launchwizard#WorkloadName",
+            "workloadName",
+            &WORKLOAD_NAME_TRAITS,
+        )
+    });
+
+/// Whether `label` has the shape of a `WorkloadName` — the catalogue key the icon
+/// address of an entry carries ([`workload_icons::workload_in_icon_path`]).
+///
+/// Judged by [`WORKLOAD_NAME_SCHEMA`], so the rule the icon address round-trips is the
+/// one statement of it this crate holds, read by the same constraint walk that judges
+/// the `workloadName` a request carries.
+pub fn is_workload_name(label: &str) -> bool {
+    satisfies(&WORKLOAD_NAME_SCHEMA, label)
+}
 
 /// The rule a deployment NAME is judged by on the SERVER: a leading letter followed by
 /// one or more alphanumerics.
