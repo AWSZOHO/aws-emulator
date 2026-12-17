@@ -49,6 +49,10 @@ mod build_action;
 /// `state/driver/image_source.rs`.
 mod image_source;
 pub use image_source::{resolved_ecr_source_revisions, StartedSourceRevision};
+/// Which object VERSION an Amazon S3 source action is sourcing when an execution starts,
+/// in `state/driver/s3_source.rs`.
+mod s3_source;
+pub use s3_source::resolved_s3_source_revisions;
 
 /// The `ActionCategory` of an action that waits for a human decision.
 ///
@@ -80,6 +84,13 @@ const PROVIDER_CODE_BUILD: &str = "CodeBuild";
 
 /// The `provider` of an action whose work is an invocation of a Lambda function.
 const PROVIDER_LAMBDA: &str = "Lambda";
+
+/// The configuration key naming the bucket an Amazon S3 source action reads
+/// (CodePipeline's action-structure reference for the Amazon S3 source action).
+const CONFIG_S3_BUCKET: &str = "S3Bucket";
+
+/// The configuration key naming the object an Amazon S3 source action reads.
+const CONFIG_S3_OBJECT_KEY: &str = "S3ObjectKey";
 
 /// The configuration key naming the repository a CodeCommit source action reads
 /// (CodePipeline's action-structure reference for the CodeCommit source action).
@@ -1204,8 +1215,10 @@ fn start_action(
     }
 
     if category == CATEGORY_SOURCE && provider == PROVIDER_S3 {
-        let (Some(bucket), Some(declared_key)) = (config.get("S3Bucket"), config.get("S3ObjectKey"))
-        else {
+        let (Some(bucket), Some(declared_key)) = (
+            config.get(CONFIG_S3_BUCKET),
+            config.get(CONFIG_S3_OBJECT_KEY),
+        ) else {
             fail_action(
                 action,
                 FAILURE_CONFIGURATION_ERROR,
@@ -1235,8 +1248,15 @@ fn start_action(
             .collect();
         // The object this run reads: the key the declaration states, under the key an
         // `S3_OBJECT_KEY` override names instead, at the version an
-        // `S3_OBJECT_VERSION_ID` override pins — and otherwise at the object's CURRENT
-        // version, because nothing pinned one.
+        // `S3_OBJECT_VERSION_ID` override pins — and otherwise at the version the object
+        // held when this execution STARTED, which is the revision this execution sources.
+        // Only an object with no version at the start — one in a bucket that holds none,
+        // or one the start could not read — leaves the run reading the object's CURRENT
+        // version, because nothing settled one for it.
+        let started_version = match &pinned_source {
+            PinnedRevision::Held(version) => Some(version.clone()),
+            PinnedRevision::Empty | PinnedRevision::NotAsked => None,
+        };
         action.claimed = Some(now);
         return Some(Job::S3Source {
             execution_id,
@@ -1244,7 +1264,7 @@ fn start_action(
             action: index,
             bucket: bucket.clone(),
             key: pin.key.unwrap_or_else(|| declared_key.clone()),
-            version_id: pin.version_id,
+            version_id: pin.version_id.or(started_version),
             outputs,
         });
     }
@@ -2261,7 +2281,9 @@ const ABSENT_PUBLISHED_MESSAGE: &str = "null";
 /// so only a revision one of them really holds is ever recorded. A CodeCommit source whose
 /// branch holds no commit is recorded as holding NONE, which is what tells the action's own
 /// run that this execution has no revision to source; an Amazon ECR action whose image
-/// cannot be resolved contributes nothing, and its run resolves the tag itself.
+/// cannot be resolved contributes nothing, and its run resolves the tag itself, as does an
+/// Amazon S3 action whose object the start could not read or whose bucket holds no versions
+/// for it ([`s3_source`]).
 pub async fn resolved_source_revisions(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -2270,6 +2292,9 @@ pub async fn resolved_source_revisions(
 ) -> Vec<StartedSourceRevision> {
     let mut resolved =
         image_source::resolved_ecr_source_revisions(callback, region, declaration).await;
+    resolved.extend(
+        s3_source::resolved_s3_source_revisions(callback, region, declaration, overrides).await,
+    );
     let code_commit = code_commit_client(callback, region);
     for action in declaration
         .stages
@@ -2319,6 +2344,9 @@ pub async fn resolved_source_revisions(
                 .map(|artifact| artifact.name)
                 .collect(),
             revision_id,
+            // What a commit IS is the commit's own message, which the run that reads the
+            // repository's files at it resolves; the start reads only the branch's tip.
+            revision_summary: None,
         });
     }
     resolved
@@ -2862,6 +2890,29 @@ const S3_SOURCE_SUMMARY_PREFIX: &str = "Amazon S3 version id: ";
 /// lookup is too.
 const S3_REVISION_SUMMARY_METADATA_KEY: &str = "codepipeline-artifact-revision-summary";
 
+/// What the Amazon S3 source provider says the revision of one object IS: the content of
+/// the object's own revision-summary metadata key ([`S3_REVISION_SUMMARY_METADATA_KEY`])
+/// when it carries one, and otherwise the words that provider names a version by
+/// ([`S3_SOURCE_SUMMARY_PREFIX`] and the version itself).
+///
+/// One helper for the START that resolves which version an execution sources
+/// ([`s3_source`]) and for the RUN that delivers it, so the summary an execution reports
+/// before its source action has run is the one that action then reports.
+fn s3_revision_summary(
+    metadata: Option<&::std::collections::HashMap<String, String>>,
+    version: Option<&str>,
+) -> Option<String> {
+    // User-defined metadata keys are carried in headers, which are case insensitive, so
+    // the lookup is too.
+    let stated = metadata
+        .into_iter()
+        .flatten()
+        .find(|(name, _)| name.eq_ignore_ascii_case(S3_REVISION_SUMMARY_METADATA_KEY))
+        .map(|(_, content)| content.clone());
+    revision_summary(stated)
+        .or_else(|| version.map(|version| format!("{S3_SOURCE_SUMMARY_PREFIX}{version}")))
+}
+
 /// Read the source object and write it into the artifact store.
 async fn run_source(
     client: &::aws_sdk_s3::Client,
@@ -2883,15 +2934,10 @@ async fn run_source(
     };
     let version = object.version_id().map(str::to_string);
     let etag = object.e_tag().map(|etag| etag.trim_matches('"').to_string());
-    // What the OBJECT says its revision is, when its owner put it there: the content of
-    // the object's own `codepipeline-artifact-revision-summary` metadata key
-    // ([`S3_REVISION_SUMMARY_METADATA_KEY`]).
-    let stated_summary = object
-        .metadata()
-        .into_iter()
-        .flatten()
-        .find(|(name, _)| name.eq_ignore_ascii_case(S3_REVISION_SUMMARY_METADATA_KEY))
-        .map(|(_, content)| content.clone());
+    // What the provider SAYS the revision it resolved is: the object's own revision
+    // summary when it states one, and otherwise the words the S3 source provider names a
+    // version by ([`s3_revision_summary`]).
+    let summary = s3_revision_summary(object.metadata(), version.as_deref());
     // The object's bytes, held to what one artifact may carry
     // ([`bounded_object_bytes`]). `Bytes` is reference counted, so the clone each output
     // below is handed is a handle on this one buffer rather than a second copy of it.
@@ -2945,11 +2991,6 @@ async fn run_source(
     // an object in a bucket that holds no versions. What the provider SAYS that revision
     // is travels with it: the object's own revision-summary metadata when it carries
     // some, and otherwise the words the S3 source provider names a version by.
-    let summary = revision_summary(stated_summary).or_else(|| {
-        version
-            .as_ref()
-            .map(|version| format!("{S3_SOURCE_SUMMARY_PREFIX}{version}"))
-    });
     let revision = version.clone().or_else(|| etag.clone()).map(|id| {
         super::execution::ResolvedRevision {
             id,

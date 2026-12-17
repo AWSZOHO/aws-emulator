@@ -96,7 +96,11 @@ mod blocker_declarations;
 /// What one ACTION EXECUTION reports: the record `ListActionExecutions` pages through,
 /// and the status an action carries while its own run has reported no outcome.
 mod action_executions;
+/// What an execution reports about the revisions it was STARTED for, projected the same
+/// way for every call that starts one.
+mod started_revisions;
 pub use action_executions::*;
+pub use started_revisions::*;
 pub use blocker_declarations::*;
 pub use declaration_defaults::*;
 pub use job_records::*;
@@ -3649,10 +3653,15 @@ pub fn start_execution(
             })
             .collect(),
         variables,
-        // Nothing pinned a revision and no source action has resolved one yet, so the
-        // execution carries none until one does.
-        source_revisions: Vec::new(),
-        source_artifact_revisions: BTreeMap::new(),
+        // The revisions this execution runs, as the start resolved them from the sources
+        // themselves: an execution reports the revision it was started for from the
+        // instant it exists (`state::started_revisions`). This start states none of its
+        // own, so there is no override to report beside them.
+        source_revisions: started_source_revisions(started_revisions, &[]),
+        // Which ARTIFACT each of those revisions belongs to, so the execution reports the
+        // revision it is running before the action that produces that artifact from it has
+        // run.
+        source_artifact_revisions: started_artifact_revisions(started_revisions),
         // What each source held when this execution started, as the caller resolved it
         // before taking this guard: empty for a start that could not ask the sources at
         // all, whose actions then resolve their own revisions when they run.

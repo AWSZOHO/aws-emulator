@@ -287,6 +287,31 @@ impl Emulator {
         let (status, _, body) = self.s3("GET", &format!("/{bucket}/{key}"), &[], b"").await;
         (status, body.to_vec())
     }
+
+    /// Move every step the execution `execution` still owes to `at`, so a suite decides
+    /// when its actions run instead of racing the clock for them.
+    ///
+    /// `pub(crate)` with the harness: a suite that must land a change BETWEEN the start of
+    /// an execution and the run of its source action holds the steps this way rather than
+    /// waiting a fixed time for them.
+    pub(crate) fn hold_steps_of(&self, case: &str, execution: &str, at: std::time::SystemTime) {
+        let state = self
+            .engine
+            .state::<service_com_amazonaws_codepipeline_codepipeline_20150709::state::ComAmazonawsCodepipelineCodepipeline20150709State>();
+        let mut store = state.lock();
+        let record = store
+            .executions
+            .get_mut(execution)
+            .unwrap_or_else(|| panic!("case {case:?}: the store must hold {execution}"));
+        for stage in &mut record.stages {
+            stage.entry_due = stage.entry_due.map(|_| at);
+            for action in &mut stage.actions {
+                if action.status.is_none() {
+                    action.due = Some(at);
+                }
+            }
+        }
+    }
 }
 
 /// A pipeline declaration from its stages.

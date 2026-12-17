@@ -320,55 +320,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                     .collect(),
                 variables,
-                source_revisions: source_overrides
-                    .iter()
-                    // `SourceRevisionOverride` carries a `revisionType` naming what kind
-                    // of revision the value is (a commit id, an object version); the
-                    // `SourceRevision` the listing reports models only the revision
-                    // itself, so the override's value becomes the recorded revision id.
-                    // What the value PINS is decided by that type, which is why the
-                    // overrides themselves are kept below.
-                    .map(|source_override| SourceRevision {
-                        action_name: source_override.action_name.clone(),
-                        revision_id: Some(source_override.revision_value.clone()),
-                        revision_summary: None,
-                        revision_url: None,
-                    })
-                    // Beside them, the revisions this start RESOLVED from the sources
-                    // themselves — for an action the request overrode, the override is
-                    // the revision in force, so the resolved one is not recorded for it.
-                    .chain(
-                        started_revisions
-                            .iter()
-                            .filter(|resolved| {
-                                !source_overrides.iter().any(|source_override| {
-                                    source_override.action_name == resolved.action_name
-                                })
-                            })
-                            // A source the start asked and found with no revision at all
-                            // has none to report for the action.
-                            .filter_map(|resolved| {
-                                Some(SourceRevision {
-                                    action_name: resolved.action_name.clone(),
-                                    revision_id: Some(resolved.revision_id.clone()?),
-                                    revision_summary: None,
-                                    revision_url: None,
-                                })
-                            }),
-                    )
-                    .collect(),
+                source_revisions: crate::state::started_source_revisions(
+                    &started_revisions,
+                    &source_overrides,
+                ),
                 // Which ARTIFACT each resolved revision belongs to, so the execution
                 // reports the revision it is running before the action that produces that
                 // artifact from it has run.
-                source_artifact_revisions: started_revisions
-                    .iter()
-                    .flat_map(|resolved| {
-                        let revision_id = resolved.revision_id.clone();
-                        resolved.artifact_names.iter().filter_map(move |name| {
-                            Some((name.clone(), revision_id.clone()?))
-                        })
-                    })
-                    .collect(),
+                source_artifact_revisions: crate::state::started_artifact_revisions(
+                    &started_revisions,
+                ),
                 // What each source held when this execution started, which is the revision
                 // its action sources (`state::PipelineExecutionRecord`).
                 started_source_revisions: started_revisions

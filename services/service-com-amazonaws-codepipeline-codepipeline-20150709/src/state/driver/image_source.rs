@@ -36,9 +36,14 @@ pub struct StartedSourceRevision {
     /// The `OutputArtifact$name`s that action produces from it.
     pub artifact_names: Vec<String>,
     /// The revision the source held at that instant — an Amazon ECR source action's is the
-    /// image's digest, a CodeCommit one's the branch's tip commit — or `None` when the
-    /// start asked that source and it held none.
+    /// image's digest, a CodeCommit one's the branch's tip commit, an Amazon S3 one's the
+    /// object's version — or `None` when the start asked that source and it held none.
     pub revision_id: Option<String>,
+    /// What the provider that holds it SAYS that revision is, when it says anything: the
+    /// content of a source object's revision-summary metadata key, the words the Amazon S3
+    /// source provider names a version by. `None` where the provider states none at the
+    /// start, which is what leaves the summary to the run that resolves it.
+    pub revision_summary: Option<String>,
 }
 
 /// The revision each Amazon ECR source action of `declaration` is sourcing AT THIS INSTANT:
@@ -112,6 +117,8 @@ pub async fn resolved_ecr_source_revisions(
                 .map(|artifact| artifact.name)
                 .collect(),
             revision_id: Some(digest),
+            // A digest identifies its own change and the registry states no summary for it.
+            revision_summary: None,
         });
     }
     resolved
