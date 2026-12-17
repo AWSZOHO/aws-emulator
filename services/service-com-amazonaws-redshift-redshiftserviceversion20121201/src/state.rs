@@ -41,7 +41,7 @@
 //! on a listener this emulator opens for the cluster's PostgreSQL wire and
 //! reported only once the cluster is serving, see [`attach_cluster_endpoint`]),
 //! and the clock-owed `creating` -> `available` transitions (see
-//! [`PROVISIONING_SPAN`]) and the faster in-place `modifying` -> `available` one
+//! [`PROVISIONING_SPAN`]) and the in-place `modifying` -> `available` one
 //! an IAM role change owes (see [`IAM_ROLE_APPLY_SPAN`]), every one of them
 //! measured against the emulator's own clock (see [`Clock`]) rather than against
 //! the process clock.
@@ -171,6 +171,8 @@ mod node_configurations;
 /// in-process clock that keeps publishing them. Re-exported below, so a handler
 /// reaches it as `crate::state::…` like every other part of this store.
 pub mod cluster_metrics;
+mod usage_limits;
+pub use usage_limits::*;
 
 pub use cluster_metrics::*;
 
@@ -207,32 +209,53 @@ pub use time_intervals::*;
 /// that minted it.
 ///
 /// The span is the emulator's own choice — AWS documents no provisioning
-/// duration — and is deliberately non-zero, so a caller that acts immediately
-/// after the starting call still observes the transient `creating` state. The
-/// due instant is stored and nothing ever sleeps for it.
-pub const PROVISIONING_SPAN: Duration = Duration::from_millis(500);
+/// duration — and it is the FINEST span this emulator's clock keeps: the settled
+/// status is owed from the first instant AFTER the call that announced the
+/// transient one. That call renders the record it has just written, so
+/// `CreateCluster` still answers `creating`, `CreateClusterSnapshot` still
+/// answers a snapshot being taken and `DeleteCluster` still answers `deleting`;
+/// every later call that REPORTS on the record materialises what the clock owes
+/// it by then
+/// ([`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`]) — the
+/// one write a report may make, because it was due whether or not anybody
+/// called.
+///
+/// Why the finest one: a client drives this lifecycle by polling a read on an
+/// interval of ITS own choosing, so whether it EVER observes the settled status
+/// has to depend on how many times it READS and not on how much wall-clock time
+/// its loop is given. Over a loopback endpoint the read that follows the
+/// announcing call lands milliseconds later, so any span a later request could
+/// still out-wait costs such a client a whole poll interval per leg — and a
+/// client that reads once, straight after the create (the wait-then-use shape),
+/// never leaves the transient status at all.
+///
+/// BOTH sides of every transition stay observable all the same, because the
+/// clock this span is measured against can be STOPPED
+/// (`::service_common::clock::stop`): a stopped clock stands where the
+/// announcing call read it, which is before the due instant, so the transient
+/// status and the state gates that go with it stay reported for as long as the
+/// clock stands still — however long the host takes over the calls inside the
+/// window. The due instant is stored and nothing ever sleeps for it.
+pub const PROVISIONING_SPAN: Duration = Duration::from_nanos(1);
 
 /// How long after the call that asks for it an IN-PLACE configuration change
 /// falls due: a cluster reported `modifying` because its IAM role set changed
 /// becomes `available` again, and each association leaves `adding` / `removing`,
 /// this long after the `ModifyClusterIamRoles` call that asked for it.
 ///
-/// Much shorter than [`PROVISIONING_SPAN`], and for the same reason the two
-/// spans exist at all: Amazon Redshift documents neither duration, so each is
-/// this emulator's own compression of one — and the compression keeps their ORDER
-/// and their ratio. Provisioning a new cluster is the slow one; applying a role
-/// change to a cluster that is already running is the fast one, and it has to
-/// land inside the gap between one call of a client's poll loop and the next. A
-/// client reconciling a cluster's roles attaches one, polls until the association
-/// is `in-sync`, and repeats that per role; if one change outlived a poll gap,
-/// every change would cost that client a whole poll interval for work the service
-/// has nothing left to do.
+/// The same span as [`PROVISIONING_SPAN`], and for the same reason: Amazon
+/// Redshift documents neither duration, and every transition this service owes
+/// is owed from the first instant after the call that announced it, so a client
+/// reconciling a cluster's roles — attach one, poll until the association is
+/// `in-sync`, repeat per role — pays one READ per leg rather than a poll
+/// interval of wall-clock time for work the service has nothing left to do.
 ///
-/// Non-zero, so the transient `modifying` status and the transient `ApplyStatus`
-/// are reported by the call that asked for the change — which is where a client
-/// reads them, and what makes the change observable at all. The due instant is
-/// stored and nothing ever sleeps for it.
-pub const IAM_ROLE_APPLY_SPAN: Duration = Duration::from_millis(1);
+/// Named apart from [`PROVISIONING_SPAN`] because it is a different transition:
+/// the transient `modifying` status and the transient `ApplyStatus` are reported
+/// by the call that asked for the change, which is where a client reads them,
+/// and are held open for as long as the emulator's clock stands still. The due
+/// instant is stored and nothing ever sleeps for it.
+pub const IAM_ROLE_APPLY_SPAN: Duration = PROVISIONING_SPAN;
 
 /// The default `DBName` when `CreateCluster` does not carry one.
 ///
@@ -2338,63 +2361,6 @@ pub const RESOURCE_POLICY_NOT_FOUND: &str = "The requested resource policy doesn
 /// you will receive an error and the attempt will fail."
 pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 
-/// `UsageLimit$Period` when `CreateUsageLimit` names none.
-///
-/// Source: `smithy_query(query="doc", shape="CreateUsageLimitMessage",
-/// member="Period")` — "The default is monthly."
-pub const DEFAULT_USAGE_LIMIT_PERIOD: &str = "monthly";
-
-/// `UsageLimit$BreachAction` when `CreateUsageLimit` names none.
-///
-/// Source: `smithy_query(query="doc", shape="CreateUsageLimitMessage",
-/// member="BreachAction")` — "The default is log."
-pub const DEFAULT_USAGE_LIMIT_BREACH_ACTION: &str = "log";
-
-/// The `LimitType` each `FeatureType` is limited by, which is a property of the
-/// FEATURE rather than a choice: a feature metered in minutes takes `time`, one
-/// metered in terabytes takes `data-scanned`.
-///
-/// Source: `smithy_query(query="doc", shape="CreateUsageLimitMessage",
-/// member="LimitType")` — "If FeatureType is spectrum, then LimitType must be
-/// data-scanned. If FeatureType is concurrency-scaling, then LimitType must be
-/// time. If FeatureType is cross-region-datasharing, then LimitType must be
-/// data-scanned. If FeatureType is extra-compute-for-automatic-optimization,
-/// then LimitType must be time." The keys are every value of
-/// `UsageLimitFeatureType`.
-pub const USAGE_LIMIT_FEATURE_LIMIT_TYPES: [(&str, &str); 4] = [
-    ("spectrum", "data-scanned"),
-    ("concurrency-scaling", "time"),
-    ("cross-region-datasharing", "data-scanned"),
-    ("extra-compute-for-automatic-optimization", "time"),
-];
-
-/// The one `LimitType` this feature may be limited by, or `None` for a feature
-/// the model does not declare.
-pub fn usage_limit_type_of_feature(feature_type: &str) -> Option<&'static str> {
-    USAGE_LIMIT_FEATURE_LIMIT_TYPES
-        .iter()
-        .find(|(feature, _)| *feature == feature_type)
-        .map(|(_, limit_type)| *limit_type)
-}
-
-/// A fresh `UsageLimitId`.
-///
-/// A usage limit is "identified by the returned usage limit identifier"
-/// (`smithy_query(query="doc", operation="CreateUsageLimit")`): the id is minted
-/// by the service, carries nothing from the request, and is what every later
-/// call names the limit by — so it is drawn per call rather than derived from
-/// the limit's own values, and the minted id is STORED so every read of that
-/// limit reports the same one.
-///
-/// Minted by the same generator this crate already uses for its other
-/// wire-visible 8-4-4-4-12 lowercase-hex value, the awsQuery envelope's
-/// `<RequestId>`: a per-process sequence number digested with the wall clock, so
-/// two limits created in the same nanosecond still get different ids and no new
-/// dependency is needed.
-pub fn new_usage_limit_id() -> String {
-    crate::service::query_error_envelope::new_request_id()
-}
-
 /// The `IdcOnboardStatus` of a registered Query Editor (QEV2) IAM Identity
 /// Center application.
 ///
@@ -2694,10 +2660,12 @@ pub const STORE_UNAVAILABLE: &str =
 ///
 /// The span is the emulator's own choice, for the same reason and with the same
 /// shape as [`PROVISIONING_SPAN`]: Amazon Redshift documents no duration for a
-/// registration change, and the span is deliberately non-zero so a caller that
-/// polls the cluster straight after the call still observes the change being
-/// applied. The due instant is stored and nothing ever sleeps for it.
-pub const NAMESPACE_REGISTRATION_SPAN: Duration = Duration::from_millis(500);
+/// registration change, and the change is owed from the first instant after the
+/// call that announced it — that call reports the cluster being modified, and a
+/// read taken after it reports the change applied, so a polling client pays one
+/// read rather than a wall-clock wait. The due instant is stored and nothing
+/// ever sleeps for it.
+pub const NAMESPACE_REGISTRATION_SPAN: Duration = PROVISIONING_SPAN;
 
 /// How many namespace registrations the store holds before
 /// `RegisterNamespace` refuses to record another one.

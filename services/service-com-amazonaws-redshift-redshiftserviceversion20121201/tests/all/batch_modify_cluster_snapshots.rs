@@ -329,8 +329,10 @@ async fn only_the_named_snapshots_are_modified() {
 #[tokio::test]
 async fn an_entry_that_cannot_be_acted_on_is_reported_per_entry() {
     let emulator = seeded_emulator(&["batch-good"]).await;
-    // A snapshot still being taken: minted after the seed's wait, so its
-    // clock-owed transition is not due yet.
+    // A snapshot still being taken: minted with the clock STOPPED, so its
+    // clock-owed transition stays undue for as long as the table takes rather
+    // than for as long as the host takes over the calls inside the span.
+    emulator.stop_clock();
     let pending = emulator
         .call(
             "CreateClusterSnapshot",
@@ -367,8 +369,8 @@ async fn an_entry_that_cannot_be_acted_on_is_reported_per_entry() {
     // entry naming nothing at all, a snapshot still being taken, one Redshift
     // took on its own schedule, and one whose window the requested period has
     // already ended.
-    // The `creating` row runs FIRST: that state is transient by design, so it is
-    // asserted before the clock-owed transition can fall due.
+    // The `creating` row names a state that is transient by design, which the
+    // stopped clock above holds open for the whole table.
     let rows: Vec<FailureCase> = vec![
         (
             "a snapshot still being created",

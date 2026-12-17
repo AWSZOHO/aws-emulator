@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! Every clock-owed transition of this service is due by the time the caller's
+//! NEXT read of the resource is served.
+//!
+//! The RULE under test, over every resource of this service that is announced in
+//! a transient status: the call that announces the transition reports the
+//! transient status on its own answer, and the settled status is owed from the
+//! instant after that call — so the FIRST read a client takes afterwards reports
+//! the resource settled, and whether a client ever observes the settled status
+//! depends on how many times it READS rather than on how much wall-clock time its
+//! poll loop is given. A client that creates a cluster and reads it back once —
+//! the wait-then-use shape — must find it serving, because everything scoped to
+//! the cluster (its usage limits, its endpoint, a resize) is admitted only once
+//! it is.
+//!
+//! The table spans what the rule generalises over: WHICH call announces the work
+//! (a create, a restart, a key rotation, a suspension, a resumption, a snapshot,
+//! a managed VPC endpoint), which RESOURCE carries the status (the cluster, a
+//! snapshot of it, an endpoint on it) and which MEMBER reports it
+//! (`ClusterStatus`, `Status`, `EndpointStatus`) — not the one recorded create.
+//!
+//! Both halves are asserted over that same table:
+//!
+//! * with the emulator's clock RUNNING, the read after the announcing call
+//!   reports the settled status — the half the service owes a polling client;
+//! * with the clock STOPPED, the same read reports the transient status still,
+//!   and the advance across the span is what settles it — the half that keeps the
+//!   transient status, and the state gates that go with it, observable.
+//!
+//! Nothing here sleeps or measures elapsed time: the clock the transitions are
+//! decided against is this emulator's own, and the stopped half crosses the span
+//! by moving it rather than by waiting for it.
+//!
+//! The harness is shared with [`crate::cluster_lifecycle`], which owns it.
+
+use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
+
+use crate::cluster_lifecycle::{Emulator, HARNESS_MASTER_PASSWORD};
+
+/// The cluster every row acts on, and the resources the later rows hang off it.
+const CLUSTER: &str = "next-read-cluster";
+/// The snapshot one row takes of [`CLUSTER`].
+const SNAPSHOT: &str = "next-read-snap";
+/// The Redshift-managed VPC endpoint one row publishes for [`CLUSTER`].
+const ENDPOINT: &str = "next-read-endpoint";
+
+/// One row: a call that announces a clock-owed transition, the read that reports
+/// the resource it announced, the member carrying the status and the two values
+/// that member takes on either side of the due instant.
+struct Transition {
+    /// What the row is, for every assertion message.
+    case: &'static str,
+    /// The call that announces the transition.
+    action: &'static str,
+    /// Its request parameters.
+    params: Vec<(&'static str, &'static str)>,
+    /// The reporting call a client reads the resource back through.
+    read_action: &'static str,
+    /// Its request parameters.
+    read_params: Vec<(&'static str, &'static str)>,
+    /// The element the resource reports its status in.
+    member: &'static str,
+    /// The status the announcing call itself reports.
+    transient: &'static str,
+    /// The status the transition settles to.
+    settled: &'static str,
+}
+
+/// The rows, in the order one cluster walks them: each row acts on the state the
+/// row before it settled into.
+fn transitions() -> Vec<Transition> {
+    let cluster = vec![("ClusterIdentifier", CLUSTER)];
+    vec![
+        Transition {
+            case: "a cluster being provisioned",
+            action: "CreateCluster",
+            params: vec![
+                ("ClusterIdentifier", CLUSTER),
+                ("NodeType", "ra3.xlplus"),
+                ("MasterUsername", "adminuser"),
+                ("MasterUserPassword", HARNESS_MASTER_PASSWORD),
+                ("ClusterType", "single-node"),
+                // The key rotation row below is admitted only on a cluster whose
+                // data is encrypted.
+                ("Encrypted", "true"),
+            ],
+            read_action: "DescribeClusters",
+            read_params: cluster.clone(),
+            member: "ClusterStatus",
+            transient: state::STATUS_CREATING,
+            settled: state::STATUS_AVAILABLE,
+        },
+        Transition {
+            case: "a cluster being restarted",
+            action: "RebootCluster",
+            params: cluster.clone(),
+            read_action: "DescribeClusters",
+            read_params: cluster.clone(),
+            member: "ClusterStatus",
+            transient: state::STATUS_REBOOTING,
+            settled: state::STATUS_AVAILABLE,
+        },
+        Transition {
+            case: "a cluster whose encryption key is being rotated",
+            action: "RotateEncryptionKey",
+            params: cluster.clone(),
+            read_action: "DescribeClusters",
+            read_params: cluster.clone(),
+            member: "ClusterStatus",
+            transient: state::STATUS_ROTATING_KEYS,
+            settled: state::STATUS_AVAILABLE,
+        },
+        Transition {
+            case: "a cluster whose compute is being suspended",
+            action: "PauseCluster",
+            params: cluster.clone(),
+            read_action: "DescribeClusters",
+            read_params: cluster.clone(),
+            member: "ClusterStatus",
+            transient: state::STATUS_PAUSING,
+            settled: state::STATUS_PAUSED,
+        },
+        Transition {
+            case: "a cluster whose compute is being brought back",
+            action: "ResumeCluster",
+            params: cluster.clone(),
+            read_action: "DescribeClusters",
+            read_params: cluster.clone(),
+            member: "ClusterStatus",
+            transient: state::STATUS_RESUMING,
+            settled: state::STATUS_AVAILABLE,
+        },
+        Transition {
+            case: "a snapshot being taken of the cluster",
+            action: "CreateClusterSnapshot",
+            params: vec![
+                ("SnapshotIdentifier", SNAPSHOT),
+                ("ClusterIdentifier", CLUSTER),
+            ],
+            read_action: "DescribeClusterSnapshots",
+            read_params: vec![("SnapshotIdentifier", SNAPSHOT)],
+            member: "Status",
+            transient: state::STATUS_CREATING,
+            settled: state::STATUS_AVAILABLE,
+        },
+        Transition {
+            case: "a managed VPC endpoint being published for the cluster",
+            action: "CreateEndpointAccess",
+            params: vec![
+                ("EndpointName", ENDPOINT),
+                ("ClusterIdentifier", CLUSTER),
+                ("SubnetGroupName", state::DEFAULT_CLUSTER_SUBNET_GROUP),
+            ],
+            read_action: "DescribeEndpointAccess",
+            read_params: vec![("EndpointName", ENDPOINT)],
+            member: "EndpointStatus",
+            transient: state::ENDPOINT_STATUS_CREATING,
+            settled: state::ENDPOINT_STATUS_ACTIVE,
+        },
+    ]
+}
+
+/// Make `row`'s announcing call and assert it reports the transient status on
+/// its own answer — the span is never zero, so the transient status is always on
+/// the wire of the call that starts the work.
+async fn announce(emulator: &Emulator, row: &Transition) {
+    let announced = emulator.call(row.action, &row.params).await;
+    assert_eq!(
+        announced.status, 200,
+        "case {}: expected {} 200, got {} with body {}",
+        row.case, row.action, announced.status, announced.body
+    );
+    assert_eq!(
+        announced.text(row.member).as_deref(),
+        Some(row.transient),
+        "case {}: expected {} to answer {}={}, got {:?} with body {}",
+        row.case,
+        row.action,
+        row.member,
+        row.transient,
+        announced.text(row.member),
+        announced.body
+    );
+}
+
+/// The status `row`'s read reports now.
+async fn read_status(emulator: &Emulator, row: &Transition) -> Option<String> {
+    let read = emulator.call(row.read_action, &row.read_params).await;
+    assert_eq!(
+        read.status, 200,
+        "case {}: expected {} 200, got {} with body {}",
+        row.case, row.read_action, read.status, read.body
+    );
+    read.text(row.member)
+}
+
+/// On a RUNNING clock, the first read after the announcing call reports the
+/// resource settled: a client that reads once makes progress.
+#[tokio::test]
+async fn the_read_after_the_announcing_call_reports_the_settled_status() {
+    let emulator = Emulator::new();
+
+    for row in transitions() {
+        announce(&emulator, &row).await;
+        // The very FIRST read, with no wait of any kind between it and the call
+        // above: the settled status was owed from the instant after that call,
+        // so this read is where a client observes it.
+        let reported = read_status(&emulator, &row).await;
+        assert_eq!(
+            reported.as_deref(),
+            Some(row.settled),
+            "case {}: expected the read after {} to report {}={}, got {:?}",
+            row.case,
+            row.action,
+            row.member,
+            row.settled,
+            reported
+        );
+    }
+}
+
+/// On a STOPPED clock the same read reports the transient status still, and the
+/// advance across the span is what settles it: the transient side of every
+/// transition stays observable, however long the host takes over the calls
+/// inside it.
+#[tokio::test]
+async fn a_stopped_clock_holds_the_transient_status_open_until_the_span_is_crossed() {
+    let emulator = Emulator::new();
+    // Stopped BEFORE any work starts, so every due instant below is this clock's
+    // and the span is crossed only by the advances.
+    emulator.stop_clock();
+
+    for row in transitions() {
+        announce(&emulator, &row).await;
+        let inside = read_status(&emulator, &row).await;
+        assert_eq!(
+            inside.as_deref(),
+            Some(row.transient),
+            "case {}: expected the read inside the span to report {}={}, got {:?}",
+            row.case,
+            row.member,
+            row.transient,
+            inside
+        );
+
+        emulator.advance_clock(state::PROVISIONING_SPAN);
+        let past = read_status(&emulator, &row).await;
+        assert_eq!(
+            past.as_deref(),
+            Some(row.settled),
+            "case {}: expected the read past the due instant to report {}={}, got {:?}",
+            row.case,
+            row.member,
+            row.settled,
+            past
+        );
+    }
+}

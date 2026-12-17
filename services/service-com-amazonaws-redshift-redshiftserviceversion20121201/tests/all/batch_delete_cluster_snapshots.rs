@@ -168,7 +168,10 @@ async fn every_entry_of_one_list_is_decided_on_its_own() {
     let emulator = seeded_emulator(&["deletable-a", "deletable-b", "shared-one"]).await;
     seed_automated(&emulator, CLUSTER, "auto-one", state::STATUS_AVAILABLE);
     // A snapshot still being taken: its clock-owed transition is not due yet, so
-    // the entry naming it meets a snapshot that is not `available`.
+    // the entry naming it meets a snapshot that is not `available`. The clock is
+    // STOPPED first, so that stays true for the batch call however long the host
+    // takes to reach it.
+    emulator.stop_clock();
     let creating = emulator
         .call(
             "CreateClusterSnapshot",

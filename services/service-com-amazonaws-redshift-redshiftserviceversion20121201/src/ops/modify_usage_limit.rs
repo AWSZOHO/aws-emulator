@@ -179,14 +179,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // limit amount. For more information about this parameter, see
         // UsageLimit" (`smithy_query(query="doc",
         // shape="ModifyUsageLimitMessage", member="Amount")`) — so it satisfies
-        // the same rule: a limit amount is a positive number.
+        // the same rule, and is refused with the same sentence.
         if let Some(amount) = input.amount {
             if amount <= 0 {
                 return Err(ModifyUsageLimitErrorModeled::InvalidUsageLimitFault(
                     InvalidUsageLimitFault {
-                        message: Some(format!(
-                            "Invalid value for Amount: {amount}. The limit amount must be a positive number."
-                        )),
+                        message: Some(st::USAGE_LIMIT_NON_POSITIVE_AMOUNT.to_string()),
                     },
                 )
                 .into());
@@ -207,6 +205,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only the two members this operation takes can change, and an absent one
         // leaves the stored value alone: the limit's feature, limit type, period
         // and tags are not this call's to touch.
+        //
+        // The action is bounded by the same rule the create is: a feature of a
+        // cluster carries at most ONE limit that turns it off when it is
+        // breached, so a change that would make this limit a second such limit
+        // is refused rather than applied — otherwise the modify would be a way
+        // round the create's own refusal.
+        let limit = &store.usage_limits[position];
+        let cluster_identifier = limit.cluster_identifier.clone().unwrap_or_default();
+        let feature_type = limit.feature_type.clone().unwrap_or_default();
+        let already_disabling =
+            limit.breach_action.as_deref() == Some(st::USAGE_LIMIT_BREACH_ACTION_DISABLE);
+        if input.breach_action.as_deref() == Some(st::USAGE_LIMIT_BREACH_ACTION_DISABLE)
+            && !already_disabling
+            && st::feature_already_has_a_disabling_limit(
+                &store.usage_limits,
+                &cluster_identifier,
+                &feature_type,
+            )
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                st::USAGE_LIMIT_ONE_DISABLE_PER_FEATURE,
+            ));
+        }
+
         let limit = &mut store.usage_limits[position];
         if let Some(amount) = input.amount {
             limit.amount = Some(amount);

@@ -300,11 +300,12 @@ pub const RESERVED_NODE_STATE_ACTIVE: &str = "active";
 /// `PurchaseReservedNodeOffering` call that recorded it.
 ///
 /// The span is the emulator's own choice — Amazon Redshift documents no
-/// confirmation duration — and is deliberately non-zero, for the same reason as
-/// [`PROVISIONING_SPAN`]: a caller that reads the reservation straight after
-/// buying it still observes the transient state the purchase reported. The due
-/// instant is stored and nothing ever sleeps for it.
-pub const RESERVED_NODE_PAYMENT_SPAN: Duration = Duration::from_millis(500);
+/// confirmation duration — and is the same one as [`PROVISIONING_SPAN`], for the
+/// same reason: the confirmation is owed from the first instant after the
+/// purchase that announced it, so the purchase's own answer reports the
+/// transient state and the read a client takes next reports the reservation
+/// active. The due instant is stored and nothing ever sleeps for it.
+pub const RESERVED_NODE_PAYMENT_SPAN: Duration = PROVISIONING_SPAN;
 
 /// How many nodes a purchase reserves when the request names no `NodeCount`.
 ///
@@ -529,11 +530,11 @@ pub const RESERVED_NODE_EXCHANGE_STATUS_SUCCEEDED: &str = "SUCCEEDED";
 /// caller can see the exchange half applied.
 ///
 /// The span is the emulator's own choice — Amazon Redshift documents no exchange
-/// duration — and is deliberately non-zero, for the same reason as
-/// [`RESERVED_NODE_PAYMENT_SPAN`]: a caller that polls the exchange straight
-/// after asking for it still observes the transient status the accept reported.
-/// The due instant is stored and nothing ever sleeps for it.
-pub const RESERVED_NODE_EXCHANGE_SPAN: Duration = Duration::from_millis(500);
+/// duration — and is the same one as [`RESERVED_NODE_PAYMENT_SPAN`], for the
+/// same reason: the accept's own answer reports the transient status and the
+/// read a client takes next reports the exchange applied. The due instant is
+/// stored and nothing ever sleeps for it.
+pub const RESERVED_NODE_EXCHANGE_SPAN: Duration = PROVISIONING_SPAN;
 
 /// The node-type prefix of a cluster or snapshot whose reserved nodes
 /// reserved-node exchange covers: Amazon Redshift exchanges DS2 reservations

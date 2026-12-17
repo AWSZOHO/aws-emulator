@@ -53,6 +53,11 @@ async fn creating_emulator(snapshot: &str) -> Emulator {
         "case seed cluster {CLUSTER}: expected 200, got {} with body {}",
         created.status, created.body
     );
+    // The clock is STOPPED here, so the snapshot taken next stays in the
+    // transient status its own answer reports for as long as a case needs it,
+    // rather than for as long as the host takes over the calls inside the span.
+    // (The cluster's own transition fell due at the instant the stop read.)
+    emulator.stop_clock();
     let taken = emulator
         .call(
             "CreateClusterSnapshot",
@@ -74,8 +79,9 @@ async fn creating_emulator(snapshot: &str) -> Emulator {
 async fn seeded_emulator(snapshot: &str) -> Emulator {
     let emulator = creating_emulator(snapshot).await;
     // Only an `available` snapshot's settings can be changed, and the transition
-    // is due a span after the call that minted it.
-    tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+    // is due a span after the call that minted it — crossed by moving this
+    // emulator's own clock on rather than by waiting for it.
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     emulator
 }
 
@@ -419,7 +425,7 @@ async fn only_an_available_manual_snapshot_can_be_modified() {
     }
 
     // The snapshot the clock has since made available takes the same request.
-    tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     let later = modify(
         &emulator,
         &[

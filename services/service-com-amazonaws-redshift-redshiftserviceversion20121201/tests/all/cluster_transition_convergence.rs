@@ -5,19 +5,20 @@
 //! A mutating cluster call leaves work the service owes: the cluster reports
 //! `creating` / `modifying` / `rebooting`, and an IAM role association reports
 //! `adding` or `removing`. The RULE under test is one rule for all of them: each
-//! such transition becomes due a bounded span after the call that started it and
-//! is materialised by the next REPORTING call, so a caller that polls
+//! such transition becomes due the instant after the call that started it and is
+//! materialised by the next REPORTING call, so a caller that polls
 //! `DescribeClusters` — and makes no second mutating call — reaches the settled
-//! state in bounded time. A poll loop that cannot terminate is the defect this
-//! suite exists to catch: a client reconciling a cluster (Terraform's provider
-//! polls `ClusterAvailabilityStatus` and the `adding` -> `in-sync` convergence)
-//! then has no completion signal at all.
+//! state on the very next read. A poll loop that cannot terminate is the defect
+//! this suite exists to catch: a client reconciling a cluster (Terraform's
+//! provider polls `ClusterAvailabilityStatus` and the `adding` -> `in-sync`
+//! convergence) then has no completion signal at all.
 //!
-//! The span differs by what the call does, and the table asserts that too: a
-//! change applied IN PLACE to a cluster that is already running (its IAM role set)
-//! is settled by the time that client's next call arrives, so its loop ends on the
-//! first or second poll, while bringing a cluster UP — or rebooting it — takes the
-//! longer provisioning span and is seen in progress first.
+//! The transient status is still reported, and the table asserts that too: the
+//! call that asked for the change answers with the work in progress, whatever the
+//! change is — bringing a cluster up, rebooting it, or applying a role set to one
+//! that is already running — and the read after it answers the settled state, so
+//! no client pays a poll interval of wall-clock time for work the service has
+//! nothing left to do.
 //!
 //! The table spans the mutating calls that start such a transition — the create,
 //! an association, an association of an ARN naming a role that does not exist, a
@@ -101,18 +102,17 @@ async fn poll_until(
 /// association set the cluster must hold once the row has settled, and the most
 /// polls a client may need to SEE it settled.
 ///
-/// That last column is the rule's other half. Bringing a cluster UP is the slow
-/// transition, so a poll loop sees `creating` at least once before it settles
-/// (`None` — many polls, bounded only by the deadline). A change applied IN PLACE
-/// to a cluster that is already running settles inside the gap between one call of
-/// a client's loop and the next, so that loop is done on its first or second poll
-/// (`Some(2)`) rather than paying another whole poll interval.
+/// That last column is the rule's other half. Every transition this service owes
+/// is due from the instant after the call that announced it, so the FIRST read a
+/// client takes afterwards reports it settled — whether the row brings a cluster
+/// up, reboots it or applies a role set to one that is already running — and no
+/// row costs that client a second poll interval.
 type TransitionCase = (
     &'static str,
     &'static str,
     Vec<(String, String)>,
     &'static [&'static str],
-    Option<usize>,
+    usize,
 );
 
 /// `AddIamRoles` / `RemoveIamRoles` as the awsQuery form carries them: the list
@@ -174,21 +174,21 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
                 ("AutomatedSnapshotRetentionPeriod".to_string(), "1".to_string()),
             ],
             &[],
-            None,
+            1,
         ),
         (
             "one role associated",
             "ModifyClusterIamRoles",
             role_params(cluster, &[ROLE_COPY_UNLOAD], &[]),
             &[ROLE_COPY_UNLOAD],
-            Some(2),
+            1,
         ),
         (
             "an ARN naming a role that does not exist associated",
             "ModifyClusterIamRoles",
             role_params(cluster, &[ROLE_NONEXISTENT], &[]),
             &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT],
-            Some(2),
+            1,
         ),
         (
             "a third role associated and a default named in one call",
@@ -199,21 +199,21 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
                 params
             },
             &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT, ROLE_SPECTRUM],
-            Some(2),
+            1,
         ),
         (
             "several roles disassociated at once",
             "ModifyClusterIamRoles",
             role_params(cluster, &[], &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT, ROLE_SPECTRUM]),
             &[],
-            Some(2),
+            1,
         ),
         (
             "a reboot",
             "RebootCluster",
             vec![("ClusterIdentifier".to_string(), cluster.to_string())],
             &[],
-            None,
+            1,
         ),
     ];
 
@@ -226,8 +226,8 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
         );
         // A call that asked for a change leaves the service applying it, so it
         // reports work in progress rather than the settled state — the span is
-        // never zero, which is why a poll loop is the only way to see the end of
-        // it.
+        // never zero, so the transient status is on the wire of the call that
+        // started the work.
         assert_ne!(
             answered.text("ClusterStatus").as_deref(),
             Some(state::STATUS_AVAILABLE),
@@ -272,22 +272,14 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
                 "case {case:?}: expected {arn} to be settled, got {status:?}"
             );
         }
-        // How many polls that took is the rule's other half: an in-place change is
-        // settled by the time a client's next call arrives, so its loop ends on the
-        // first or second poll, while bringing the cluster up takes the longer span
-        // and is seen in progress first.
-        match most_polls {
-            Some(limit) => assert!(
-                polls <= limit,
-                "case {case:?}: expected an in-place change to be settled within {limit} \
-                 poll(s) at {POLL_INTERVAL:?}, took {polls}"
-            ),
-            None => assert!(
-                polls > 1,
-                "case {case:?}: expected the transient state to outlive a caller's next \
-                 request, but the first poll already reported it settled"
-            ),
-        }
+        // How many polls that took is the rule's other half: every transition is
+        // settled by the time a client's next call arrives, so its loop ends on
+        // the first poll rather than paying a whole poll interval.
+        assert!(
+            polls <= most_polls,
+            "case {case:?}: expected the transition to be settled within {most_polls} poll(s) \
+             at {POLL_INTERVAL:?}, took {polls}"
+        );
     }
 }
 

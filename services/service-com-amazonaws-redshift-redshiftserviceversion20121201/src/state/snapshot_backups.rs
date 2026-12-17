@@ -73,11 +73,11 @@ pub fn backup_megabytes(data_bytes: i64) -> f64 {
 /// `Snapshot$ElapsedTimeInSeconds` is measured in.
 ///
 /// The backup runs for as long as the snapshot is reported `creating`, which is
-/// [`PROVISIONING_SPAN`], rounded UP to the second the member is counted in: a
-/// backup that ran for part of a second ran, so it reports the second it ran in
-/// rather than claiming no time passed.
+/// [`PROVISIONING_SPAN`], rounded UP to the second the member is counted in — at
+/// least one: a backup that ran for part of a second ran, so it reports the
+/// second it ran in rather than claiming no time passed.
 fn completed_backup_seconds() -> i64 {
-    i64::try_from(PROVISIONING_SPAN.as_millis().div_ceil(1_000)).unwrap_or(1)
+    i64::try_from(PROVISIONING_SPAN.as_millis().div_ceil(1_000).max(1)).unwrap_or(1)
 }
 
 /// The accounting of a backup that is STILL BEING TAKEN, as of `now`.

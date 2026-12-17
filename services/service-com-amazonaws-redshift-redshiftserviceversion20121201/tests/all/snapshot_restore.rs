@@ -872,6 +872,12 @@ async fn only_an_available_snapshot_can_be_restored() {
         "case seed cluster: expected 200, got {} with body {}",
         created.status, created.body
     );
+    // The clock is STOPPED from here, so the snapshot's clock-owed transition
+    // stays open for as long as this case needs it rather than for as long as
+    // the host takes over the two calls inside the window. (The cluster's own
+    // transition fell due at the instant the stop read, so the snapshot is taken
+    // of a cluster that is serving.)
+    emulator.stop_clock();
     let snapshot = emulator
         .call(
             "CreateClusterSnapshot",
@@ -907,8 +913,9 @@ async fn only_an_available_snapshot_can_be_restored() {
         early.body
     );
 
-    // Once it is available the very same request succeeds.
-    tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+    // Once it is available the very same request succeeds: the span is crossed by
+    // advancing this emulator's own clock, not by waiting for it.
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     let late = emulator
         .call(
             "RestoreFromClusterSnapshot",

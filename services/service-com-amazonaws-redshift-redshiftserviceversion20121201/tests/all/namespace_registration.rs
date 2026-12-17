@@ -481,9 +481,10 @@ type RefusalCase = (
 async fn a_namespace_that_cannot_take_a_registration_change_is_refused() {
     let emulator = Emulator::new();
 
-    // One cluster this account holds and the service is still provisioning,
-    // created LAST of the seeds so its transient state has not fallen due while
-    // the table runs.
+    // One cluster this account holds and the service is still provisioning. The
+    // clock is STOPPED first, so the transient state stays open for as long as
+    // the table takes rather than for as long as the host takes over it.
+    emulator.stop_clock();
     let created = emulator.create_minimal("register-provisioning").await;
     assert_eq!(
         created.status, 200,

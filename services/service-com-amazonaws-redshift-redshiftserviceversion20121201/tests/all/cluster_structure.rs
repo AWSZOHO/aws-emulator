@@ -279,6 +279,11 @@ async fn a_reported_cluster_carries_every_member_derived_from_its_configuration(
         created_subnet_group.status, created_subnet_group.body
     );
 
+    // The clock is STOPPED from here, so every row's cluster stays in the state
+    // its own create reported while the loop reads it back — the transient side
+    // of the clock-owed transition stays open however long the host takes over
+    // the rows, and the advance below crosses it for all of them at once.
+    emulator.stop_clock();
     for (index, case) in cases.iter().enumerate() {
         let identifier = format!("structure-{index:02}");
         let mut params = required(&identifier);

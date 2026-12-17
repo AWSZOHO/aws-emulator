@@ -935,6 +935,11 @@ async fn the_associated_clusters_are_the_clusters_that_name_the_schedule() {
         );
     }
 
+    // The clock is STOPPED from here, so the cluster's provisioning transition —
+    // and with it the association still being applied — stays open for as long as
+    // this case needs it rather than for as long as the host takes over the read
+    // inside the window.
+    emulator.stop_clock();
     let cluster = emulator
         .call(
             "CreateCluster",
@@ -975,10 +980,12 @@ async fn the_associated_clusters_are_the_clusters_that_name_the_schedule() {
         Some(state::SCHEDULE_ASSOCIATION_STATE_MODIFYING),
     );
 
-    // The provisioning transition is owed by the clock, so the read is taken
-    // again until the association reports itself applied rather than after a
-    // fixed wait: nothing sleeps for the span inside the handler, and a loaded
-    // host only costs this loop more polls.
+    // The provisioning transition is owed by the clock, which this case moves on
+    // across the span rather than waiting for it; the read is then taken again
+    // until the association reports itself applied rather than after a fixed
+    // wait, so nothing sleeps for the span and a loaded host only costs this loop
+    // more polls.
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     let (active, _) = emulator
         .poll_until(
             "once the cluster is serving",

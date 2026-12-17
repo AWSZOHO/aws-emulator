@@ -211,10 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.amount <= 0 {
             return Err(CreateUsageLimitErrorModeled::InvalidUsageLimitFault(
                 InvalidUsageLimitFault {
-                    message: Some(format!(
-                        "Invalid value for Amount: {}. The limit amount must be a positive number.",
-                        input.amount
-                    )),
+                    message: Some(st::USAGE_LIMIT_NON_POSITIVE_AMOUNT.to_string()),
                 },
             )
             .into());
@@ -233,15 +230,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
         if input.limit_type != required_limit_type {
-            return Err(CreateUsageLimitErrorModeled::InvalidUsageLimitFault(
-                InvalidUsageLimitFault {
-                    message: Some(format!(
-                        "Invalid value for LimitType: '{}'. If FeatureType is {}, then LimitType must be {required_limit_type}.",
-                        input.limit_type, input.feature_type
-                    )),
-                },
-            )
-            .into());
+            // The sentence is about what the FEATURE admits rather than about
+            // the value the request carried, so it is built from the catalogue
+            // the pairing comes from.
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                st::usage_limit_limit_type_refusal(&input.feature_type),
+            ));
         }
 
         // A limit carries the tags the request gives it, and no resource holds
@@ -308,14 +302,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Nothing else to resolve: a usage limit's identity is the id this call
-        // mints for it, not its configuration. The recorded lifecycle sets a
-        // second limit on a feature of a cluster that already carries one for
-        // the same period and the service accepts it, so repeating a
-        // configuration adds a limit rather than duplicating one — which leaves
-        // this operation's `UsageLimitAlreadyExistsFault` with no condition to
-        // raise it on, and makes the store bound below the only thing that keeps
-        // the collection finite.
+        // A usage limit's identity is the id this call mints for it, not its
+        // configuration: the recorded lifecycle sets a second limit on a feature
+        // of a cluster that already carries one for the same period and the
+        // service accepts it, so repeating a configuration ADDS a limit rather
+        // than duplicating one. The one exception is the action that turns the
+        // feature off — a feature cannot be disabled at two amounts at once — so
+        // a create that would add a second such limit is refused instead.
+        if breach_action == st::USAGE_LIMIT_BREACH_ACTION_DISABLE
+            && st::feature_already_has_a_disabling_limit(
+                &store.usage_limits,
+                &input.cluster_identifier,
+                &input.feature_type,
+            )
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                st::USAGE_LIMIT_ONE_DISABLE_PER_FEATURE,
+            ));
+        }
+
+        // Nothing else to resolve, so the store bound below is the only thing
+        // left that keeps the collection finite.
         if store.usage_limits.len() >= st::USAGE_LIMIT_QUOTA {
             return Err(CreateUsageLimitErrorModeled::LimitExceededFault(
                 LimitExceededFault {

@@ -111,6 +111,10 @@ async fn active_reservation(
     let reserved_node_id = bought
         .text("ReservedNodeId")
         .unwrap_or_else(|| panic!("case {case}: the purchase must report a ReservedNodeId"));
+    // The payment confirmation is owed by this emulator's clock from the instant
+    // after the purchase that announced it, so the clock is MOVED ON across that
+    // span rather than waited for; the poll below then ends on its first read.
+    emulator.advance_clock(state::RESERVED_NODE_PAYMENT_SPAN);
     poll_until_state(
         emulator,
         case,
@@ -973,7 +977,9 @@ async fn an_accepted_exchange_moves_the_reservation_and_is_reported_by_a_later_r
 
     // A reservation whose payment is not confirmed yet is not available for
     // use, so an exchange of it is refused for its STATE — the transient state
-    // the purchase itself reported.
+    // the purchase itself reported. The clock is STOPPED first, so that state
+    // stays open for the read that follows however long the host takes over it.
+    emulator.stop_clock();
     let offering = offering_of(
         case,
         &offerings,
@@ -1009,6 +1015,9 @@ async fn an_accepted_exchange_moves_the_reservation_and_is_reported_by_a_later_r
         "InvalidReservedNodeState",
     );
 
+    // The payment confirmation is owed from the instant after the purchase, and
+    // this emulator's clock is moved on across that span rather than waited for.
+    emulator.advance_clock(state::RESERVED_NODE_PAYMENT_SPAN);
     poll_until_state(
         &emulator,
         case,
@@ -1199,7 +1208,8 @@ async fn an_accepted_exchange_moves_the_reservation_and_is_reported_by_a_later_r
 
     // The clock owes the completion: the request succeeds, the source retires
     // and the minted reservation becomes active — all three without any further
-    // mutating call.
+    // mutating call, once the clock is past the span the accept recorded.
+    emulator.advance_clock(state::RESERVED_NODE_EXCHANGE_SPAN);
     let deadline = std::time::Instant::now() + POLL_DEADLINE;
     let mut last = String::new();
     loop {

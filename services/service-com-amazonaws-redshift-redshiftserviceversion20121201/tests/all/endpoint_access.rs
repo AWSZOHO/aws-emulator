@@ -805,6 +805,10 @@ async fn an_endpoint_name_outside_the_documented_syntax_is_refused() {
 async fn a_deleted_endpoint_is_absent_from_every_later_read() {
     let emulator = Emulator::new();
     available_cluster(&emulator, "delete-host").await;
+    // The clock is STOPPED from here, so each endpoint's clock-owed transition
+    // stays open for the calls this case makes inside it however long the host
+    // takes over them; the rows cross the spans by MOVING the clock on instead.
+    emulator.stop_clock();
 
     // The rows differ in the spelling and length of the name, so the rule is not
     // pinned to one.
@@ -840,7 +844,7 @@ async fn a_deleted_endpoint_is_absent_from_every_later_read() {
             );
         }
 
-        tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+        emulator.advance_clock(state::PROVISIONING_SPAN);
         let deleted = emulator
             .call("DeleteEndpointAccess", &[("EndpointName", endpoint_name)])
             .await;
@@ -872,7 +876,7 @@ async fn a_deleted_endpoint_is_absent_from_every_later_read() {
 
         // Once the span has passed the record is gone from every read, and the
         // name is free again.
-        tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+        emulator.advance_clock(state::PROVISIONING_SPAN);
         let after = emulator
             .call("DescribeEndpointAccess", &[("EndpointName", endpoint_name)])
             .await;
@@ -1209,7 +1213,10 @@ async fn authorizations_are_scoped_to_their_cluster_and_account() {
     );
 
     // A revoke naming no VPC withdraws the grant itself: it reports `Revoking`
-    // and is gone from every read once the span has passed.
+    // and is gone from every read once the span has passed. The clock is STOPPED
+    // first, so the withdrawal stays observable for the calls inside the window
+    // however long the host takes over them.
+    emulator.stop_clock();
     let revoked = emulator
         .call(
             "RevokeEndpointAccess",
@@ -1242,7 +1249,7 @@ async fn authorizations_are_scoped_to_their_cluster_and_account() {
         400,
         "InvalidAuthorizationState",
     );
-    tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     let after = emulator
         .call(
             "DescribeEndpointAuthorization",
@@ -1280,6 +1287,10 @@ async fn authorizations_are_scoped_to_their_cluster_and_account() {
 async fn a_grant_that_admits_endpoints_is_revoked_only_with_force() {
     let emulator = Emulator::new();
     available_cluster(&emulator, "force-host").await;
+    // The clock is STOPPED from here, so the endpoints' tear-down stays
+    // observable for the reads this case takes inside the span; the spans are
+    // crossed by MOVING the clock on instead of waiting for them.
+    emulator.stop_clock();
     let granted = authorize(&emulator, "force-host", OTHER_ACCOUNT, &[]).await;
     assert_served("seed grant", &granted);
 
@@ -1295,7 +1306,7 @@ async fn a_grant_that_admits_endpoints_is_revoked_only_with_force() {
         .await;
         assert_served(&format!("seed endpoint {endpoint_name}"), &created);
     }
-    tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+    emulator.advance_clock(state::PROVISIONING_SPAN);
 
     // The count is derived: it moved with the endpoints, without the grant being
     // touched.
@@ -1381,7 +1392,7 @@ async fn a_grant_that_admits_endpoints_is_revoked_only_with_force() {
         state::ENDPOINT_STATUS_DELETING,
         during.body
     );
-    tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     let after = emulator.call("DescribeEndpointAccess", &[]).await;
     assert_served("the endpoints after the forced tear-down", &after);
     assert!(

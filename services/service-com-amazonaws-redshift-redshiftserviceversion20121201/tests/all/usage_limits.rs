@@ -374,12 +374,15 @@ async fn a_created_usage_limit_is_reported_exactly_as_stored() {
 }
 
 /// A feature is metered by ONE limit type, so every `FeatureType` /`LimitType`
-/// pair the model admits is either that feature's own pair or refused with the
-/// modelled `InvalidUsageLimit`.
+/// pair the model admits is either that feature's own pair or refused with
+/// `InvalidParameterValue` and the sentence that names what the FEATURE admits.
 ///
 /// The table is every pair of the two enums (`UsageLimitFeatureType` ×
 /// `UsageLimitLimitType`), built from the catalogue in `crate::state` rather
-/// than written out, so a feature the model adds is covered here too.
+/// than written out, so a feature the model adds is covered here too. The
+/// sentence is built here from the pair the row sends rather than read off the
+/// crate under test, so a row cannot pass by restating whatever the handler
+/// happened to build.
 #[tokio::test]
 async fn the_limit_type_is_the_one_the_feature_is_metered_by() {
     let emulator = Emulator::new();
@@ -407,7 +410,22 @@ async fn the_limit_type_is_the_one_the_feature_is_metered_by() {
                 );
                 assert_members(&case, &answer, &[("LimitType", required_limit_type)]);
             } else {
-                assert_refused(&case, &answer, 400, "InvalidUsageLimit");
+                assert_refused(&case, &answer, 400, "InvalidParameterValue");
+                // Amazon Redshift's recorded wording for this error class: the
+                // feature and the limit types it admits, upper case with the
+                // hyphens of the wire values as underscores, and no echo of the
+                // limit type the request carried.
+                let expected = format!(
+                    "{} feature supports only following LimitTypes: [{}]",
+                    feature_type.to_ascii_uppercase().replace('-', "_"),
+                    required_limit_type.to_ascii_uppercase().replace('-', "_")
+                );
+                assert_eq!(
+                    answer.text("Message").as_deref(),
+                    Some(expected.as_str()),
+                    "case {case}: expected the message {expected:?}, got {:?}",
+                    answer.text("Message")
+                );
             }
         }
     }
@@ -459,6 +477,15 @@ async fn a_limit_amount_must_be_a_positive_number() {
             assert_members(case, &answer, &[("Amount", amount)]);
         } else {
             assert_refused(case, &answer, 400, "InvalidUsageLimit");
+            // Amazon Redshift's recorded wording for this error class: fixed
+            // text about the member's domain, with no echo of the amount the
+            // request carried.
+            assert_eq!(
+                answer.text("Message").as_deref(),
+                Some("Usage limit amount can not be a non-positive value."),
+                "case {case}: expected the non-positive-amount sentence, got {:?}",
+                answer.text("Message")
+            );
         }
     }
 
@@ -491,6 +518,13 @@ async fn a_limit_amount_must_be_a_positive_number() {
             )
             .await;
         assert_refused(case, &answer, 400, "InvalidUsageLimit");
+        // The same quantity, so the same sentence.
+        assert_eq!(
+            answer.text("Message").as_deref(),
+            Some("Usage limit amount can not be a non-positive value."),
+            "case {case}: expected the non-positive-amount sentence, got {:?}",
+            answer.text("Message")
+        );
     }
     let unchanged = emulator
         .call(
@@ -569,6 +603,201 @@ async fn every_create_mints_a_limit_of_its_own() {
         );
         assert_members(case, &one, &[("Amount", amount)]);
     }
+}
+
+/// A feature of a cluster carries at most ONE limit that DISABLES it when the
+/// limit is breached: a second create of such a limit is refused, every other
+/// breach action may be repeated, and the same action on another cluster or
+/// another feature is a limit of its own.
+///
+/// Two limits disabling one feature at different amounts describe no state the
+/// feature can be in, so the service refuses the second one; the other actions
+/// only report or meter, so a feature carries as many of those as a caller cares
+/// to set ([`every_create_mints_a_limit_of_its_own`]).
+///
+/// The rows differ along what the rule generalises over: which feature carries
+/// the limit (every value of the model's catalogue), which cluster it is set on,
+/// which breach action it carries, and the period and amount it carries —
+/// neither of which the rule looks at.
+#[tokio::test]
+async fn one_limit_per_feature_may_disable_it() {
+    let emulator = Emulator::new();
+    for cluster in ["disable-one", "disable-two"] {
+        available_cluster(&emulator, cluster).await;
+    }
+
+    for (feature_type, _) in state::USAGE_LIMIT_FEATURE_LIMIT_TYPES {
+        // The actions that only report or meter are repeatable: two of each,
+        // before and after the disabling limit below, so the rule is about the
+        // ACTION and not about the number of limits on the feature.
+        // Source: `smithy_query(query="shape", shape="UsageLimitBreachAction")`.
+        for action in ["log", "emit-metric", "log", "emit-metric"] {
+            let case = format!("{feature_type} metered with breach action {action}");
+            let answer = create_limit(
+                &emulator,
+                "disable-one",
+                feature_type,
+                limit_type_of(feature_type),
+                "11",
+                &[("BreachAction", action), ("Period", "daily")],
+            )
+            .await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case}: expected it to be accepted, got {} with body {}",
+                answer.status, answer.body
+            );
+        }
+
+        let first = create_limit(
+            &emulator,
+            "disable-one",
+            feature_type,
+            limit_type_of(feature_type),
+            "12",
+            &[("BreachAction", "disable"), ("Period", "daily")],
+        )
+        .await;
+        assert_eq!(
+            first.status, 200,
+            "case {feature_type} disabled on breach: expected the first such limit to be \
+             accepted, got {} with body {}",
+            first.status, first.body
+        );
+
+        // A second one is refused whatever period or amount it carries: the rule
+        // is about the (cluster, feature, action) triple alone.
+        for (case, amount, period) in [
+            ("the same amount and period again", "12", "daily"),
+            ("another amount", "13", "daily"),
+            ("another period", "14", "weekly"),
+        ] {
+            let refused = create_limit(
+                &emulator,
+                "disable-one",
+                feature_type,
+                limit_type_of(feature_type),
+                amount,
+                &[("BreachAction", "disable"), ("Period", period)],
+            )
+            .await;
+            let case = format!("{feature_type} disabled on breach, {case}");
+            assert_refused(&case, &refused, 400, "InvalidParameterValue");
+            // Amazon Redshift's recorded wording for this error class: fixed
+            // text with no trailing period, which echoes neither the feature nor
+            // the cluster the request named.
+            assert_eq!(
+                refused.text("Message").as_deref(),
+                Some("Only one DISABLE usage limit allowed per feature"),
+                "case {case}: expected the one-disable sentence, got {:?}",
+                refused.text("Message")
+            );
+        }
+
+        // The same action on ANOTHER cluster is a limit of its own: the rule is
+        // per cluster.
+        let elsewhere = create_limit(
+            &emulator,
+            "disable-two",
+            feature_type,
+            limit_type_of(feature_type),
+            "15",
+            &[("BreachAction", "disable"), ("Period", "daily")],
+        )
+        .await;
+        assert_eq!(
+            elsewhere.status, 200,
+            "case {feature_type} disabled on breach on another cluster: expected it to be \
+             accepted, got {} with body {}",
+            elsewhere.status, elsewhere.body
+        );
+    }
+
+    // A modify is no way round the rule: raising a limit's action to the
+    // disabling one is refused while the feature already carries such a limit,
+    // and the limit it named is left as it stood.
+    let metering = emulator
+        .call(
+            "DescribeUsageLimits",
+            &[
+                ("ClusterIdentifier", "disable-one"),
+                ("FeatureType", "spectrum"),
+            ],
+        )
+        .await;
+    let metered_id = all_text(&metering.body, "UsageLimitId")
+        .into_iter()
+        .next()
+        .expect("case the modify: the feature carries a metering limit");
+    let refused_modify = emulator
+        .call(
+            "ModifyUsageLimit",
+            &[
+                ("UsageLimitId", metered_id.as_str()),
+                ("BreachAction", "disable"),
+            ],
+        )
+        .await;
+    assert_refused(
+        "a modify to the disabling action",
+        &refused_modify,
+        400,
+        "InvalidParameterValue",
+    );
+    assert_eq!(
+        refused_modify.text("Message").as_deref(),
+        Some("Only one DISABLE usage limit allowed per feature"),
+        "case a modify to the disabling action: expected the one-disable sentence, got {:?}",
+        refused_modify.text("Message")
+    );
+    let unchanged = emulator
+        .call("DescribeUsageLimits", &[("UsageLimitId", metered_id.as_str())])
+        .await;
+    assert_eq!(
+        unchanged.text("BreachAction").as_deref(),
+        Some("log"),
+        "case a modify to the disabling action: expected the limit to keep its action, got {:?}",
+        unchanged.text("BreachAction")
+    );
+
+    // The limit that already disables the feature takes a modify of its own: the
+    // refusal was about adding a SECOND one.
+    let disabling = emulator
+        .call(
+            "DescribeUsageLimits",
+            &[
+                ("ClusterIdentifier", "disable-one"),
+                ("FeatureType", "spectrum"),
+            ],
+        )
+        .await;
+    let disabling_id = all_text(&disabling.body, "UsageLimitId")
+        .into_iter()
+        .zip(all_text(&disabling.body, "BreachAction"))
+        .find(|(_, action)| action == "disable")
+        .map(|(id, _)| id)
+        .expect("case the modify of the disabling limit: the feature carries one");
+    let modified = emulator
+        .call(
+            "ModifyUsageLimit",
+            &[
+                ("UsageLimitId", disabling_id.as_str()),
+                ("BreachAction", "disable"),
+                ("Amount", "99"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        modified.status, 200,
+        "case a modify of the limit that already disables the feature: expected 200, got {} with \
+         body {}",
+        modified.status, modified.body
+    );
+    assert_members(
+        "a modify of the limit that already disables the feature",
+        &modified,
+        &[("Amount", "99"), ("BreachAction", "disable")],
+    );
 }
 
 /// A usage limit is set ON a cluster, so the cluster has to be there and be in
@@ -790,9 +1019,9 @@ async fn usage_limits_are_selected_by_the_documented_filters() {
 ///
 /// Source: `smithy_query(query="doc", shape="DescribeUsageLimitsMessage",
 /// member="MaxRecords")` — "Default: 100 Constraints: minimum 20, maximum 100."
-/// Only the minimum is ENFORCED: a page size past the published maximum is
-/// served, so a client that legitimately asks for more is not refused a call the
-/// service serves.
+/// BOTH bounds are enforced on this operation — recorded behaviour, and what the
+/// documented constraint says — so a page size on either side of the window is
+/// refused and one inside it is served.
 #[tokio::test]
 async fn usage_limits_are_paginated_over_the_documented_window() {
     let emulator = Emulator::new();
@@ -825,8 +1054,8 @@ async fn usage_limits_are_paginated_over_the_documented_window() {
         ("at the documented minimum", "20", true),
         ("inside the window", "50", true),
         ("at the documented maximum", "100", true),
-        ("one past the documented maximum", "101", true),
-        ("far past the documented maximum", "1000", true),
+        ("one past the documented maximum", "101", false),
+        ("far past the documented maximum", "1000", false),
         ("zero", "0", false),
     ] {
         let answer = emulator
@@ -840,6 +1069,14 @@ async fn usage_limits_are_paginated_over_the_documented_window() {
             );
         } else {
             assert_refused(case, &answer, 400, "InvalidParameterValue");
+            // One sentence for either side of the window: it states the two
+            // published bounds and echoes nothing the request carried.
+            assert_eq!(
+                answer.text("Message").as_deref(),
+                Some("Invalid value for max records. Must be between 20 and 100"),
+                "case {case}: expected the out-of-window sentence, got {:?}",
+                answer.text("Message")
+            );
         }
     }
 

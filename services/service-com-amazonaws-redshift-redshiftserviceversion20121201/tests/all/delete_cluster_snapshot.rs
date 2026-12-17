@@ -299,7 +299,10 @@ async fn only_an_available_manual_snapshot_nobody_else_may_restore_is_deleted() 
     let automated = "delete-automated";
     let emulator = seeded_emulator(&[(BYSTANDER, None), (shared, None)]).await;
     seed_automated(&emulator, CLUSTER, automated, state::STATUS_AVAILABLE);
-    // A snapshot still being taken: its clock-owed transition is not due yet.
+    // A snapshot still being taken: its clock-owed transition is not due yet, and
+    // the clock is STOPPED from here so it stays that way for as long as the
+    // table takes rather than for as long as the host takes over it.
+    emulator.stop_clock();
     let taken = take(&emulator, pending, None).await;
     assert_eq!(
         taken.status, 200,
@@ -409,8 +412,9 @@ async fn only_an_available_manual_snapshot_nobody_else_may_restore_is_deleted() 
     );
 
     // The snapshot the clock has since made available takes the same request, so
-    // that refusal was about the state and not about the snapshot.
-    tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+    // that refusal was about the state and not about the snapshot. The span is
+    // crossed by moving this emulator's own clock on, not by waiting for it.
+    emulator.advance_clock(state::PROVISIONING_SPAN);
     let after_clock = delete(&emulator, &[("SnapshotIdentifier", pending)]).await;
     assert_eq!(
         after_clock.status, 200,
