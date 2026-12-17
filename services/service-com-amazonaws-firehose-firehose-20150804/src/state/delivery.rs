@@ -296,16 +296,51 @@ pub const TRANSFORMED_BUFFER_DELIVERY_SPAN: Duration = Duration::from_secs(3);
 /// answering is retried rather than backed up.
 const DEFAULT_ENDPOINT_RETRY_DURATION: Duration = Duration::from_secs(300);
 
-/// How long a stream whose buffer could not be delivered at all waits before the delivery
-/// is attempted again.
+/// How long a stream whose buffer could not be delivered waits before the FIRST reattempt
+/// of it, measured from the instant that attempt failed.
 ///
-/// A CHOSEN span: AWS documents a retry duration only for the destinations whose own
-/// `RetryOptions` carry one, and never for how quickly the attempt is repeated. Its job
-/// here is that a destination this emulator cannot write to — a `BucketARN` naming a
-/// bucket that was never created — costs one attempt per span rather than a spin, while
-/// the records stay buffered for the documented [`crate::state::RECORD_RETENTION`] "as it
-/// tries to send the records to the destination".
-pub const DELIVERY_RETRY_SPAN: Duration = Duration::from_millis(500);
+/// The reattempts of one buffer are BACKED OFF, and AWS's own account of delivery to a
+/// custom HTTPS endpoint states that back-off starts at one second — so two consecutive
+/// attempts of the same buffer are a second or more apart however many retries its
+/// destination's window allows ([`retries_spent`]), and a destination that is refusing, or
+/// that this emulator cannot write to at all, is never hammered at a sub-second cadence for
+/// the whole window. What a destination's own `RetryOptions` states is how LONG its buffer
+/// keeps being attempted ("the total amount of time that Firehose spends on retries" —
+/// `HttpEndpointRetryOptions$DurationInSeconds`) and never how quickly, so the span between
+/// two attempts is this one whatever window is configured.
+const INITIAL_DELIVERY_RETRY_SPAN: Duration = Duration::from_secs(1);
+
+/// The longest a re-owed buffer is held off, however many attempts it has already cost.
+///
+/// A CHOSEN ceiling on the growth [`delivery_retry_span`] applies: a destination this
+/// emulator cannot write to at all — a `BucketARN` naming a bucket that was never created —
+/// keeps its records buffered for the documented [`crate::state::RECORD_RETENTION`] "as it
+/// tries to send the records to the destination", so the growth has to stop somewhere for
+/// such a buffer to still be attempted promptly once the destination is there. It is far
+/// enough above [`INITIAL_DELIVERY_RETRY_SPAN`] for the back-off to be observable as growth
+/// and near enough to it that a retry window of any size still yields several attempts.
+const MAX_DELIVERY_RETRY_SPAN: Duration = Duration::from_secs(8);
+
+/// How long a buffer that `failed_attempts` delivery attempts have not placed is held off
+/// before the next one: [`INITIAL_DELIVERY_RETRY_SPAN`] after the first failed attempt,
+/// doubling with each further one, and never more than [`MAX_DELIVERY_RETRY_SPAN`].
+///
+/// The count is the buffer's OWN ([`crate::state::StoredRecord::delivery_attempts`], carried
+/// by the records themselves), so the span grows with what THIS buffer has already cost
+/// rather than being one flat span every re-owed delivery of every stream shares. A buffer
+/// no attempt has failed for yet is owed its attempt now, which is the zero case.
+#[must_use]
+pub fn delivery_retry_span(failed_attempts: u32) -> Duration {
+    let Some(doublings) = failed_attempts.checked_sub(1) else {
+        return Duration::ZERO;
+    };
+    // Past a handful of doublings the ceiling is what answers anyway, so the shift is taken
+    // over a bounded exponent rather than one a long-failing buffer could overflow.
+    let bounded = doublings.min(16);
+    INITIAL_DELIVERY_RETRY_SPAN
+        .saturating_mul(1_u32 << bounded)
+        .min(MAX_DELIVERY_RETRY_SPAN)
+}
 
 /// The shortest a delivery pump wake-up waits, so a buffer already past its due instant
 /// still costs a yield rather than a CPU-bound spin.
@@ -1780,11 +1815,20 @@ fn oldest_record_age(delivery: &PendingDelivery, now: SystemTime) -> Duration {
 }
 
 /// Put a delivery that could not be made back in its stream's buffer, ahead of whatever
-/// arrived since, and hold the next attempt off until [`DELIVERY_RETRY_SPAN`] has passed.
+/// arrived since, and hold the next attempt of it off by the buffer's own back-off
+/// ([`delivery_retry_span`]).
 ///
 /// A record Firehose cannot deliver is not a record it drops: it keeps trying for the
 /// documented retention. The stream being gone (deleted while the delivery was in flight)
 /// takes its buffered data with it, so there is nothing to restore.
+///
+/// The hold-off is measured from the instant the attempt FAILED rather than from the instant
+/// the delivery pass began, because that is what the span between two attempts of one buffer
+/// is a span between — "this duration starts after the initial attempt to send data to the
+/// custom destination via HTTPS endpoint fails" (`HttpEndpointRetryOptions$DurationInSeconds`
+/// says it of the window, and the same instant is what the back-off runs from). So the clock
+/// is read here, after the attempt, while everything this writes about the DATA is anchored
+/// at `now` exactly as the caller observed it.
 ///
 /// The budgets are not touched: these bytes stayed charged for the whole flight
 /// ([`take_due`]), so putting the records back where they came from leaves the charge
@@ -1803,9 +1847,18 @@ fn restore(
     for record in &mut records {
         record.delivery_attempts = record.delivery_attempts.saturating_add(1);
     }
+    // The buffer's own attempt count is the highest of its records': the records that have
+    // been attempted longest are the ones this delivery was owed for, and whatever arrived
+    // since rides the attempt they are held off until.
+    let failed_attempts = records
+        .iter()
+        .map(|record| record.delivery_attempts)
+        .max()
+        .unwrap_or_default();
     records.append(&mut stream.records);
     stream.records = records;
-    stream.delivery_retry_at = Some(now + DELIVERY_RETRY_SPAN);
+    let failed_at = ::std::cmp::max(now, SystemTime::now());
+    stream.delivery_retry_at = Some(failed_at + delivery_retry_span(failed_attempts));
 }
 
 /// Deliver every buffer this store owes at `now`.
@@ -4466,6 +4519,9 @@ fn next_due_or_poll(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod retry_backoff_tests;
 
 #[cfg(test)]
 mod window_tests;

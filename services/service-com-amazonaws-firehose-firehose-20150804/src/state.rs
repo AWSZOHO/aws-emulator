@@ -683,9 +683,10 @@ pub struct DeliveryStream {
     /// The ordinal the next destination of this stream gets.
     pub next_destination_id: u64,
     /// The instant before which no further delivery of this stream's buffer is attempted,
-    /// set when a delivery could not be made at all (the destination bucket is not there,
-    /// or the object store refused the write) so the retry does not spin — see
-    /// [`delivery::DELIVERY_RETRY_SPAN`]. `None` once a delivery succeeds.
+    /// set when a delivery could not be made at all (the destination refused it, the
+    /// destination bucket is not there, or the object store refused the write) so the
+    /// reattempts of one buffer are backed off rather than spun — see
+    /// [`delivery::delivery_retry_span`]. `None` once a delivery succeeds.
     pub delivery_retry_at: Option<SystemTime>,
     /// How far this stream has consumed the SOURCE its configuration names: the sequence
     /// number of the last record buffered from each shard of it, by shard id.

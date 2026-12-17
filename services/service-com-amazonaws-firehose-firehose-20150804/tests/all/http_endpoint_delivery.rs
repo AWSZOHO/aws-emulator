@@ -1315,6 +1315,269 @@ async fn a_refused_buffer_is_attempted_again_before_the_retry_window_it_configur
     }
 }
 
+// ---------------------------------------------------------------------------
+// The span between two attempts of one refused buffer
+// ---------------------------------------------------------------------------
+
+/// How far ahead of the real clock the instants a back-off row drives its deliveries at are.
+///
+/// Those instants are the whole of that row's clock: an instant the machine's own clock has
+/// not reached means the emulator's delivery pump finds nothing due of its own for the row's
+/// stream, so what decides whether an attempt is made is the hold-off the previous attempt
+/// wrote and nothing else.
+const AHEAD_OF_THE_CLOCK: Duration = Duration::from_secs(3_600);
+
+/// The shortest span the documented back-off puts between two attempts of one buffer, and
+/// the longest this emulator lets that back-off grow to. A row drives a delivery at instants
+/// across the first and at one past the second, so what it reads is the hold-off itself
+/// rather than a particular number of failures the row cannot control.
+const SHORTEST_BACKOFF: Duration = Duration::from_secs(1);
+const LONGEST_BACKOFF: Duration = Duration::from_secs(8);
+
+/// Instants inside the hold-off a refused attempt wrote, as offsets from that attempt: the
+/// sub-second cadence a burst would be made of, up to the last instant before the documented
+/// back-off has passed.
+const INSIDE_THE_BACKOFF: &[Duration] = &[
+    Duration::from_millis(1),
+    Duration::from_millis(100),
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(750),
+    Duration::from_millis(999),
+];
+
+/// How far apart the instants two rows drive their deliveries at are: wider than the whole
+/// span one row drives across, so a row's own buffer is past every hold-off a sibling row's
+/// drive wrote for it (one drive takes EVERY due buffer, whichever stream it belongs to).
+const BETWEEN_ROWS: Duration = Duration::from_secs(60);
+
+/// One row of the back-off table: how the endpoint refuses the buffer, and the records put
+/// into its stream.
+#[derive(Debug, Clone, Copy)]
+struct BackoffRow {
+    case: &'static str,
+    /// The status the endpoint answers every delivery request with — not a `2xx`, so the
+    /// buffer is refused.
+    status: u16,
+    /// What the endpoint's answer says about the refusal.
+    answer: Answer,
+    payloads: &'static [&'static [u8]],
+}
+
+/// The instant before which no further delivery of `stream`'s buffer is attempted, as the
+/// store holds it.
+fn next_attempt_at(emulator: &Emulator, stream: &str) -> Option<SystemTime> {
+    let state = emulator.engine.state::<
+        service_com_amazonaws_firehose_firehose_20150804::ComAmazonawsFirehoseFirehose20150804State,
+    >();
+    let store = state.lock();
+    store
+        .streams
+        .get(stream)
+        .and_then(|stream| stream.delivery_retry_at)
+}
+
+/// The records each delivery request `case`'s OWN endpoint was sent carries, as the base64
+/// `data` items of its envelope — one entry per attempt, in the order the attempts were made.
+///
+/// One sink serves the whole table and one drive takes every buffer the store owes, so the
+/// requests are told apart by the endpoint URL they were sent to, which is the row's own.
+fn attempted_batches(sink: &Sink, case: &str) -> Vec<Vec<String>> {
+    let url = endpoint_url(case);
+    sink.captured()
+        .iter()
+        .filter(|captured| captured.uri == url)
+        .map(|captured| {
+            let envelope = captured.envelope(case);
+            let records = envelope["records"].as_array().cloned().unwrap_or_default();
+            records
+                .iter()
+                .map(|record| record["data"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// How many delivery requests `case`'s own endpoint has been sent.
+fn attempts_on(sink: &Sink, case: &str) -> usize {
+    let url = endpoint_url(case);
+    sink.captured()
+        .iter()
+        .filter(|captured| captured.uri == url)
+        .count()
+}
+
+/// Drive every delivery this store owes AT `at` until `sink` has seen `want` attempts, or
+/// fail naming `case`.
+///
+/// Driving the same instant again cannot make an extra attempt — a buffer a refusal held off
+/// is held off at every instant inside that hold-off — so what this polls for is the
+/// emulator's own delivery pump letting go of a buffer it had in flight over its own
+/// transport, which is the only reason the row's own attempt would not be made at once.
+async fn drive_until_attempts(
+    emulator: &Emulator,
+    case: &str,
+    hop: &DeliveryHop,
+    sink: &Sink,
+    at: SystemTime,
+    want: usize,
+) {
+    let deadline = Instant::now() + DELIVERY_DEADLINE;
+    loop {
+        deliver_due(&*emulator.engine, at, Extractions::Run, hop).await;
+        let attempts = attempts_on(sink, case);
+        if attempts >= want {
+            assert_eq!(
+                attempts, want,
+                "case {case:?}: expected {want} attempt(s) at the endpoint, got {attempts}"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {want} attempt(s) at the endpoint within \
+             {DELIVERY_DEADLINE:?}, got {attempts}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_buffer_is_not_attempted_again_until_its_backoff_has_passed() {
+    // The rows differ along the refusal the endpoint answers with — the status class and the
+    // form of the answer, which is everything that decides whether a delivery is refused at
+    // all — and along how many records the refused buffer holds. What the rule under test
+    // generalises over is the SPAN between two attempts of one buffer: whatever refusal was
+    // answered, the next attempt of the same buffer is held off for a second or more and
+    // never for the sub-second cadence of a burst.
+    let rows = [
+        BackoffRow {
+            case: "refused-with-a-server-error",
+            status: 500,
+            answer: Answer::ReportsAnError,
+            payloads: &[b"alpha", b"beta"],
+        },
+        BackoffRow {
+            case: "refused-with-a-gateway-error",
+            status: 503,
+            answer: Answer::EchoesTheRequestIdAndTimestamp,
+            payloads: &[b"gamma"],
+        },
+        BackoffRow {
+            case: "refused-with-a-client-error",
+            status: 429,
+            answer: Answer::Nothing,
+            payloads: &[b"delta", b"epsilon", b"zeta"],
+        },
+        BackoffRow {
+            // A success status whose answer acknowledges nothing is a refusal too, so the
+            // same hold-off governs it.
+            case: "acknowledged-by-nobody",
+            status: 200,
+            answer: Answer::NamesAnotherRequest,
+            payloads: &[b"eta"],
+        },
+    ];
+
+    let emulator = Emulator::new();
+    emulator.create_bucket(BACKUP_BUCKET).await;
+
+    // Every row's stream is created first, so the `CREATING` -> `ACTIVE` span is waited out
+    // once for the whole table. The retry window is the widest the member admits, so no row
+    // ever parks its records and every attempt of its buffer is a reattempt of the same one.
+    for row in rows {
+        emulator
+            .create_endpoint_stream(
+                row.case,
+                endpoint_configuration(&endpoint_url(row.case), 7_200),
+            )
+            .await;
+    }
+    emulator.await_active_streams().await;
+    for row in rows {
+        emulator.put_batch(row.case, row.payloads).await;
+    }
+
+    // One instant the real clock has not reached, and one row's worth of room per row after
+    // it: a drive takes EVERY buffer the store owes, so a row's instants have to be past the
+    // hold-off its siblings' drives wrote for its stream as well as its own.
+    let base = SystemTime::now() + AHEAD_OF_THE_CLOCK;
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let sink = Sink::answering_with(row.status, row.answer);
+        let hop = DeliveryHop::over_transport(sink.transport());
+        // The first attempt this row's own endpoint sees, at an instant the row chooses.
+        let refused_at = base + BETWEEN_ROWS * u32::try_from(index).unwrap_or_default();
+        drive_until_attempts(&emulator, case, &hop, &sink, refused_at, 1).await;
+        let held_off_until = next_attempt_at(&emulator, case).unwrap_or_else(|| {
+            panic!("case {case:?}: a refused buffer is held off before the next attempt")
+        });
+        let first_hold_off = held_off_until
+            .duration_since(refused_at)
+            .unwrap_or_default();
+        assert!(
+            first_hold_off >= SHORTEST_BACKOFF && first_hold_off <= LONGEST_BACKOFF,
+            "case {case:?}: the next attempt is held off by the documented back-off, expected \
+             between {SHORTEST_BACKOFF:?} and {LONGEST_BACKOFF:?} after the refusal, got \
+             {first_hold_off:?}"
+        );
+
+        // Every instant inside that hold-off: a delivery driven then makes NO further
+        // attempt, which is what keeps a refused endpoint from being hit at a sub-second
+        // cadence for the whole retry window.
+        for offset in INSIDE_THE_BACKOFF {
+            deliver_due(
+                &*emulator.engine,
+                refused_at + *offset,
+                Extractions::Run,
+                &hop,
+            )
+            .await;
+            let attempts = attempts_on(&sink, case);
+            assert_eq!(
+                attempts, 1,
+                "case {case:?}: no further attempt is made {offset:?} after a refusal, got \
+                 {attempts} attempt(s)"
+            );
+        }
+
+        // And once the hold-off has passed, the SAME buffer is attempted again — the records
+        // are neither parked nor lost while its retry window is open — and the attempt that
+        // failed holds the next one off by at least as long again.
+        let reattempted_at = refused_at + LONGEST_BACKOFF;
+        drive_until_attempts(&emulator, case, &hop, &sink, reattempted_at, 2).await;
+        let batches = attempted_batches(&sink, case);
+        assert_eq!(
+            batches.len(),
+            2,
+            "case {case:?}: the buffer is attempted again once its back-off has passed, got \
+             {} attempt(s)",
+            batches.len()
+        );
+        assert_eq!(
+            batches[1], batches[0],
+            "case {case:?}: the reattempt carries the same batch, got {batches:?}"
+        );
+        assert_eq!(
+            batches[0].len(),
+            row.payloads.len(),
+            "case {case:?}: every record put is attempted, got {batches:?}"
+        );
+        let held_off_until = next_attempt_at(&emulator, case).unwrap_or_else(|| {
+            panic!("case {case:?}: a buffer refused twice is held off before the next attempt")
+        });
+        let second_hold_off = held_off_until
+            .duration_since(reattempted_at)
+            .unwrap_or_default();
+        assert!(
+            second_hold_off >= first_hold_off && second_hold_off <= LONGEST_BACKOFF,
+            "case {case:?}: the back-off grows with the attempts the buffer has cost, expected \
+             at least the {first_hold_off:?} the first refusal wrote and at most \
+             {LONGEST_BACKOFF:?}, got {second_hold_off:?}"
+        );
+    }
+}
+
 /// `at` as epoch milliseconds, the resolution the envelope's `timestamp` carries.
 fn epoch_millis(at: SystemTime) -> u64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
