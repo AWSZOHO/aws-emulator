@@ -36,7 +36,7 @@ use crate::global_network_lifecycle::{error_code, Emulator};
 use crate::link_lifecycle::{create_link_ok, plain_link};
 use crate::transit_gateway_connect_peer_association_lifecycle::{
     associate as associate_connect_peer, connect_peer_arn, disassociate as disassociate_peer,
-    get_associations, register_gateway,
+    get_associations, hold_connect_peer, register_gateway,
 };
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 use crate::transit_gateway_registration_lifecycle::{arns_of, deregister, get_registrations};
@@ -267,6 +267,7 @@ async fn deregistering_the_gateway_a_connect_peer_association_stands_on_is_refus
         register_gateway(&emulator, &built.id, &gateway).await;
 
         let peer = connect_peer_arn(row.partition, row.region, &row.account, 1, row.digits);
+        hold_connect_peer(&emulator, &peer);
         let device = if row.sited_device {
             &built.sited_device
         } else {
@@ -346,6 +347,7 @@ async fn only_the_last_registration_the_peer_could_have_been_created_on_blocks_t
     }
 
     let peer = connect_peer_arn("aws", region, &account, 1, 17);
+    hold_connect_peer(&emulator, &peer);
     let (status, body) = associate_connect_peer(
         &emulator,
         &built.id,
@@ -417,6 +419,8 @@ async fn deleting_the_device_or_link_a_transit_gateway_connect_peer_association_
     // delete, with no link association in the message.
     let over_link = connect_peer_arn("aws", "us-west-2", &own_account(), 1, 17);
     let over_device = connect_peer_arn("aws", "us-west-2", &own_account(), 2, 17);
+    hold_connect_peer(&emulator, &over_link);
+    hold_connect_peer(&emulator, &over_device);
     for (peer, device, link) in [
         (&over_link, &built.sited_device, Some(&built.link)),
         (&over_device, &built.siteless_device, None),

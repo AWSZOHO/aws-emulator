@@ -24,21 +24,35 @@
 //! label/query bindings and the error envelopes are exercised as a client hits them.
 //! Nothing reaches into `crate::state`: an association is only ever read back through
 //! `GetTransitGatewayConnectPeerAssociations`, and the peering it registers through
-//! `GetNetworkTelemetry`.
+//! `GetNetworkTelemetry`. The ONE store a suite here writes into directly is the one of the
+//! service that OWNS Connect peers ([`hold_connect_peer`]), because a peer is created there
+//! and this service only ever resolves an ARN against it — a tie is only made to a peer that
+//! exists, and a peer that store does not hold is the not-found refusal the last test pins.
 //!
 //! The harness is the one `global_network_lifecycle` defines — one shared engine, this
 //! service, the production dispatch.
 
 use serde_json::{json, Value};
 
+/// The service that OWNS a transit gateway Connect peer: a suite that ties one puts it in
+/// THAT store first ([`hold_connect_peer`]), the way a client creates it there.
+use service_com_amazonaws_ec2_amazonec2::ops::types as ec2_types;
+/// See [`ec2_types`].
+use service_com_amazonaws_ec2_amazonec2::state as ec2_state;
+
 use crate::device_lifecycle::create_device_ok;
 use crate::global_network_lifecycle::{error_code, Emulator, PAST_SETTLE};
 use crate::link_lifecycle::{create_link_ok, plain_link};
+use crate::resource_not_found_message::assert_not_found_answer;
 use crate::resource_tagging::escape;
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 
 /// The resource type a refusal names for an association, which has no id of its own.
 pub(crate) const ASSOCIATION_KIND: &str = "transit-gateway-connect-peer-association";
+
+/// The resource type a refusal names for the PEER itself: the EC2 ARN resource type a Connect
+/// peer carries, which is what a not-found refusal of one reports.
+const PEER_KIND: &str = "transit-gateway-connect-peer";
 
 /// The request member a refusal names when the Connect peer ARN is at fault: Network
 /// Manager names the offending member in its own lowerCamelCase spelling.
@@ -275,6 +289,42 @@ async fn read_one(emulator: &Emulator, case: &str, network: &str, arn: &str) -> 
     page.into_iter().next()
 }
 
+/// Make the Connect peer the ARN `arn` names EXIST, in the store of the service that owns
+/// Connect peers.
+///
+/// A transit gateway Connect peer is created by `ec2:CreateTransitGatewayConnectPeer` and is
+/// that service's record; this service only ever resolves an ARN against it and holds no copy
+/// of its own. A suite that ties a peer therefore puts the peer in that store first, exactly
+/// as a client creates it there before associating it, and a suite that tests the refusal for
+/// a peer that was never created simply leaves it out.
+///
+/// The record is the one a settled create leaves: the peer in the terminal `available` of
+/// `TransitGatewayConnectPeerState`, with no state move still owed.
+pub(crate) fn hold_connect_peer(emulator: &Emulator, arn: &str) {
+    hold_connect_peer_in_state(emulator, arn, ec2_state::CONNECT_PEER_STATE_AVAILABLE);
+}
+
+/// [`hold_connect_peer`] with the `TransitGatewayConnectPeerState` the owning service holds
+/// the peer in — which is how a suite holds a peer whose deletion that service has already
+/// recorded.
+pub(crate) fn hold_connect_peer_in_state(emulator: &Emulator, arn: &str, state: &str) {
+    let peer_id = arn.rsplit_once('/').map_or(arn, |(_, id)| id).to_string();
+    let held = ec2_state::service_state(&**emulator.engine())
+        .unwrap_or_else(|| panic!("the store that owns Connect peers must be reachable"));
+    let mut store = held.lock();
+    store.transit_gateway_connect_peers.insert(
+        peer_id.clone(),
+        ec2_state::TransitGatewayConnectPeerRecord {
+            view: ec2_types::TransitGatewayConnectPeer {
+                transit_gateway_connect_peer_id: Some(peer_id),
+                state: Some(state.to_string()),
+                ..Default::default()
+            },
+            pending: None,
+        },
+    );
+}
+
 /// `RegisterTransitGateway` that must succeed.
 pub(crate) async fn register_gateway(emulator: &Emulator, network: &str, arn: &str) {
     let (status, body) = emulator
@@ -336,7 +386,8 @@ async fn fixture(emulator: &Emulator, name: &str, base: usize) -> Fixture {
 
     // A Connect peer is created on a transit gateway that has to be registered with the
     // global network, and such a gateway lives in the peer's own Region and account, so one
-    // gateway is registered per row.
+    // gateway is registered per row — and the peer each row names is created in the store of
+    // the service that owns Connect peers, since a tie is only ever made to one that exists.
     for (index, case) in cases().iter().enumerate() {
         register_gateway(
             emulator,
@@ -344,6 +395,7 @@ async fn fixture(emulator: &Emulator, name: &str, base: usize) -> Fixture {
             &transit_gateway_arn("aws", case.region, &case.account, base + index, 17),
         )
         .await;
+        hold_connect_peer(emulator, &case.arn);
     }
 
     Fixture {
@@ -812,6 +864,16 @@ async fn an_associate_that_cannot_hold_is_refused_and_stores_nothing() {
     let case = &rows[0];
     let absent_id = "device-0000000000000dead";
 
+    // The two rows below name peers OUTSIDE what this global network's registrations can
+    // reach, which is the refusal they test, so each peer is made to exist in the store of
+    // the service that owns Connect peers: a peer that was never created is the DIFFERENT
+    // refusal `a_connect_peer_the_owning_service_does_not_hold_is_refused_as_not_found`
+    // below owns.
+    let other_region_peer = connect_peer_arn("aws", "sa-east-1", &own_account(), 7, 17);
+    let other_account_peer = connect_peer_arn("aws", "us-west-2", "999988887777", 8, 17);
+    hold_connect_peer(&emulator, &other_region_peer);
+    hold_connect_peer(&emulator, &other_account_peer);
+
     // A device or link reference that names nothing, and one stored under another global
     // network, are an input-validation failure on the member that carried it
     // (`crate::unknown_object_reference_on_a_tie` owns that rule over the associates that
@@ -861,8 +923,7 @@ async fn an_associate_that_cannot_hold_is_refused_and_stores_nothing() {
             400,
             "ValidationException",
             json!({
-                "TransitGatewayConnectPeerArn":
-                    connect_peer_arn("aws", "sa-east-1", &own_account(), 7, 17),
+                "TransitGatewayConnectPeerArn": other_region_peer,
                 "DeviceId": fixture.sited_device,
             }),
         ),
@@ -872,8 +933,7 @@ async fn an_associate_that_cannot_hold_is_refused_and_stores_nothing() {
             400,
             "ValidationException",
             json!({
-                "TransitGatewayConnectPeerArn":
-                    connect_peer_arn("aws", "us-west-2", "999988887777", 8, 17),
+                "TransitGatewayConnectPeerArn": other_account_peer,
                 "DeviceId": fixture.sited_device,
             }),
         ),
@@ -1090,4 +1150,132 @@ async fn a_global_network_that_is_not_stored_is_refused_on_every_operation() {
             "case {case} with a malformed ARN: the refusal must name the member at fault, got {body}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_connect_peer_the_owning_service_does_not_hold_is_refused_as_not_found() {
+    // The rule: a tie of this kind is only ever made to a Connect peer that EXISTS. "You can
+    // only associate transit gateway Connect peers that have been CREATED on a transit gateway
+    // that's registered in your global network." (`smithy_query query="doc"
+    // shape="AssociateTransitGatewayConnectPeer"`) — a Connect peer is created by
+    // `ec2:CreateTransitGatewayConnectPeer` and is that service's record, so a well-formed ARN
+    // naming a peer that service does not hold is the modelled missing-resource refusal (404,
+    // `ResourceNotFoundException`, the constant message of `crate::resource_not_found_message`)
+    // on BOTH operations that address a peer, and stores nothing.
+    //
+    // The rows span what the rule generalises over: the published id widths of an EC2 ARN,
+    // the partition, the Region, and the two ways a peer can fail to be held — never created,
+    // and held by the owning service in a state on its way out
+    // (`TransitGatewayConnectPeerState`'s `deleting` and `deleted`). Every row names a Region
+    // the fixture holds a registration in, so what the answer is about is the peer alone.
+    let emulator = Emulator::new();
+    let fixture = fixture(&emulator, "unheld connect peers", 0).await;
+    let rows = cases();
+    let control = &rows[0];
+    let account = own_account();
+
+    // The positive control: the peer the fixture created in the owning service's store is
+    // tied, and every refusal below must leave that tie exactly as it is.
+    let (status, made) = associate(
+        &emulator,
+        &fixture.global_network,
+        control.request(&fixture),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the control peer: expected 200, got {status} with {made}"
+    );
+
+    let mut unheld: Vec<(String, String)> = vec![
+        (
+            "never created, at the shortest published id width".to_string(),
+            connect_peer_arn("aws", "us-west-2", &account, 0xa1, 8),
+        ),
+        (
+            "never created, at the widest published id width, in another Region".to_string(),
+            connect_peer_arn("aws", "eu-central-1", &account, 0xa2, 17),
+        ),
+        (
+            "never created, in another partition and Region".to_string(),
+            connect_peer_arn("aws-cn", "cn-north-1", &account, 0xa3, 12),
+        ),
+    ];
+    for (index, state) in [
+        ec2_state::CONNECT_PEER_STATE_DELETING,
+        ec2_state::CONNECT_PEER_STATE_DELETED,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let arn = connect_peer_arn("aws", "ap-southeast-2", &account, 0xb1 + index, 17);
+        hold_connect_peer_in_state(&emulator, &arn, state);
+        unheld.push((format!("held by the owning service as {state}"), arn));
+    }
+
+    for (case, arn) in &unheld {
+        let associating = format!("AssociateTransitGatewayConnectPeer on a peer {case}");
+        assert_not_found_answer(
+            &emulator,
+            &associating,
+            "POST",
+            &format!(
+                "/global-networks/{}/transit-gateway-connect-peer-associations",
+                fixture.global_network
+            ),
+            Some(json!({
+                "TransitGatewayConnectPeerArn": arn,
+                "DeviceId": fixture.sited_device,
+            })),
+            arn,
+            PEER_KIND,
+        )
+        .await;
+
+        // The same ARN on the disassociate: an unknown peer can hold no tie, so that call is
+        // the missing-resource answer too rather than a no-op success.
+        let untying = format!("DisassociateTransitGatewayConnectPeer on a peer {case}");
+        assert_not_found_answer(
+            &emulator,
+            &untying,
+            "DELETE",
+            &format!(
+                "/global-networks/{}/transit-gateway-connect-peer-associations/{}",
+                fixture.global_network,
+                escape(arn)
+            ),
+            None,
+            &format!("{}/{arn}", fixture.global_network),
+            ASSOCIATION_KIND,
+        )
+        .await;
+
+        // Neither refusal stored anything: the ARN selects no association at all.
+        assert!(
+            read_one(&emulator, case, &fixture.global_network, arn)
+                .await
+                .is_none(),
+            "case {case:?}: a refused call must store no association for {arn}"
+        );
+    }
+
+    // And the tie that was made is untouched: the listing holds exactly it, on the device it
+    // was made for.
+    let page = get_associations_ok(
+        &emulator,
+        "after the refusals",
+        &fixture.global_network,
+        "",
+    )
+    .await;
+    assert_eq!(
+        arns_of("after the refusals", &page),
+        vec![control.arn.clone()],
+        "case after the refusals: only the control peer's association may be stored, got {page}"
+    );
+    assert_eq!(
+        page["TransitGatewayConnectPeerAssociations"][0]["DeviceId"].as_str(),
+        Some(control.device(&fixture).as_str()),
+        "case after the refusals: the control association must still name its device, got {page}"
+    );
 }

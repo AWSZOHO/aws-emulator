@@ -93,6 +93,44 @@ impl ComAmazonawsNetworkmanagerNetworkmanagerState {
     }
 }
 
+/// Whether the service that OWNS transit gateway Connect peers holds the peer `peer_id`.
+///
+/// A Connect peer is created by `ec2:CreateTransitGatewayConnectPeer` and is that service's
+/// record, exactly as a transit gateway is, so whether one EXISTS is answered by reading THAT
+/// store ([`ec2_state::service_state`]) and never by a second copy kept here: a peer that
+/// service no longer holds stops existing for this one at once. A peer whose deletion has
+/// already been asked for is on its way out and counts as held by nobody
+/// ([`ec2_state::transit_gateway_connect_peer_is_deleting`]), the same reading the inventory
+/// of a registered gateway makes of the peers hanging off it.
+///
+/// FAIL-CLOSED, like [`registered_gateway_inventory`]: when the store that owns Connect peers
+/// cannot be reached, no peer can be shown to exist, so nothing is tied to one.
+///
+/// `peer_id` is the ID that store holds the peer under — the one a caller's ARN names
+/// ([`arn_resource_id`]) — and that id is the whole question asked here: WHICH global network
+/// can reach a peer that exists, and so whether the Region and account its ARN carries are
+/// ones a registration of that global network could have created it in, is the caller's own
+/// precondition ([`ComAmazonawsNetworkmanagerNetworkmanagerState::carries_transit_gateway_in`])
+/// and is judged there rather than twice.
+pub fn holds_transit_gateway_connect_peer<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    peer_id: &str,
+) -> bool {
+    let Some(state) = ec2_state::service_state(engine) else {
+        // At `warn`: a tie to a Connect peer cannot be judged when the store that owns
+        // Connect peers is unavailable, and that IS why the peer reads as missing.
+        ::tracing::warn!(
+            "the store that owns transit gateway Connect peers is unavailable, so no peer can \
+             be shown to exist"
+        );
+        return false;
+    };
+    let held = state.lock();
+    held.transit_gateway_connect_peers
+        .get(peer_id)
+        .is_some_and(|record| !ec2_state::transit_gateway_connect_peer_is_deleting(&record.view))
+}
+
 /// One route of one route table of a registered transit gateway, as the service that owns the
 /// table answers it: the prefix it matches, the state it is in, and the attachments it is
 /// carried over.

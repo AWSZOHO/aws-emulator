@@ -48,7 +48,7 @@ use crate::device_lifecycle::create_device_ok;
 use crate::global_network_lifecycle::{error_code, Emulator};
 use crate::link_lifecycle::{create_link_ok, plain_link};
 use crate::transit_gateway_connect_peer_association_lifecycle::{
-    connect_peer_arn, register_gateway,
+    connect_peer_arn, hold_connect_peer, register_gateway,
 };
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 
@@ -160,13 +160,17 @@ struct Row {
 /// The subjects the ties are stored against, one per operation and one per use, so a row
 /// that is ACCEPTED never collides with a tie another row already holds. `index` makes each
 /// gateway and peer ARN distinct.
-fn subject(tie: Tie, peers: &[String], index: usize) -> String {
+fn subject(emulator: &Emulator, tie: Tie, peers: &[String], index: usize) -> String {
     match tie {
         Tie::Link => String::new(),
         Tie::CustomerGateway => plain_cgw_arn(&format!("{:017x}", index + 1)),
         Tie::ConnectPeer => peers[index % peers.len()].clone(),
         Tie::TransitGatewayConnectPeer => {
-            connect_peer_arn("aws", PLAIN_REGION, &own_account(), index + 1, 17)
+            let arn = connect_peer_arn("aws", PLAIN_REGION, &own_account(), index + 1, 17);
+            // The peer is Amazon VPC's record, so the row's subject is created in THAT
+            // store: a row that is accepted ties a peer that exists.
+            hold_connect_peer(emulator, &arn);
+            arn
         }
     }
 }
@@ -275,7 +279,7 @@ async fn every_tie_refuses_an_unresolvable_device_or_link_on_the_member_that_car
             rows.push(Row {
                 case: format!("{} with {form}", tie.name()),
                 tie,
-                subject: subject(tie, &here.peers, index),
+                subject: subject(&emulator, tie, &here.peers, index),
                 device: device.clone(),
                 link: here.link.clone(),
                 field: FIELD_DEVICE_ID,
@@ -287,7 +291,7 @@ async fn every_tie_refuses_an_unresolvable_device_or_link_on_the_member_that_car
             rows.push(Row {
                 case: format!("{} with {form}", tie.name()),
                 tie,
-                subject: subject(tie, &here.peers, index),
+                subject: subject(&emulator, tie, &here.peers, index),
                 device: here.sited_device.clone(),
                 link: link.clone(),
                 field: FIELD_LINK_ID,
@@ -388,7 +392,7 @@ async fn every_tie_refuses_an_unresolvable_device_or_link_on_the_member_that_car
     for (position, tie) in TIES.iter().enumerate() {
         let case = format!("{} with references that resolve", tie.name());
         let body = tie.request(
-            &subject(*tie, &here.peers, position),
+            &subject(&emulator, *tie, &here.peers, position),
             &here.sited_device,
             &here.link,
         );

@@ -48,7 +48,7 @@ use crate::global_network_lifecycle::{error_code, Emulator};
 use crate::link_lifecycle::{create_link_ok, plain_link};
 use crate::resource_tagging::escape;
 use crate::transit_gateway_connect_peer_association_lifecycle::{
-    connect_peer_arn, register_gateway,
+    connect_peer_arn, hold_connect_peer, register_gateway,
 };
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 
@@ -239,7 +239,11 @@ async fn next_subject(fixture: &mut Fixture, emulator: &Emulator, operation: Ass
         // digits, the widest the EC2 ARN patterns of this model admit.
         Associate::CustomerGateway => plain_cgw_arn(&format!("{index:017x}")),
         Associate::TransitGatewayConnectPeer => {
-            connect_peer_arn("aws", EDGE, &own_account(), index, 17)
+            let arn = connect_peer_arn("aws", EDGE, &own_account(), index, 17);
+            // The peer belongs to Amazon VPC, so it is created in THAT store: this service
+            // only ever ties one that exists there.
+            hold_connect_peer(emulator, &arn);
+            arn
         }
         // A Cloud WAN Connect peer IS a resource of this service, so one is created on the
         // fixture's Connect attachment.

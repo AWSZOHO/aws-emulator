@@ -32,7 +32,7 @@ use serde_json::json;
 use crate::device_lifecycle::create_device_ok;
 use crate::global_network_lifecycle::{error_code, Emulator};
 use crate::transit_gateway_connect_peer_association_lifecycle::{
-    associate, connect_peer_arn, register_gateway,
+    associate, connect_peer_arn, hold_connect_peer, register_gateway,
 };
 use crate::transit_gateway_peering::transit_gateway_arn;
 use crate::transit_gateway_registration_lifecycle::{
@@ -256,6 +256,9 @@ async fn a_connect_peer_of_another_account_has_no_registered_gateway_to_stand_on
         ("an account one digit off the owner's", one_digit_off(&owner)),
     ] {
         let peer = connect_peer_arn("aws", region, &account, 1, 17);
+        // The peer exists in the store of the service that owns Connect peers: what these
+        // rows test is the ACCOUNT the registration is held to, not the peer's existence.
+        hold_connect_peer(&emulator, &peer);
         let (status, refused) = associate(
             &emulator,
             &network,
@@ -275,6 +278,7 @@ async fn a_connect_peer_of_another_account_has_no_registered_gateway_to_stand_on
 
     // A peer of the owning account sits on the registered gateway, so the same call holds.
     let peer = connect_peer_arn("aws", region, &owner, 2, 17);
+    hold_connect_peer(&emulator, &peer);
     let (status, made) = associate(
         &emulator,
         &network,

@@ -41,7 +41,9 @@ use crate::customer_gateway_association_lifecycle::{device_with_link, plain_cgw_
 use crate::device_lifecycle::create_device_ok;
 use crate::filter_maximum_table::{filtered_uri, MAX_FILTER_VALUES};
 use crate::global_network_lifecycle::{error_code, Emulator};
-use crate::transit_gateway_connect_peer_association_lifecycle::{connect_peer_arn, register_gateway};
+use crate::transit_gateway_connect_peer_association_lifecycle::{
+    connect_peer_arn, hold_connect_peer, register_gateway,
+};
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 
 /// The partition every well-formed ARN below carries unless a row says otherwise.
@@ -327,6 +329,7 @@ async fn connect_peer_associations(emulator: &Emulator) -> Listing {
     let mut stored: Vec<String> = Vec::new();
     for index in 0..2 {
         let arn = connect_peer_arn(PARTITION, PLAIN_REGION, &account, 0xc1 + index, 17);
+        hold_connect_peer(emulator, &arn);
         let (status, body) = emulator
             .post(
                 &format!("/global-networks/{network}/transit-gateway-connect-peer-associations"),

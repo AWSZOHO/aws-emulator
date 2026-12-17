@@ -79,6 +79,10 @@ where
 /// The emulator under test: one shared engine, this service, the production dispatch.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    /// The engine the service's store lives in, kept so a suite can reach the store of
+    /// ANOTHER service this one reads — a resource this service only reports is held by the
+    /// service that owns it ([`Emulator::engine`]).
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -104,7 +108,23 @@ impl Emulator {
                 &engine,
             )),
         );
-        (Self { router }, engine)
+        (
+            Self {
+                router,
+                engine: Arc::clone(&engine),
+            },
+            engine,
+        )
+    }
+
+    /// The engine this emulator's stores live in.
+    ///
+    /// A suite needs it to seed a record of ANOTHER service — one this service resolves a
+    /// reference against but never owns, such as the transit gateway Connect peer a
+    /// Connect-peer association names
+    /// (`crate::transit_gateway_connect_peer_association_lifecycle::hold_connect_peer`).
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
     }
 
     pub(crate) async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (u16, Value) {

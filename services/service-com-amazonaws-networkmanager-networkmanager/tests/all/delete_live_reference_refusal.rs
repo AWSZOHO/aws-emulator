@@ -37,7 +37,7 @@ use crate::link_association_lifecycle::{
 use crate::link_lifecycle::{create_link_ok, plain_link};
 use crate::transit_gateway_connect_peer_association_lifecycle::{
     associate as associate_connect_peer, connect_peer_arn,
-    disassociate as disassociate_connect_peer, register_gateway,
+    disassociate as disassociate_connect_peer, hold_connect_peer, register_gateway,
 };
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 
@@ -364,6 +364,7 @@ async fn delete_link_is_refused_while_any_stored_record_still_names_the_link() {
             )
             .await;
             let arn = connect_peer_arn("aws", "us-west-2", &account, row + 1, 17);
+            hold_connect_peer(&emulator, &arn);
             associate_link_ok(&emulator, &network, &device, &link).await;
             associated.push(device.clone());
             let (status, associated_peer) = associate_connect_peer(

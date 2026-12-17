@@ -28,8 +28,8 @@ use service_com_amazonaws_networkmanager_networkmanager::state::MAX_TRANSIT_GATE
 use crate::device_lifecycle::create_device_ok;
 use crate::global_network_lifecycle::{error_code, Emulator};
 use crate::transit_gateway_connect_peer_association_lifecycle::{
-    arns_of, associate, connect_peer_arn, disassociate, get_associations, register_gateway,
-    ASSOCIATION_KIND,
+    arns_of, associate, connect_peer_arn, disassociate, get_associations, hold_connect_peer,
+    register_gateway, ASSOCIATION_KIND,
 };
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 
@@ -78,7 +78,12 @@ fn peer(index: usize) -> String {
 }
 
 /// Associate `arn` with the fixture's device, answering the call's status and body.
+///
+/// The peer is created in the store of the service that OWNS Connect peers first: these
+/// cases are about the BOUND on the ties a global network holds, so every row names a peer
+/// that exists and only the bound decides the answer.
 async fn tie(emulator: &Emulator, fixture: &QuotaFixture, arn: &str) -> (u16, Value) {
+    hold_connect_peer(emulator, arn);
     associate(
         emulator,
         &fixture.global_network,

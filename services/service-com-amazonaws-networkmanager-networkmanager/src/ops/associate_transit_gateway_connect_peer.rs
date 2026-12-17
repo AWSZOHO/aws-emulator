@@ -10,8 +10,9 @@
 //! (`deviceId` / `linkId`), an ARN that names no transit gateway
 //! Connect peer, a link not associated with the named device and a peer no registered
 //! gateway of this global network can have been created on are all `ValidationException`
-//! (400), and a peer already tied to another device is `ConflictException` (409). This is
-//! the ONLY file to touch for this operation.
+//! (400), a well-formed ARN naming a Connect peer the service that OWNS Connect peers does
+//! not hold is `ResourceNotFoundException` (404), and a peer already tied to another device
+//! is `ConflictException` (409). This is the ONLY file to touch for this operation.
 //!
 //! ## Reaching this service's state
 //!
@@ -172,6 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let peer_account = crate::state::arn_account_id(&input.transit_gateway_connect_peer_arn)
             .map(str::to_string);
 
+        // "You can only associate transit gateway Connect peers that have been CREATED on a
+        // transit gateway that's registered in your global network." (same doc) — a Connect
+        // peer is created by `ec2:CreateTransitGatewayConnectPeer` and is the record of the
+        // service that owns Connect peers, so whether the ARN names a peer that was ever
+        // created is resolved against THAT store
+        // ([`crate::state::holds_transit_gateway_connect_peer`]) rather than taken on the
+        // caller's word. It is read BEFORE this service's own store is locked, so no two
+        // stores are ever held at once, and the answer is applied below in the order this
+        // operation judges its request in.
+        let peer_held = crate::state::holds_transit_gateway_connect_peer(
+            &*self.engine,
+            crate::state::arn_resource_id(&input.transit_gateway_connect_peer_arn),
+        );
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             AssociateTransitGatewayConnectPeerErrorModeled::InternalServerException(
                 InternalServerException {
@@ -266,6 +281,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+        }
+
+        // A tie is only ever stored to a resource that EXISTS, so the ARN is resolved against
+        // the service that owns Connect peers before this service's own precondition on the
+        // global network's registrations is judged: a peer that was never created, or one
+        // already deleted, is the missing-resource answer this operation models
+        // ([`crate::state::resource_not_found`] carries the one message every not-found of
+        // this service answers), and nothing is stored for it.
+        if !peer_held {
+            return Err(
+                AssociateTransitGatewayConnectPeerErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::TRANSIT_GATEWAY_CONNECT_PEER_TYPE,
+                        &input.transit_gateway_connect_peer_arn,
+                    ),
+                )
+                .into(),
+            );
         }
 
         // "You can only associate transit gateway Connect peers that have been created on a

@@ -43,7 +43,7 @@ use crate::filter_maximum_table::{
 };
 use crate::global_network_lifecycle::Emulator;
 use crate::transit_gateway_connect_peer_association_lifecycle::{
-    arns_of, associate, connect_peer_arn, register_gateway,
+    arns_of, associate, connect_peer_arn, hold_connect_peer, register_gateway,
 };
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 
@@ -129,6 +129,7 @@ async fn connect_peer_associations(emulator: &Emulator) -> Listing {
     let mut stored: Vec<String> = Vec::new();
     for index in 0..FIXTURE_COUNT {
         let arn = peer(index);
+        hold_connect_peer(emulator, &arn);
         let (status, body) = associate(
             emulator,
             &network,

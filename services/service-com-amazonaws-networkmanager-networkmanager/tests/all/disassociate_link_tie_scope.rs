@@ -57,7 +57,8 @@ use crate::link_lifecycle::{create_link_ok, plain_link};
 use crate::transit_gateway_connect_peer_association_lifecycle::{
     associate as associate_transit_gateway_connect_peer, connect_peer_arn,
     disassociate as disassociate_transit_gateway_connect_peer,
-    get_associations as get_transit_gateway_connect_peer_associations, register_gateway,
+    get_associations as get_transit_gateway_connect_peer_associations, hold_connect_peer,
+    register_gateway,
 };
 use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 
@@ -306,6 +307,7 @@ async fn tie(
             )
             .await;
             let arn = connect_peer_arn("aws", REGION, &account, 1, 17);
+            hold_connect_peer(emulator, &arn);
             let (status, created) = associate_transit_gateway_connect_peer(
                 emulator,
                 &network.id,

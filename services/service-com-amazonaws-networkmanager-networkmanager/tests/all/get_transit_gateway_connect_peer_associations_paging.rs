@@ -36,7 +36,7 @@ use crate::transit_gateway_peering::{own_account, transit_gateway_arn};
 // The request helpers and the page reader of this slice, shared with the suite that tables
 // its round trip, so the two cannot disagree about either.
 use crate::transit_gateway_connect_peer_association_lifecycle::{
-    arns_of, associate, connect_peer_arn, get_associations, register_gateway,
+    arns_of, associate, connect_peer_arn, get_associations, hold_connect_peer, register_gateway,
 };
 
 /// The output member the page is carried in.
@@ -145,6 +145,8 @@ async fn seed(emulator: &Emulator, name: &str, base: usize, rows: &[Peer]) -> (S
             base + index,
             peer.digits,
         );
+        // The peer itself is Amazon VPC's record, so the seed creates it in THAT store.
+        hold_connect_peer(emulator, &arn);
         let (status, body) = associate(
             emulator,
             &network,
