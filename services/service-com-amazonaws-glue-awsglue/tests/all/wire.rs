@@ -264,6 +264,20 @@ pub fn expected_unknown_form_type(identifier: &str) -> String {
     format!("Unknown form type: Type Form#glue_{ACCOUNT_ID}#{identifier} is not registered")
 }
 
+/// The `Message` this surface refuses a `PutAsset` that names its asset type under NEITHER of
+/// the member names the request is published under: the member the model names the asset type
+/// by, then what is asked of it.
+///
+/// "The identifier of the asset type for the asset. This field is required."
+/// (`PutAssetRequest$AssetTypeIdentifier`) — the member carries no `@required` trait, so the
+/// request-boundary walk admits a body without it and this surface states the requirement its
+/// documentation declares, worded like the other required-member refusals of the surface.
+///
+/// One copy, shared, and stated HERE rather than read back off the handler, so a change to the
+/// handler's wording is caught by the suite that asserts it
+/// (`crate::published_request_member_names`).
+pub const ASSET_TYPE_IDENTIFIER_REQUIRED: &str = "AssetTypeIdentifier is required";
+
 /// The `PutAsset`/`PutAttachment` body for a row written in the spelling a READ of the asset
 /// reports: the asset type under `AssetTypeId` and each form's form type under `FormTypeId`.
 ///
