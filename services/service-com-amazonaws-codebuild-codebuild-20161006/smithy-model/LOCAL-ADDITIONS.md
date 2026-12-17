@@ -23,7 +23,18 @@ carries. The shapes it declares beyond those are only the shapes those
 members target, and only as much of each as codegen reads: the enums carry their
 values, the strings their length, and a structure a member targets is declared as
 a structure (its own members are generated from the snapshot, beside the other
-modelled shapes).
+modelled shapes). A restated member is judged against the overlay's copy of its
+target, so a snapshot refresh that widens an enumerated type has to widen the
+overlay with it — otherwise the members declared here would refuse a value the
+rest of the service takes.
+
+That module's `mod` line lives in `src/ops/types_local/mod.rs`, reached as
+`crate::service::types_local`, rather than in the `@generated` `types/mod.rs`: a
+model update rewrites that file with only the modules the generator rendered, so
+a hand-authored module's declaration cannot live there. The file itself stays
+beside the shapes it is rendered with, and the generated `shared_types.rs`
+re-exports the four types, so every module rendered against the snapshot resolves
+them through `types/mod.rs` exactly as it resolves a shape declared there.
 
 ## `type` and the naming members on the artifacts of a build record
 
@@ -81,3 +92,9 @@ traits, documentation aside). If the snapshot is ever refreshed with one of thes
 members, with a member the overlay does not restate, or with a changed target,
 value set or constraint, that suite fails — and the local declaration should then
 give way to the modelled shape.
+
+`tests/all/refreshed_environment_value_sets.rs` pins the other direction: every
+value the snapshot declares for the enumerated members of a build environment is
+accepted, stored and reported back, and a value it does not declare is refused
+listing that set — so an overlay left behind by a refresh is caught on the wire
+as well as in the declaration.

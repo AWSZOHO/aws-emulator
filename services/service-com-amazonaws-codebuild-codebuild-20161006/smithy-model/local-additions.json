@@ -89,7 +89,8 @@
         "LINUX_EC2": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "LINUX_EC2" } },
         "ARM_EC2": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ARM_EC2" } },
         "WINDOWS_EC2": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "WINDOWS_EC2" } },
-        "MAC_ARM": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "MAC_ARM" } }
+        "MAC_ARM": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "MAC_ARM" } },
+        "ARM_LAMBDA_MICROVM": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ARM_LAMBDA_MICROVM" } }
       }
     },
     "com.amazonaws.codebuild#ComputeType": {
@@ -106,7 +107,12 @@
         "BUILD_LAMBDA_8GB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUILD_LAMBDA_8GB" } },
         "BUILD_LAMBDA_10GB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUILD_LAMBDA_10GB" } },
         "ATTRIBUTE_BASED_COMPUTE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ATTRIBUTE_BASED_COMPUTE" } },
-        "CUSTOM_INSTANCE_TYPE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "CUSTOM_INSTANCE_TYPE" } }
+        "CUSTOM_INSTANCE_TYPE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "CUSTOM_INSTANCE_TYPE" } },
+        "BUILD_MICROVM_BASE_512MB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUILD_MICROVM_BASE_512MB" } },
+        "BUILD_MICROVM_BASE_1GB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUILD_MICROVM_BASE_1GB" } },
+        "BUILD_MICROVM_BASE_2GB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUILD_MICROVM_BASE_2GB" } },
+        "BUILD_MICROVM_BASE_4GB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUILD_MICROVM_BASE_4GB" } },
+        "BUILD_MICROVM_BASE_8GB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BUILD_MICROVM_BASE_8GB" } }
       }
     },
     "com.amazonaws.codebuild#ImagePullCredentialsType": {

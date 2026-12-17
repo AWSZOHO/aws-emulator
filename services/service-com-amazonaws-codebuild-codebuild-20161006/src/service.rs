@@ -48,6 +48,12 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// The `mod` line of this crate's one HAND-AUTHORED type module, which cannot live in the
+/// `@generated` `types/mod.rs` a model update rewrites with only the modules the generator
+/// rendered. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// How this service words a request the framework refused before any handler ran.
 mod refusal;
 

@@ -26,16 +26,33 @@
 //! declares, with their own targets so every length, enum and required constraint is
 //! captured exactly as the snapshot spells it, and adds the ones AWS carries. Nothing about
 //! the wire is hand-written: the member names, the shape ids and the constraints all come
-//! from that file.
+//! from that file. A member restated here is judged against the overlay's copy of its
+//! target, so the overlay has to carry the WHOLE value set the snapshot declares for an
+//! enumerated target: a refresh that widens one widens the overlay with it, which
+//! `tests/all/local_model_additions.rs` and `tests/all/refreshed_environment_value_sets.rs`
+//! pin from the two sides.
 //!
 //! The VALUES are not decided here: they are computed from the record being reported, in
 //! `crate::state` and the handlers that read it.
 //!
 //! `tests/all/local_model_additions.rs` pins both halves — the members on the wire, and
 //! the overlay against the snapshot it restates, shape by shape.
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a model update
+//! rewrites it from the model and lists only the modules the generator rendered — which
+//! drops a hand-authored module's `mod` line and stops the crate building. The declaration
+//! therefore lives in the module the generator does not write, and the file stays here
+//! beside the shapes it is rendered with; the generated `shared_types.rs` re-exports these
+//! four types, so every module rendered against the snapshot resolves them through
+//! `types/mod.rs` as before.
 #![allow(unused_imports)]
 
-use super::*;
+// The shapes these members target are the MODELLED ones, rendered from the snapshot beside
+// the other generated types, reached by their absolute path rather than through `super`
+// because this module is declared from `crate::service::types_local` rather than from the
+// generated `types/mod.rs`.
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/local-additions.json");
 

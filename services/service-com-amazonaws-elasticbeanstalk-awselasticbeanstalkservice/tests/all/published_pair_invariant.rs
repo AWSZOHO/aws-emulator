@@ -8,14 +8,13 @@
 //! and the `EndpointURL` beside it, "for load-balanced, autoscaling environments,
 //! the URL to the LoadBalancer. For single-instance environments, the IP address
 //! of the instance" (`smithy_query(query="operation",
-//! operation="DescribeEnvironments")`) — is published as a BARE HOST: dot-separated
-//! DNS labels or an address literal, carrying no scheme, no port and no path, and
-//! naming a host this emulator answers FOR THAT ENVIRONMENT. A client
-//! concatenates the value into a URL, resolves it, writes it into a `Host` header,
-//! a DNS record or a health check, or compares it against a record set, so a port
-//! or a path inside it makes every one of those uses invalid, and a host this
-//! emulator does not answer reaches no environment at all even when the
-//! control-plane read succeeded.
+//! operation="DescribeEnvironments")`) — is an address THIS EMULATOR answers that
+//! value's traffic on, stated as the authority a client dials and nothing else
+//! (the shared reading of that form, [`assert_published_address`]), and answered
+//! FOR THAT ENVIRONMENT. A client reads the value, opens a connection to it and
+//! asks the application for a path under it, so a scheme or a path inside it makes
+//! that use invalid, and an address this emulator does not answer reaches no
+//! environment at all even when the control-plane read succeeded.
 //!
 //! The rule is held here as the invariants that follow from it, over DRAWN
 //! launches — prefixes spanning the modelled `DNSCnamePrefix` length bound over
@@ -23,20 +22,20 @@
 //! inventory the `EndpointURL` names (behind the documented default load
 //! balancer, and a single instance with none):
 //!
-//! * FORM: every published value is a bare host (the shared reading of that form,
-//!   [`assert_published_address`]).
-//! * IDENTITY: it reads back, through the very resolution the environment plane
-//!   serves a request by, as the environment that published it; the two members of
-//!   one environment are two values, and no two of the drawn launches publish one
-//!   value — otherwise a client holding a published host would be served somebody
-//!   else's application.
-//! * INDEPENDENCE of this emulator's own addressing: the value carries nothing of
-//!   WHERE the traffic is answered — not the authority of the socket the
-//!   environment plane is served on, not its port, and not the plane address a
-//!   client holding only this emulator's own authority reaches the environment by.
-//!   The second test holds that by publishing ONE launch on TWO emulators serving
-//!   on two sockets: one prefix in one Region names one address, whichever socket
-//!   answers it.
+//! * FORM: every published value is such an address ([`assert_published_address`]).
+//! * IDENTITY: it reads back, through the very resolution a request arriving at
+//!   that address is served by, as the environment that published it; the two
+//!   members of one environment are two values, and no two of the drawn launches
+//!   publish one value — otherwise a client holding a published address would be
+//!   served somebody else's application.
+//! * INDEPENDENCE of the socket the whole environment plane is served on: neither
+//!   member carries the authority of that socket, its port, or the plane address a
+//!   client holding only this emulator's own authority reaches the environment by —
+//!   each is the address of the socket opened for the NAME the environment carries
+//!   or for the environment ITSELF. The second test holds that by publishing ONE
+//!   launch on TWO emulators: each publishes an address of its own, answered by its
+//!   own store for the environment that published it, and neither folds in the
+//!   other emulator's addressing or its own plane socket.
 //!
 //! What this suite does NOT repeat: the form and the dial over a table of named
 //! rows (`published_addresses_name_own_hosts.rs`), the reach of the deployed
@@ -205,19 +204,46 @@ async fn wait_until_ready(emulator: &Emulator, launch: &Launch) {
     }
 }
 
-/// The `EnvironmentId` of the environment this emulator answers the host `host`
-/// for, asked through the resolution the environment plane itself serves a
-/// request by (`src/service/environment_plane.rs`): the environment CARRYING the
-/// name that host is the address of, the one behind the load balancer that
-/// answers there, or the one whose own instance does.
+/// The `EnvironmentId` of the environment this emulator answers the published
+/// address `address` for, asked through the very resolution a request arriving
+/// there is served by.
 ///
-/// `None` where no environment of the store answers that host at all.
-fn environment_answering(emulator: &Emulator, host: &str) -> Option<String> {
+/// A launch opens a socket of this emulator's own for the NAME the environment
+/// carries and one for the environment ITSELF
+/// (`src/state/environment_plane_endpoint.rs`), and each of those sockets serves
+/// every request it accepts under the plane path of what it was opened for — so
+/// the registry the launch recorded the socket in is what says which environment
+/// answers there: the one CARRYING that name, which a `SwapEnvironmentCNAMEs`
+/// changes, and the one the own address belongs to, which no swap moves. Where
+/// this engine vends no listener at all, the published value is the address this
+/// emulator answers the name, the load balancer or the instance at by composition
+/// (`src/service/environment_plane.rs` resolves a request stating one), so those
+/// readings are asked after.
+///
+/// `None` where no environment of the store answers that address at all.
+fn environment_answering(emulator: &Emulator, address: &str) -> Option<String> {
     let state = emulator.store();
     let store = state.lock();
-    eb::state::environment_serving_published_cname(&store, host)
-        .or_else(|| eb::state::environment_at_load_balancer_address(&store, host))
-        .or_else(|| eb::state::environment_at_instance_address(&store, host))
+    let carrying_the_name = store
+        .cname_addresses
+        .iter()
+        .find(|(_, endpoint)| endpoint.authority() == address)
+        .and_then(|((region, cname_prefix), _)| {
+            eb::state::environment_serving_cname_prefix(&store, region, cname_prefix)
+        });
+    let at_its_own_address = || {
+        store
+            .environment_addresses
+            .iter()
+            .find(|(_, endpoint)| endpoint.authority() == address)
+            .and_then(|(environment_id, _)| store.environments.get(environment_id))
+            .filter(|environment| !environment.is_terminated())
+    };
+    carrying_the_name
+        .or_else(at_its_own_address)
+        .or_else(|| eb::state::environment_serving_published_cname(&store, address))
+        .or_else(|| eb::state::environment_at_load_balancer_address(&store, address))
+        .or_else(|| eb::state::environment_at_instance_address(&store, address))
         .map(|environment| environment.environment_id.clone())
 }
 
@@ -316,20 +342,25 @@ async fn every_drawn_launch_publishes_hosts_that_name_it_alone() {
                     "case {case}: the published {member} is a host, not {what}"
                 );
             }
-            // IDENTITY: this emulator answers that host, and answers it for the
-            // environment that published it.
+            // IDENTITY: this emulator answers that address, and answers it for
+            // the environment that published it.
             assert_eq!(
                 environment_answering(&emulator, value).as_deref(),
                 Some(environment_id.as_str()),
                 "case {case}: the published {member} {value:?} must be answered for the \
                  environment that published it"
             );
-            let answered = emulator.get_url(&format!("http://{value}/")).await;
+            // And it is DIALABLE as published: a real connection to the socket the
+            // value names is answered by this emulator, which for an environment
+            // that deploys no application is the plane's own answer for a request
+            // it has no upstream for. The dial is the one
+            // `dialled_published_address.rs` owns.
+            let (status, body) =
+                crate::dialled_published_address::dialled_answer(case, value, "/").await;
             assert_eq!(
-                answered.status, NO_APPLICATION_STATUS,
+                status, NO_APPLICATION_STATUS,
                 "case {case}: a request stating the published {member} {value:?} must be answered \
-                 for the environment that published it, got {} and body {}",
-                answered.status, answered.body
+                 for the environment that published it, got {status} and body {body}"
             );
             if let Some(reported) = published.insert(value.clone(), format!("{case}, {member}")) {
                 panic!(
@@ -355,18 +386,22 @@ const SHARED_ENVIRONMENT: &str = "pair-invariant-shared";
 /// See [`SHARED_ENVIRONMENT`].
 const SHARED_PREFIX: &str = "pair-invariant-shared-site";
 
-/// The other half of the invariant: the host an environment publishes for the
-/// NAME it carries is a function of that name — the prefix inside its Region —
-/// alone, so two emulators serving an environment's traffic on two sockets
-/// publish one address for one launch, and neither of them folds its own socket
-/// into any published value.
+/// The other half of the invariant: what an environment publishes is an address
+/// of the emulator SERVING it — the socket opened for the name it carries, and
+/// the one opened for the environment itself — so two emulators that each make
+/// the same launch publish each their own addresses, each answered by their own
+/// store for the environment that published it, and neither folds in the socket
+/// the whole environment plane is served on or anything of the other emulator's
+/// addressing.
 #[tokio::test]
 async fn the_published_pair_carries_nothing_of_the_socket_the_plane_is_served_on() {
     let case = "two emulators";
     let first = Emulator::new();
     let second = Emulator::new();
 
-    let mut published: Vec<(String, String)> = Vec::new();
+    // Per emulator: the published `CNAME`, the published `EndpointURL`, and the
+    // `EnvironmentId` of the launch that published them.
+    let mut published: Vec<(String, String, String)> = Vec::new();
     for emulator in [&first, &second] {
         ok_in(
             emulator,
@@ -398,11 +433,15 @@ async fn the_published_pair_carries_nothing_of_the_socket_the_plane_is_served_on
             description
                 .expect("Environments/member/EndpointURL", case)
                 .to_string(),
+            description
+                .expect("Environments/member/EnvironmentId", case)
+                .to_string(),
         ));
     }
 
     // The premise: the two emulators answer an environment's traffic on two
-    // different sockets, so a value carrying the socket would differ between them.
+    // different sockets, so a value carrying the plane's socket would carry a
+    // different one on each.
     let authorities = [first.plane_authority(), second.plane_authority()];
     assert_ne!(
         authorities[0], authorities[1],
@@ -410,26 +449,43 @@ async fn the_published_pair_carries_nothing_of_the_socket_the_plane_is_served_on
          {authorities:?}"
     );
 
-    assert_eq!(
-        published[0].0, published[1].0,
-        "case {case:?}: one prefix in one Region names one address, whichever emulator answers it"
-    );
-    for (ordinal, (cname, endpoint)) in published.iter().enumerate() {
+    let emulators = [&first, &second];
+    for (ordinal, (cname, endpoint, environment_id)) in published.iter().enumerate() {
         let authority = authorities[ordinal].as_str();
         let port = authority
             .rsplit_once(':')
             .map(|(_host, port)| port.to_string())
             .unwrap_or_else(|| panic!("case {case:?}: expected the plane to answer on a port"));
+        // The OTHER emulator's addressing: nothing of it may appear in a value this
+        // one publishes, since a client is handed the address of the emulator it
+        // asked.
+        let other = published[1 - ordinal].clone();
         for (member, value) in [("CNAME", cname), ("EndpointURL", endpoint)] {
             assert_published_address(case, member, value);
             for (what, inside) in [
-                ("the authority it answers at", authority),
-                ("the port it answers on", port.as_str()),
+                ("the authority the plane answers at", authority),
+                ("the port the plane answers on", port.as_str()),
             ] {
                 assert!(
                     !value.contains(inside),
                     "case {case:?}: emulator {ordinal}'s published {member} must carry nothing of \
                      {what} ({inside:?}), got {value:?}"
+                );
+            }
+            // Answered by the emulator that published it, for the environment that
+            // published it …
+            assert_eq!(
+                environment_answering(emulators[ordinal], value).as_deref(),
+                Some(environment_id.as_str()),
+                "case {case:?}: emulator {ordinal}'s published {member} {value:?} must be answered \
+                 by that emulator for the environment that published it"
+            );
+            // … and it is that emulator's own address, not the other's.
+            for (what, address) in [("CNAME", &other.0), ("EndpointURL", &other.1)] {
+                assert_ne!(
+                    value, address,
+                    "case {case:?}: emulator {ordinal}'s published {member} must be an address of \
+                     its own, not the {what} the other emulator published"
                 );
             }
         }

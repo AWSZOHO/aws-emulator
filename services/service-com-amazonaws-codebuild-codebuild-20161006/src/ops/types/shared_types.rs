@@ -11,6 +11,20 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-codebuild-codebuild-20161006.json");
 
+// `BuildArtifacts` and `ProjectEnvironment` are NOT declared here, and neither are the
+// outputs of `DeleteProject` and `UpdateProject`: AWS answers with members the model
+// snapshot does not declare, and the derive admits only members the model it is given
+// declares. All four are declared instead in
+// `crate::service::types_local::recorded_members_types`, from the overlay model beside the
+// snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and re-exported here so every module
+// rendered against the snapshot resolves them through `types/mod.rs` exactly as it resolves
+// a shape declared here.
+pub use crate::service::types_local::recorded_members_types::{
+    BuildArtifacts, DeleteProjectOutput, ProjectEnvironment, UpdateProjectOutput,
+    BUILD_ARTIFACTS_SCHEMA, DELETE_PROJECT_OUTPUT_SCHEMA, PROJECT_ENVIRONMENT_SCHEMA,
+    UPDATE_PROJECT_OUTPUT_SCHEMA,
+};
+
 #[smithy_macros::smithy(shape = "com.amazonaws.codebuild#BuildNotDeleted")]
 #[derive(Debug, Clone, Default)]
 pub struct BuildNotDeleted {
@@ -120,10 +134,6 @@ pub struct ProjectSourceVersion {
     pub source_version: String,
 }
 
-// `BuildArtifacts` is in `recorded_members_types`, with every other shape AWS answers
-// with a member for that the model snapshot does not declare: it is generated from the
-// overlay model beside the snapshot.
-
 #[smithy_macros::smithy(shape = "com.amazonaws.codebuild#ProjectCache")]
 #[derive(Debug, Clone, Default)]
 pub struct ProjectCache {
@@ -132,9 +142,6 @@ pub struct ProjectCache {
     pub modes: Option<Vec<String>>,
     pub cache_namespace: Option<String>,
 }
-
-// `ProjectEnvironment` is in `recorded_members_types`, for the reason `BuildArtifacts`
-// above is.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.codebuild#ComputeConfiguration")]
 #[derive(Debug, Clone, Default)]
@@ -663,13 +670,12 @@ pub struct BuildBatchFilter {
     pub status: Option<String>,
 }
 
-// `status` carries `skip_validation` because the set of states CodeBuild filters report runs
-// by is WIDER than the one the model snapshot declares: the live service also takes the state
-// a run that produced its results ends in (`crate::service::published_enum_sets`), and a
-// boundary walk can only judge a member against the model, so it would refuse a state the
-// service takes. The admitted set is applied by the two listings that carry this filter
-// (`crate::ops::list_reports`, `crate::ops::list_reports_for_report_group`), which state the
-// same clause the walk would have stated.
+// `status` carries `skip_validation` because the report states CodeBuild filters a listing
+// by are MORE than the model snapshot declares: the live service also takes the state a run
+// that produced its results ends in (`crate::service::published_enum_sets`), and a boundary
+// walk can only judge a member against the model, so it would refuse a state the service
+// filters by. The admitted set is applied by the handlers of both listings that take this
+// filter, which state the same clause the walk would have stated.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.codebuild#ReportFilter",
     skip_validation = ["status"]
@@ -724,7 +730,7 @@ pub const COMMAND_TYPE_VALUES: &[&str] = &["SHELL"];
 
 
 /// The values `ComputeType` accepts on the wire.
-pub const COMPUTE_TYPE_VALUES: &[&str] = &["ATTRIBUTE_BASED_COMPUTE", "BUILD_GENERAL1_2XLARGE", "BUILD_GENERAL1_LARGE", "BUILD_GENERAL1_MEDIUM", "BUILD_GENERAL1_SMALL", "BUILD_GENERAL1_XLARGE", "BUILD_LAMBDA_10GB", "BUILD_LAMBDA_1GB", "BUILD_LAMBDA_2GB", "BUILD_LAMBDA_4GB", "BUILD_LAMBDA_8GB", "CUSTOM_INSTANCE_TYPE"];
+pub const COMPUTE_TYPE_VALUES: &[&str] = &["ATTRIBUTE_BASED_COMPUTE", "BUILD_GENERAL1_2XLARGE", "BUILD_GENERAL1_LARGE", "BUILD_GENERAL1_MEDIUM", "BUILD_GENERAL1_SMALL", "BUILD_GENERAL1_XLARGE", "BUILD_LAMBDA_10GB", "BUILD_LAMBDA_1GB", "BUILD_LAMBDA_2GB", "BUILD_LAMBDA_4GB", "BUILD_LAMBDA_8GB", "BUILD_MICROVM_BASE_1GB", "BUILD_MICROVM_BASE_2GB", "BUILD_MICROVM_BASE_4GB", "BUILD_MICROVM_BASE_512MB", "BUILD_MICROVM_BASE_8GB", "CUSTOM_INSTANCE_TYPE"];
 
 
 /// The values `CredentialProviderType` accepts on the wire.
@@ -732,7 +738,7 @@ pub const CREDENTIAL_PROVIDER_TYPE_VALUES: &[&str] = &["SECRETS_MANAGER"];
 
 
 /// The values `EnvironmentType` accepts on the wire.
-pub const ENVIRONMENT_TYPE_VALUES: &[&str] = &["ARM_CONTAINER", "ARM_EC2", "ARM_LAMBDA_CONTAINER", "LINUX_CONTAINER", "LINUX_EC2", "LINUX_GPU_CONTAINER", "LINUX_LAMBDA_CONTAINER", "MAC_ARM", "WINDOWS_CONTAINER", "WINDOWS_EC2", "WINDOWS_SERVER_2019_CONTAINER", "WINDOWS_SERVER_2022_CONTAINER"];
+pub const ENVIRONMENT_TYPE_VALUES: &[&str] = &["ARM_CONTAINER", "ARM_EC2", "ARM_LAMBDA_CONTAINER", "ARM_LAMBDA_MICROVM", "LINUX_CONTAINER", "LINUX_EC2", "LINUX_GPU_CONTAINER", "LINUX_LAMBDA_CONTAINER", "MAC_ARM", "WINDOWS_CONTAINER", "WINDOWS_EC2", "WINDOWS_SERVER_2019_CONTAINER", "WINDOWS_SERVER_2022_CONTAINER"];
 
 
 /// The values `EnvironmentVariableType` accepts on the wire.
@@ -800,7 +806,7 @@ pub const MACHINE_TYPE_VALUES: &[&str] = &["GENERAL", "NVME"];
 
 
 /// The values `PlatformType` accepts on the wire.
-pub const PLATFORM_TYPE_VALUES: &[&str] = &["AMAZON_LINUX", "DEBIAN", "UBUNTU", "WINDOWS_SERVER"];
+pub const PLATFORM_TYPE_VALUES: &[&str] = &["AMAZON_LINUX", "ARM_LAMBDA_MICROVM", "DEBIAN", "UBUNTU", "WINDOWS_SERVER"];
 
 
 /// The values `ProjectSortByType` accepts on the wire.
