@@ -32,7 +32,7 @@
 //! * `PropagateMITags` — CAPACITY_PROVIDER, NONE
 //! * `AutoRepairActionsStatus` — ENABLED, DISABLED
 //! * `TaskVolumeStorageGiB` (the target of `storageConfiguration.storageSizeGiB`) — an
-//!   integer whose range is `min 1`
+//!   integer whose range is `min 10`
 //!
 //! Which SPELLINGS of the launch template's `monitoring` option name a category is
 //! [`crate::managed_instances_monitoring_spelling`]'s subject; this suite is about the
@@ -149,7 +149,7 @@ fn accepted_rows() -> [MemberCase; 12] {
             case: "a bounded integer at the published minimum of its range",
             provider_name: "ministorageminimum",
             extra_configuration: || json!({}),
-            extra_template: || json!({ "storageConfiguration": { "storageSizeGiB": 1 } }),
+            extra_template: || json!({ "storageConfiguration": { "storageSizeGiB": 10 } }),
             stored_monitoring: None,
         },
         MemberCase {
@@ -395,14 +395,14 @@ async fn a_member_breaking_a_modelled_constraint_is_refused_and_stores_no_provid
             case: "a storage size one below the published minimum of its range",
             provider_name: "ministorageunder",
             extra_configuration: || json!({}),
-            extra_template: || json!({ "storageConfiguration": { "storageSizeGiB": 0 } }),
+            extra_template: || json!({ "storageConfiguration": { "storageSizeGiB": 9 } }),
             // A member whose own range the model states, and which Amazon ECS words in the
             // constraint clause rather than in a domain sentence: the value, the member's
             // position in the request, and the requirement it failed.
-            message: "1 validation error detected: Value '0' at \
+            message: "1 validation error detected: Value '9' at \
                       'managedInstancesProvider.instanceLaunchTemplate.storageConfiguration\
                       .storageSizeGiB' failed to satisfy constraint: Member must have value \
-                      greater than or equal to 1",
+                      greater than or equal to 10",
         },
     ];
 

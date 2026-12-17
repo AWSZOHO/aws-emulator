@@ -42,14 +42,14 @@ use crate::ecs_wire::{cluster_with_capacity, list, ok, register_definition, serv
 
 /// The published model snapshot this crate is generated from, embedded at compile time so
 /// the local declarations are checked against the model rather than against a copy of it.
-const SNAPSHOT: &str = include_str!(concat!(
+pub(crate) const SNAPSHOT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/smithy-model/com-amazonaws-ecs-amazonec2containerservicev20141113.json"
 ));
 
 /// The overlay model the local declarations are generated from, embedded for the same
 /// reason: what it restates of the snapshot must still match it.
-const OVERLAY: &str = include_str!(concat!(
+pub(crate) const OVERLAY: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/smithy-model/local-additions.json"
 ));
@@ -101,7 +101,12 @@ const DEFAULT_TRAIT: &str = "smithy.api#default";
 const REQUIRED_TRAIT: &str = "smithy.api#required";
 
 /// The `shapes` object of one model document.
-fn model_shapes(model: &str) -> Map<String, Value> {
+///
+/// `pub(crate)` for the sibling suite in this same binary that judges WHERE each
+/// shape is declared against these same two documents
+/// (`type_declarations_against_the_models.rs`), so one reading of a model serves
+/// both.
+pub(crate) fn model_shapes(model: &str) -> Map<String, Value> {
     let parsed: Value = serde_json::from_str(model).expect("a model document must be JSON");
     parsed["shapes"]
         .as_object()

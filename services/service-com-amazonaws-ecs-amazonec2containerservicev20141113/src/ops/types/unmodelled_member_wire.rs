@@ -14,14 +14,19 @@
 //! members with their own targets and traits and adds the ones AWS answers with — and
 //! deriving the structure from it in a hand-written module beside the generated ones
 //! (`service_report_types`, `task_report_types`, `task_definition_report_types`,
-//! `managed_scaling_types`). Nothing about the wire is then hand-written: the member names,
-//! the shape ids, the targets and the constraint traits all come from a model file, exactly
-//! as they do for every modelled shape, and the next refresh of the snapshot overwrites
-//! neither the overlay nor those modules.
+//! `managed_scaling_types`, `gateway_report_types`, `daemon_revision_report_types`,
+//! `deployment_configuration_types`). Nothing about the wire is then hand-written: the member
+//! names, the shape ids, the targets and the constraint traits all come from a model file,
+//! exactly as they do for every modelled shape, and the next refresh of the snapshot
+//! overwrites neither the overlay nor those modules.
 //!
-//! `smithy-model/LOCAL-ADDITIONS.md` states which member each shape adds and why, and
+//! `smithy-model/LOCAL-ADDITIONS.md` states which member each shape adds and why,
 //! `tests/all/local_model_additions.rs` pins every restated declaration against the
 //! snapshot, so a refresh that declares one of those members fails there rather than
-//! silently leaving two declarations of it.
+//! silently leaving two declarations of it, and
+//! `tests/all/type_declarations_against_the_models.rs` pins where each shape is declared: once
+//! across `types/`, from the model that declares it, and from a hand-written module where that
+//! model is the overlay. A refresh that re-renders the generated `shared_types` with its own
+//! copy of one of those shapes fails there.
 //!
 //! This module therefore declares no item: it is the note that says where to look.

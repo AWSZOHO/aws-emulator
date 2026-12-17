@@ -56,6 +56,12 @@ pub struct Setting {
     pub r#type: Option<String>,
 }
 
+// `TaskDefinition` is generated from this crate's OVERLAY model instead
+// (`super::task_definition_report_types`, re-exported here), because Amazon ECS answers the
+// calls that move a revision's status with a member the published snapshot does not declare
+// and the snapshot is kept as shipped. See `smithy-model/LOCAL-ADDITIONS.md`.
+pub use super::task_definition_report_types::TaskDefinition;
+
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#ContainerDefinition")]
 #[derive(Debug, Clone, Default)]
 pub struct ContainerDefinition {
@@ -435,6 +441,18 @@ pub struct AutoScalingGroupProvider {
     pub managed_draining: Option<String>,
 }
 
+// `ManagedScaling` is generated from this crate's OVERLAY model instead
+// (`super::managed_scaling_types`, re-exported here), because Amazon ECS answers with a
+// member the published snapshot does not declare and the snapshot is kept as shipped. See
+// `smithy-model/LOCAL-ADDITIONS.md`.
+pub use super::managed_scaling_types::ManagedScaling;
+
+// `InstanceLaunchTemplate` is declared in `super::instance_launch_template_types`, which is
+// re-exported here: that declaration skips the boundary's own check of one member whose
+// published value set the service serves in a spelling the set does not list, and the handler
+// that stores the template enforces the set instead.
+pub use super::instance_launch_template_types::InstanceLaunchTemplate;
+
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#ManagedInstancesNetworkConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct ManagedInstancesNetworkConfiguration {
@@ -446,6 +464,9 @@ pub struct ManagedInstancesNetworkConfiguration {
 #[derive(Debug, Clone, Default)]
 pub struct ManagedInstancesStorageConfiguration {
     pub storage_size_gi_b: Option<i32>,
+    pub volume_type: Option<String>,
+    pub iops: Option<i32>,
+    pub throughput_mi_bps: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#ManagedInstancesLocalStorageConfiguration")]
@@ -952,6 +973,15 @@ pub struct DeploymentConfiguration {
     pub early_success_criteria: Option<DeploymentEarlySuccessCriteria>,
 }
 
+// `DeploymentCircuitBreaker`, `ThresholdConfiguration` and `DeploymentAlarms` are generated
+// from this crate's OVERLAY model instead (`super::deployment_configuration_types`,
+// re-exported here), because Amazon ECS fills the members the snapshot marks `@required`
+// beside their `@default` and answers with a member the snapshot does not declare, and the
+// snapshot is kept as shipped. See `smithy-model/LOCAL-ADDITIONS.md`.
+pub use super::deployment_configuration_types::{
+    DeploymentAlarms, DeploymentCircuitBreaker, ThresholdConfiguration,
+};
+
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#DeploymentLifecycleHook")]
 #[derive(Debug, Clone, Default)]
 pub struct DeploymentLifecycleHook {
@@ -983,6 +1013,10 @@ pub struct CanaryConfiguration {
     pub canary_percent: Option<f64>,
     pub canary_bake_time_in_minutes: Option<i32>,
 }
+
+// `DeploymentEarlySuccessCriteria` is generated from this crate's OVERLAY model instead
+// (`super::deployment_configuration_types`, re-exported here), for the reason stated above.
+pub use super::deployment_configuration_types::DeploymentEarlySuccessCriteria;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#TaskSet")]
 #[derive(Debug, Clone, Default)]
@@ -1381,6 +1415,12 @@ pub struct MetricConfiguration {
     pub resolution_seconds: i32,
 }
 
+// `Service` and `Deployment` are generated from this crate's OVERLAY model instead
+// (`super::service_report_types`, re-exported here), because Amazon ECS answers with members
+// the published snapshot does not declare and the snapshot is kept as shipped. See
+// `smithy-model/LOCAL-ADDITIONS.md`.
+pub use super::service_report_types::{Deployment, Service};
+
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#ServiceConnectServiceResource")]
 #[derive(Debug, Clone, Default)]
 pub struct ServiceConnectServiceResource {
@@ -1411,6 +1451,11 @@ pub struct ConflictException {
     pub resource_ids: Option<Vec<String>>,
     pub message: Option<String>,
 }
+
+// `Task` is generated from this crate's OVERLAY model instead (`super::task_report_types`,
+// re-exported here), because Amazon ECS answers with members the published snapshot does not
+// declare and the snapshot is kept as shipped. See `smithy-model/LOCAL-ADDITIONS.md`.
+pub use super::task_report_types::Task;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecs#Container")]
 #[derive(Debug, Clone, Default)]

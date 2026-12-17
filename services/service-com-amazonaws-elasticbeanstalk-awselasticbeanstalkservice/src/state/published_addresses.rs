@@ -647,10 +647,14 @@ impl Environment {
 /// NAMES and moves neither environment, so a load balancer goes on answering for
 /// the environment it fronts — the same question
 /// [`super::environment_behind_load_balancer`] answers for a request naming that
-/// load balancer's host in Elastic Load Balancing's own zone. Compared against the
-/// address the environment's own stored inventory mints, so nothing but a load
-/// balancer this service provisioned answers here, and an address literal names no
-/// Region, so every live environment of the store is asked.
+/// Compared against what such an environment PUBLISHES as its `EndpointURL`
+/// ([`Environment::endpoint_url`]) — the `host:port` of the socket opened for the
+/// environment where there is one ([`Environment::endpoint_authority`]), and the
+/// address its own stored inventory mints for the load balancer where there is not
+/// ([`published_load_balancer_address`]) — so the address a client was handed is
+/// the address it is served at. Nothing but a load balancer this service
+/// provisioned answers here, and an address literal names no Region, so every live
+/// environment of the store is asked.
 pub fn environment_at_load_balancer_address<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     address: &str,
@@ -662,7 +666,9 @@ pub fn environment_at_load_balancer_address<'store>(
                 .as_ref()
                 .and_then(|resources| resources.load_balancer.as_deref())
                 .is_some_and(|load_balancer| {
-                    published_load_balancer_address(&environment.region, load_balancer) == address
+                    environment.endpoint_authority.as_deref() == Some(address)
+                        || published_load_balancer_address(&environment.region, load_balancer)
+                            == address
                 })
     })
 }
@@ -678,8 +684,15 @@ pub fn environment_at_load_balancer_address<'store>(
 /// request stating the name itself, asked by the address this emulator answers
 /// that name at.
 ///
-/// Compared against the address each live environment's own carried name mints, so
-/// nothing but a name this service really published answers here, and an address
+/// Compared against what each live environment PUBLISHES for the name it carries
+/// ([`Environment::published_cname`]) — the `host:port` of the socket opened for
+/// that name where there is one ([`Environment::cname_authority`]), and the address
+/// composed over the name where there is not
+/// ([`Environment::published_cname_address`]) — so the address a client was handed
+/// is the address it is served at, whichever of the two the record publishes. Both
+/// belong to the NAME, so a `SwapEnvironmentCNAMEs` carries each across with the
+/// name it hands over and the environment answering here changes with it. Nothing
+/// but an address this service really published answers here, and an address
 /// literal names no Region, so every live environment of the store is asked.
 pub fn environment_serving_published_cname<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
@@ -687,9 +700,10 @@ pub fn environment_serving_published_cname<'store>(
 ) -> Option<&'store Environment> {
     store.environments.values().find(|environment| {
         !environment.is_terminated()
-            && environment
-                .published_cname_address()
-                .is_some_and(|published| published == address)
+            && (environment.cname_authority.as_deref() == Some(address)
+                || environment
+                    .published_cname_address()
+                    .is_some_and(|published| published == address))
     })
 }
 
@@ -701,10 +715,14 @@ pub fn environment_serving_published_cname<'store>(
 /// The environment's own address, not a name: a `SwapEnvironmentCNAMEs` moves the
 /// NAMES and moves neither environment, so an instance goes on answering for the
 /// environment running it — the same question [`super::environment_behind_load_balancer`]
-/// answers for a load balancer's host. Compared against the address the
-/// environment's own stored inventory mints, so nothing but an instance this
-/// service provisioned answers here, and an address literal names no Region, so
-/// every live environment of the store is asked.
+/// answers for a load balancer's host. Compared against what such an environment
+/// PUBLISHES as its `EndpointURL` ([`Environment::endpoint_url`]) — the
+/// `host:port` of the socket opened for the environment where there is one
+/// ([`Environment::endpoint_authority`]), and the address of an instance its own
+/// stored inventory holds where there is not ([`instance_address`]) — so the
+/// address a client was handed is the address it is served at. Nothing but an
+/// instance this service provisioned answers here, and an address literal names no
+/// Region, so every live environment of the store is asked.
 pub fn environment_at_instance_address<'store>(
     store: &'store ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
     address: &str,
@@ -716,10 +734,11 @@ pub fn environment_at_instance_address<'store>(
                 .as_ref()
                 .is_some_and(|resources| {
                     resources.load_balancer.is_none()
-                        && resources
-                            .instances
-                            .iter()
-                            .any(|instance| instance_address(instance) == address)
+                        && (environment.endpoint_authority.as_deref() == Some(address)
+                            || resources
+                                .instances
+                                .iter()
+                                .any(|instance| instance_address(instance) == address))
                 })
     })
 }
