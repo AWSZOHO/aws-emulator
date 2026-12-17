@@ -4901,6 +4901,10 @@ fn round_up_to(value: i64, increment: i64) -> i64 {
 }
 
 pub mod activity_resources;
+/// The rule a state machine ALIAS name satisfies beyond the character class its modelled
+/// `@pattern` declares: a name that reads as a number cannot name an alias.
+mod alias_names;
+pub use alias_names::*;
 pub mod asl;
 pub mod callback_timeout;
 pub mod callbacks;

@@ -166,6 +166,11 @@ pub(crate) mod submitted_values;
 /// does report: the one constraint of this model a refusal would otherwise leave unsaid.
 pub(crate) mod unenforced_patterns;
 
+/// How this service refuses a request value the modelled member it is bound to cannot be
+/// READ from: the DESERIALIZATION layer, whose refusal is the protocol's own rather than a
+/// constraint clause.
+pub(crate) mod unreadable_values;
+
 /// How this service serializes a response body's NESTED structures — the SWF
 /// type discriminator every awsJson recording of this API shows on them.
 /// Public: its catalog of discriminated shapes is checked against the Smithy

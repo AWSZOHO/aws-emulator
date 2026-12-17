@@ -63,6 +63,14 @@
 //! requirements and the withholding are stated in one place), and the status and the wire
 //! envelope come from the framework's refusal channel.
 //!
+//! # The layer in front of it
+//!
+//! Because this wrapper is where every operation's request is held, it is also where the
+//! DESERIALIZATION layer sits ([`super::unreadable_values`]): a value the modelled member it
+//! is bound to cannot be READ from never became a value at all, so it is refused under the
+//! protocol's own error BEFORE the constraint walk below runs — which is the order the two
+//! layers run in, not a choice of this wrapper.
+//!
 //! A refusal no clause of which is restated is left to that channel untouched: the
 //! request is handed to the wrapped operation, which owns deserialize -> validate ->
 //! handle -> serialize and every modelled error, and the refusal it raises is worded
@@ -90,6 +98,11 @@ pub(super) struct QuotingSubmittedValues<Op> {
     /// The modelled operation behind this wrapper, by name: which member a request of it
     /// names its resource ARN in is read off it ([`super::arn_syntax`]).
     operation_name: &'static str,
+    /// The input shape that operation's request is READ into, and the read itself — the
+    /// two halves the DESERIALIZATION layer in front of the constraint walk needs
+    /// ([`super::unreadable_values`]).
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    read: super::unreadable_values::ReadInput,
 }
 
 /// How a wrapper restates the clauses that refuse one request: the collecting walk bound
@@ -125,6 +138,8 @@ impl<Op: Operation> QuotingSubmittedValues<Op> {
             operation,
             restate: quoting_submitted_values::<Op>,
             operation_name: Op::NAME,
+            input_schema: Op::INPUT_SCHEMA,
+            read: super::unreadable_values::reading_the_input_of::<Op>,
         }
     }
 }
@@ -142,6 +157,8 @@ impl<Op> QuotingSubmittedValues<Op> {
             operation,
             restate: quoting_submitted_values::<S>,
             operation_name: S::NAME,
+            input_schema: S::INPUT_SCHEMA,
+            read: super::unreadable_values::reading_the_input_of::<S>,
         }
     }
 }
@@ -162,6 +179,33 @@ where
             // await below would make this future non-`Send`. It is the protocol this
             // service SERVES with (`override_protocol`), so the re-read sees the same
             // body the operation's own sequence does.
+            // The DESERIALIZATION layer first: a value the modelled member it is bound to
+            // cannot be READ from never became a value, so no rule the model declares was
+            // reached and the refusal is the protocol's own rather than a constraint
+            // clause ([`super::unreadable_values`]).
+            let unreadable = match svc.override_protocol() {
+                Some(protocol) => {
+                    super::unreadable_values::unreadable_value(
+                        self.read,
+                        protocol,
+                        self.input_schema,
+                        req,
+                    )
+                }
+                None => super::unreadable_values::unreadable_value(
+                    self.read,
+                    svc.definition().protocol(),
+                    self.input_schema,
+                    req,
+                ),
+            };
+            if let Some(sentence) = unreadable {
+                return super::unreadable_values::refusal_response(
+                    svc.definition(),
+                    req,
+                    &sentence,
+                );
+            }
             let restated = match svc.override_protocol() {
                 Some(protocol) => (self.restate)(protocol, req),
                 None => (self.restate)(svc.definition().protocol(), req),

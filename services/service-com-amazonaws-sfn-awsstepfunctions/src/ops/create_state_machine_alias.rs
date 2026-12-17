@@ -214,6 +214,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Inside the character class and still not a name this API admits: a name that
+        // reads as a NUMBER would name the same resource a published version's qualifier
+        // does, so it is refused with the modelled `InvalidName`
+        // ([`crate::state::names_a_number`] states the rule and where it comes from). It is
+        // asked AFTER the pattern, because a name outside the character class is refused by
+        // the constraint the model declares.
+        if crate::state::names_a_number(&input.name) {
+            return Err(CreateStateMachineAliasErrorModeled::InvalidName(InvalidName {
+                message: Some(crate::state::numeric_alias_name_message(&input.name)),
+            })
+            .into());
+        }
+
         let endpoint_region = crate::state::request_region(ctx.parts());
         let created = crate::state::now();
 
