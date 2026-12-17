@@ -386,6 +386,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let fleet_arn = fleet.fleet_arn.clone();
         let region = fleet.region.clone();
         let home_location = fleet.home_location.clone();
+        // "The type of game session protection to set for all new instances started in the
+        // fleet": what the fleet hands the session this call starts.
+        let new_game_session_protection_policy = fleet.new_game_session_protection_policy.clone();
         // "This operation prompts an available server process to start a game session":
         // how many such processes run at the target location, and so how many sessions it
         // can host at once.
@@ -499,7 +502,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             fleet_id: fleet_id.clone(),
             fleet_arn,
             status: GAME_SESSION_STATUS_ACTIVATING.to_string(),
+            status_reason: None,
             active_at: Some(now + WORKFLOW_DELAY),
+            terminate_at: None,
+            termination_reason: None,
             creation_time: now,
             termination_time: None,
             current_player_session_count: 0,
@@ -510,6 +516,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             location,
             // "By default, newly created game sessions are open to new players."
             player_session_creation_policy: PLAYER_SESSION_CREATION_POLICY_ACCEPT_ALL.to_string(),
+            // `NewGameSessionProtectionPolicy` is "the type of game session protection to set
+            // for all new instances started in the fleet", so a session starts out with the
+            // policy its fleet hands new sessions; `UpdateGameSession` changes it for one
+            // session only.
+            protection_policy: new_game_session_protection_policy,
             ip_address: None,
             port: None,
             dns_name: None,

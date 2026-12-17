@@ -319,13 +319,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // Whether the build files are THERE decides what the clock owes the build, so it is
+        // Whether the build files are THERE decides what the clock owes the build, and how
+        // many bytes they hold is what the build reports once it has read them, so both are
         // read from the object store before the build store is locked (the same lock order).
         // A caller-named location that holds no object is a build whose files nobody has
         // uploaded; a service-owned location never holds one yet, since the key names a
         // build that is being created in this call.
-        let files_present = requested_location
-            .is_some_and(|location| crate::state::build_files_present(&*self.engine, location));
+        let uploaded_bytes = requested_location
+            .and_then(|location| crate::state::build_files_size(&*self.engine, location));
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal("the GameLift emulator state is unavailable"));
@@ -370,7 +371,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (storage_location, ready_at) = match requested_location {
             Some(location) => (
                 location.clone(),
-                files_present.then(|| now + WORKFLOW_DELAY),
+                uploaded_bytes.map(|_| now + WORKFLOW_DELAY),
             ),
             None => (
                 crate::state::service_owned_build_location(&region, &build_id),
@@ -398,6 +399,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: now,
             storage_location: storage_location.clone(),
             ready_at,
+            // What the files at that location hold, which the build reports as `SizeOnDisk`
+            // once it has read them; a location holding none has nothing to measure.
+            uploaded_bytes: uploaded_bytes.unwrap_or_default(),
             // The upload credential is a session scoped to the location above, and vending
             // one reaches another store — so it is vended with this guard given up and
             // recorded on the build below.

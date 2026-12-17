@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TerminateGameSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TerminateGameSession`'s real behaviour. Implement it here — this is
+//! Ends the game session a request names: the session is left `TERMINATING` and the clock
+//! carries it to `TERMINATED` with the status reason the termination mode names. This is
 //! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TerminateGameSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -193,20 +187,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TerminateGameSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TerminateGameSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TerminateGameSession"))
+        use crate::state::{
+            GAME_SESSION_STATUS_REASON_FORCE_TERMINATED,
+            GAME_SESSION_STATUS_REASON_TRIGGERED_ON_PROCESS_TERMINATE,
+            GAME_SESSION_STATUS_TERMINATING, TERMINATION_MODE_TRIGGER_ON_PROCESS_TERMINATE,
+            WORKFLOW_DELAY,
+        };
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TerminateGameSessionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        let now = ::std::time::SystemTime::now();
+        state.tick(now);
+
+        // "Provide the game session ID and the termination mode": that id names ONE
+        // resource, so an id no stored session answers to is the modelled
+        // `NotFoundException` ("the resource was either not created yet or deleted"), worded
+        // as every operation naming one game session words it, and nothing is ended.
+        let Some(session) = state.game_sessions.get_mut(&input.game_session_id) else {
+            return Err(TerminateGameSessionErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::game_session_not_found_message(
+                        &input.game_session_id,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "Ends a game session that's currently in progress": a session that is already
+        // ending, or that has ended, is not in progress, so there is nothing for this call
+        // to end — the modelled `InvalidGameSessionStatusException` ("the requested operation
+        // would cause a conflict with the current state of a resource associated with the
+        // request and/or the game instance").
+        if session.status == GAME_SESSION_STATUS_TERMINATING || !session.is_live() {
+            return Err(
+                TerminateGameSessionErrorModeled::InvalidGameSessionStatusException(
+                    InvalidGameSessionStatusException {
+                        message: Some(format!(
+                            "Game session {} must be in progress to be terminated; it is in {} \
+                             status.",
+                            session.game_session_id, session.status
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "If successful, game session termination is initiated. During this activity, the
+        // game session status is changed to TERMINATING. When completed, the server process
+        // that was hosting the game session has been stopped ... the old game session's
+        // status is changed to TERMINATED with a status reason that indicates the termination
+        // method used." Stopping the process is owed by the CLOCK at a stored instant (see
+        // `ComAmazonawsGameliftGameliftState::tick`), which is also where the ended session
+        // takes the status reason this termination gives it — so a caller reading the session
+        // straight after this call still sees it TERMINATING, and nothing here sleeps.
+        session.status = GAME_SESSION_STATUS_TERMINATING.to_string();
+        session.termination_reason = Some(
+            if input.termination_mode == TERMINATION_MODE_TRIGGER_ON_PROCESS_TERMINATE {
+                GAME_SESSION_STATUS_REASON_TRIGGERED_ON_PROCESS_TERMINATE.to_string()
+            } else {
+                GAME_SESSION_STATUS_REASON_FORCE_TERMINATED.to_string()
+            },
+        );
+        session.active_at = None;
+        session.terminate_at = Some(now + WORKFLOW_DELAY);
+
+        // Report the STORED record, so this response and every later read of the same
+        // session can only agree.
+        Ok(TerminateGameSessionOutput {
+            game_session: Some(session.to_modelled()),
+        })
     }
 }

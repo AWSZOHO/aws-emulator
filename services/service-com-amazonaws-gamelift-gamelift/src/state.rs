@@ -75,6 +75,30 @@ pub const COMPUTE_STATUS_ACTIVE: &str = "ACTIVE";
 pub const GAME_SESSION_STATUS_ACTIVATING: &str = "ACTIVATING";
 /// See [`GAME_SESSION_STATUS_ACTIVATING`].
 pub const GAME_SESSION_STATUS_ACTIVE: &str = "ACTIVE";
+/// See [`GAME_SESSION_STATUS_ACTIVATING`]. `TerminateGameSession`'s doc: "during this
+/// activity, the game session status is changed to `TERMINATING`."
+pub const GAME_SESSION_STATUS_TERMINATING: &str = "TERMINATING";
+/// See [`GAME_SESSION_STATUS_ACTIVATING`]. "When a game session ends, its status is set to
+/// `TERMINATED`."
+pub const GAME_SESSION_STATUS_TERMINATED: &str = "TERMINATED";
+
+/// The `GameSessionStatusReason` a session ended by a graceful termination carries
+/// (`smithy_query shape=GameSessionStatusReason`), as that member's own doc gives it:
+/// "`TRIGGERED_ON_PROCESS_TERMINATE` – the game session was stopped by calling
+/// `TerminateGameSession` with the termination mode `TRIGGER_ON_PROCESS_TERMINATE`."
+pub const GAME_SESSION_STATUS_REASON_TRIGGERED_ON_PROCESS_TERMINATE: &str =
+    "TRIGGERED_ON_PROCESS_TERMINATE";
+
+/// The `GameSessionStatusReason` a session ended by an immediate termination carries:
+/// "`FORCE_TERMINATED` – the game session was stopped by calling `TerminateGameSession` with
+/// the termination mode `FORCE_TERMINATE`."
+pub const GAME_SESSION_STATUS_REASON_FORCE_TERMINATED: &str = "FORCE_TERMINATED";
+
+/// The `TerminationMode` that ends a session through "the normal game session shutdown
+/// sequence" (`smithy_query shape=TerminationMode`); the other value
+/// (`FORCE_TERMINATE`) "takes action to stop the server process" at once. Which mode was
+/// used is what the ended session's `StatusReason` reports.
+pub const TERMINATION_MODE_TRIGGER_ON_PROCESS_TERMINATE: &str = "TRIGGER_ON_PROCESS_TERMINATE";
 
 /// `PlayerSessionStatus` value a freshly reserved slot carries
 /// (`smithy_query shape=PlayerSessionStatus`).
@@ -262,6 +286,12 @@ pub const DEFAULT_METRIC_GROUP: &str = "default";
 /// maximum number of players per game session is 200. It is not adjustable." The model
 /// leaves the member unbounded above, so the service rule is enforced here.
 pub const MAX_PLAYERS_PER_GAME_SESSION: i32 = 200;
+
+/// How many game properties one game session holds: the length the modelled
+/// `GamePropertyList` declares (`smithy_query shape=GamePropertyList`, len 0..16). A
+/// request's own list is bounded by the boundary walk; this is what bounds a session's
+/// stored set once `UpdateGameSession` has merged a request's properties into it.
+pub const MAX_GAME_PROPERTIES: usize = 16;
 
 /// How many server processes one fleet compute may run at once, and so how many game
 /// sessions it can host: `RuntimeConfiguration`'s doc — "An Amazon GameLift Servers
@@ -699,6 +729,8 @@ pub enum PageKind {
     MatchmakingConfigurations,
     /// `ListScripts`.
     Scripts,
+    /// `ListBuilds`.
+    Builds,
 }
 
 impl PageKind {
@@ -716,6 +748,7 @@ impl PageKind {
             Self::MatchmakingRuleSets => 'r',
             Self::MatchmakingConfigurations => 'c',
             Self::Scripts => 's',
+            Self::Builds => 'b',
         }
     }
 }
@@ -1517,6 +1550,19 @@ impl ComputeRecord {
     }
 }
 
+/// What the service answers when no game session is stored under the `GameSessionId` an
+/// operation was asked to act on or to report — the message of the modelled
+/// `NotFoundException`, shared by every operation that names ONE game session, so the same
+/// missing session reads the same way whichever of them was called.
+///
+/// The resource kind leads the sentence and the identifier the CALLER supplied is its one
+/// variable part, carried verbatim: the refusal states what was asked for rather than
+/// anything the service resolved it to. Fixed text `"GameSession "` and `" does not exist"`,
+/// with no trailing period.
+pub fn game_session_not_found_message(id_or_arn: &str) -> String {
+    format!("GameSession {id_or_arn} does not exist")
+}
+
 /// A game session placed on a fleet, as `CreateGameSession` persisted it.
 #[derive(Debug, Clone)]
 pub struct GameSessionRecord {
@@ -1525,8 +1571,18 @@ pub struct GameSessionRecord {
     pub fleet_id: String,
     pub fleet_arn: String,
     pub status: String,
+    /// "Provides additional information about game session status": the code an ENDED
+    /// session carries, which names the termination method used. `None` until the session
+    /// has ended.
+    pub status_reason: Option<String>,
     /// When `ACTIVATING` becomes `ACTIVE`; `None` once the session is running.
     pub active_at: Option<SystemTime>,
+    /// When a `TERMINATING` session becomes `TERMINATED`, i.e. when the server process
+    /// hosting it has been stopped; `None` for a session nothing has ended.
+    pub terminate_at: Option<SystemTime>,
+    /// The `StatusReason` the termination in progress will leave on the session once it has
+    /// ended, which is the method `TerminateGameSession` was asked to use.
+    pub termination_reason: Option<String>,
     pub creation_time: SystemTime,
     pub termination_time: Option<SystemTime>,
     pub current_player_session_count: i32,
@@ -1536,6 +1592,12 @@ pub struct GameSessionRecord {
     pub creator_id: Option<String>,
     pub location: String,
     pub player_session_creation_policy: String,
+    /// "Game session protection policy to apply to this game session only", which
+    /// `UpdateGameSession` sets: a session starts out with the protection policy its fleet
+    /// hands new sessions (`FleetAttributes$NewGameSessionProtectionPolicy`), and this is
+    /// the per-session value `DescribeGameSessionDetails` reports — the modelled
+    /// `GameSession` has no member for it.
+    pub protection_policy: String,
     /// Connection information, which a session carries only once it is `ACTIVE`.
     pub ip_address: Option<String>,
     pub port: Option<i32>,
@@ -1543,6 +1605,16 @@ pub struct GameSessionRecord {
 }
 
 impl GameSessionRecord {
+    /// Whether this session is still one the fleet is hosting: a session is "in progress"
+    /// while it is starting or running, and holds the server process and the port it
+    /// listens on until it ends. A `TERMINATING` session is still being shut down, so it
+    /// holds them too; an ended one holds neither.
+    pub fn is_live(&self) -> bool {
+        self.status == GAME_SESSION_STATUS_ACTIVATING
+            || self.status == GAME_SESSION_STATUS_ACTIVE
+            || self.status == GAME_SESSION_STATUS_TERMINATING
+    }
+
     /// This game session as the modelled `GameSession`.
     pub fn to_modelled(&self) -> GameSession {
         GameSession {
@@ -1555,7 +1627,7 @@ impl GameSessionRecord {
             current_player_session_count: Some(self.current_player_session_count),
             maximum_player_session_count: Some(self.maximum_player_session_count),
             status: Some(self.status.clone()),
-            status_reason: None,
+            status_reason: self.status_reason.clone(),
             game_properties: Some(self.game_properties.clone()),
             ip_address: self.ip_address.clone(),
             dns_name: self.dns_name.clone(),
@@ -2261,6 +2333,10 @@ pub struct BuildRecord {
     /// because `READY` is "the game build has been successfully uploaded" and the upload is
     /// the caller's own next step, not something the clock does.
     pub ready_at: Option<SystemTime>,
+    /// How many bytes the build files the service read at this build's storage location
+    /// hold, which is what the build reports once it is `READY`. 0 for a build whose files
+    /// nobody has uploaded: there are none to measure.
+    pub uploaded_bytes: i64,
     /// The credential-store id of the upload credential this build was handed, so the
     /// credential can be rotated or withdrawn with the build it belongs to. `None` for a
     /// build whose files are in the caller's own bucket, which needs no upload credential.
@@ -2275,11 +2351,12 @@ pub struct BuildRecord {
 impl BuildRecord {
     /// This build as the modelled `Build`.
     ///
-    /// `SizeOnDisk` is "file size of the uploaded game build, expressed in bytes[.] When
-    /// the build status is `INITIALIZED` or when using a custom Amazon S3 storage location,
-    /// this value is 0" — and CreateBuild's own `StorageLocation` doc: "Amazon GameLift
-    /// Servers will report a `SizeOnDisk` of 0." Those are the only two ways a build here
-    /// comes about, so every build reports 0 rather than a size nothing measured.
+    /// `SizeOnDisk` is "file size of the uploaded game build, expressed in bytes", and 0 is
+    /// what a build reports "when the build status is `INITIALIZED`" — "a new build has been
+    /// defined, but no files have been uploaded", so there is nothing to measure. A build
+    /// that reached `READY` — "the game build has been successfully uploaded" — reports the
+    /// size of the files the service read at its storage location
+    /// ([`Self::uploaded_bytes`]), which no later metadata update changes.
     pub fn to_modelled(&self) -> Build {
         Build {
             build_id: Some(self.build_id.clone()),
@@ -2287,7 +2364,11 @@ impl BuildRecord {
             name: self.name.clone(),
             version: self.version.clone(),
             status: Some(self.status.clone()),
-            size_on_disk: Some(0),
+            size_on_disk: Some(if self.status == BUILD_STATUS_READY {
+                self.uploaded_bytes
+            } else {
+                0
+            }),
             operating_system: Some(self.operating_system.clone()),
             creation_time: Some(to_date_time(self.creation_time)),
             server_sdk_version: Some(self.server_sdk_version.clone()),
@@ -2392,26 +2473,28 @@ fn service_owned_buckets(
         .count()
 }
 
-/// Whether the build files a storage location names are in the one object store: the
-/// service can only read a build's files where they are.
+/// How many bytes the build files a storage location names hold in the one object store,
+/// or `None` when the location holds no object: the service can only read a build's files
+/// where they are.
 ///
 /// `Build$Status`: "`READY` -- the game build has been successfully uploaded", so a location
 /// holding nothing is a build whose files nobody has uploaded. The CURRENT object at the
 /// location's key, so a key whose object has been deleted again reads as absent, exactly as
-/// a `GetObject` of it would.
+/// a `GetObject` of it would — and its size is the size that `GetObject` would answer with,
+/// which is what the build reports as `SizeOnDisk` once it is `READY`.
 ///
 /// The same LOCK ORDER as [`provision_build_upload_bucket`], and a pure read of that store.
-pub fn build_files_present<Eng: Send + Sync + 'static>(engine: &Eng, location: &S3Location) -> bool {
+pub fn build_files_size<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    location: &S3Location,
+) -> Option<i64> {
     let (Some(bucket), Some(key)) = (location.bucket.as_deref(), location.key.as_deref()) else {
-        return false;
+        return None;
     };
-    let Some(state) = ::service_com_amazonaws_s3_amazons3::state::service_state(engine) else {
-        return false;
-    };
+    let state = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
     let store = state.lock();
-    store
-        .bucket(bucket)
-        .is_some_and(|bucket| bucket.object(key).is_some())
+    let object = store.bucket(bucket)?.object(key)?;
+    Some(i64::try_from(object.body.len()).unwrap_or(i64::MAX))
 }
 
 /// Delete the build files held at a SERVICE-OWNED storage location, the way a
@@ -3264,12 +3347,13 @@ impl ComAmazonawsGameliftGameliftState {
             else {
                 continue;
             };
-            // The ports the fleet's other live sessions hold: no two of them may listen
-            // on the same one.
+            // The ports the fleet's other LIVE sessions hold: no two of them may listen
+            // on the same one, while a session that has ended holds nothing — its server
+            // process was stopped and the port it listened on is free again.
             let held: HashSet<i32> = self
                 .game_sessions
                 .values()
-                .filter(|session| session.fleet_id == fleet_id)
+                .filter(|session| session.fleet_id == fleet_id && session.is_live())
                 .filter_map(|session| session.port)
                 .collect();
             let Some(fleet) = self.fleets.get_mut(&fleet_id) else {
@@ -3289,6 +3373,23 @@ impl ComAmazonawsGameliftGameliftState {
                 session.ip_address = Some(ip_address);
                 session.dns_name = Some(dns_name);
                 session.port = Some(port);
+            }
+        }
+
+        // A game session whose termination has run its course is `TERMINATED`: "when
+        // completed, the server process that was hosting the game session has been stopped
+        // ... the old game session's status is changed to TERMINATED with a status reason
+        // that indicates the termination method used" — so the session then carries the
+        // instant it ended and the reason the termination it was asked for gives it.
+        for session in self.game_sessions.values_mut() {
+            if session.status == GAME_SESSION_STATUS_TERMINATING
+                && session.terminate_at.is_some_and(|due| now >= due)
+            {
+                let due = session.terminate_at.unwrap_or(now);
+                session.status = GAME_SESSION_STATUS_TERMINATED.to_string();
+                session.terminate_at = None;
+                session.termination_time = Some(due);
+                session.status_reason = session.termination_reason.take();
             }
         }
 
@@ -3491,6 +3592,8 @@ impl ComAmazonawsGameliftGameliftState {
             let location = fleet.home_location.clone();
             let fleet_arn = fleet.fleet_arn.clone();
             let region = fleet.region.clone();
+            let new_game_session_protection_policy =
+                fleet.new_game_session_protection_policy.clone();
             let capacity = fleet.game_session_capacity(&location);
             let open_ports = fleet.open_port_count();
             if self.live_game_sessions_at(&fleet_id, &location) >= capacity
@@ -3508,7 +3611,10 @@ impl ComAmazonawsGameliftGameliftState {
                 fleet_id,
                 fleet_arn,
                 status: GAME_SESSION_STATUS_ACTIVATING.to_string(),
+                status_reason: None,
                 active_at: Some(now + WORKFLOW_DELAY),
+                terminate_at: None,
+                termination_reason: None,
                 creation_time: now,
                 termination_time: None,
                 current_player_session_count: 0,
@@ -3520,6 +3626,8 @@ impl ComAmazonawsGameliftGameliftState {
                 location,
                 player_session_creation_policy: PLAYER_SESSION_CREATION_POLICY_ACCEPT_ALL
                     .to_string(),
+                // The protection policy the hosting fleet hands its new sessions.
+                protection_policy: new_game_session_protection_policy,
                 ip_address: None,
                 port: None,
                 dns_name: None,
@@ -3692,8 +3800,7 @@ impl ComAmazonawsGameliftGameliftState {
             .filter(|session| {
                 session.fleet_id == fleet_id
                     && location.is_none_or(|location| session.location == location)
-                    && (session.status == GAME_SESSION_STATUS_ACTIVATING
-                        || session.status == GAME_SESSION_STATUS_ACTIVE)
+                    && session.is_live()
             })
             .count()
     }
@@ -3868,6 +3975,23 @@ impl ComAmazonawsGameliftGameliftState {
         } else {
             self.scripts.get(id_or_arn)
         }
+    }
+
+    /// Every stored build, oldest first, so a paginated walk is stable across calls.
+    ///
+    /// `ListBuilds` documents no order at all for the records it reports ("build resources
+    /// are not listed in any particular order"), so any total order serves it; a stable one
+    /// is what lets a `NextToken` resume where the previous page ended instead of skipping
+    /// or repeating a record. "Build names do not need to be unique" while ids are, so the
+    /// id breaks a tie between two builds created at the same instant.
+    pub fn builds_in_order(&self) -> Vec<&BuildRecord> {
+        let mut builds: Vec<&BuildRecord> = self.builds.values().collect();
+        builds.sort_by(|left, right| {
+            left.creation_time
+                .cmp(&right.creation_time)
+                .then_with(|| left.build_id.cmp(&right.build_id))
+        });
+        builds
     }
 
     /// Every stored script, oldest first, so a paginated walk is stable across calls.

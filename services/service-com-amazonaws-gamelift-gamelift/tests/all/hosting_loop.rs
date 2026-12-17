@@ -624,17 +624,25 @@ async fn the_hosting_loop_runs_end_to_end_against_stored_state() {
         "DescribeFleetAttributes after the delete came due must report the fleet as gone \
          with an empty page, got {purged}"
     );
-    // The game sessions placed on the fleet, and the slots reserved in them, went with it.
-    let purged_sessions = gamelift
-        .ok(
+    // The game sessions placed on the fleet, and the slots reserved in them, went with it:
+    // the session's own id now names no session at all, which is a refusal rather than an
+    // empty page.
+    let (status, purged_sessions) = gamelift
+        .call(
             "DescribeGameSessions",
-            json!({"GameSessionId": &game_session_id}),
+            &json!({"GameSessionId": &game_session_id}),
         )
         .await;
     assert_eq!(
-        purged_sessions["GameSessions"],
-        json!([]),
-        "a game session on a deleted fleet must be gone too, got {purged_sessions}"
+        (status, error_code(&purged_sessions).as_str()),
+        (400, "NotFoundException"),
+        "a game session on a deleted fleet must be gone too, got HTTP {status} with body \
+         {purged_sessions}"
+    );
+    assert_eq!(
+        error_message(&purged_sessions),
+        format!("GameSession {game_session_id} does not exist"),
+        "the refusal names the session the caller asked for, got {purged_sessions}"
     );
     let (status, code) = gamelift
         .err(
@@ -1999,7 +2007,7 @@ async fn every_live_fleet_reports_its_own_connection_address() {
 /// Apply every status change the hosting workflows owe, without waiting for their span to
 /// pass: the store's own `tick` is what materialises a change the clock has made due, so a
 /// test hands it the instant those changes come due instead of sleeping until then.
-fn settle_due_transitions(gamelift: &GameLift) {
+pub(crate) fn settle_due_transitions(gamelift: &GameLift) {
     gamelift
         .state()
         .lock()

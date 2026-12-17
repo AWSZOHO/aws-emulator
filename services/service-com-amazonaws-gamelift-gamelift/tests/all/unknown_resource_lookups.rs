@@ -162,10 +162,11 @@ async fn describing_unknown_fleets_reports_an_empty_page() {
     );
 }
 
-/// `DescribeGameSessions` reports the stored sessions its selector picks out; a selector
-/// that picks out none — an unknown fleet, an unknown session id, a location the fleet
-/// does not deploy to — is an empty page with status 200, while the selectors that do
-/// pick out the stored session still report it.
+/// `DescribeGameSessions` reports the stored sessions its selector picks out; a FLEET or
+/// LOCATION selector that picks out none — an unknown fleet, a location the fleet does not
+/// deploy to — is an empty page with status 200, while the selectors that do pick out the
+/// stored session still report it. (A `GameSessionId` naming no session is a refusal
+/// instead, which `game_session_updates` pins.)
 #[tokio::test]
 async fn describing_sessions_of_an_unknown_selector_reports_an_empty_page() {
     let gamelift = GameLift::new();
@@ -197,30 +198,6 @@ async fn describing_sessions_of_an_unknown_selector_reports_an_empty_page() {
         (
             "an unknown fleet ARN",
             json!({"FleetId": gamelift_arn("fleet/fleet-absent")}),
-            0,
-        ),
-        (
-            "an unknown game session on an unknown fleet",
-            json!({
-                "GameSessionId":
-                    gamelift_arn("gamesession/fleet-absent/absent-session"),
-            }),
-            0,
-        ),
-        (
-            "an unknown game session on the stored fleet",
-            json!({
-                "GameSessionId":
-                    gamelift_arn(&format!("gamesession/{fleet_id}/absent-session")),
-            }),
-            0,
-        ),
-        (
-            "an unknown game session in the remote-location ARN form",
-            json!({
-                "GameSessionId":
-                    gamelift_arn(&format!("gamesession/{fleet_id}/eu-west-1/absent")),
-            }),
             0,
         ),
         (

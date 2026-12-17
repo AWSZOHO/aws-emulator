@@ -3,7 +3,8 @@
 //! @op DescribeGameSessions
 //! Reports the stored game sessions a request's selector picks out — a fleet, or one
 //! game session by id — optionally narrowed to a location and a status, a page at a
-//! time; a selector that picks out none reports an empty page.
+//! time; a fleet or location holding no session reports an empty page, while a game
+//! session id no stored session answers to is refused as not found.
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -157,6 +158,17 @@ impl From<DescribeGameSessionsErrorModeled> for DescribeGameSessionsError {
     }
 }
 
+/// What the service answers a request that does not name exactly ONE of the three
+/// selectors this operation documents — "provide a fleet or alias ID", or "to retrieve a
+/// specific game session, provide the game session ID" — the message of the modelled
+/// `InvalidRequestException`.
+///
+/// Fixed text: the sentence the service opens this refusal with, naming the three
+/// alternatives the request had to choose between by their modelled member names. Nothing
+/// in it comes from the request.
+const ONE_SELECTOR_MESSAGE: &str =
+    "Request must contain one and only one of FleetId, AliasId, GameSessionId";
+
 /// The `DescribeGameSessions` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -212,16 +224,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state.tick(::std::time::SystemTime::now());
 
         // Each documented use of this operation names exactly one selector: a fleet (or
-        // an alias for one), or a single game session id.
+        // an alias for one), or a single game session id. A request naming none of them,
+        // or more than one, is the modelled `InvalidRequestException` ("one or more
+        // parameter values in the request are invalid"), worded as the service words that
+        // refusal: the fixed sentence naming the three alternatives.
         let selectors = usize::from(input.fleet_id.is_some())
             + usize::from(input.alias_id.is_some())
             + usize::from(input.game_session_id.is_some());
         if selectors != 1 {
             return Err(DescribeGameSessionsErrorModeled::InvalidRequestException(
                 InvalidRequestException {
-                    message: Some(
-                        "Specify exactly one of FleetId, AliasId or GameSessionId.".to_string(),
-                    ),
+                    message: Some(ONE_SELECTOR_MESSAGE.to_string()),
                 },
             )
             .into());
@@ -275,15 +288,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         } else {
             // "To retrieve a specific game session, provide the game session ID." That id
-            // selects which stored sessions this collection reports, so one that matches
-            // nothing reports none of them.
+            // names ONE resource rather than filtering a collection, so an id no stored
+            // session answers to is the modelled `NotFoundException` ("the resource was
+            // either not created yet or deleted") — an empty page is what a fleet, alias or
+            // location that legitimately holds no session reports, and a caller has to be
+            // able to tell the two apart.
             let game_session_id = input.game_session_id.clone().unwrap_or_default();
-            state
-                .game_sessions
-                .get(&game_session_id)
-                .map(crate::state::GameSessionRecord::to_modelled)
-                .into_iter()
-                .collect()
+            let Some(session) = state.game_sessions.get(&game_session_id) else {
+                return Err(not_found(crate::state::game_session_not_found_message(
+                    &game_session_id,
+                )));
+            };
+            vec![session.to_modelled()]
         };
 
         // "provide a fleet or alias ID and a location name" narrows the set to one of the

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateGameSession
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateGameSession`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateGameSession::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates the mutable properties of one stored game session — its name, how many players
+//! it holds, whether it accepts new players, its protection policy and its game properties
+//! — and reports the updated session; a `GameSessionId` that names no session is refused
+//! as not found. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -181,20 +176,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateGameSession` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateGameSessionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateGameSession"))
+        use crate::state::{MAX_GAME_PROPERTIES, MAX_PLAYERS_PER_GAME_SESSION};
+
+        let invalid = |message: String| -> Self::Error {
+            UpdateGameSessionErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(message),
+            })
+            .into()
+        };
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateGameSessionErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // CreatePlayerSession's doc: "The maximum number of players per game session is
+        // 200. It is not adjustable." The model bounds the member only below, and the
+        // request is refused before anything is written.
+        if input
+            .maximum_player_session_count
+            .is_some_and(|maximum| maximum > MAX_PLAYERS_PER_GAME_SESSION)
+        {
+            return Err(invalid(format!(
+                "MaximumPlayerSessionCount must be at most {MAX_PLAYERS_PER_GAME_SESSION}; the \
+                 request asked for {}.",
+                input.maximum_player_session_count.unwrap_or_default()
+            )));
+        }
+
+        // "To update a game session, specify the game session ID and the values you want to
+        // change." That id names ONE resource, so an id no stored session answers to is the
+        // modelled `NotFoundException` ("the resource was either not created yet or
+        // deleted"), worded as every operation naming one game session words it, and
+        // nothing is written.
+        let Some(session) = state.game_sessions.get_mut(&input.game_session_id) else {
+            return Err(UpdateGameSessionErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::game_session_not_found_message(
+                        &input.game_session_id,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "This action adds new properties and modifies existing properties. There is no way
+        // to delete properties": the supplied properties are merged into the stored set by
+        // key rather than replacing it, so a request that names one property leaves the
+        // others where they are. The merged set stays within the modelled `GamePropertyList`
+        // bound (len 0..16, [`crate::state::MAX_GAME_PROPERTIES`]), which a request cannot
+        // push the session past.
+        let mut merged = session.game_properties.clone();
+        for supplied in input.game_properties.clone().unwrap_or_default() {
+            match merged
+                .iter_mut()
+                .find(|stored| stored.key == supplied.key)
+            {
+                Some(stored) => stored.value = supplied.value,
+                None => merged.push(supplied),
+            }
+        }
+        if merged.len() > MAX_GAME_PROPERTIES {
+            return Err(invalid(format!(
+                "GameProperties holds at most {MAX_GAME_PROPERTIES} properties; the update would \
+                 leave the game session with {}.",
+                merged.len()
+            )));
+        }
+
+        // "Updates the mutable properties of a game session": each member the request
+        // supplies is written onto the stored session, and one it omits is not touched — so
+        // a later read reports the supplied values and keeps the rest.
+        if let Some(name) = input.name.clone() {
+            session.name = Some(name);
+        }
+        if let Some(maximum) = input.maximum_player_session_count {
+            session.maximum_player_session_count = maximum;
+        }
+        if let Some(policy) = input.player_session_creation_policy.clone() {
+            session.player_session_creation_policy = policy;
+        }
+        // "Game session protection policy to apply to this game session only": a value the
+        // session carries, which the modelled `GameSession` has no member for and
+        // `DescribeGameSessionDetails` reports.
+        if let Some(policy) = input.protection_policy.clone() {
+            session.protection_policy = policy;
+        }
+        session.game_properties = merged;
+
+        // Report the STORED record, so this response and every later read of the same
+        // session can only agree.
+        Ok(UpdateGameSessionOutput {
+            game_session: Some(session.to_modelled()),
+        })
     }
 }
