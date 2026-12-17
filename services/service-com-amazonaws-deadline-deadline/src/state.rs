@@ -456,8 +456,22 @@ pub const RESOURCE_TYPE_QUEUE_FLEET_ASSOCIATION: &str = "queue-fleet-association
 /// every other type here — the segment `/queue-limit-associations/` names it
 /// `queue-limit-association`.
 pub const RESOURCE_TYPE_QUEUE_LIMIT_ASSOCIATION: &str = "queue-limit-association";
-/// `resourceType` this service reports for a budget in `ResourceNotFoundException`.
-pub const RESOURCE_TYPE_BUDGET: &str = "budget";
+/// `resourceType` this service reports for a budget in `ResourceNotFoundException` and
+/// `ServiceQuotaExceededException`.
+///
+/// Recorded behavior: a budget is one of the kinds this service does NOT name after its path
+/// segment — a refusal naming a budget reports `Budget`, the API's own name for the resource,
+/// where a refusal naming a farm reports the segment spelling `farm`. The spelling the
+/// budget's ARN and the tagging calls that address it use is [`BUDGET_PATH_SEGMENT`], which is
+/// the path's.
+pub const RESOURCE_TYPE_BUDGET: &str = "Budget";
+/// The segment a budget is addressed by, which its ARN's resource field spells it with.
+///
+/// The model's path for a budget is `/2023-10-12/farms/{farmId}/budgets/{budgetId}`, so the
+/// segment is this, singular, exactly as every other level of an ARN of this service is
+/// spelled. Separate from [`RESOURCE_TYPE_BUDGET`] because the type a refusal REPORTS for a
+/// budget is not that segment.
+pub const BUDGET_PATH_SEGMENT: &str = "budget";
 /// `resourceType` this service reports for a limit in `ResourceNotFoundException` and
 /// `ConflictException`. The model documents the member only as "the type of the resource
 /// that couldn't be found" and enumerates no values, so a resource type is spelled the way

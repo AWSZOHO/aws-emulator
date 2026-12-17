@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteBudget
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteBudget`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteBudget::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +134,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteBudget` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteBudgetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteBudget"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteBudgetErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // A budget lives under its farm, so a farm this emulator does not hold addresses no
+        // budget at all and is the level the refusal names. The farm is reached ONCE: the
+        // same lookup that decides that refusal hands over the record the budget is removed
+        // from, so the two cannot answer differently.
+        let Some(farm) = store.farms.get_mut(&input.farm_id) else {
+            return Err(DeleteBudgetErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+            )
+            .into());
+        };
+
+        // A budget of another farm is not reachable through this farm's path, so removing it
+        // from THIS farm is the whole deletion. Its actions, its schedule and its tags are
+        // held on the record this takes out, so nothing of the budget is left behind for a
+        // later read or listing to report.
+        let Some(removed) = farm.budgets.remove(&input.budget_id) else {
+            // The operation models `ResourceNotFoundException`, so a delete naming a budget
+            // this emulator does not hold — one that never existed, or one an earlier delete
+            // already removed — is refused rather than answered as a success.
+            return Err(DeleteBudgetErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_BUDGET, &input.budget_id),
+            )
+            .into());
+        };
+
+        // The client token the budget's own create spent is released with the budget, so no
+        // idempotency record outlives the resource it describes and a later create may spend
+        // that token again.
+        store.forget_resources(&[removed.budget_id]);
+
+        Ok(DeleteBudgetOutput {})
     }
 }

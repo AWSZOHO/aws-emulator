@@ -5,7 +5,8 @@
 //! RULE: a `ResourceNotFoundException` names the missing resource by the kind this service
 //! names that kind — for most kinds the kebab-case URI segment of the path, singular
 //! (`/storage-profiles/` names a `storage-profile`), and for a kind the service spells its
-//! own way, that spelling (a queue environment is a `queue-env`) — in `resourceType`, carries
+//! own way, that spelling (a queue environment is a `queue-env`, a budget a `Budget`) — in
+//! `resourceType`, carries
 //! the id the request named in `resourceId` (for a resource identified by more than one id of
 //! its path, those ids joined the way this service joins them), and words `message` as
 //! `Resource of type <resourceType> with id <resourceId> does not
@@ -106,9 +107,11 @@ async fn rows(emulator: &Emulator) -> Vec<NotFound> {
             resource_id: absent_worker,
         },
         NotFound {
+            // Another kind the service does not name after its segment: a budget is reported
+            // by the API's own name for it (`crate::delete_budget` owns that rule).
             case: "a budget, at /budgets/",
             path: format!("/2023-10-12/farms/{farm_id}/budgets/{absent_budget}"),
-            resource_type: "budget",
+            resource_type: crate::delete_budget::RESOURCE_TYPE_BUDGET,
             resource_id: absent_budget,
         },
         NotFound {
@@ -184,12 +187,15 @@ async fn a_missing_resource_is_named_by_the_kind_its_path_spells() {
             "case {:?}: expected the 404 to name the missing kind and id, got {body}",
             row.case
         );
-        // Every token is the service's own spelling of the kind: lower-case, kebab-case where
-        // it is more than one word, and never a camelCase member name.
+        // Every token is the service's own spelling of the kind: lower-case and kebab-case
+        // where it is more than one word for every kind named after its path segment, and
+        // never a camelCase member name.
         assert!(
-            row.resource_type
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c == '-'),
+            row.resource_type == crate::delete_budget::RESOURCE_TYPE_BUDGET
+                || row
+                    .resource_type
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '-'),
             "case {:?}: a resourceType is the lower-case path token, got {:?}",
             row.case,
             row.resource_type

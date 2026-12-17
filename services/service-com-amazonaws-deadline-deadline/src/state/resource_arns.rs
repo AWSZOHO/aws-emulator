@@ -172,12 +172,14 @@ impl super::Queue {
 ///
 /// The budget nests under its farm, exactly as the model's path for the budget does
 /// (`/2023-10-12/farms/{farmId}/budgets/{budgetId}`), and each segment is named by the
-/// constant the rest of this service names that level with.
+/// constant the rest of this service names that level with — for the budget itself the
+/// segment its path spells ([`super::BUDGET_PATH_SEGMENT`]), which is not the type a refusal
+/// reports for it.
 pub fn budget_resource_path(farm_id: &str, budget_id: &str) -> String {
     format!(
         "{}/{farm_id}/{}/{budget_id}",
         super::RESOURCE_TYPE_FARM,
-        super::RESOURCE_TYPE_BUDGET
+        super::BUDGET_PATH_SEGMENT
     )
 }
 

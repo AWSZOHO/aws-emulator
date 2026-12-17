@@ -32,9 +32,10 @@
 //! names a composite, by the ids of their path). The kinds this service does NOT name after
 //! their segment have suites of their own: a queue environment, which it names `queue-env`
 //! and identifies by the two ids of its path
-//! (`crate::queue_environment_not_found_wording`), and a session action, whose type token is
-//! the one word its `SessionActionId` pattern spells (`crate::get_session_action`). Every
-//! path is
+//! (`crate::queue_environment_not_found_wording`), a session action, whose type token is
+//! the one word its `SessionActionId` pattern spells (`crate::get_session_action`), and a
+//! budget, which it names by the API's own name for the resource
+//! (`crate::delete_budget`). Every path is
 //! the modelled one
 //! (`smithy_query(query="operation", operation="GetFarm,GetQueue,GetFleet,GetJob,GetWorker,\
 //! GetBudget,GetLimit,GetStorageProfile,GetSession,\
@@ -123,7 +124,6 @@ async fn rows(emulator: &Emulator) -> Vec<Row> {
     let absent_fleet = absent("fleet", 0x03);
     let absent_job = absent("job", 0x04);
     let absent_worker = absent("worker", 0x05);
-    let absent_budget = absent("budget", 0x06);
     let absent_limit = absent("limit", 0x07);
     let absent_profile = absent("sp", 0x08);
     let absent_session = absent("session", 0x0a);
@@ -158,12 +158,6 @@ async fn rows(emulator: &Emulator) -> Vec<Row> {
             collection: format!("/2023-10-12/farms/{farm_id}/fleets/{fleet_id}/workers"),
             ids: vec![absent_worker.clone()],
             resource_id: absent_worker,
-        },
-        Row {
-            case: "a budget under a farm that is held",
-            collection: format!("/2023-10-12/farms/{farm_id}/budgets"),
-            ids: vec![absent_budget.clone()],
-            resource_id: absent_budget,
         },
         Row {
             case: "a limit under a farm that is held",

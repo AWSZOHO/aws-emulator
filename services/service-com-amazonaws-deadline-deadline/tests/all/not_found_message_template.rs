@@ -173,10 +173,13 @@ async fn cases(emulator: &Emulator) -> Vec<Case> {
             resource_id: worker_mixed,
         },
         Case {
+            // The budget is named by the API's own name for it rather than by its path
+            // segment, as `crate::delete_budget` records; the SENTENCE around that token is
+            // the same one every other row asserts.
             case: "GetBudget, an all-f id under a farm that exists",
             method: "GET",
             path: format!("/2023-10-12/farms/{farm_id}/budgets/{budget_effs}"),
-            resource_type: "budget",
+            resource_type: crate::delete_budget::RESOURCE_TYPE_BUDGET,
             resource_id: budget_effs,
         },
         Case {

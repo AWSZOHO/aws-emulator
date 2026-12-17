@@ -26,9 +26,9 @@
 use std::collections::HashMap;
 
 use super::{
-    field_validation_failed, not_found, ComAmazonawsDeadlineDeadlineState, RESOURCE_TYPE_BUDGET,
-    RESOURCE_TYPE_FARM, RESOURCE_TYPE_FLEET, RESOURCE_TYPE_JOB, RESOURCE_TYPE_QUEUE,
-    RESOURCE_TYPE_WORKER,
+    field_validation_failed, not_found, BUDGET_PATH_SEGMENT, ComAmazonawsDeadlineDeadlineState,
+    RESOURCE_TYPE_BUDGET, RESOURCE_TYPE_FARM, RESOURCE_TYPE_FLEET, RESOURCE_TYPE_JOB,
+    RESOURCE_TYPE_QUEUE, RESOURCE_TYPE_WORKER,
 };
 
 /// The vendor field of this service's own resource ARNs: the `arnNamespace` the model
@@ -263,8 +263,10 @@ fn addressed_resource(resource: &str) -> Option<TaggedResource> {
                 fleet_id: (*fleet_id).to_string(),
             }
         }
+        // The segment a budget's ARN spells it with is the path's, which for this one kind
+        // is not the type a refusal reports for it (`super::RESOURCE_TYPE_BUDGET`).
         [(farm, farm_id), (kind, budget_id)]
-            if *farm == RESOURCE_TYPE_FARM && *kind == RESOURCE_TYPE_BUDGET =>
+            if *farm == RESOURCE_TYPE_FARM && *kind == BUDGET_PATH_SEGMENT =>
         {
             TaggedResource::Budget {
                 farm_id: (*farm_id).to_string(),

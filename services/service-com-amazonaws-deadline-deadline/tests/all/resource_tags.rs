@@ -634,12 +634,18 @@ async fn an_arn_that_names_no_taggable_resource_is_refused_by_every_tagging_call
             },
         ),
         (
+            // The ARN spells a budget with the segment its path spells, while the kind the
+            // refusal REPORTS for a budget is the API's own name for the resource
+            // (`crate::delete_budget`).
             "a budget of a held farm that does not exist",
             deadline_arn(&format!("farm/{farm_id}/budget/{absent_budget}")),
             Refusal {
                 status: 404,
                 code: "ResourceNotFoundException",
-                resource: Some(("budget", absent_budget.clone())),
+                resource: Some((
+                    crate::delete_budget::RESOURCE_TYPE_BUDGET,
+                    absent_budget.clone(),
+                )),
             },
         ),
         (
