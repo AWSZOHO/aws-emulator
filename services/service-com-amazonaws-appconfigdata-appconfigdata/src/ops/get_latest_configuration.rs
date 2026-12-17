@@ -26,7 +26,12 @@
 //! cleared from, every token entry the chain has minted
 //! ([`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`]) — so the
 //! token the client is holding when the triple goes carries the deadline the chain already
-//! owes, however far the rotation had been walked. The successor a response hands back is the
+//! owes, however far the rotation had been walked. Recorded or cleared is decided by the
+//! LATEST resolution of the triple, this poll's own reading of the control plane being
+//! weighed against the one the chain's deadline was written from
+//! ([`crate::state::Session::withdrawal_resolved_at`]), so polls of one chain in flight at
+//! once converge on the refusal exactly like polls that follow one another. The successor a
+//! response hands back is the
 //! token the next poll SHOULD present
 //! — that is what makes each answer the state of the session as of the poll that asked — but
 //! answering a poll does not use a token up: the model states ONE thing that stops a token
@@ -614,6 +619,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // expired token it is rather than as a value this service never minted. Reading the
         // clock under the guard is what makes the two inseparable: nothing can sweep between
         // the reading and the verdict it decides.
+        //
+        // What the rotation also hands the store is the instant this poll's own resolution of
+        // the triple was taken, which is not a reading of the clock but the READING OF THE
+        // CONTROL PLANE this poll is carrying: a chain's withdrawal is what the latest
+        // resolution of its triple says it is, so that is what the store weighs this verdict
+        // by below.
         let next_poll_configuration_token = {
             let mut state = state.lock();
             let rotation_at = std::time::SystemTime::now();
@@ -650,18 +661,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the refusal out by the length of every overlapping window
             // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`).
             //
+            // Which is why BOTH legs hand the store the instant this poll's resolution was
+            // taken (`resolved_at`, read where the control plane was asked) and let it weigh
+            // that reading against the one the chain's own state was decided from
+            // (`crate::state::Session::withdrawal_resolved_at`): what the chain owes is what
+            // the LATEST resolution of its triple says it owes, so a poll carrying the older
+            // reading — in flight while another poll of the chain recorded a newer one —
+            // neither records nor clears a deadline, and is answered with the one the chain
+            // now holds. A resolution that held would otherwise write `None` over a
+            // withdrawal recorded after it was taken, and the next poll of the chain would be
+            // the "first" to find the triple withdrawn all over again, pushing the refusal
+            // out by the length of every overlapping window.
+            //
             // What was withdrawn is the TRIPLE, which every token of this poll chain
             // resolves to, so the deadline is recorded on — and cleared from — every entry
             // of the chain and not only the successor this poll mints: the deadline is owed
             // whichever token of the chain the client was holding when the triple went, and
             // the poll it makes with it has to carry the one the chain already owes.
-            next_session.withdrawal_due_at = match resolution {
-                Resolution::Live(_) => {
-                    state.restore_chain(&session.chain);
-                    None
+            let withdrawal = match resolution {
+                Resolution::Live(_) => state.restore_chain(&token, resolved_at),
+                Resolution::FromBinding(_) => {
+                    state.withdraw_chain(&token, resolved_at, rotation_at)
                 }
-                Resolution::FromBinding(_) => Some(state.withdraw_chain(&token, rotation_at)),
             };
+            next_session.withdrawal_due_at = withdrawal.due_at;
+            next_session.withdrawal_resolved_at = withdrawal.resolved_at;
             // The successor this poll MINTS carries the instant of the poll that minted it,
             // so a client that polls with the successor it was handed is refused until the
             // interval `RequiredMinimumPollIntervalInSeconds` set has passed, which is what

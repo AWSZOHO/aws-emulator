@@ -40,7 +40,11 @@
 //! one of them by a poll whose own resolution held
 //! ([`ComAmazonawsAppconfigdataAppconfigdataState::restore_chain`]), so the one token of the
 //! chain a client may still present carries the deadline the chain already owes however far
-//! the rotation had been walked when the triple went.
+//! the rotation had been walked when the triple went. Which of the two a poll does is
+//! decided against the resolution the chain's state was last written from
+//! ([`Session::withdrawal_resolved_at`]): what the chain owes is what the LATEST resolution
+//! of its triple says it owes, so a poll in flight across another poll's write leaves that
+//! write standing rather than moving the refusal.
 //!
 //! The other thing the data plane keeps of its own about that hierarchy is how a NAME
 //! resolves. Every session identifier is "the ID or the name" of its level, and an id
@@ -147,6 +151,25 @@ pub fn withdrawal_deadline(now: SystemTime) -> SystemTime {
     now.checked_add(WITHDRAWAL_SPAN).unwrap_or(now)
 }
 
+/// What one poll CHAIN owes the control plane's last word on its triple: when the refusal
+/// falls due, and the resolution that was decided from.
+///
+/// Both halves belong to the chain rather than to one of its tokens, and both are read and
+/// written together under one borrow of the store
+/// ([`ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`],
+/// [`ComAmazonawsAppconfigdataAppconfigdataState::restore_chain`]), which is what lets a poll
+/// tell its own resolution of the triple from a LATER one another poll of the chain has
+/// already recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChainWithdrawal {
+    /// When the refusal the chain owes falls due ([`Session::withdrawal_due_at`]), and
+    /// `None` for a chain whose triple the control plane still resolves.
+    pub due_at: Option<SystemTime>,
+    /// The control-plane resolution that was decided from
+    /// ([`Session::withdrawal_resolved_at`]).
+    pub resolved_at: Option<SystemTime>,
+}
+
 /// When a token minted at `now` stops being usable.
 ///
 /// `SystemTime + Duration` panics on an unrepresentable result, so a grossly
@@ -229,6 +252,22 @@ pub struct Session {
     /// still-live token of the chain the client presents next is answered from the same
     /// deadline.
     pub withdrawal_due_at: Option<SystemTime>,
+    /// The instant of the control-plane resolution the chain's
+    /// [`Session::withdrawal_due_at`] above was decided from: the poll's own reading of
+    /// whether the triple still resolves, which is what that deadline was recorded — or
+    /// cleared — on the strength of. `None` while no resolution has decided anything for
+    /// the chain, the state a session is minted in.
+    ///
+    /// A poll reads the control plane with no guard of this store held, so two polls of one
+    /// chain can be inside that window at once and the one that gets to the store SECOND may
+    /// be carrying the OLDER reading. What the chain owes is what its latest resolution says
+    /// it owes, so this is what a poll's own resolution is weighed against under the guard it
+    /// records its rotation under, and a resolution older than this one writes nothing
+    /// ([`ComAmazonawsAppconfigdataAppconfigdataState::withdraw_chain`],
+    /// [`ComAmazonawsAppconfigdataAppconfigdataState::restore_chain`]). Like the deadline
+    /// itself the instant belongs to the CHAIN: every entry of the chain carries the same
+    /// value, written with it.
+    pub withdrawal_resolved_at: Option<SystemTime>,
     /// The poll CHAIN this entry belongs to: minted with the session and carried by every
     /// token its polls rotate, so the entries the tokens of one session resolve to are
     /// recognisable as answering for the same triple.
@@ -612,6 +651,7 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
             last_served: None,
             bound_configuration,
             withdrawal_due_at: None,
+            withdrawal_resolved_at: None,
             chain,
             rollout_bucket,
             created_at: now,
@@ -623,8 +663,9 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
         self.store_session(session, now)
     }
 
-    /// Record, on every token entry of the poll chain `token` belongs to, that a poll of it
-    /// found the session's triple withdrawn, and answer the instant the refusal falls due.
+    /// Record, on every token entry of the poll chain `token` belongs to, that a poll whose
+    /// resolution of the triple was taken at `resolved_at` found it WITHDRAWN, and answer
+    /// what the chain owes once that reading has been weighed against the chain's own.
     ///
     /// What the control plane withdrew is the TRIPLE, which every token of one chain
     /// resolves to, so the refusal is owed by the chain and not by the token that happened
@@ -636,41 +677,91 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// `token` resolves to, which carries what the chain was last written with — under the
     /// same borrow of the store the write is made under, and only a poll that finds none,
     /// the first of its chain to find the triple withdrawn, makes a fresh one one
-    /// [`WITHDRAWAL_SPAN`] out. Deciding that from the store rather than from a value a
-    /// caller read earlier is what holds the invariant while polls OVERLAP: a poll reads
-    /// the control plane with no guard of this store held, so a value read before that
-    /// release may already have been superseded by another poll of the same chain, and
-    /// minting from it would move the deadline forward by the length of every in-flight
-    /// window. So polling faster, however many polls of one chain are in flight at once,
-    /// cannot postpone the refusal.
+    /// [`WITHDRAWAL_SPAN`] past `now`, the instant its rotation is being recorded at.
+    /// Deciding that from the
+    /// store rather than from a value a caller read earlier is what holds the invariant
+    /// while polls OVERLAP: a poll reads the control plane with no guard of this store
+    /// held, so a value read before that release may already have been superseded by
+    /// another poll of the same chain, and minting from it would move the deadline forward
+    /// by the length of every in-flight window. So polling faster, however many polls of one
+    /// chain are in flight at once, cannot postpone the refusal.
     ///
     /// A token this store no longer holds an entry for leaves no entry of its chain to read
     /// or to write: nothing is recorded, and the deadline answered is one span out.
-    pub fn withdraw_chain(&mut self, token: &str, now: SystemTime) -> SystemTime {
+    pub fn withdraw_chain(
+        &mut self,
+        token: &str,
+        resolved_at: SystemTime,
+        now: SystemTime,
+    ) -> ChainWithdrawal {
+        self.record_chain_resolution(token, Some(now), resolved_at)
+    }
+
+    /// Clear the refusal every token entry of the poll chain `token` belongs to owes: the
+    /// poll's own resolution of the triple, taken at `resolved_at`, HELD, so the control
+    /// plane answers for it again and nothing is withdrawn from the chain — including from
+    /// the entries an earlier withdrawn poll put a deadline on.
+    ///
+    /// Weighed against the chain's own reading exactly as [`Self::withdraw_chain`] is, and
+    /// for the same reason: a resolution that HELD says nothing about a withdrawal recorded
+    /// from a LATER one, so a poll carrying the older reading leaves the chain's deadline
+    /// standing instead of clearing it and letting the next poll of the chain mint a fresh
+    /// one. The refusal a withdrawn triple owes is therefore reached however many polls of
+    /// the chain are in flight across the withdrawal.
+    pub fn restore_chain(&mut self, token: &str, resolved_at: SystemTime) -> ChainWithdrawal {
+        self.record_chain_resolution(token, None, resolved_at)
+    }
+
+    /// What the poll chain `token` belongs to owes once a resolution of its triple taken at
+    /// `resolved_at` has been weighed against the resolution the chain's own state was
+    /// decided from.
+    ///
+    /// `withdrawn_at` is `Some` for a resolution that found the triple WITHDRAWN, carrying
+    /// the instant the poll recording it is rotating at — what a chain owing no deadline yet
+    /// gets one [`WITHDRAWAL_SPAN`] past — and `None` for one that held.
+    ///
+    /// The chain's withdrawal is what its LATEST resolution says it is, so a reading older
+    /// than the one already recorded ([`Session::withdrawal_resolved_at`]) writes nothing and
+    /// is answered with what the chain holds: whichever verdict such a poll is carrying, the
+    /// chain has already been told about the triple by a later one.
+    fn record_chain_resolution(
+        &mut self,
+        token: &str,
+        withdrawn_at: Option<SystemTime>,
+        resolved_at: SystemTime,
+    ) -> ChainWithdrawal {
         let Some(entry) = self.sessions.get(token) else {
-            return withdrawal_deadline(now);
+            return ChainWithdrawal {
+                due_at: withdrawn_at.map(withdrawal_deadline),
+                resolved_at: Some(resolved_at),
+            };
         };
+        let carried = ChainWithdrawal {
+            due_at: entry.withdrawal_due_at,
+            resolved_at: entry.withdrawal_resolved_at,
+        };
+        if carried
+            .resolved_at
+            .is_some_and(|decided_at| resolved_at < decided_at)
+        {
+            return carried;
+        }
         let chain = entry.chain.clone();
-        let due = entry
-            .withdrawal_due_at
-            .unwrap_or_else(|| withdrawal_deadline(now));
-        self.write_chain_withdrawal(&chain, Some(due));
-        due
+        let recorded = ChainWithdrawal {
+            due_at: withdrawn_at
+                .map(|now| carried.due_at.unwrap_or_else(|| withdrawal_deadline(now))),
+            resolved_at: Some(resolved_at),
+        };
+        self.write_chain_withdrawal(&chain, recorded);
+        recorded
     }
 
-    /// Clear the refusal every token entry of `chain` owes: the poll's own resolution of
-    /// the triple HELD, so the control plane answers for it again and nothing is withdrawn
-    /// from the chain — including from the entries an earlier withdrawn poll put a deadline
-    /// on.
-    pub fn restore_chain(&mut self, chain: &str) {
-        self.write_chain_withdrawal(chain, None);
-    }
-
-    /// Write `due` as the withdrawal deadline of every entry belonging to `chain`.
-    fn write_chain_withdrawal(&mut self, chain: &str, due: Option<SystemTime>) {
+    /// Write `withdrawal` onto every entry belonging to `chain`.
+    fn write_chain_withdrawal(&mut self, chain: &str, withdrawal: ChainWithdrawal) {
         for session in self.sessions.values_mut() {
             if session.chain == chain {
-                session.withdrawal_due_at = due;
+                session.withdrawal_due_at = withdrawal.due_at;
+                session.withdrawal_resolved_at = withdrawal.resolved_at;
             }
         }
     }
@@ -1731,5 +1822,7 @@ fn resolve_identifier(
     Some(id)
 }
 
+#[cfg(test)]
+mod chain_withdrawal_tests;
 #[cfg(test)]
 mod tests;
