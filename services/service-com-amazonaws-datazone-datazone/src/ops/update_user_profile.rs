@@ -9,8 +9,9 @@
 //! `status` is the only thing this call changes. The four `UserProfileStatus` members are
 //! two pairs, one per `UserProfileType` (the rule lives in
 //! [`crate::state::user_profile_status_pair`], beside the status a create reports), so a
-//! member of the OTHER type's pair is not a status the named profile can hold and the
-//! request is refused as bad input rather than stored.
+//! member of the OTHER type's pair names a transition the named profile cannot make: every
+//! modelled member passes the enum check, and the request is then refused as an invalid
+//! status update for that profile, leaving it exactly as it was.
 //!
 //! `type` narrows WHICH profile is addressed, exactly as it does for the profile's reader
 //! (smithy_query operation="GetUserProfile"): the identity system a profile belongs to is
@@ -240,13 +241,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         // A status is a member of the pair its profile's own `UserProfileType` uses, so
-        // the other pair's member names no status this profile can hold: bad input,
-        // refused before anything is stored.
+        // the other pair's member names a status this profile cannot move to. The value is
+        // MODELLED — it satisfies the `UserProfileStatus` enum — so what fails is the
+        // transition, not the shape: the refusal states the profile it was asked of and
+        // that the status update is invalid, and nothing is stored.
         let admitted = user_profile_status_pair(&profile.profile_type);
         if !admitted.contains(&input.status.as_str()) {
             return Err(UpdateUserProfileErrorModeled::ValidationException(
                 ValidationException {
-                    message: unsupported_status_message(&profile.id, admitted),
+                    message: invalid_status_update_message(&profile.id),
                 },
             )
             .into());
@@ -272,36 +275,14 @@ fn profile_output(profile: &crate::state::UserProfile) -> UpdateUserProfileOutpu
     }
 }
 
-/// The member a status outside the profile's pair is reported at: `status`, as the model
-/// spells the input member (smithy_query operation="UpdateUserProfile").
-const STATUS_MEMBER: &str = "status";
-
-/// How an update asked for a status outside the profile's own pair is refused: the
-/// operation states the user profile it failed on, then the value set that profile's
-/// status has to be a member of.
+/// How an update asked for a status the addressed profile cannot move to is refused.
 ///
-/// NOTHING here is worded by hand. The opening clause is the fixed text this operation
-/// wraps such a failure in, `Error while updating user profile '<UserProfileId>' : `, and
-/// the clause after it is rendered by the framework's own validation envelope
-/// ([`::aws_smithy_schema_server::envelope`] over an
-/// [`::aws_smithy_schema_server::constraints::ViolationKind::EnumValue`]) — the renderer
-/// every one of this service's constraint refusals reaches, and the one whose output this
-/// service's reworded refusals are pinned against in
-/// `crate::service::validation_message`. The clause states no rejected value, which is
-/// this service's dialect for a refusal of a member's value.
-///
-/// The variable parts come from this request and this store: the `UserProfileId` of the
-/// profile the call addressed, and the `UserProfileStatus` members a profile of its type
-/// holds, in the order the model declares them — never a value from one run.
-fn unsupported_status_message(profile_id: &str, admitted: [&str; 2]) -> ::std::string::String {
-    use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
-    let stated = ::aws_smithy_schema_server::envelope(&[Violation {
-        path: STATUS_MEMBER.to_string(),
-        kind: ViolationKind::EnumValue(admitted.iter().map(|&member| member.to_string()).collect()),
-        value: None,
-        // The clause names the member and the value set alone: no rejected value.
-        sensitive: true,
-    }])
-    .unwrap_or_default();
-    format!("Error while updating user profile '{profile_id}' : {stated}")
+/// The asked-for status is a MODELLED `UserProfileStatus` member, so the shape is
+/// satisfied and nothing about the value set is in question: what the service refuses is
+/// the TRANSITION, and it says so, naming the user profile it was asked of and nothing
+/// else. The fixed text is the operation's own wording for that failure; the only variable
+/// part is the `UserProfileId` of the profile this call addressed, read off the stored
+/// record — never a value from one run.
+fn invalid_status_update_message(profile_id: &str) -> ::std::string::String {
+    format!("Error while updating user profile '{profile_id}' due to invalid status update")
 }

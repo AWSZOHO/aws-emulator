@@ -333,6 +333,12 @@ async fn a_status_of_the_other_types_pair_is_refused_and_changes_nothing() {
 
     for case in cases() {
         let id = create_profile(&dz, &domain, &case).await;
+        let created_details = dz
+            .call("GET", &get_uri(&domain, &case.create), None)
+            .await
+            .body
+            .get("details")
+            .cloned();
         for status in case.foreign {
             let refused = dz
                 .call(
@@ -354,20 +360,13 @@ async fn a_status_of_the_other_types_pair_is_refused_and_changes_nothing() {
                 "case {:?} to {status}: expected ValidationException, got {:?}",
                 case.label, refused.error_code
             );
-            // The refusal states the profile it was asked of and the value set that
-            // profile's status has to be a member of, in full.
-            //
-            // SOURCE for the envelope and the clause: the `ValidationException` text this
-            // service answers a member-value refusal with — `N validation error(s)
-            // detected: Value at '<member>' failed to satisfy constraint: Member must
-            // satisfy enum value set: [<members>]`, with no rejected value inlined and the
-            // members in the model's declaration order.
-            let expected = format!(
-                "Error while updating user profile '{id}' : 1 validation error detected: \
-                 Value at 'status' failed to satisfy constraint: Member must satisfy enum \
-                 value set: [{}]",
-                case.own.join(", ")
-            );
+            // The asked-for status IS a member of the modelled `UserProfileStatus` enum
+            // (smithy_query(query="shape", shape="UserProfileStatus"): ASSIGNED |
+            // NOT_ASSIGNED | ACTIVATED | DEACTIVATED), so the shape is satisfied and what
+            // is refused is the TRANSITION: the message states the user profile it was
+            // asked of and that the status update is invalid, and never a value set.
+            let expected =
+                format!("Error while updating user profile '{id}' due to invalid status update");
             assert_eq!(
                 refused.s("message"),
                 expected,
@@ -375,7 +374,8 @@ async fn a_status_of_the_other_types_pair_is_refused_and_changes_nothing() {
                 case.label,
                 refused.s("message")
             );
-            // Nothing was stored: the profile still holds the status it was created with.
+            // Nothing was stored: the profile still holds the status it was created with,
+            // with the details its create settled.
             let read = dz.call("GET", &get_uri(&domain, &case.create), None).await;
             assert_eq!(
                 read.s("status"),
@@ -383,6 +383,13 @@ async fn a_status_of_the_other_types_pair_is_refused_and_changes_nothing() {
                 "case {:?} to {status}: a refused update must change nothing, got {:?}",
                 case.label,
                 read.s("status")
+            );
+            assert_eq!(
+                read.body.get("details").cloned(),
+                created_details,
+                "case {:?} to {status}: a refused update must leave the details alone, got {:?}",
+                case.label,
+                read.body.get("details")
             );
         }
 
@@ -420,7 +427,41 @@ async fn a_status_of_the_other_types_pair_is_refused_and_changes_nothing() {
                 "case {:?} with {label}: expected ValidationException, got {:?}",
                 case.label, refused.error_code
             );
+            // A value the enum does not have fails the SHAPE, so it is not worded as a
+            // refused transition: the two layers stay distinguishable to a caller.
+            assert!(
+                !refused.s("message").contains("due to invalid status update"),
+                "case {:?} with {label}: a value outside the enum must not be reported as a \
+                 refused status update, got {:?}",
+                case.label,
+                refused.s("message")
+            );
         }
+
+        // The NEIGHBOURING legal transition is still accepted after the refusals: the
+        // refusal was about the status asked for, not about the profile.
+        let accepted = dz
+            .call(
+                "PUT",
+                &format!(
+                    "/v2/domains/{domain}/user-profiles/{}",
+                    identifier_label(&case.create)
+                ),
+                Some(update_body(&case.create, case.own[1])),
+            )
+            .await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {:?} to {}: expected 200, got {} {:?}",
+            case.label, case.own[1], accepted.status, accepted.body
+        );
+        assert_eq!(
+            accepted.s("status"),
+            case.own[1],
+            "case {:?}: the legal transition must be stored, got {:?}",
+            case.label,
+            accepted.s("status")
+        );
 
         // Narrowing by the OTHER `UserProfileType` addresses no profile of this domain,
         // exactly as it addresses none for the profile's reader.
