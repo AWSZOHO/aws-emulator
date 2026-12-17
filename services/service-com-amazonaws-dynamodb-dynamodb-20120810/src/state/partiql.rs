@@ -76,8 +76,11 @@ use super::*;
 
 /// Rendering a parsed statement back into the condition and update expressions this service
 /// evaluates it through lives in `partiql/rendering.rs`: it is one concern, used only from
-/// here, so what it exports stays visible to this module alone.
+/// here, so what it exports stays visible to this module alone. The SCAN of a statement's own
+/// text lives in `partiql/lexer.rs` for the same reason.
+mod lexer;
 mod rendering;
+use lexer::*;
 use rendering::*;
 
 /// The most bytes one statement may hold: `PartiQLStatement` is modelled at most
@@ -156,12 +159,19 @@ enum ParseDefect {
     /// other operations is reported as that operation instead
     /// ([`unsupported_statement_operation`]).
     NotDataManipulation,
-    /// A NAME was required there — a table, an index, an attribute or an alias — and
-    /// what the statement spells is not one (a string literal, say). Text that STOPS where
-    /// that name belongs spells no token at the position at all and reports the term it has
-    /// none of ([`Self::UnexpectedTerm`]), there being nothing there to be the wrong kind of
-    /// thing.
+    /// A NAME was required there — a table, an index, an attribute or an alias — and the
+    /// statement does not spell one: a token that is no name (a string literal, say), and the
+    /// position the text RUNS OUT at before the name, which spells no name either. A position
+    /// that admits a TERM rather than a name is the other case
+    /// ([`Self::UnexpectedTerm`]), and the component a DOCUMENT path spells after a `.` is
+    /// reported as the path component it is not ([`Self::InvalidPathDotComponent`]).
     Identifier,
+    /// The token a DOCUMENT path spells after a `.` is no component of a path: the step names
+    /// an attribute of the item, so a reserved word of the dialect — or anything else that is
+    /// no name — standing there states no step. The components of a SOURCE path (the table and
+    /// the index a clause reads through) are names of the store rather than steps into an item,
+    /// so one of those keeps the phrase for the name it is not.
+    InvalidPathDotComponent,
     /// A keyword the grammar requires at that position is not there.
     Keyword,
     /// The `FROM` a `SELECT` list must be followed by is not there — the one keyword
@@ -174,9 +184,9 @@ enum ParseDefect {
     /// dialect can follow an expression with.
     TrailingToken,
     /// The token at that position is not one the grammar admits there — and the position the
-    /// text RUNS OUT at, wherever that is, there being nothing there to be the wrong kind of
-    /// thing. A position that needs a NAME and holds a token that is no name is the other case
-    /// ([`Self::Identifier`]).
+    /// text RUNS OUT at where a TERM belongs, there being nothing there to be the wrong kind
+    /// of thing. A position that needs a NAME is the other case ([`Self::Identifier`]),
+    /// whether the token standing there is no name or no token stands there at all.
     UnexpectedTerm,
     /// An INFIX operator — one of the boolean connectives, or a comparison — is the last
     /// thing the statement spells, so the expression it relates its left side TO is not
@@ -216,6 +226,7 @@ impl ParseDefect {
         match self {
             Self::NotDataManipulation => "Expected data manipulation",
             Self::Identifier => "Expected identifier for simple path",
+            Self::InvalidPathDotComponent => "Invalid path dot component",
             Self::Keyword => "Expected keyword",
             Self::FromAfterSelectList => "Expected FROM after SELECT list",
             Self::AfterSemicolon => "Unexpected token after semicolon. (Only one query is allowed.)",
@@ -356,6 +367,37 @@ fn single_table_in_data_manipulation(at: Position) -> RequestError {
     ))
 }
 
+/// How an update whose set function is given a FIRST ARGUMENT other than the attribute the
+/// clause assigns is refused: the fixed sentence naming the function — in upper case, the way
+/// this family of statement sentences names one — and WHERE the statement spells the call (the
+/// token the call opens with, with that token's own width, [`Position`]).
+///
+/// `set_add` and `set_delete` are the statement forms of the ADD and DELETE update actions, so
+/// the attribute they change is the one the clause assigns: a call naming another attribute
+/// states a change of something the clause does not write.
+fn first_argument_must_equal_assignment(function: &str, at: Position) -> RequestError {
+    RequestError::Validation(format!(
+        "The first argument to {} must equal the assignment value at {}",
+        function.to_ascii_uppercase(),
+        at.stated()
+    ))
+}
+
+/// How an update whose set function is given a SECOND ARGUMENT that is no SET is refused: the
+/// fixed sentence naming the function — in upper case, as the sentence above names it — and
+/// WHERE the call names the attribute those members would change (the token its FIRST argument
+/// opens with, with that token's own width, [`Position`]).
+///
+/// `set_add` and `set_delete` change a SET attribute by the members the second argument lists,
+/// so a value of any other type states a change the action cannot make.
+fn second_argument_must_be_a_set(function: &str, at: Position) -> RequestError {
+    RequestError::Validation(format!(
+        "The second argument to {} must be a value with type SET at {}",
+        function.to_ascii_uppercase(),
+        at.stated()
+    ))
+}
+
 /// How a write that ADDRESSES an item through a qualified path is refused: the fixed
 /// sentence DynamoDB states for an operation asked of an index, which is the same one the
 /// classic surface states for one.
@@ -445,6 +487,43 @@ fn unexpected_from_source() -> RequestError {
 /// names neither the alias nor the table.
 fn aliasing_unsupported() -> RequestError {
     RequestError::Validation("Aliasing is not supported".to_string())
+}
+
+/// How an `INSERT` whose `VALUE` is a COLLECTION rather than one tuple is refused: the fixed
+/// sentence naming the format an item is expressed in, and WHERE the statement spells the
+/// collection it states instead — the token that collection opens with, with that token's own
+/// width ([`Position`]).
+///
+/// An item is a tuple of attribute names and values ("INSERT INTO … VALUE {…}"), so a bag or a
+/// list standing there states a collection of values and no item at all. The sentence names
+/// neither the form the statement used nor the table it addresses: the only variable part is
+/// the position.
+fn unsupported_item_expression_format(at: Position) -> RequestError {
+    RequestError::Validation(format!(
+        "Unsupported format in item expression. Please use struct format {{...}} to express \
+         item values for insert statement. at {}",
+        at.stated()
+    ))
+}
+
+/// Whether the clause a write names its target in BINDS a name to it.
+///
+/// The `FROM`-shaped clauses of the language give a source a binding position — `AS name`, or
+/// the same name with the keyword left out — and a statement that states one parses whole and
+/// is then refused for the binding this surface does not serve ([`aliasing_unsupported`]). The
+/// clause an `INSERT` names its destination in gives one no position at all: it names where
+/// the item goes and nothing else, so a name standing after it is a token after the one
+/// expression that clause states, and the statement is refused as that
+/// ([`ParseDefect::TrailingToken`]).
+///
+/// Nothing about the language distinguishes the two clauses, so the VERB that reads the target
+/// is what states which it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetBinding {
+    /// The clause binds a name there.
+    Bound,
+    /// The clause binds none.
+    None,
 }
 
 /// How a source path naming more than a table and an index of it is refused: the two
@@ -541,6 +620,12 @@ const STATEMENT_OPERATOR_WORDS: [&str; 10] = [
 fn statement_refused(detail: &str) -> RequestError {
     RequestError::Validation(format!("Invalid Statement: {detail}"))
 }
+
+/// AWS's fixed sentence for a `<<>>` the statement spells with no member in it: a bag denotes a
+/// DynamoDB SET, and a set holds at least one member, so an empty one denotes no value at all.
+/// Fixed text with no variable part — it names neither the clause the bag stood in nor where
+/// the statement spells it.
+const EMPTY_BAG_MESSAGE: &str = "Empty bags are not supported";
 
 /// How a step into a list that addresses no member of one is refused: the index the
 /// statement spelled, and where it spells it.
@@ -1048,13 +1133,27 @@ fn check_scalar_operands<'o>(
 /// refused as the text this parser could not read ([`ParseDefect::Lexeme`]) rather than as a
 /// value: a literal is part of the statement's text, where a `Parameters` entry is a value
 /// the request handed over and is refused as the parameter it is.
+///
+/// A magnitude BELOW the documented range is the same answer, for the same reason: the scanner
+/// reads a literal as the digits it spells shifted by the exponent it spells, and a shift that
+/// leaves the number smaller than the smallest magnitude this surface states leaves nothing at
+/// the position to read \u2014 so the literal is text the parse could not read, while the same
+/// text handed over as a `Parameters` entry is the value refusal naming the end of the range it
+/// left. A magnitude ABOVE the range IS read and refused as the value it is, with the path of
+/// the number inside the item named after it: that is the half of the range a statement's own
+/// literal is observed to be refused by.
 fn statement_number(lexeme: &str, path: &str) -> Result<String, RequestError> {
     if statement_number_fault(lexeme).is_some() {
         return Err(statement_parse_error(ParseDefect::Lexeme));
     }
-    canonical_number_text(lexeme)
-        .map_err(unenveloped)
-        .map_err(|refusal| under_key(refusal, path))
+    match NumberKey::try_parse(lexeme) {
+        Ok(number) => Ok(number.canonical_text()),
+        Err(NumberFault::Underflow) => Err(statement_parse_error(ParseDefect::Lexeme)),
+        Err(fault) => Err(under_key(
+            unenveloped(number_rejection(lexeme, fault)),
+            path,
+        )),
+    }
 }
 
 /// One refusal about a value the statement SPELLS, with that value's path named after it.
@@ -1128,205 +1227,6 @@ fn is_word_char(character: char) -> bool {
 struct Lexemes {
     tokens: Vec<Token>,
     positions: Vec<Position>,
-}
-
-/// Split one statement into tokens, refusing a token count past
-/// [`MAX_STATEMENT_TOKENS`] before any parsing starts.
-fn tokenize(statement: &str) -> Result<Lexemes, RequestError> {
-    if statement.len() > MAX_STATEMENT_BYTES {
-        return Err(statement_refused(&format!(
-            "a statement may hold at most {MAX_STATEMENT_BYTES} bytes"
-        )));
-    }
-    let characters: Vec<char> = statement.chars().collect();
-    let mut tokens = Vec::new();
-    let mut positions: Vec<Position> = Vec::new();
-    let mut at = 0;
-    // Where the scan stands in the TEXT: which line it is on, and the character the
-    // line starts at, so a column is counted from the line rather than from the
-    // statement.
-    let mut line = 1;
-    let mut line_start = 0;
-    while at < characters.len() {
-        if tokens.len() >= MAX_STATEMENT_TOKENS {
-            return Err(statement_refused(&format!(
-                "a statement may hold at most {MAX_STATEMENT_TOKENS} tokens"
-            )));
-        }
-        let character = characters[at];
-        let start = at;
-        let (token_line, token_column) = (line, start + 1 - line_start);
-        match character {
-            c if c.is_whitespace() => at += 1,
-            // The two comments the language states, each read as the TEXT it is and
-            // passed over: a `--` comment runs to the end of its line, a `/* … */` one to
-            // the delimiter that closes it, and neither becomes a token, so the statement
-            // around a comment is the statement that parses.
-            '-' if characters.get(at + 1) == Some(&'-') => {
-                at += 2;
-                while at < characters.len() && characters[at] != '\n' {
-                    at += 1;
-                }
-            }
-            '/' if characters.get(at + 1) == Some(&'*') => {
-                at = block_comment_end(&characters, at)?;
-            }
-            '\'' | '"' => {
-                let (text, next) = quoted(&characters, at, character)?;
-                tokens.push(if character == '\'' {
-                    Token::Text(text)
-                } else {
-                    Token::Quoted(text)
-                });
-                at = next;
-            }
-            // A `` ` `` opens an ION literal — the embedding PartiQL defines for a value of
-            // Ion's own type system — read as the run it is so the refusal can name the
-            // type that run denotes ([`ion_literal_unsupported`]); a run the text never
-            // closes stops the scan inside it, like every other quoted run.
-            '`' => {
-                let (text, next) = ion_literal(&characters, at)?;
-                tokens.push(Token::Ion(text));
-                at = next;
-            }
-            c if c.is_ascii_digit() => {
-                let (lexeme, next) = number(&characters, at)?;
-                tokens.push(Token::Number(lexeme));
-                at = next;
-            }
-            // A number may open with its decimal point (`.5`), so a `.` with a digit
-            // behind it opens one LEXEME; everywhere else the same character is the step
-            // separator of a document path, which never steps into a digit.
-            '.' if characters
-                .get(at + 1)
-                .copied()
-                .is_some_and(|next| next.is_ascii_digit()) =>
-            {
-                let (lexeme, next) = number(&characters, at)?;
-                tokens.push(Token::Number(lexeme));
-                at = next;
-            }
-            c if is_word_char(c) => {
-                let start = at;
-                while at < characters.len() && is_word_char(characters[at]) {
-                    at += 1;
-                }
-                tokens.push(Token::Word(characters[start..at].iter().collect()));
-            }
-            '?' => {
-                tokens.push(Token::Parameter);
-                at += 1;
-            }
-            '*' => {
-                tokens.push(Token::Star);
-                at += 1;
-            }
-            '=' => {
-                tokens.push(Token::Compare(CompareOp::Equal));
-                at += 1;
-            }
-            '!' if characters.get(at + 1) == Some(&'=') => {
-                tokens.push(Token::Compare(CompareOp::NotEqual));
-                at += 2;
-            }
-            '<' => {
-                let (token, width) = match characters.get(at + 1) {
-                    Some('<') => (Token::OpenBag, 2),
-                    Some('=') => (Token::Compare(CompareOp::LessOrEqual), 2),
-                    Some('>') => (Token::Compare(CompareOp::NotEqual), 2),
-                    _ => (Token::Compare(CompareOp::Less), 1),
-                };
-                tokens.push(token);
-                at += width;
-            }
-            '>' => {
-                let (token, width) = match characters.get(at + 1) {
-                    Some('>') => (Token::CloseBag, 2),
-                    Some('=') => (Token::Compare(CompareOp::GreaterOrEqual), 2),
-                    _ => (Token::Compare(CompareOp::Greater), 1),
-                };
-                tokens.push(token);
-                at += width;
-            }
-            '(' => {
-                tokens.push(Token::Open);
-                at += 1;
-            }
-            ')' => {
-                tokens.push(Token::Close);
-                at += 1;
-            }
-            '[' => {
-                tokens.push(Token::OpenBracket);
-                at += 1;
-            }
-            ']' => {
-                tokens.push(Token::CloseBracket);
-                at += 1;
-            }
-            '{' => {
-                tokens.push(Token::OpenBrace);
-                at += 1;
-            }
-            '}' => {
-                tokens.push(Token::CloseBrace);
-                at += 1;
-            }
-            ',' => {
-                tokens.push(Token::Comma);
-                at += 1;
-            }
-            '.' => {
-                tokens.push(Token::Dot);
-                at += 1;
-            }
-            ':' => {
-                tokens.push(Token::Colon);
-                at += 1;
-            }
-            ';' => {
-                tokens.push(Token::Semicolon);
-                at += 1;
-            }
-            '-' => {
-                tokens.push(Token::Minus);
-                at += 1;
-            }
-            '+' => {
-                tokens.push(Token::Plus);
-                at += 1;
-            }
-            '/' => {
-                tokens.push(Token::Slash);
-                at += 1;
-            }
-            // A character the language spells nothing with: the text never became
-            // tokens, so the defect is the LEXICAL one, which names no grammar position
-            // ([`ParseDefect::Lexeme`]).
-            _ => return Err(statement_parse_error(ParseDefect::Lexeme)),
-        }
-        // Every arm above reads ONE run of text and pushes at most one token for it, so
-        // the position of whatever it pushed is the run it read.
-        while positions.len() < tokens.len() {
-            positions.push(Position {
-                line: token_line,
-                column: token_column,
-                width: at - start,
-            });
-        }
-        // A run the scan has passed may itself hold line breaks — a quoted literal can
-        // — so the line the NEXT token sits on is counted off the text that was read.
-        for (offset, character) in characters[start..at].iter().enumerate() {
-            if *character == '\n' {
-                line += 1;
-                line_start = start + offset + 1;
-            }
-        }
-    }
-    if tokens.is_empty() {
-        return Err(statement_parse_error(ParseDefect::NotDataManipulation));
-    }
-    Ok(Lexemes { tokens, positions })
 }
 
 /// Where the text carries on past the `/* … */` comment that opens at `at`.
@@ -1887,15 +1787,20 @@ const BOOLEAN_FUNCTIONS: [&str; 5] = [
 ];
 
 /// Whether `name` is a function this dialect defines at all: the boolean predicates
-/// above, `size` (an operand), and the three that belong to a `SET` clause.
+/// above, `size` (an operand), and `list_append` (a `SET` clause's value).
 ///
 /// What it decides is whether a call the grammar does not admit where it stands is a
 /// call to something UNDEFINED — which AWS names — or one of the dialect's own standing
 /// where only a name may, which is a name the statement does not spell.
+///
+/// `set_add` and `set_delete` are NOT among them: they are the statement forms of the ADD and
+/// DELETE update ACTIONS, read only where a `SET` clause assigns ([`StatementParser::assignment`])
+/// and defined nowhere else, so a call to one standing anywhere else is a call to a function
+/// this dialect does not define — which is what AWS names it.
 fn is_defined_function(name: &str) -> bool {
     BOOLEAN_FUNCTIONS
         .iter()
-        .chain(["size", "list_append", "set_add", "set_delete"].iter())
+        .chain(["size", "list_append"].iter())
         .any(|defined| name.eq_ignore_ascii_case(defined))
 }
 
@@ -2152,20 +2057,47 @@ impl StatementParser<'_> {
     /// which is what makes quoting the way a name that collides with a keyword is
     /// spelled.
     ///
-    /// Text that STOPS where the name belongs spells no TOKEN at the position at all, so there
-    /// is nothing there to be the wrong kind of thing: that is the defect
-    /// [`ParseDefect::UnexpectedTerm`] states, the one every position the text simply runs out
-    /// at earns ([`unexpected_token`]), while [`ParseDefect::Identifier`] is for a token that IS
-    /// there and is no name.
+    /// Text that STOPS where the name belongs spells no name either, so it earns the same
+    /// defect as a token that IS there and is no name ([`ParseDefect::Identifier`]): what the
+    /// position required is a name, and the statement gives it none. The term the grammar has
+    /// none of ([`ParseDefect::UnexpectedTerm`]) is what a position admitting a TERM reports.
     fn identifier(&mut self) -> Result<String, RequestError> {
         if self.at_end() {
-            return Err(statement_parse_error(ParseDefect::UnexpectedTerm));
+            return Err(statement_parse_error(ParseDefect::Identifier));
         }
         match self.bump()? {
             Token::Word(word) if is_statement_keyword(word) => Err(unexpected_word(word)),
             Token::Word(word) => Ok(word.clone()),
             Token::Quoted(name) => Ok(name.clone()),
             _ => Err(statement_parse_error(ParseDefect::Identifier)),
+        }
+    }
+
+    /// One STEP of a document path: the name a `.` steps into.
+    ///
+    /// A step names an attribute of the item, so a token standing there that is no name \u2014 a
+    /// reserved word of the dialect, a literal \u2014 is no component of a path at all, which is the
+    /// defect this position reports ([`ParseDefect::InvalidPathDotComponent`]) rather than the
+    /// name the token is not. Text that STOPS after the `.` spells no token there, so it earns
+    /// the name position's own defect, exactly as every other position needing a name does
+    /// ([`Self::identifier`]).
+    ///
+    /// The components of a SOURCE path \u2014 the table a clause reads and the index of it \u2014 are read
+    /// through [`Self::identifier`] instead: those name objects of the store rather than steps
+    /// into an item, and are observed to be reported as the name the token is not.
+    fn dot_component(&mut self) -> Result<String, RequestError> {
+        if self.at_end() {
+            return Err(statement_parse_error(ParseDefect::Identifier));
+        }
+        match self.bump()? {
+            Token::Word(word) if is_statement_keyword(word) => Err(statement_parse_error(
+                ParseDefect::InvalidPathDotComponent,
+            )),
+            Token::Word(word) => Ok(word.clone()),
+            Token::Quoted(name) => Ok(name.clone()),
+            _ => Err(statement_parse_error(
+                ParseDefect::InvalidPathDotComponent,
+            )),
         }
     }
 
@@ -2540,7 +2472,7 @@ impl StatementParser<'_> {
     /// `INSERT INTO source VALUE tuple`.
     fn insert(&mut self) -> Result<InsertStatement, RequestError> {
         self.expect_clause_word("into")?;
-        let (components, at) = self.write_target()?;
+        let (components, at) = self.write_target(TargetBinding::None)?;
         let table = Self::one_table_in_clause(&components, at)?;
         if !self.accept_word("value") && !self.accept_word("values") {
             // What follows an `INSERT`'s target is the VALUE it inserts, so the position
@@ -2558,8 +2490,17 @@ impl StatementParser<'_> {
         // documented maximum depth could not be written through a statement at all — which
         // is why the item's own braces are read here rather than as a nested value
         // ([`Self::nested_value`]).
+        let opens_at = self.position();
         let value = if self.accept(&Token::OpenBrace) {
             AttributeValue::M(self.tuple_entries(&ValuePosition::ROOT)?)
+        } else if matches!(self.peek(), Some(Token::OpenBag | Token::OpenBracket)) {
+            // A COLLECTION standing where the item belongs states a collection of values
+            // rather than one item — a bag of tuples, a list of them — which is a FORM an item
+            // is not expressed in, and the refusal names the form an item takes, at the token
+            // the collection opens with ([`unsupported_item_expression_format`]). Every other
+            // form the position can carry is read as the value it is and refused for what it
+            // is: a word that names no value, a literal that is no item.
+            return Err(unsupported_item_expression_format(opens_at));
         } else {
             self.raw_value(&ValuePosition::ROOT)?
         };
@@ -2603,7 +2544,7 @@ impl StatementParser<'_> {
     /// complete statement ([`ParseDefect::TrailingToken`], raised where the whole text is
     /// read).
     fn update(&mut self, source: StatedSource) -> Result<UpdateStatement, RequestError> {
-        let (components, _at) = self.write_target()?;
+        let (components, _at) = self.write_target(TargetBinding::Bound)?;
         let [table] = components.as_slice() else {
             // The target an `UPDATE` names carries no clause around it, so a qualifier on
             // it asks for the update through an index.
@@ -2678,7 +2619,7 @@ impl StatementParser<'_> {
         // parse's own ("the parameters for the PartiQL statement" are counted against the
         // statement that runs).
         let used = self.used_parameters;
-        let mut opens = self.write_target().is_ok();
+        let mut opens = self.write_target(TargetBinding::Bound).is_ok();
         if opens && !(self.peek_word("set") || self.peek_word("remove")) {
             // A predicate before the actions is the other order this form may come in;
             // text whose predicate does not read at all states no action after it either,
@@ -2731,7 +2672,7 @@ impl StatementParser<'_> {
     /// what it is told.
     fn read_source(&mut self) -> Result<StatementSource, RequestError> {
         let opens_at = self.at;
-        let table = match self.path_component() {
+        let table = match self.source_table_component() {
             Ok(component) => component,
             Err(refusal) => {
                 // The term is read from where the clause opens it, whatever of it the
@@ -2798,6 +2739,34 @@ impl StatementParser<'_> {
         Ok(component)
     }
 
+    /// The TABLE component of a `FROM` clause's source path: the first component the clause
+    /// names.
+    ///
+    /// A bare word that spells a reserved word of the dialect is no name there, and this one
+    /// position reports the NAME it required ([`ParseDefect::Identifier`]) rather than the
+    /// keyword the word spells — which is what a name position inside the statement's own
+    /// clauses reports (a projection item, a path in a predicate, the attribute an assignment
+    /// names, the INDEX component beside this one: [`Self::identifier`] words those through
+    /// [`unexpected_word`]). A word that spells one of the language's OPERATORS is the operator
+    /// it is wherever it stands, this position included, so that half is left to the reader
+    /// below.
+    ///
+    /// Nothing about the language distinguishes the two groups of name position — the same
+    /// reserved set, a different sentence — so the position that states this one asks for it
+    /// here.
+    fn source_table_component(&mut self) -> Result<String, RequestError> {
+        let reserved = match self.peek() {
+            Some(token @ Token::Word(word)) => {
+                is_statement_keyword(word) && !is_operator_token(token)
+            }
+            _ => false,
+        };
+        if reserved {
+            return Err(statement_parse_error(ParseDefect::Identifier));
+        }
+        self.path_component()
+    }
+
     /// The target a write names DIRECTLY — an `INSERT`'s `INTO` and an `UPDATE`'s own
     /// source: the components of the path, and the position of the token the path opens
     /// at.
@@ -2806,14 +2775,27 @@ impl StatementParser<'_> {
     /// is refused for the target rather than for the token after it, and the position that
     /// comes back is where the path OPENS ([`Position`]). WHICH refusal that is belongs to
     /// the verb ([`StatementParser::insert`], [`StatementParser::update`]).
-    fn write_target(&mut self) -> Result<(Vec<String>, Position), RequestError> {
+    fn write_target(&mut self, binding: TargetBinding) -> Result<(Vec<String>, Position), RequestError> {
         let opens_at = self.position();
         let mut components = vec![self.path_component()?];
         while self.accept(&Token::Dot) {
             components.push(self.path_component()?);
         }
         if components.len() == 1 {
-            self.read_table_alias();
+            match binding {
+                // The clause binds a name where the grammar gives it a position, and the
+                // statement is refused for the binding once it has parsed whole
+                // ([`aliasing_unsupported`]).
+                TargetBinding::Bound => self.read_table_alias(),
+                // The clause names its target and nothing else, so a name standing after it
+                // is a token after the one expression the clause states — the defect the
+                // statement is refused with ([`ParseDefect::TrailingToken`]).
+                TargetBinding::None => {
+                    if self.at_table_binding() {
+                        return Err(statement_parse_error(ParseDefect::TrailingToken));
+                    }
+                }
+            }
         }
         Ok((components, opens_at))
     }
@@ -2858,14 +2840,29 @@ impl StatementParser<'_> {
             }
             return;
         }
-        let binds = match self.peek() {
+        if self.binds_a_name() {
+            self.aliased = true;
+            self.at += 1;
+        }
+    }
+
+    /// Whether a BINDING stands at this position: the keyword that opens one, or the name a
+    /// binding spelled without it states.
+    ///
+    /// Asked by the clause of a WRITE, which has no binding position of its own
+    /// ([`Self::write_target`]), so what stands there is read rather than bound.
+    fn at_table_binding(&self) -> bool {
+        self.peek_word("as") || self.binds_a_name()
+    }
+
+    /// Whether the token at this position is the NAME a binding spelled without its keyword
+    /// states: a bare word that spells no keyword of the dialect, or a `"quoted"` name, which
+    /// is never a keyword.
+    fn binds_a_name(&self) -> bool {
+        match self.peek() {
             Some(Token::Word(word)) => !is_statement_keyword(word),
             Some(Token::Quoted(_)) => true,
             _ => false,
-        };
-        if binds {
-            self.aliased = true;
-            self.at += 1;
         }
     }
 
@@ -2918,17 +2915,33 @@ impl StatementParser<'_> {
                 if self.peek() == Some(&Token::Close) {
                     return Err(exactly_two_arguments(function, opens_at));
                 }
-                let target = self.function_path(function)?;
+                // The FIRST argument of such a call is the attribute the clause assigns, so
+                // anything else standing there — another path, or a value that is no path at
+                // all — is the one fact the refusal states
+                // ([`first_argument_must_equal_assignment`]), whichever of the two it was: the
+                // call names a change of something the clause does not write.
+                if !self.starts_path() {
+                    return Err(first_argument_must_equal_assignment(function, opens_at));
+                }
+                // Where the call names the attribute it changes, read before the path is: a
+                // refusal about the MEMBERS that attribute would be changed by reports that
+                // attribute ([`second_argument_must_be_a_set`]).
+                let target_at = self.position();
+                let target = self.path()?;
                 if target != path {
-                    return Err(statement_refused(&format!(
-                        "{function} adds to the attribute it is assigned to"
-                    )));
+                    return Err(first_argument_must_equal_assignment(function, opens_at));
                 }
                 if !self.accept(&Token::Comma) {
                     return Err(exactly_two_arguments(function, opens_at));
                 }
                 let position = self.assigned_value_position(&document);
                 let value = self.value_in(&position)?;
+                if !matches!(
+                    value,
+                    AttributeValue::Ss(_) | AttributeValue::Ns(_) | AttributeValue::Bs(_)
+                ) {
+                    return Err(second_argument_must_be_a_set(function, target_at));
+                }
                 if !self.accept(&Token::Close) {
                     return Err(exactly_two_arguments(function, opens_at));
                 }
@@ -3479,7 +3492,7 @@ impl StatementParser<'_> {
                 )));
             }
             if self.accept(&Token::Dot) {
-                segments.push(PathSegment::Name(self.identifier()?));
+                segments.push(PathSegment::Name(self.dot_component()?));
                 continue;
             }
             if self.accept(&Token::OpenBracket) {
@@ -3528,8 +3541,12 @@ impl StatementParser<'_> {
         let value = self.raw_value(position)?;
         // A value a statement carries is held to the same rules a stored one is: the
         // documented nesting depth and this emulator's ceiling on a collection's
-        // members.
-        check_statement_value("Statement", &value)?;
+        // members. A set the statement SPELLS names its members BARE where a refusal echoes
+        // the collection, which is the rendering this surface's own text is observed to be
+        // refused in — a set handed over as a `Parameters` entry keeps the quoted rendering,
+        // and is held to these rules before the text is read at all
+        // ([`parse_statement`]).
+        check_statement_value_as("Statement", &value, DuplicateCollectionForm::Bare)?;
         Ok(value)
     }
 
@@ -3725,9 +3742,15 @@ impl StatementParser<'_> {
 
 /// The DynamoDB set a `<<…>>` bag denotes: its members decide which of the three set
 /// types it is, and a bag whose members are not all of one scalar type is no set.
+///
+/// A bag with NO member denotes no set at all — a set holds at least one member — and the
+/// refusal is the fixed sentence DynamoDB states for that bag, naming the bag the statement
+/// spelled rather than the set it would have denoted.
 fn set_of(members: Vec<AttributeValue>) -> Result<AttributeValue, RequestError> {
     if members.is_empty() {
-        return Err(statement_refused("a set must hold at least one member"));
+        return Err(RequestError::Validation(
+            EMPTY_BAG_MESSAGE.to_string(),
+        ));
     }
     if members
         .iter()

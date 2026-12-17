@@ -117,6 +117,31 @@ pub fn batch_table_key(
     region: &str,
     quoted_map: impl FnOnce() -> Option<String>,
 ) -> Result<String, RequestError> {
+    // A key OUTSIDE the bound the KEY SHAPE itself declares (`smithy_query(query="shape",
+    // shape="com.amazonaws.dynamodb#BatchGetRequestMap")` gives a key targeting `TableArn`,
+    // `@length` 1..1024) is refused by that bound, which is a different fact from a key inside
+    // it that addresses no table: the refusal states the bound the key left, at the ENTRY's own
+    // path — the map as the model spells it on the wire and the key the caller wrote, left
+    // exactly as written — with NOTHING echoed, the form every table-naming member outside that
+    // same declared bound is refused in (`crate::service`'s selector check for the single
+    // members, and the walk's own clause for an element of a transaction). Either end of the
+    // bound, because either end leaves an entry addressing no table: the one value below the
+    // minimum is the key of no characters. A key the shape ADMITS is held to the form a key
+    // addressing a table takes, which is the clause below.
+    let length = key.chars().count();
+    let declared = if length > MAX_TABLE_ARN_LENGTH {
+        Some(max_length_requirement(MAX_TABLE_ARN_LENGTH))
+    } else if length < MIN_TABLE_ARN_LENGTH {
+        Some(min_length_requirement(MIN_TABLE_ARN_LENGTH))
+    } else {
+        None
+    };
+    if let Some(requirement) = declared {
+        let clause = constraint_clause(&request_items_key_path(key), None, &requirement);
+        return Err(RequestError::Validation(
+            validation_message([clause.clone()]).unwrap_or(clause),
+        ));
+    }
     resolve_table_name_in(key, region).map_err(|_| {
         RequestError::Validation(
             ::service_common::validation_message::map_key_refusal_quoting(
@@ -133,6 +158,27 @@ pub fn batch_table_key(
             ),
         )
     })
+}
+
+/// The member path a clause about ONE ENTRY of the `RequestItems` map names: the map as the
+/// model spells it on the wire and the KEY the caller held that entry under, written exactly
+/// as the request wrote it — a map key is the caller's own text and is never re-cased.
+///
+/// Used where the entry's own key breaks a bound the key SHAPE declares ([`batch_table_key`]),
+/// which is reported against that entry rather than against the map as a whole: the map itself
+/// is well formed, one of its keys is not.
+fn request_items_key_path(key: &str) -> String {
+    format!("{REQUEST_ITEMS_WIRE_MEMBER}.{key}")
+}
+
+/// Whether `key` is outside the bound the `RequestItems` KEY SHAPE declares, which is the
+/// fact [`batch_table_key`] reports against the ENTRY rather than against the map: a key the
+/// shape itself turns down is not held to the FORM a key it admits must take, so the reader
+/// that states the form's clause beside the other members' (`crate::service`'s
+/// request-constraint reader) leaves it to that one.
+pub fn key_outside_its_bound(key: &str) -> bool {
+    let length = key.chars().count();
+    !(MIN_TABLE_ARN_LENGTH..=MAX_TABLE_ARN_LENGTH).contains(&length)
 }
 
 /// Whether `key` addresses a table at all: the FORM a `RequestItems` key must take — a bare
@@ -194,14 +240,14 @@ fn write_requests_requirement_set() -> String {
     ])
 }
 
-/// The member path a clause about the write-request list ONE TABLE was given names, built
-/// from the key the request held that list under.
+/// The member path a clause about what ONE TABLE was given names, built from the key the
+/// request held it under.
 ///
-/// The path the request validator builds down to that list — the map as the model spells it
-/// on the wire, the KEY the caller held the list under, and the `member` segment that path
+/// The path the request validator builds down to that entry — the map as the model spells it
+/// on the wire, the KEY the caller held the entry under, and the `member` segment that path
 /// uses for what a collection holds, exactly as the nested key list of the batched READ is
 /// named (`RequestItems.<table>.member.Keys`).
-fn write_requests_member_path(key: &str) -> String {
+fn request_items_entry_path(key: &str) -> String {
     format!("{REQUEST_ITEMS_WIRE_MEMBER}.{key}.member")
 }
 
@@ -219,9 +265,35 @@ const REQUEST_ITEMS_WIRE_MEMBER: &str = "RequestItems";
 /// stated follows which layer answered.
 pub fn empty_write_request_list_clause(key: &str) -> String {
     constraint_clause(
-        &write_requests_member_path(key),
+        &request_items_entry_path(key),
         None,
         &min_length_requirement(MIN_BATCH_WRITE_REQUESTS),
+    )
+}
+
+/// The fewest keys the batched READ must be given for one table: the `@length` minimum the
+/// shape that list targets declares (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#KeysAndAttributes")` gives `Keys` targeting `KeyList`,
+/// `@length` 1..100) — so a list of no keys asks that table for nothing.
+pub const MIN_BATCH_GET_KEYS: usize = 1;
+
+/// The member a `KeysAndAttributes` carries that list under, as the model spells it on the
+/// wire — the ONE spelling of it, which the layer that reads an entry's keys off the body reads
+/// from here (`crate::service`'s request-constraint reader).
+pub const KEYS_WIRE_MEMBER: &str = "Keys";
+
+/// The clause the KEY LIST held under `key` earns for carrying no key at all: the `@length`
+/// minimum its shape declares, at the path down to that list, echoing nothing.
+///
+/// Stated at that path and ALONE, exactly as the batched write's empty request list is
+/// ([`empty_write_request_list_clause`]): a request that asks one of its tables for nothing is
+/// refused by that and nothing else, which is the precedence the layer that reads it off the
+/// body answers for (`crate::service`'s request-constraint reader).
+pub fn empty_batch_get_keys_clause(key: &str) -> String {
+    constraint_clause(
+        &format!("{}.{KEYS_WIRE_MEMBER}", request_items_entry_path(key)),
+        None,
+        &min_length_requirement(MIN_BATCH_GET_KEYS),
     )
 }
 

@@ -445,29 +445,36 @@ async fn a_key_schema_refusal_names_the_position_and_not_the_schema() {
 /// RULE: an element of a `Key`-shaped member is held to the DATATYPE the key schema declares
 /// for it, so an element of any other datatype — the union's own NULL included, which no key
 /// schema declares — is turned down by that schema with its one mismatch sentence, wherever
-/// such a member stands.
+/// such a member stands. The one exception is the BATCHED READ, whose key list states the null
+/// value that datatype carries ahead of the schema comparison
+/// ([`crate::null_attribute_value_positions`] reads both sides back).
 #[tokio::test]
 async fn a_key_element_of_the_null_datatype_does_not_match_the_schema() {
     let router = seeded().await;
     const SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
+    const NULL_VALUE: &str = "The supplied Item contains a null AttributeValue";
 
-    // Each row: the case, the operation, and the request whose key carries a NULL element —
-    // in the partition key, in the sort key, and inside each surface that names a key.
-    let rows: Vec<(&str, &str, Value)> = vec![
+    // Each row: the case, the operation, the request whose key carries a NULL element and the
+    // sentence it earns — in the partition key, in the sort key, and inside each surface that
+    // names a key.
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
         (
             "a keyed read's partition key",
             "GetItem",
             json!({"TableName": TABLE, "Key": {"pk": {"NULL": true}, "sk": {"N": "1"}}}),
+            SCHEMA_MISMATCH,
         ),
         (
             "a keyed read's sort key",
             "GetItem",
             json!({"TableName": TABLE, "Key": {"pk": {"S": "one"}, "sk": {"NULL": true}}}),
+            SCHEMA_MISMATCH,
         ),
         (
             "a keyed write's key",
             "DeleteItem",
             json!({"TableName": TABLE, "Key": {"pk": {"NULL": true}, "sk": {"N": "1"}}}),
+            SCHEMA_MISMATCH,
         ),
         (
             "a batched read's key",
@@ -475,14 +482,15 @@ async fn a_key_element_of_the_null_datatype_does_not_match_the_schema() {
             json!({"RequestItems": {TABLE: {
                 "Keys": [{"pk": {"NULL": true}, "sk": {"N": "1"}}],
             }}}),
+            NULL_VALUE,
         ),
     ];
 
-    for (case, operation, request) in rows {
+    for (case, operation, request, expected) in rows {
         let stated = refusal(&router, case, operation, request).await;
         assert_eq!(
-            stated, SCHEMA_MISMATCH,
-            "case {case:?}: expected the key-schema mismatch sentence, got {stated:?}"
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
         );
     }
 

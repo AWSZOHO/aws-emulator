@@ -9,13 +9,12 @@
 //! once, DynamoDB will return a ValidationException"), and an entry whose members cannot be
 //! read as an expectation is refused 400 `ValidationException` with the clause for the rule it
 //! broke, opening with the fixed `One or more parameter values were invalid: ` and naming the
-//! attribute whose entry carried it — the one part taken from the request. The CLAUSE and the
-//! form it is stated in are the same on every write that carries the map: the clause is stated
-//! inside the `<N> validation error(s) detected: ` envelope, because that envelope reports what
-//! the request validator found about the members a request states its intent through and
-//! `Expected` is the member a conditional write states its CONDITION through, exactly as its
-//! `ConditionExpression` is. The same clauses, raised by the same checks about the legacy
-//! filter of a READ, are stated bare: a read narrows a result rather than stating an intent.
+//! attribute whose entry carried it — the one part taken from the request. The CLAUSE is the
+//! same on every write that carries the map; the FORM it is stated in follows that write: the
+//! two that hand over a payload count it in the `<N> validation error(s) detected: ` envelope,
+//! while the single-item DELETE states the sentence as it is. The same clauses, raised by the
+//! same checks about the legacy filter of a READ, are stated bare too: a read narrows a result
+//! rather than stating an intent.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -47,9 +46,9 @@ const TABLE: &str = "LegacyExpectedShape";
 /// stated in front of.
 const INVALID: &str = "One or more parameter values were invalid";
 
-/// The envelope a refusal about a member a write states its intent through is reported in:
-/// `Expected` is the member a conditional write states its condition through, so the clause its
-/// entry earns is counted in it.
+/// The envelope the two writes that hand over a PAYLOAD count such a clause in: `Expected` is
+/// the member a conditional write states its condition through, and those two are observed to
+/// count the clause its entry earns. The single-item DELETE states it bare.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The one seeded item's key, which every row addresses.
@@ -101,6 +100,15 @@ impl Write {
         }
     }
 
+    /// The whole message this write states `clause` in: counted in the envelope by the two
+    /// writes that hand over a payload, and stated bare by the delete.
+    fn states(self, clause: &str) -> String {
+        match self {
+            Self::Put | Self::Update => format!("{ENVELOPE}{clause}"),
+            Self::Delete => clause.to_string(),
+        }
+    }
+
     /// The whole request this write sends with `expected` as its condition: the item it
     /// stores, the legacy update it applies, or the key alone — `Expected` and the expression
     /// members cannot be used in one request, so the update states its write the legacy way.
@@ -132,8 +140,8 @@ enum Family {
 
 /// RULE: every clause of the `Expected`-entry shape family is the same sentence on all three
 /// writes — the comparison family and the expectation family alike, with the attribute the
-/// entry was keyed by as the one variable part — and every one of them is counted in the
-/// validation envelope, whichever write carried the map.
+/// entry was keyed by as the one variable part — and each is stated in the form the write that
+/// carried the map states such a clause in.
 #[tokio::test]
 async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() {
     let router = seeded().await;
@@ -210,7 +218,7 @@ async fn an_expected_entrys_shape_clause_is_stated_the_one_way_on_every_write() 
     for (case, attribute, entry, clause, family) in rows {
         for write in WRITES {
             let case = format!("{case} ({family:?}) on {}", write.operation());
-            let expected = format!("{ENVELOPE}{clause}");
+            let expected = write.states(&clause);
             let stated = crate::probe::refusal(
                 &router,
                 &case,

@@ -444,6 +444,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.expected.as_ref(),
             input.conditional_operator.as_deref(),
             substitutions,
+            EXPECTED_ENTRY_FORM,
         )
         .map_err(lift)?;
 
@@ -542,6 +543,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.conditional_operator.as_deref(),
             substitutions,
             before.as_ref(),
+            EXPECTED_ENTRY_FORM,
         )
         .map_err(lift)?;
         if !satisfied {
@@ -761,6 +763,13 @@ const UPDATE_ASK: usize = 0;
 /// The ask `ConditionExpression` states, which the legacy `Expected` map — and the
 /// `ConditionalOperator` that combines its entries — stated.
 const CONDITION_ASK: usize = 1;
+
+/// How this write states a refusal about the SHAPE of one entry of its legacy `Expected`
+/// map: counted in the `<N> validation error(s) detected: ` envelope, as the clauses of its
+/// `ConditionExpression` are ([`crate::state::ExpectedEntryForm`] records the difference
+/// between the writes and why it is the write that decides it).
+const EXPECTED_ENTRY_FORM: crate::state::ExpectedEntryForm =
+    crate::state::ExpectedEntryForm::Counted;
 
 /// Lift a store refusal into this operation's error channel.
 fn lift(error: crate::state::RequestError) -> UpdateItemError {

@@ -13,10 +13,13 @@
 //! the elements of a batched or transactional request alike. It is a DIFFERENT fact from a value
 //! that names none of the ten (`Supplied AttributeValue is empty, …`), so the two sentences are
 //! read side by side here, and the member that states a defect of its value behind a sentence of
-//! its own states this one behind that sentence too. A `null` standing where a STRUCTURE MEMBER
+//! ([`crate::legacy_expected_shape_envelope`] owns which write counts such a clause and which
+//! states it bare). A `null` standing where a STRUCTURE MEMBER
 //! stands is a different fact again: a member a body carries as `null` is a member that body does
 //! not state, so what the request lacks is the member, answered by the rule that member belongs
-//! to.
+//! to. A key element of the union's own NULL DATATYPE is a third: the batched READ states the
+//! null value it carries, ahead of the key schema, while every other key-bearing member is
+//! answered by that schema.
 //!
 //! The rows span what the rule generalises over: WHICH member the position stands under, the
 //! operation carrying it, the depth the `null` sits at (the position itself, inside a map, inside
@@ -56,6 +59,15 @@ const MEMBER_POSITION_CASES: [&str; 1] = ["the value a legacy attribute update w
 /// AWS's one sentence for a `Key`-shaped member that is no key of the schema it was read
 /// against — an element of a datatype that schema declares for no key element included.
 const SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
+
+/// The rows of [`key_positions`] whose member is the KEY LIST of a BATCHED READ, where a key
+/// element of the NULL datatype is reported as the null value it carries rather than against
+/// the key schema: that datatype states no value, so the batched read has nothing to compare
+/// against the schema at all.
+const BATCHED_READ_KEY_CASES: [&str; 2] = [
+    "one of the keys a batched read lists",
+    "a key beside a well-formed one in a batched read",
+];
 
 /// The row of [`key_positions`] whose member names a key on a TRANSACTIONAL surface, where a
 /// defect the table's own schema decided is reported as the element's cancellation rather than
@@ -203,12 +215,12 @@ fn member_positions(value: &Value) -> Vec<(String, &'static str, Value, String)>
             "DeleteItem",
             json!({"TableName": TABLE, "Key": {"pk": {"S": "k1"}},
                    "Expected": {"guard": {"Value": value}}}),
-            // Every write that carries the legacy `Expected` map states a clause about one
-            // of its entries inside its own validation envelope, because `Expected` is the
-            // member it states its condition through
+            // The single-item DELETE states a refusal about one entry of the legacy `Expected`
+            // map as the sentence it is, while the writes that hand over a payload count it in
+            // their validation envelope
             // ([`crate::legacy_expected_shape_envelope`] owns that rule).
             format!(
-                "{ENVELOPE}{INVALID}: Value must be provided when Exists is null for Attribute: \
+                "{INVALID}: Value must be provided when Exists is null for Attribute: \
                  guard"
             ),
         ),
@@ -470,6 +482,16 @@ async fn a_key_element_of_the_null_datatype_is_held_to_the_key_schema() {
     // element of any other wrong type is, and the SCHEMA is what turns it down.
     let typed_null = json!({"NULL": true});
     for (case, operation, request) in key_positions(&typed_null) {
+        if BATCHED_READ_KEY_CASES.contains(&case.as_str()) {
+            // The batched READ answers the null value the datatype states, ahead of the key
+            // schema: a value that carries none cannot be compared against it.
+            let stated = crate::probe::refusal(&router, &case, operation, request).await;
+            assert_eq!(
+                stated, NULL_VALUE,
+                "case {case:?} ({operation}): expected the message {NULL_VALUE:?}, got {stated:?}"
+            );
+            continue;
+        }
         if case == TRANSACTIONAL_KEY_CASE {
             // A defect the TABLE's schema decided cancels the element that carried it on a
             // transactional surface, which is where that surface reports the sentence.

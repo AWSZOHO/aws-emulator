@@ -96,13 +96,28 @@ fn states_an_intent(operation: &str) -> bool {
     matches!(operation, "PutItem" | "UpdateItem" | "DeleteItem")
 }
 
-/// The whole message a row earns for `clause`: counted in the envelope on the writes, bare on
-/// the reads.
-fn stated_by(operation: &str, clause: &str) -> String {
-    match states_an_intent(operation) {
-        true => format!("{ENVELOPE}{clause}"),
-        false => clause.to_string(),
+/// Which check a family's clause comes from, which is what decides the FORM the single-item
+/// DELETE states it in: a refusal about the ENTRY's own shape is that write's own parameter
+/// refusal, stated bare, while a refusal about a VALUE the entry carried is counted in the
+/// envelope on every write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clause {
+    /// The shape of the entry: the comparison it names and the operands it names it over.
+    EntryShape,
+    /// A rule of the value the entry compares against.
+    ValueRule,
+}
+
+/// The whole message a row earns for `clause`: counted in the envelope on the writes — except
+/// on the DELETE, which states an entry-shape clause bare — and bare on the reads.
+fn stated_by(operation: &str, clause: &str, kind: Clause) -> String {
+    if !states_an_intent(operation) {
+        return clause.to_string();
     }
+    if operation == "DeleteItem" && kind == Clause::EntryShape {
+        return clause.to_string();
+    }
+    format!("{ENVELOPE}{clause}")
 }
 
 /// Every request that carries ONE legacy condition `entry` on `doc`, by the operation that
@@ -161,12 +176,13 @@ async fn one_clause_is_counted_on_the_writes_and_stated_bare_on_the_reads() {
     // families differ along the rule the entry breaks — the list's one type, the order a
     // BETWEEN states its bounds in, how many operands the comparison takes, and the documented
     // nesting depth of a value compared against.
-    let families: Vec<(&str, Value, String)> = vec![
+    let families: Vec<(&str, Value, String, Clause)> = vec![
         (
             "an operand list of two datatypes",
             json!({"ComparisonOperator": "IN",
                    "AttributeValueList": [{"S": "beta"}, {"N": "3"}]}),
             format!("{INVALID}: AttributeValues inside AttributeValueList must be of same type"),
+            Clause::EntryShape,
         ),
         (
             "a BETWEEN whose bounds run the wrong way round",
@@ -176,11 +192,13 @@ async fn one_clause_is_counted_on_the_writes_and_stated_bare_on_the_reads() {
                 "{INVALID}: The BETWEEN condition was provided a range where the lower bound is \
                  greater than the upper bound"
             ),
+            Clause::EntryShape,
         ),
         (
             "a BETWEEN given one operand",
             json!({"ComparisonOperator": "BETWEEN", "AttributeValueList": [{"S": "b"}]}),
             format!("{INVALID}: Invalid number of argument(s) for the BETWEEN ComparisonOperator"),
+            Clause::EntryShape,
         ),
         (
             "an operand one level past the documented nesting depth",
@@ -189,13 +207,14 @@ async fn one_clause_is_counted_on_the_writes_and_stated_bare_on_the_reads() {
             "Nesting Levels have exceeded supported limits: Attributes in the item have nested \
              levels beyond supported limit"
                 .to_string(),
+            Clause::ValueRule,
         ),
     ];
 
-    for (family, entry, clause) in families {
+    for (family, entry, clause, kind) in families {
         for (surface, operation, request) in surfaces(&entry) {
             let case = format!("{family} through {surface}");
-            let expected = stated_by(operation, &clause);
+            let expected = stated_by(operation, &clause, kind);
             let stated = crate::probe::refusal(&router, &case, operation, request).await;
             assert_eq!(
                 stated, expected,
@@ -259,7 +278,9 @@ async fn the_combining_member_is_reported_in_the_envelope_of_the_member_it_combi
     ];
 
     for (case, operation, request) in rows {
-        let expected = stated_by(operation, clause);
+        // The member that COMBINES the entries is the request's own, not one entry's, so it
+        // keeps the envelope on every write.
+        let expected = stated_by(operation, clause, Clause::ValueRule);
         let stated = crate::probe::refusal(&router, case, operation, request).await;
         assert_eq!(
             stated, expected,

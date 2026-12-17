@@ -351,6 +351,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(projected) = read {
                 projections.insert(table_name, projected);
             }
+            // A key element the request states as the NULL datatype carries no value at
+            // all — that datatype denotes the absence of one ("An attribute of type Null",
+            // `AttributeValue$NULL`) — so there is nothing for the key schema to be
+            // compared against and AWS states the null value rather than the mismatch. A
+            // fact of the LIST the entry sent and of nothing else, so it is answered before
+            // any table is looked up, which is what makes it precede the schema comparison
+            // below ([`crate::state::NULL_ATTRIBUTE_VALUE_MESSAGE`]).
+            if keys.keys.iter().any(|key_map| {
+                key_map
+                    .values()
+                    .any(|value| matches!(value, AttributeValue::Null(_)))
+            }) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::NULL_ATTRIBUTE_VALUE_MESSAGE,
+                ));
+            }
             // "Provided list of item keys contains duplicates": one entry asking for the
             // same key twice is a defect of the LIST it sent, which the request settles on
             // its own — two identical key maps are one key whichever schema they are read

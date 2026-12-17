@@ -145,7 +145,9 @@ async fn text_that_states_no_data_manipulation_and_a_bound_table_name_are_refuse
     }
 
     // The rows differ in WHICH verb binds the name, in whether the binding spells `AS`,
-    // and in whether the bound name is bare or quoted — each is the same aliasing.
+    // and in whether the bound name is bare or quoted — each is the same aliasing. The clause
+    // an `INSERT` names its destination in binds no name at all, so a name standing after it
+    // is the token after that clause's one expression instead: that row is the control below.
     for (case, statement) in [
         ("a SELECT source bound without AS", format!("SELECT * FROM \"{TABLE}\" t")),
         (
@@ -168,15 +170,32 @@ async fn text_that_states_no_data_manipulation_and_a_bound_table_name_are_refuse
             "an UPDATE target bound with AS",
             format!("UPDATE \"{TABLE}\" AS t SET n = 2 WHERE pk = 'a'"),
         ),
-        (
-            "an INSERT target bound without AS",
-            format!("INSERT INTO \"{TABLE}\" t VALUE {{'pk':'z'}}"),
-        ),
     ] {
         let stated = refused(&router, case, &statement).await;
         assert_eq!(
             stated, ALIASING,
             "case {case}: {statement:?} binds a name to the table, got {stated:?}"
+        );
+    }
+
+    // The CONTROL: the clause an `INSERT` states its destination in has no binding position,
+    // so a name after it is a token after the expression that clause states.
+    for (case, statement) in [
+        (
+            "an INSERT target followed by a bare name",
+            format!("INSERT INTO \"{TABLE}\" t VALUE {{'pk':'z'}}"),
+        ),
+        (
+            "an INSERT target followed by an AS binding",
+            format!("INSERT INTO \"{TABLE}\" AS t VALUE {{'pk':'z'}}"),
+        ),
+    ] {
+        let stated = refused(&router, case, &statement).await;
+        assert_eq!(
+            stated,
+            parse_failure(TRAILING_TOKEN),
+            "case {case}: {statement:?} states a token after the clause's expression, got \
+             {stated:?}"
         );
     }
 

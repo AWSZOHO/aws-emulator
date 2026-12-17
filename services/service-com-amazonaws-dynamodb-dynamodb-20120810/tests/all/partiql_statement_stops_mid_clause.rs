@@ -7,18 +7,18 @@
 //! with the fixed sentence `Statement wasn't well formed, can't be processed: ` and the parser's
 //! own phrase for the position the parse stopped at
 //! (`smithy_query(query="doc",shape="ExecuteStatement")` documents the surface; the sentence is
-//! the one every parse defect of it carries). Text that simply RUNS OUT spells no token at the
-//! position it stopped at, so wherever that position is — a source path, a projection, a SET
-//! clause's attribute, an alias, a predicate — there is nothing there to be the wrong kind of
-//! thing and the phrase is `Unexpected term`. A token that IS there and is no name where a name
-//! belongs is the other case, `Expected identifier for simple path`, which is the control below.
+//! the one every parse defect of it carries). Which phrase that is follows the POSITION rather
+//! than the text: a position that needs a NAME — a source path, a projection, a SET clause's
+//! attribute, an alias — reports the name it required, `Expected identifier for simple path`,
+//! whether the token standing there is no name or the text ran out before it, while a position
+//! that admits a TERM reports `Unexpected term`.
 //!
 //! The rows differ along what the rule generalises over: WHERE the text stops (after a source
 //! path's `.`, after a `FROM`, after an `INTO`, after a verb, after a `SET`, after a `WHERE`,
 //! after an `ORDER BY`, after an `AS`, inside a projection path), which VERB the statement
 //! opens with, and whether the names it did spell are quoted or bare. The controls are the
-//! other side: a token that is present and is no name earns the name position's phrase, and the
-//! same statements completed are served.
+//! other side: a token that is present and is no name earns the same name-position phrase, and
+//! the same statements completed are served.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -36,11 +36,12 @@ fn parse_failure(phrase: &str) -> String {
     format!("Statement wasn't well formed, can't be processed: {phrase}")
 }
 
-/// The phrase a position that needs a NAME and holds a token that is no name earns.
+/// The phrase a position that needs a NAME earns — a token that is no name, and the position
+/// the text runs out at before one.
 const EXPECTED_IDENTIFIER: &str = "Expected identifier for simple path";
 
-/// The phrase the position the text RUNS OUT at earns: there is nothing there to be the wrong
-/// kind of thing.
+/// The phrase the position that admits a TERM earns where the text runs out: there is nothing
+/// there to be the wrong kind of thing.
 const UNEXPECTED_TERM: &str = "Unexpected term";
 
 /// The emulator holding that table with one item in it, so the controls can be served and the
@@ -78,43 +79,43 @@ async fn text_that_stops_is_reported_by_the_position_it_ran_out_at() {
     let router = seeded().await;
 
     // Every position the text can run out at, over all four data-manipulation verbs and both
-    // spellings of the names each one does state: the text spells no token there, so each is
-    // the term that is not there.
+    // spellings of the names each one does state: the position that needed a NAME reports the
+    // name it has none of, and the one that admits a term the term it has none of.
     for (case, statement, phrase) in [
         (
             "a source path that stops after the qualifier's dot",
             format!("SELECT * FROM \"{TABLE}\"."),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "the same source path spelled bare",
             format!("SELECT * FROM {TABLE}."),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a SELECT that stops after its FROM",
             "SELECT * FROM".to_string(),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a DELETE that stops after its FROM",
             "DELETE FROM".to_string(),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "an INSERT that stops after its INTO",
             "INSERT INTO".to_string(),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "an UPDATE that stops after its verb",
             "UPDATE".to_string(),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "an UPDATE that stops after its SET",
             format!("UPDATE \"{TABLE}\" SET"),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a SELECT that stops before its predicate",
@@ -124,17 +125,17 @@ async fn text_that_stops_is_reported_by_the_position_it_ran_out_at() {
         (
             "a SELECT that stops after its ORDER BY",
             format!("SELECT * FROM \"{TABLE}\" ORDER BY"),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a projection that stops after a step into a path",
             "SELECT note.".to_string(),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
         (
             "a projection that stops after its AS",
             "SELECT note AS".to_string(),
-            UNEXPECTED_TERM,
+            EXPECTED_IDENTIFIER,
         ),
     ] {
         let answered = refused(&router, case, &statement).await;
@@ -151,9 +152,9 @@ async fn text_that_stops_is_reported_by_the_position_it_ran_out_at() {
 async fn a_token_that_is_there_and_is_no_name_keeps_the_identifier_phrase() {
     let router = seeded().await;
 
-    // The CONTRAST: at these positions a token IS present and is not a name, which is the
-    // defect the identifier phrase states — the position needed a name and what stands there
-    // is not one.
+    // The OTHER half of the same rule: at these positions a token IS present and is not a name,
+    // which earns the very same phrase — the position needed a name and the statement spells
+    // none, whether or not a token stands there.
     for (case, statement) in [
         (
             "a single-quoted attribute name in a projection",

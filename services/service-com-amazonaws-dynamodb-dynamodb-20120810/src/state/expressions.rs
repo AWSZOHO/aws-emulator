@@ -2897,13 +2897,28 @@ pub fn check_substitution_total(
 /// the documented range ([`check_statement_number_width`]). It is asked FIRST, because a
 /// text this surface cannot read is not a magnitude it can then range-check.
 pub fn check_statement_value(name: &str, value: &AttributeValue) -> Result<(), RequestError> {
+    check_statement_value_as(name, value, DuplicateCollectionForm::default())
+}
+
+/// The same rules, with the form a duplicate-collection refusal names the set's members in
+/// stated by the caller ([`DuplicateCollectionForm`]).
+///
+/// A set the statement SPELLS — a bag literal in its own text — is observed to name its
+/// members bare, while a set handed over as a `Parameters` entry names each as a quoted
+/// string: one rule, two renderings, and what decides it is where the set was written rather
+/// than anything about the set, exactly as it is on the item API's own surfaces.
+pub fn check_statement_value_as(
+    name: &str,
+    value: &AttributeValue,
+    collection: DuplicateCollectionForm,
+) -> Result<(), RequestError> {
     check_statement_number_width(value)
         .and_then(|()| {
             check_value_within_the_limits(
                 name,
                 value,
                 statement_nesting_levels_exceeded,
-                DuplicateCollectionForm::default(),
+                collection,
             )
         })
         .map_err(without_envelope)

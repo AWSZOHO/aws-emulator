@@ -777,10 +777,10 @@ fn states_absent_member_as_clause(operation: &str) -> bool {
 /// requires is that ABSENCE ALONE, with nothing the table-name form would have said about the
 /// name the same request did carry.
 ///
-/// The keyed UPDATE and the single-item WRITE are such operations: a request naming a table
-/// the form turns down and carrying no key (or no item) is refused by that absence and
-/// nothing else, while the keyed READ's refusal of the same pair counts the form's clauses
-/// about the name beside that absence. The
+/// The three single-item WRITES are such operations: a request naming a table the form turns
+/// down and carrying no key (or no item) is refused by that absence and nothing else, while the
+/// keyed READ's refusal of the same pair counts the form's clauses about the name beside that
+/// absence. The
 /// form is the check the handler of a request that gets that far makes of the name, and
 /// nothing about the model distinguishes the operations — the same two members, both
 /// `@required`, the same target shapes — so this list is the only place the difference is
@@ -789,7 +789,7 @@ fn states_absent_member_as_clause(operation: &str) -> bool {
 ///
 /// Sorted, which [`masks_the_name_form`] relies on for `binary_search` and
 /// `form_masked_by_an_absence_is_sorted` pins.
-const FORM_MASKED_BY_AN_ABSENCE: &[&str] = &["PutItem", "UpdateItem"];
+const FORM_MASKED_BY_AN_ABSENCE: &[&str] = &["DeleteItem", "PutItem", "UpdateItem"];
 
 /// Whether `operation` states such an absence alone.
 fn masks_the_name_form(operation: &str) -> bool {
@@ -1067,10 +1067,11 @@ fn states_unusable_table_name_clause(operation: &str) -> bool {
 /// member declares as well as one below its minimum — the same clause, the member as the model
 /// spells it on the wire with nothing echoed ([`unusable_table_name_clause`]).
 ///
-/// The keyed READ is such an operation: a name past the 1024 characters the member declares
-/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TableArn")`) is answered `Value
-/// at 'TableName' …`, with the bound and nothing of the name it refused — the words that check
-/// states, exactly as it states the floor.
+/// The keyed READ and the single-item PUT are such operations: a name past the 1024 characters
+/// the member declares (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TableArn")`) is answered `Value at 'TableName' …`, with the
+/// bound and nothing of the name it refused — the words that check states, exactly as it states
+/// the floor, and with no clause about any other member of the same request beside it.
 ///
 /// Every other operation of the selector group states the WALK's own clause for a value past
 /// that maximum — the lowerCamel path with the whole submitted value quoted. Two members of
@@ -1088,7 +1089,7 @@ fn states_unusable_table_name_clause(operation: &str) -> bool {
 ///
 /// Sorted, which [`states_the_selector_ceiling`] relies on for `binary_search` and
 /// `selector_ceiling_operations_are_sorted` pins.
-const SELECTOR_CEILING_OPERATIONS: &[&str] = &["GetItem"];
+const SELECTOR_CEILING_OPERATIONS: &[&str] = &["GetItem", "PutItem"];
 
 /// Whether `operation`'s selector check answers the member's declared maximum too.
 fn states_the_selector_ceiling(operation: &str) -> bool {
@@ -1772,10 +1773,10 @@ tokio::task_local! {
 
     /// The ONE clause the request this task is serving earns for a defect its own reading
     /// found that MASKS every other
-    /// ([`request_constraints::empty_write_request_list_clause`]), set around the same run
+    /// ([`request_constraints::empty_request_items_list_clause`]), set around the same run
     /// and read back by [`validation_envelope`], which states it as the whole refusal: a
-    /// batched write that states no write for one of its tables is refused by that and
-    /// nothing of any other member it got wrong.
+    /// batched call that asks one of its tables for nothing — a write with no write request,
+    /// a read with no key — is refused by that and nothing of any other member it got wrong.
     static SERVED_MASKING_CLAUSE: Option<String>;
 
     /// The body of the request this task is serving, beside the schema its declared bounds
@@ -2205,7 +2206,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                                         SERVED_SERVICE_CHECKED_CLAUSES.scope(
                                             service_checked,
                                             SERVED_MASKING_CLAUSE.scope(
-                                            request_constraints::empty_write_request_list_clause(
+                                            request_constraints::empty_request_items_list_clause(
                                                 operation, req,
                                             ),
                                             SERVED_CAPPED_LIST_CLAUSE.scope(
@@ -2347,7 +2348,7 @@ fn body_violation_refusal(
                                 ),
                                 || {
                                     SERVED_MASKING_CLAUSE.sync_scope(
-                                        request_constraints::empty_write_request_list_clause(
+                                        request_constraints::empty_request_items_list_clause(
                                             operation, req,
                                         ),
                                         || {
@@ -2906,9 +2907,10 @@ fn self_worded_refusal(violations: &[Violation]) -> Option<String> {
 /// `None` declines the whole refusal — see [`requirement`].
 fn validation_envelope(violations: &[Violation]) -> Option<String> {
     // A defect this service's own reading of the request found that MASKS every other: a
-    // batched write that states no write for one of its tables asks that table for nothing,
-    // and the refusal states that clause and nothing of any other member the same request
-    // got wrong ([`request_constraints::empty_write_request_list_clause`]). It comes first
+    // batched call that asks one of its tables for nothing — a write that states no write
+    // request for it, a read that lists no key — asks that table for nothing, and the refusal
+    // states that clause and nothing of any other member the same request
+    // got wrong ([`request_constraints::empty_request_items_list_clause`]). It comes first
     // because it is a precedence rather than a wording: every clause below would otherwise
     // be counted beside it.
     if let Some(clause) = served_masking_clause() {
@@ -3261,12 +3263,14 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
         "returnValues",
         "returnItemCollectionMetrics",
     ],
-    // The capacity MODE and the key schema of a table declaration, which the model declares
-    // as `KeySchema` then `BillingMode` (`smithy_query(query="operation",
-    // operation="CreateTable")`): the service states the MODE's clause first. Named by the
-    // schema's LIST member, so a clause about one of its elements is ordered by the list it
+    // The capacity MODE, the key schema and the provisioned capacity of a table declaration,
+    // which the model declares as `KeySchema`, then `BillingMode`, then `ProvisionedThroughput`
+    // (`smithy_query(query="operation", operation="CreateTable")`): the service states the
+    // MODE's clause first, then the schema's, then the capacity pair's — whose own two members
+    // are ordered among themselves by [`PUBLISHED_SIBLING_ORDERS`]. Named by the LIST and
+    // STRUCTURE members, so a clause about one of their elements is ordered by the member it
     // belongs to whichever position and member inside the element it is about.
-    &["billingMode", "keySchema"],
+    &["billingMode", "keySchema", "provisionedThroughput"],
     // The key schema of a table declaration and the attribute definitions it draws its
     // elements from, which the model declares as `AttributeDefinitions` then `KeySchema`
     // (`smithy_query(query="operation", operation="CreateTable")`): the service states the
@@ -3311,7 +3315,8 @@ const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
 /// member set is stated in a different order by another operation.
 ///
 /// The single-item WRITE states its `Item`'s clause before its table name's and the single-item
-/// DELETE its `Key`'s, while the keyed UPDATE states the table name's first
+/// DELETE its returned-values member's before the rest of its report members, while the keyed
+/// UPDATE states the capacity member's first
 /// ([`STATED_MEMBER_ORDERS`]'s item-request entry) and the keyed READ states its members in the
 /// order the model declares them ([`OPERATIONS_IN_DECLARED_ORDER`]) — one member set, four
 /// operations, three orders. Nothing about the model distinguishes them, so the operation is
@@ -3320,7 +3325,16 @@ const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
 /// `tests/all/required_member_refusals.rs` reads the orders back side by side.
 const OPERATION_STATED_ORDERS: &[(&str, &[&str])] = &[
     ("PutItem", &["item", "tableName"]),
-    ("DeleteItem", &["key", "tableName"]),
+    (
+        "DeleteItem",
+        &[
+            "returnValues",
+            "returnConsumedCapacity",
+            "returnItemCollectionMetrics",
+            "key",
+            "tableName",
+        ],
+    ),
     // The table-creation parameters an IMPORT declares its table with, whose two attribute-name
     // lists the shape declares as `AttributeDefinitions` then `KeySchema` and whose secondary
     // indexes it declares last (`smithy_query(query="shape",
@@ -4195,7 +4209,7 @@ mod tests {
                 "case {operation:?}: expected the absence stated alone"
             );
         }
-        for operation in ["GetItem", "DeleteItem", "Scan"] {
+        for operation in ["GetItem", "CreateTable", "Scan"] {
             assert!(
                 !masks_the_name_form(operation),
                 "case {operation:?}: expected the name form stated beside the absence"
@@ -4460,7 +4474,7 @@ mod tests {
         }
         // The operations of the selector group whose refusal of a value past that maximum is
         // the walk's own clause, with the submitted value quoted.
-        for operation in ["DeleteTable", "DescribeTable", "PutItem", "Query", "Scan"] {
+        for operation in ["DeleteTable", "DescribeTable", "Query", "Scan"] {
             assert!(
                 !states_the_selector_ceiling(operation)
                     && !clause_forms(operation).states_the_selector_ceiling,

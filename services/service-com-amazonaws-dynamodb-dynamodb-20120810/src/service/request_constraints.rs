@@ -57,31 +57,49 @@ const TABLE_NAME_MEMBER: &str = "TableName";
 const BATCH_WRITE_ITEM: &str = "BatchWriteItem";
 const REQUEST_ITEMS_MEMBER: &str = "RequestItems";
 
-/// The clause a batched write that holds an EMPTY list under one of its `RequestItems` keys
-/// earns, read off `req`'s body — or `None` for every other request.
+/// The batched READ, which carries its per-table key lists under that same member and whose
+/// keys are held to the same form, and the member one of those entries carries its keys in —
+/// read from the one place this service spells it (`crate::state::KEYS_WIRE_MEMBER`).
+const BATCH_GET_ITEM: &str = "BatchGetItem";
+const BATCH_GET_KEYS_MEMBER: &str = crate::state::KEYS_WIRE_MEMBER;
+
+/// The clause a batched call that asks ONE of its tables for nothing earns, read off `req`'s
+/// body — or `None` for every other request.
 ///
 /// `None` too for any other operation, for a body that is no document and for a map whose
-/// every list carries a request: this answers for ONE fact of ONE member.
+/// every entry asks for something: this answers for ONE fact of ONE member.
 ///
 /// It is read HERE, off the body, because the clause it states is the WHOLE refusal of such a
-/// request: a list a request states no write in asks that table for nothing, and the refusal
-/// states that and nothing of any other member the same request got wrong — which is a
-/// precedence no handler can answer for, because the validating walk refuses the request
+/// request: a list a request states no write in — or no key — asks that table for nothing, and
+/// the refusal states that and nothing of any other member the same request got wrong — which
+/// is a precedence no handler can answer for, because the validating walk refuses the request
 /// before the handler that applies this bound could read it. A request whose ONLY defect is
 /// such a list never reaches that walk's refusal at all, and is answered by the handler's own
 /// clause about the map (`crate::state::batch_write_requests_outside_bound`).
 ///
 /// The entry named is the first one the body states, which is the order a caller wrote them
 /// in.
-pub fn empty_write_request_list_clause(operation: &str, req: &RtRequest) -> Option<String> {
-    if operation != BATCH_WRITE_ITEM {
+pub fn empty_request_items_list_clause(operation: &str, req: &RtRequest) -> Option<String> {
+    if operation != BATCH_WRITE_ITEM && operation != BATCH_GET_ITEM {
         return None;
     }
     let body = req.body().bytes()?;
     let document = super::request_body_document::document(body)?;
-    document
-        .get(REQUEST_ITEMS_MEMBER)?
-        .as_object()?
+    let entries = document.get(REQUEST_ITEMS_MEMBER)?.as_object()?;
+    if operation == BATCH_GET_ITEM {
+        // The batched READ holds its keys inside the per-table structure, under the member
+        // that carries them.
+        return entries
+            .iter()
+            .find(|(_, asked)| {
+                asked
+                    .get(BATCH_GET_KEYS_MEMBER)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            })
+            .map(|(key, _)| crate::state::empty_batch_get_keys_clause(key));
+    }
+    entries
         .iter()
         .find(|(_, requests)| {
             requests
@@ -137,7 +155,10 @@ pub fn service_checked_clauses(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<String> {
-    if operation != TRANSACT_WRITE_ITEMS && operation != BATCH_WRITE_ITEM {
+    if operation != TRANSACT_WRITE_ITEMS
+        && operation != BATCH_WRITE_ITEM
+        && operation != BATCH_GET_ITEM
+    {
         return Vec::new();
     }
     let Some(body) = req.body().bytes() else {
@@ -146,13 +167,13 @@ pub fn service_checked_clauses(
     let Some(document) = super::request_body_document::document(body) else {
         return Vec::new();
     };
-    if operation == BATCH_WRITE_ITEM {
-        return request_items_key_clauses(protocol, req, &document);
+    if operation == BATCH_WRITE_ITEM || operation == BATCH_GET_ITEM {
+        return request_items_key_clauses(operation, protocol, req, &document);
     }
     transact_items_clauses(&document)
 }
 
-/// The clause a batched write earns for a `RequestItems` KEY that names no table at all,
+/// The clause a batched call earns for a `RequestItems` KEY that names no table at all,
 /// read off the body.
 ///
 /// A map's KEY is a path segment to the validating walk rather than a constrained leaf, so
@@ -164,7 +185,13 @@ pub fn service_checked_clauses(
 ///
 /// ONE clause however many keys name no table: the clause names the MAP member, which is
 /// violated once — the path it is reported under names no key.
+///
+/// A key OUTSIDE the bound the key SHAPE declares is a different fact, reported against the
+/// ENTRY rather than against the map (`crate::state::batch_table_key`): the clause here is
+/// about the FORM a key the shape admits must take, so a key the shape itself turns down is
+/// left to the handler's own reading of that bound.
 fn request_items_key_clauses(
+    operation: &str,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     document: &Value,
@@ -175,21 +202,35 @@ fn request_items_key_clauses(
         // the operation's input.
         return Vec::new();
     };
-    if entries.keys().all(|key| crate::state::names_a_table(key)) {
+    if entries
+        .keys()
+        .all(|key| crate::state::names_a_table(key) || crate::state::key_outside_its_bound(key))
+    {
         return Vec::new();
     }
-    // The map as the clause quotes it: the OBJECT rendering the service's request validator
-    // states a refused structure value with, over the map read back through the framework's
-    // own deserializer for this input — the ONE rendering a clause about this member carries,
-    // which is what the handler's own clause about the same key states
-    // (`crate::state::rendered_batch_write_request_items`). A body no input can be read from
+    // The map as the clause quotes it: the rendering each batched operation's own recorded
+    // refusals state that member in — the OBJECT rendering the service's request validator
+    // states a refused structure value with for the batched WRITE
+    // (`crate::state::rendered_batch_write_request_items`), and the JSON the request carried
+    // for the batched READ (`crate::state::rendered_batch_get_request_items`) — over the map
+    // read back through the framework's own deserializer for that input, so this layer cannot
+    // disagree with the handler that renders the same key. A body no input can be read from
     // has no map to render, and the clause then states the member and the requirement alone.
-    let quoted = decoded::<crate::ops::types::BatchWriteItemInput>(
-        protocol,
-        req,
-        crate::ops::types::BATCH_WRITE_ITEM_INPUT_SCHEMA,
-    )
-    .map(|input| crate::state::rendered_batch_write_request_items(&input.request_items));
+    let quoted = if operation == BATCH_GET_ITEM {
+        decoded::<crate::ops::types::BatchGetItemInput>(
+            protocol,
+            req,
+            crate::ops::types::BATCH_GET_ITEM_INPUT_SCHEMA,
+        )
+        .map(|input| crate::state::rendered_batch_get_request_items(&input.request_items))
+    } else {
+        decoded::<crate::ops::types::BatchWriteItemInput>(
+            protocol,
+            req,
+            crate::ops::types::BATCH_WRITE_ITEM_INPUT_SCHEMA,
+        )
+        .map(|input| crate::state::rendered_batch_write_request_items(&input.request_items))
+    };
     vec![crate::state::batch_table_key_clause(quoted.as_deref())]
 }
 

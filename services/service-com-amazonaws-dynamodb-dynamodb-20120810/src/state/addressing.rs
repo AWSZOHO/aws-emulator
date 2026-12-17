@@ -420,6 +420,10 @@ pub(super) const MAX_ECHOED_TABLE_NAME: usize = MAX_TABLE_ARN_LENGTH;
 /// validating walk reports for it.
 pub(super) const MAX_TABLE_ARN_LENGTH: usize = 1024;
 
+/// The shortest one declares: the other end of that same `@length`, which admits every value
+/// of at least one character — so the ONE value below it is the empty one.
+pub(super) const MIN_TABLE_ARN_LENGTH: usize = 1;
+
 /// Every rule of that form the value a table-naming member CARRIED breaks, for a reader that
 /// has the submitted text rather than a resolved name — and NONE for a value spelled as an
 /// ARN, which is read by its own fields rather than held to the form a bare name takes

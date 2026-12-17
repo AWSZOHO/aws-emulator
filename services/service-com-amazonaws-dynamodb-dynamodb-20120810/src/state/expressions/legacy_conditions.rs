@@ -163,6 +163,7 @@ pub fn write_condition_satisfied(
     conditional_operator: Option<&str>,
     substitutions: Substitutions<'_>,
     item: Option<&Item>,
+    form: ExpectedEntryForm,
 ) -> Result<bool, RequestError> {
     // Every fact of the REQUEST its condition carries is settled first, by the same
     // check the handlers make before they look the table up, so one condition cannot be
@@ -172,16 +173,48 @@ pub fn write_condition_satisfied(
         expected,
         conditional_operator,
         substitutions,
+        form,
     )?;
     let expected = expected.filter(|map| !map.is_empty());
     match (condition_expression, expected) {
         (Some(expression), None) => {
             ParsedCondition::parse("ConditionExpression", expression, substitutions)?.evaluate(item)
         }
-        (None, Some(expected)) => expected_satisfied(expected, conditional_operator, item),
+        (None, Some(expected)) => expected_satisfied(expected, conditional_operator, item, form),
         // A request stating its condition both ways was refused above, and one stating
         // it neither way asks for nothing to be checked.
         (Some(_), Some(_)) | (None, None) => Ok(true),
+    }
+}
+
+/// How the write that carried the legacy `Expected` map states a refusal about the SHAPE of
+/// ONE of its entries — the expectation its `Value` and `Exists` members state, and the
+/// comparison it names over the operands it names it with.
+///
+/// Such a refusal is a PARAMETER refusal the request code words, not a bound the validating
+/// walk reported, and the two writes that state an item state it inside the counting envelope
+/// all the same ([`Self::Counted`]) while the single-item DELETE states the sentence alone
+/// ([`Self::Bare`]). Nothing about the model distinguishes them — the same member, the same
+/// map, the same clause — so the write that carried the map is what decides it, and the
+/// decision is made by the handler that knows which write it is rather than guessed in here.
+/// The member that COMBINES the entries (`ConditionalOperator`) keeps the envelope on every
+/// write, because that one is a refusal about the request's own member rather than about an
+/// entry of the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedEntryForm {
+    /// Counted in the `<N> validation error(s) detected: ` envelope.
+    Counted,
+    /// Stated as the sentence it is, with nothing in front of it.
+    Bare,
+}
+
+impl ExpectedEntryForm {
+    /// `error` as this form states it.
+    fn stated(self, error: RequestError) -> RequestError {
+        match self {
+            Self::Counted => in_the_validation_envelope(error),
+            Self::Bare => without_envelope(error),
+        }
     }
 }
 
@@ -196,17 +229,19 @@ pub fn write_condition_satisfied(
 /// a missing table. [`write_condition_satisfied`] runs the same check, so the two
 /// readings of the same members cannot drift apart.
 ///
-/// Every clause about the legacy members a WRITE states its condition through — `Expected`
-/// and the `ConditionalOperator` combining its entries — is stated inside the
-/// `<N> validation error(s) detected: ` envelope ([`in_the_validation_envelope`]), the same
-/// form the `ConditionExpression` branch beside it states its clauses in: the envelope follows
-/// the MEMBER a request states its intent through, and the legacy filters of a READ, which
-/// carry the very same checks, state theirs bare.
+/// Every clause about the legacy members a WRITE states its condition through is stated in the
+/// form that write states it in: the member COMBINING the entries (`ConditionalOperator`) is
+/// counted in the `<N> validation error(s) detected: ` envelope
+/// ([`in_the_validation_envelope`]) on every write, the same form the `ConditionExpression`
+/// branch beside it states its clauses in, while a refusal about ONE ENTRY's shape follows
+/// `form` ([`ExpectedEntryForm`]). The legacy filters of a READ, which carry the very same
+/// checks, state theirs bare.
 pub fn check_write_condition(
     condition_expression: Option<&str>,
     expected: Option<&HashMap<String, ExpectedAttributeValue>>,
     conditional_operator: Option<&str>,
     substitutions: Substitutions<'_>,
+    form: ExpectedEntryForm,
 ) -> Result<(), RequestError> {
     let expected = expected.filter(|map| !map.is_empty());
     match (condition_expression, expected) {
@@ -233,7 +268,7 @@ pub fn check_write_condition(
             for (name, condition) in expected {
                 // Read against NO item: every refusal an entry earns is a fact of the
                 // entry, so the walk that evaluates one surfaces exactly those.
-                expected_entry_satisfied(name, condition, None)?;
+                expected_entry_satisfied(name, condition, None, form)?;
             }
             Ok(())
         }
@@ -264,6 +299,7 @@ pub(super) fn expected_satisfied(
     expected: &HashMap<String, ExpectedAttributeValue>,
     conditional_operator: Option<&str>,
     item: Option<&Item>,
+    form: ExpectedEntryForm,
 ) -> Result<bool, RequestError> {
     let any = conditional_operator_any(conditional_operator)?;
     let absent = Item::new();
@@ -271,7 +307,7 @@ pub(super) fn expected_satisfied(
     let mut satisfied = !any;
     for (name, condition) in expected {
         let held = item.get(name);
-        let holds = expected_entry_satisfied(name, condition, held)?;
+        let holds = expected_entry_satisfied(name, condition, held, form)?;
         if any {
             satisfied |= holds;
         } else {
@@ -290,23 +326,21 @@ pub(super) fn expected_satisfied(
 /// Every refusal about one entry of this map — the COMPARISON it names (that it has operands
 /// at all, how many it takes and of which types) and the EXPECTATION it states (`Value` beside
 /// `Exists`, the two members an entry expects an attribute to exist and to hold something
-/// through) alike — is stated INSIDE the `<N> validation error(s) detected: ` envelope, on
-/// every write that carries this map: the form follows the MEMBER the request states its
-/// condition through, and `Expected` is one a WRITE states its intent through, exactly as its
-/// `ConditionExpression` is. The same clauses, raised by the same checks about the legacy
-/// filter of a READ, are stated bare ([`legacy_parameter_refusal`]). The sentences themselves
-/// are the same on every write.
+/// through) alike — is stated in the form the write that carried the map states such a refusal
+/// in ([`ExpectedEntryForm`], which the handler passes). The same clauses, raised by the same
+/// checks about the legacy filter of a READ, are stated bare
+/// ([`legacy_parameter_refusal`]). The sentences themselves are the same on every write.
 pub(super) fn expected_entry_satisfied(
     name: &str,
     condition: &ExpectedAttributeValue,
     held: Option<&AttributeValue>,
+    form: ExpectedEntryForm,
 ) -> Result<bool, RequestError> {
     // Every refusal about this entry is stated the way every other refusal about this map is
-    // on a write, whichever check below notices: the ones the helpers of the legacy comparison
-    // raise are restated in the same envelope as the ones stated here.
-    let as_stated = in_the_validation_envelope;
-    let shape_refusal =
-        |clause: String| in_the_validation_envelope(legacy_parameter_refusal(clause));
+    // on the write that carried it, whichever check below notices: the ones the helpers of the
+    // legacy comparison raise are restated in the same form as the ones stated here.
+    let as_stated = |error: RequestError| form.stated(error);
+    let shape_refusal = |clause: String| form.stated(legacy_parameter_refusal(clause));
     let comparison = condition.comparison_operator.as_deref();
     let operands = condition
         .attribute_value_list

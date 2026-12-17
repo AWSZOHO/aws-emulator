@@ -1814,6 +1814,9 @@ fn resolve_element(
         None,
         substitutions,
         before.as_ref(),
+        // No entry of that map stands here, so the form it would be stated in decides
+        // nothing: the element's own clauses are the ones above.
+        crate::state::ExpectedEntryForm::Counted,
     )
     .map_err(crate::state::refused_in_element)
     .map_err(refused_call)?;

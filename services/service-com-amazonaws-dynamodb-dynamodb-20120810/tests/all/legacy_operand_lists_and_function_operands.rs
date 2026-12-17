@@ -128,13 +128,14 @@ struct Row {
 }
 
 /// The whole message a row earns: its clause, inside the `<N> validation error(s) detected: `
-/// envelope on the three single-item WRITES — whose legacy condition arrives in `Expected`, a
-/// member a write states its intent through, exactly as its `ConditionExpression` is — and
-/// bare on the two table walks, whose legacy condition narrows a result
-/// ([`crate::legacy_expected_shape_envelope`] owns that rule).
+/// envelope on the two single-item writes that hand over a PAYLOAD, bare on the single-item
+/// DELETE — whose refusal about one `Expected` entry is stated as the sentence it is — and bare
+/// on the two table walks, whose legacy condition narrows a result
+/// ([`crate::legacy_expected_shape_envelope`] owns that rule). Every row of this suite states
+/// its condition through the legacy `Expected` map, so the delete's rows are bare throughout.
 fn stated_by(operation: &str, clause: &str) -> String {
     match operation {
-        "PutItem" | "UpdateItem" | "DeleteItem" => format!("{ENVELOPE}{clause}"),
+        "PutItem" | "UpdateItem" => format!("{ENVELOPE}{clause}"),
         _ => clause.to_string(),
     }
 }
