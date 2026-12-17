@@ -35,7 +35,7 @@ use crate::input_device_run_state_independence::{settings_member, update};
 use crate::input_device_streaming::{command, device_state, Command};
 use crate::input_device_transfers::{claim_device, reported, transfer, OTHER_ACCOUNT};
 use crate::resource_tags::{create_tags, delete_tags, expected, listed_tags, tags};
-use crate::wire::{error_code, medialive, ACCOUNT};
+use crate::wire::{error_code, medialive, Medialive, ACCOUNT};
 
 /// The tag key this suite writes on a device, and the value it writes with it.
 const TAG: (&str, &str) = ("pending-transfer", "untouched");
@@ -140,7 +140,7 @@ async fn tag(router: &MultiServiceRouter, case: &str, id: &str) {
 /// Run `writer` against the device `id` and assert ITS OWN effect landed, so a
 /// row that finds the pending transfer unchanged has held it against a write the
 /// service really accepted rather than against a call it refused.
-async fn apply(router: &MultiServiceRouter, case: &str, id: &str, writer: Writer) {
+async fn apply(router: &Medialive, case: &str, id: &str, writer: Writer) {
     match writer {
         // "After the request succeeds, you will own the device" already holds
         // for a device this account owns, so the claim is accepted and changes

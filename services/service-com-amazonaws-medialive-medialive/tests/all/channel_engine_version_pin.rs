@@ -30,7 +30,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::engine_version_catalog::install;
 use crate::support::member;
-use crate::wire::{call, medialive_with_engine};
+use crate::wire::{call, medialive_with_engine, Medialive};
 
 /// A router whose account is OFFERED exactly `versions`, each released now and so
 /// still available.
@@ -40,7 +40,7 @@ use crate::wire::{call, medialive_with_engine};
 /// engine version: the service is what publishes them and no operation of this
 /// one creates one, so the catalogue is installed through the store's own type,
 /// exactly as [`crate::engine_version_catalog`] does.
-fn router_offering(versions: &[&str]) -> MultiServiceRouter {
+fn router_offering(versions: &[&str]) -> Medialive {
     let (router, engine) = medialive_with_engine();
     let now = SystemTime::now();
     install(

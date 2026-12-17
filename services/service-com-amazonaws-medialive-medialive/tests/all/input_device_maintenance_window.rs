@@ -18,14 +18,23 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
-use crate::wire::{call, call_in_region, error_code, error_message, medialive, ACCOUNT, DEFAULT_REGION};
+use crate::wire::{
+    call, call_in_region, error_code, error_message, medialive, stock_claimable_device, Medialive,
+    ACCOUNT, DEFAULT_REGION,
+};
 
 async fn claim(router: &MultiServiceRouter, body: Value) -> (u16, Value) {
     call(router, "POST", "/prod/claimDevice", Some(body)).await
 }
 
 /// Claim one device by id, asserting the claim succeeded.
-pub async fn claim_device(router: &MultiServiceRouter, case: &str, id: &str) {
+///
+/// A claim resolves the unit it names, so the vendor's side of it — the unit
+/// this account bought, which no operation of this service records — is stocked
+/// first ([`stock_claimable_device`]), and the device itself then enters the
+/// account over the wire, the way a client brings one in.
+pub async fn claim_device(router: &Medialive, case: &str, id: &str) {
+    stock_claimable_device(router, DEFAULT_REGION, id);
     let (status, body) = claim(router, json!({ "id": id })).await;
     assert_eq!(
         status, 200,
@@ -325,39 +334,42 @@ async fn a_window_on_a_device_the_account_has_not_claimed_is_unprocessable() {
     );
 }
 
-/// Rule: `ClaimDevice` registers the device its `Id` names in the account — the
-/// id is the device's own, so it is stored verbatim and a later read answers to
-/// it — and refuses, with its modelled `BadRequestException` (400), a request
-/// that names no device id or one that is not of the form every input device
-/// operation documents. A repeated claim of a device the account already owns is
-/// idempotent.
+/// Rule: `ClaimDevice` registers the device its `Id` resolves to in the account
+/// — the id is the device's own, so it is stored verbatim and a later read
+/// answers to it — and refuses, with its modelled `BadRequestException` (400), a
+/// request that names no device id at all, since such a request names no device
+/// to claim. A repeated claim of a device the account already owns is
+/// idempotent. How an id that names no unit this account can claim is refused is
+/// the claim suite's own rule (`crate::claim_device`).
 ///
-/// The rows span both device types, the two malformed-id classes (a prefix with
-/// no unit identifier, a string with neither prefix) and the request that omits
-/// the member entirely, because the rule is about what a device id IS rather
-/// than about any one id.
+/// The rows span both device types, the empty id and the request that omits the
+/// member entirely, because the rule is about a claim that names no device
+/// rather than about any one request.
 #[tokio::test]
-async fn claiming_a_device_registers_it_and_refuses_what_is_not_a_device_id() {
+async fn claiming_a_device_registers_it_and_refuses_a_request_that_names_no_device() {
     let router = medialive();
 
     // (case, the ClaimDevice body, the expected status)
-    let table: [(&str, Value, u16); 7] = [
+    let table: [(&str, Value, u16); 4] = [
         ("an hd device", json!({ "id": "hd-abcdef0123456789" }), 200),
         ("a uhd device", json!({ "id": "uhd-abcdef0123456789" }), 200),
-        ("an hd prefix with no unit identifier", json!({ "id": "hd-" }), 400),
-        ("a uhd prefix with no unit identifier", json!({ "id": "uhd-" }), 400),
-        ("an id with neither prefix", json!({ "id": "device-0123456789" }), 400),
         ("an empty id", json!({ "id": "" }), 400),
         ("no id at all", json!({}), 400),
     ];
 
     for (case, body, expected_status) in table {
+        let id = body["id"].as_str().unwrap_or_default().to_string();
+        if expected_status == 200 {
+            // A claim brings in a unit that EXISTS, and the purchase that makes
+            // one claimable reaches the service out of band
+            // (`crate::wire::stock_claimable_device`).
+            stock_claimable_device(&router, DEFAULT_REGION, &id);
+        }
         let (status, response) = claim(&router, body.clone()).await;
         assert_eq!(
             status, expected_status,
             "case {case:?}: expected {expected_status}, got {status}: {response}"
         );
-        let id = body["id"].as_str().unwrap_or_default().to_string();
         if expected_status == 200 {
             // The claim is readable: the device answers to the id it was
             // claimed with, in the state a Link unit nothing has connected is
@@ -410,13 +422,6 @@ async fn claiming_a_device_registers_it_and_refuses_what_is_not_a_device_id() {
                 "BadRequestException",
                 "case {case:?}: expected the operation's modelled BadRequestException, got {response}"
             );
-            if !id.is_empty() {
-                let (status, described) = describe_device(&router, &id).await;
-                assert_eq!(
-                    status, 422,
-                    "case {case:?}: expected a refused claim to register nothing, got {status}: {described}"
-                );
-            }
         }
     }
 }

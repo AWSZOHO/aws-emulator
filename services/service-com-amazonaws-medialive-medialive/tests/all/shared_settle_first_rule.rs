@@ -39,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::support::resolved_input_body;
-use crate::wire::{call, medialive_with_engine, DEFAULT_REGION};
+use crate::wire::{call, medialive_with_engine, Medialive, DEFAULT_REGION};
 
 /// The collections the operations under test are bound to
 /// (`smithy_query(query="operation", operation="CreateCloudWatchAlarmTemplate")`
@@ -81,7 +81,7 @@ struct Request {
 /// `DELETED` the clock owes that store.
 struct Prepared {
     op: Op,
-    router: MultiServiceRouter,
+    router: Medialive,
     engine: Arc<engine::InMemoryEngine>,
     request: Request,
     probe: String,
@@ -378,7 +378,7 @@ impl Op {
     /// probe INGESTS through the source its delete is about (so the precondition
     /// that delete is judged by is a derivation over this very record), and
     /// every other row's is an input nothing else names.
-    async fn probe(self, router: &MultiServiceRouter, request: &Request) -> String {
+    async fn probe(self, router: &Medialive, request: &Request) -> String {
         let body = match self {
             Self::DeleteSdiSourceTheOwedInputUses => json!({
                 "name": "settle-probe-input",

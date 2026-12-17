@@ -497,17 +497,17 @@ pub mod input_devices;
 pub use input_devices::{
     configurable_settings_error, input_device_page_token, input_device_transfer_type,
     input_device_type_for_id,
-    is_account_id, is_input_device_id, not_a_device_id_message, not_an_account_id_message,
+    is_account_id, is_input_device_id, not_an_account_id_message,
     reboot_input_device_force,
     repeated_audio_channel_pair_message, settings_member_mismatch_message,
     transfer_type_not_allowed_message,
-    InputDeviceConfiguration, InputDeviceRecord,
+    DeviceClaim, InputDeviceConfiguration, InputDeviceRecord,
     InputDeviceThumbnailRecord, InputDeviceTransferRecord, TransferAcceptance, TransferCancellation,
     TransferRejection,
     FIRST_AUDIO_CHANNEL_PAIR_ID, LAST_AUDIO_CHANNEL_PAIR_ID, MAX_AUDIO_CHANNEL_PAIRS,
     DEVICE_UNIT_IDENTIFIER_CHARS, MAX_INPUT_DEVICES, MAX_INPUT_DEVICE_PAGE_SIZE,
     MAX_INPUT_DEVICE_THUMBNAIL_BYTES, MAX_TRANSFER_MESSAGE_CHARS,
-    INPUT_DEVICE_NOT_FOUND_MESSAGE,
+    CLAIMED_DEVICE_NOT_FOUND_MESSAGE, INPUT_DEVICE_NOT_FOUND_MESSAGE,
     INVALID_INPUT_DEVICE_ID_MESSAGE, INVALID_INPUT_DEVICE_NEXT_TOKEN_MESSAGE,
     TRANSFER_TYPE_REQUIRED_MESSAGE,
 };
@@ -2216,6 +2216,12 @@ pub struct ComAmazonawsMedialiveMedialiveState {
     /// beside it, because a device id is the unit's own, not one this service
     /// assigns.
     pub input_devices: BTreeMap<String, InputDeviceRecord>,
+    /// The Link units this account may claim and has not claimed yet — the
+    /// service's view of what a third-party vendor sold it. PRIVATE, so the one
+    /// way a unit reaches it is the slice's own
+    /// [`ComAmazonawsMedialiveMedialiveState::stock_claimable_input_device`],
+    /// for the reason the input-device slice's module docs give.
+    claimable_input_devices: BTreeSet<String>,
     /// Every cluster that exists, keyed by its minted `Id`, in id order for the
     /// same reason as [`Self::channels`]: a reader walks it in id order on every
     /// call. The alerts raised against a cluster live on its own record.

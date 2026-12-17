@@ -24,7 +24,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::support::resolved_input_body;
-use crate::wire::{call, error_code, error_message, medialive};
+use crate::wire::{call, error_code, error_message, medialive, Medialive};
 
 /// The collection `CreateInput` and `ListInputs` are bound to, and the prefix
 /// `CreatePartnerInput`'s `/prod/inputs/{InputId}/partners` extends
@@ -34,7 +34,7 @@ const INPUTS: &str = "/prod/inputs";
 
 /// `CreateInput`, pointed at resources this account really holds, which has to
 /// succeed.
-async fn created_input(router: &MultiServiceRouter, case: &str, body: Value) -> Value {
+async fn created_input(router: &Medialive, case: &str, body: Value) -> Value {
     let body = resolved_input_body(router, body).await;
     let (status, response) = call(router, "POST", INPUTS, Some(body)).await;
     assert_eq!(
@@ -175,7 +175,7 @@ fn body_for(input_type: &str, name: &str) -> Value {
 
 /// Spend `token` on the create `spend` names and answer the input it created.
 async fn spend(
-    router: &MultiServiceRouter,
+    router: &Medialive,
     case: &str,
     primary_id: &str,
     spend: Spend,

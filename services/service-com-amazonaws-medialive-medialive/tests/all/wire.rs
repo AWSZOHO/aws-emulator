@@ -35,18 +35,7 @@ pub const ACCOUNT: &str = "000000000000";
 
 /// A router carrying this service alone, on its own engine, so each test starts
 /// from an empty store.
-pub fn medialive() -> MultiServiceRouter {
-    medialive_with_engine().0
-}
-
-/// The same router, handed back with the engine it was built on, for a suite
-/// whose rule is about state no operation writes yet (a cluster's or a channel's
-/// alert log, which the real service raises from hardware this emulator does not
-/// run and media it does not ingest).
-///
-/// One construction path, so a suite that reaches the store cannot drift from
-/// how every other suite builds the service.
-pub fn medialive_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub fn medialive() -> Medialive {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // These suites exercise service behaviour, not request signing.
@@ -54,7 +43,70 @@ pub fn medialive_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngin
     router.register_service(
         service_com_amazonaws_medialive_medialive::EmulatedService::new(Arc::clone(&engine)),
     );
-    (router, engine)
+    Medialive { router, engine }
+}
+
+/// The emulator one suite drives: the router every request is dispatched
+/// through, together with the engine it was built on.
+///
+/// A suite reaches the ROUTER through the deref below, so every helper that
+/// only dispatches requests keeps taking a `&MultiServiceRouter`; the engine is
+/// for a helper whose setup is state no operation of this service writes (a
+/// channel's or a cluster's alert log, a device's thumbnail, the Link units a
+/// vendor sold this account), which the real service is told about out of band.
+pub struct Medialive {
+    router: MultiServiceRouter,
+    pub engine: Arc<engine::InMemoryEngine>,
+}
+
+impl std::ops::Deref for Medialive {
+    type Target = MultiServiceRouter;
+
+    fn deref(&self) -> &MultiServiceRouter {
+        &self.router
+    }
+}
+
+/// The same emulator, handed back with the engine beside it, for a suite whose
+/// rule is about state no operation writes yet (a cluster's or a channel's
+/// alert log, which the real service raises from hardware this emulator does not
+/// run and media it does not ingest).
+///
+/// One construction path, so a suite that reaches the store cannot drift from
+/// how every other suite builds the service.
+pub fn medialive_with_engine() -> (Medialive, Arc<engine::InMemoryEngine>) {
+    let emulator = medialive();
+    let engine = Arc::clone(&emulator.engine);
+    (emulator, engine)
+}
+
+/// Stock the Link unit `id` in the inventory of what this account may claim in
+/// `region`.
+///
+/// `ClaimDevice` brings a unit that EXISTS into the account ("an AWS Elemental
+/// device that you have purchased from a third-party vendor"), and the service
+/// is told about the purchase out of band rather than through an API of its own
+/// — exactly as a Link unit SENDS the thumbnail a device read reports — so a
+/// suite that claims a device stocks its unit here first, through the store's
+/// own one seam. One copy for every suite that needs a device, beside the
+/// construction path above.
+pub fn stock_claimable_device(emulator: &Medialive, region: &str, id: &str) {
+    let partition = service_com_amazonaws_medialive_medialive::state::service_state_in(
+        &*emulator.engine,
+        region,
+    )
+    .expect("the medialive store");
+    let mut store = partition.lock();
+    // A unit the account already holds needs no stock: the claim's promise, that
+    // you own the device, already holds for it, so a repeated claim of it is
+    // served out of the devices rather than out of the inventory.
+    if store.input_device(id).is_some() {
+        return;
+    }
+    assert!(
+        store.stock_claimable_input_device(id),
+        "setup: expected {id} to be stockable as a claimable unit in {region}"
+    );
 }
 
 /// Dispatch one request signed for [`DEFAULT_REGION`] and read back its status

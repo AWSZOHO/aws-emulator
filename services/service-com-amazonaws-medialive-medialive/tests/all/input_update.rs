@@ -13,7 +13,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::support::resolved_input_body;
-use crate::wire::{call, error_code, medialive};
+use crate::wire::{call, error_code, medialive, Medialive};
 
 /// One row of a pull-source list, as `InputSourceRequest` shapes it.
 fn source(url: &str) -> Value {
@@ -36,7 +36,7 @@ fn baseline_body() -> Value {
 
 /// The baseline input, created after the setup has minted the resources its
 /// configuration names.
-async fn baseline_input(router: &MultiServiceRouter) -> Value {
+async fn baseline_input(router: &Medialive) -> Value {
     let body = resolved_input_body(router, baseline_body()).await;
     create_input(router, body).await
 }
@@ -56,7 +56,7 @@ fn reference_changes(patch: &Value) -> Vec<(&'static str, Value)> {
     .collect()
 }
 
-async fn create_input(router: &MultiServiceRouter, body: Value) -> Value {
+async fn create_input(router: &Medialive, body: Value) -> Value {
     let (status, response) = call(router, "POST", "/prod/inputs", Some(body)).await;
     assert_eq!(
         status, 201,

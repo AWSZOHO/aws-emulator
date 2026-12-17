@@ -18,7 +18,7 @@ use service_com_amazonaws_medialive_medialive::state::{MAX_INPUTS, MAX_LIST_PAGE
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::resolved_input_body;
-use crate::wire::{call, error_code, medialive};
+use crate::wire::{call, error_code, medialive, Medialive};
 
 /// The collection URI `ListInputs` and `CreateInput` are bound to
 /// (`smithy_query(query="operation", operation="ListInputs,CreateInput")`: GET
@@ -74,7 +74,7 @@ fn listed(case: &str, body: &Value) -> Vec<Value> {
 
 /// `CreateInput` with `body`, pointed at resources this account really holds,
 /// answering the created input.
-async fn create_input(router: &MultiServiceRouter, case: &str, body: Value) -> Value {
+async fn create_input(router: &Medialive, case: &str, body: Value) -> Value {
     let body = resolved_input_body(router, body).await;
     let (status, response) = call(router, "POST", INPUTS, Some(body)).await;
     assert_eq!(
@@ -85,7 +85,7 @@ async fn create_input(router: &MultiServiceRouter, case: &str, body: Value) -> V
 }
 
 /// The id of one created input.
-async fn create_input_id(router: &MultiServiceRouter, case: &str, body: Value) -> String {
+async fn create_input_id(router: &Medialive, case: &str, body: Value) -> String {
     create_input(router, case, body).await["id"]
         .as_str()
         .unwrap_or_default()

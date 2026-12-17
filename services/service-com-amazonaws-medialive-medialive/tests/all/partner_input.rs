@@ -13,7 +13,7 @@ use service_com_amazonaws_medialive_medialive::ops::types::INPUT_TYPE_VALUES;
 use service_com_amazonaws_medialive_medialive::state::MAX_INPUTS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, call_in_region, error_code, error_message, medialive, ACCOUNT};
+use crate::wire::{call, call_in_region, error_code, error_message, medialive, Medialive, ACCOUNT};
 
 /// The one `InputType` a partner input may be created for: a partner is the
 /// second feed of an AWS-CDI pair. Spelled as the `InputType` enum spells it
@@ -24,7 +24,7 @@ const AWS_CDI: &str = "AWS_CDI";
 
 /// The ids an input configuration names are resolved first, so every create in
 /// this suite is one the service can ingest through (`crate::support`).
-async fn create_input(router: &MultiServiceRouter, body: Value) -> Value {
+async fn create_input(router: &Medialive, body: Value) -> Value {
     let body = crate::support::resolved_input_body(router, body).await;
     let (status, response) = call(router, "POST", "/prod/inputs", Some(body)).await;
     assert_eq!(

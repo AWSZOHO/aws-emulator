@@ -27,7 +27,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::input_security_group::{create_group, describe_group, update_group};
 use crate::support::{entry_point, percent_encoded};
-use crate::wire::{call, error_code, error_message, medialive, ACCOUNT, DEFAULT_REGION as REGION};
+use crate::wire::{call, error_code, error_message, medialive, Medialive, ACCOUNT, DEFAULT_REGION as REGION};
 
 /// The message `DeleteInput` answers for an input a channel still attaches,
 /// parameterized by the request's own `InputId` and by nothing else.
@@ -58,7 +58,7 @@ const INVALID_WHITELIST_CIDR: &str = "Every whitelist needs to have a valid IPv4
 
 /// One `CreateInput`, answering the created input — with the resources its
 /// configuration names put in the account first (`crate::support`).
-async fn create_input(router: &MultiServiceRouter, case: &str, body: Value) -> Value {
+async fn create_input(router: &Medialive, case: &str, body: Value) -> Value {
     let body = crate::support::resolved_input_body(router, body).await;
     let (status, response) = call(router, "POST", "/prod/inputs", Some(body)).await;
     assert_eq!(

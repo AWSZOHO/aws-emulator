@@ -13,7 +13,7 @@ use service_com_amazonaws_medialive_medialive::state::MAX_BATCH_DELETE_IDS;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
-use crate::wire::{call, error_code, medialive};
+use crate::wire::{call, error_code, medialive, Medialive};
 
 /// The URI `BatchDelete` is bound to (`smithy_query(query="operation",
 /// operation="BatchDelete")`: POST /prod/batch/delete).
@@ -90,7 +90,7 @@ async fn creating_channel(router: &MultiServiceRouter, case: &str, body: Value) 
 
 /// An input created from `body`, with the resources its configuration names put
 /// in the account first (`crate::support`).
-async fn input(router: &MultiServiceRouter, case: &str, body: Value) -> String {
+async fn input(router: &Medialive, case: &str, body: Value) -> String {
     let body = crate::support::resolved_input_body(router, body).await;
     let (status, response) = call(router, "POST", "/prod/inputs", Some(body)).await;
     assert_eq!(

@@ -35,7 +35,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 
-use crate::wire::{call, call_in_region};
+use crate::wire::{call, call_in_region, Medialive};
 
 /// The collection URI `CreateCloudWatchAlarmTemplateGroup` is bound to
 /// (`smithy_query(query="operation",
@@ -247,12 +247,12 @@ pub async fn sdi_source(router: &MultiServiceRouter, name: &str) -> String {
 
 /// The input device `id`, claimed into this account, answering that same id —
 /// the setup a suite whose input ingests through `InputDevices` goes through.
-pub async fn claimed_device(router: &MultiServiceRouter, id: &str) -> String {
-    let (status, claimed) = call(router, "POST", "/prod/claimDevice", Some(json!({ "id": id }))).await;
-    assert_eq!(
-        status, 200,
-        "setup: expected ClaimDevice({id}) to answer 200, got {status}: {claimed}"
-    );
+///
+/// The claim resolves the unit it names, so the purchase that makes one
+/// claimable is stocked first; the crate's one claim helper is what does both
+/// ([`crate::input_device_maintenance_window::claim_device`]).
+pub async fn claimed_device(router: &Medialive, id: &str) -> String {
+    crate::input_device_maintenance_window::claim_device(router, "setup", id).await;
     id.to_string()
 }
 
@@ -281,7 +281,7 @@ async fn already_held(router: &MultiServiceRouter, uri: &str) -> bool {
 /// A row that is about the `Vpc` rules is left alone where it names no group: a
 /// VPC input's ingest addresses are created in the customer's VPC, and `Vpc` is
 /// "not compatible with the inputSecurityGroups property".
-pub async fn resolved_input_body(router: &MultiServiceRouter, body: Value) -> Value {
+pub async fn resolved_input_body(router: &Medialive, body: Value) -> Value {
     let mut body = body;
     let pushed_to = matches!(
         body.get("type").and_then(Value::as_str),

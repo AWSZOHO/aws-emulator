@@ -34,7 +34,7 @@ use crate::input_device_transfer_accept::accept;
 use crate::input_device_transfer_cancel::cancel;
 use crate::input_device_transfers::{reported, transfer};
 use crate::resource_tags::{create_tags, delete_tags, expected, listed_tags, tags};
-use crate::wire::{call, medialive, ACCOUNT};
+use crate::wire::{call, medialive, Medialive, ACCOUNT};
 
 /// An account id that is not this emulator's own, so a transfer addressed to it
 /// is one this account SENT and the cancel below is the sender withdrawing it.
@@ -140,7 +140,7 @@ async fn reported_member(router: &MultiServiceRouter, case: &str, id: &str, memb
 /// Run `writer` against the device `id` and assert ITS OWN effect landed, so a
 /// row that finds the run state unchanged has held it against a write the service
 /// really accepted rather than against a call it refused.
-async fn apply(router: &MultiServiceRouter, case: &str, id: &str, writer: Writer) {
+async fn apply(router: &Medialive, case: &str, id: &str, writer: Writer) {
     match writer {
         // "After the request succeeds, you will own the device" already holds
         // for a device this account owns, so the claim is accepted and changes

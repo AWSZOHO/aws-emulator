@@ -13,11 +13,21 @@
 //! physical AWS Elemental Link unit, and `ClaimDevice` is what brings one into
 //! an account ("Send a request to claim an AWS Elemental device that you have
 //! purchased from a third-party vendor. After the request succeeds, you will own
-//! the device"). This emulator has no hardware inventory to consult, so a claim
-//! of a well-formed device id is what registers the device here — and every
-//! member a response carries is then either stored on the record or derived from
-//! the rest of the store ([`ComAmazonawsMedialiveMedialiveState::input_device_summary`]),
-//! never built out of the request that read it.
+//! the device"). A claim therefore RESOLVES the unit it names against the units
+//! the service can see for this account — the devices it already holds, and the
+//! units it knows were sold to it ([`ComAmazonawsMedialiveMedialiveState::claim_input_device`])
+//! — and every member a response carries is then either stored on the record or
+//! derived from the rest of the store
+//! ([`ComAmazonawsMedialiveMedialiveState::input_device_summary`]), never built
+//! out of the request that read it.
+//!
+//! A unit reaches the inventory of what this account may claim exactly one way,
+//! [`ComAmazonawsMedialiveMedialiveState::stock_claimable_input_device`], which
+//! is the VENDOR selling the unit to this account — a fact the real service is
+//! told out of band rather than through an API of its own, the same way a
+//! thumbnail reaches a device below. No operation in this service calls it, so
+//! this emulator sells itself no hardware and a claim naming a unit nothing has
+//! stocked resolves to no device at all, which is what the claim then reports.
 //!
 //! The members the real service reads OFF the device (its MAC address, its
 //! serial number, its network settings, the HD/UHD settings that describe the
@@ -325,15 +335,14 @@ pub const DEVICE_UNIT_IDENTIFIER_CHARS: usize = 24;
 /// The `InputDeviceType` the device id `id` names, or `None` when `id` carries
 /// no Link type prefix followed by an identifier of a unit.
 ///
-/// What `ClaimDevice` reads to accept a claim and to record the device's `Type`.
-/// This emulator has no hardware inventory to resolve a unit against, so what it
-/// requires of a claim is the part of the id it CAN judge — the type prefix, which
-/// is what says which kind of unit is being claimed, and a non-empty identifier
-/// of that unit — and it registers the unit under the identifier the request
-/// named, whatever form that identifier takes. Which ids AWS's own inventory
-/// holds is not derivable here; [`DEVICE_UNIT_IDENTIFIER_CHARS`] is the form the
-/// ids it hands out follow, used where a refusal has to be classified rather than
-/// to decide which units exist.
+/// What the inventory reads to accept a unit
+/// ([`ComAmazonawsMedialiveMedialiveState::stock_claimable_input_device`]) and
+/// what a claim of a stocked unit records as the device's `Type`: the type
+/// prefix is what says which kind of unit the id names, and the identifier after
+/// it is the unit's own, stored under the spelling it was given whatever form
+/// that identifier takes. [`DEVICE_UNIT_IDENTIFIER_CHARS`] is the narrower form
+/// the ids AWS itself hands out follow, used where a refusal has to be
+/// classified rather than to decide which units exist.
 ///
 /// The PREFIX is matched case-insensitively, because it is printed on the unit's
 /// label as much as it is typed; the id itself is NOT folded. A device id is the
@@ -353,16 +362,6 @@ pub fn input_device_type_for_id(id: &str) -> Option<&'static str> {
         }
     }
     None
-}
-
-/// The message a claim refused for an id that is not a device id carries: the id
-/// the request named and the form the operation documents for it. Built from the
-/// request, so it names what the caller must change.
-pub fn not_a_device_id_message(id: &str) -> String {
-    format!(
-        "{id} is not an input device id: an id starts with {HD_DEVICE_ID_PREFIX} \
-         or {UHD_DEVICE_ID_PREFIX} followed by the device's identifier"
-    )
 }
 
 /// Whether `id` is of the PUBLISHED device-id form — a Link type prefix followed
@@ -403,6 +402,18 @@ pub const INVALID_INPUT_DEVICE_ID_MESSAGE: &str = "invalid id";
 /// [`INVALID_INPUT_DEVICE_ID_MESSAGE`] gives.
 pub const INPUT_DEVICE_NOT_FOUND_MESSAGE: &str = "InputDevice not found";
 
+/// The message `ClaimDevice`'s own refusal of an id that resolves to no unit it
+/// can see carries.
+///
+/// Beside [`INPUT_DEVICE_NOT_FOUND_MESSAGE`] rather than shared with it: both
+/// report the same thing, a unit that is not there, but AWS words each
+/// operation's refusal its own way — the claim is about the DEVICE being
+/// claimed, which is how its sentence names it — so each operation reproduces
+/// the wording of its own error rather than one unified sentence. Entirely FIXED
+/// text, naming neither the id nor the account, for the reason
+/// [`INVALID_INPUT_DEVICE_ID_MESSAGE`] gives.
+pub const CLAIMED_DEVICE_NOT_FOUND_MESSAGE: &str = "device not found";
+
 /// Refuse the `InputDeviceId` an operation could not resolve to a device of
 /// this account, built on the modelled error enum of the operation doing the
 /// refusing (`$modeled`) and on the id it could not resolve (`$id`).
@@ -419,13 +430,22 @@ pub const INPUT_DEVICE_NOT_FOUND_MESSAGE: &str = "InputDevice not found";
 ///   to look up and the request itself is what cannot be processed:
 ///   `UnprocessableEntityException` (HTTP 422) carrying
 ///   [`INVALID_INPUT_DEVICE_ID_MESSAGE`].
+///
+/// An operation whose not-found error AWS words differently passes that wording
+/// as the third argument ([`CLAIMED_DEVICE_NOT_FOUND_MESSAGE`], the claim's);
+/// the classification stays this one.
 macro_rules! unresolved_input_device_id {
     ($modeled:ident, $id:expr) => {
+        $crate::state::unresolved_input_device_id!(
+            $modeled,
+            $id,
+            $crate::state::INPUT_DEVICE_NOT_FOUND_MESSAGE
+        )
+    };
+    ($modeled:ident, $id:expr, $not_found:expr) => {
         if $crate::state::is_input_device_id($id) {
             $modeled::NotFoundException($crate::ops::types::NotFoundException {
-                message: ::std::option::Option::Some(
-                    $crate::state::INPUT_DEVICE_NOT_FOUND_MESSAGE.to_string(),
-                ),
+                message: ::std::option::Option::Some($not_found.to_string()),
             })
         } else {
             $modeled::UnprocessableEntityException($crate::ops::types::UnprocessableEntityException {
@@ -1225,6 +1245,28 @@ pub fn new_input_device(id: String, arn: String, device_type: &str) -> InputDevi
     }
 }
 
+/// What a claim of a device resolved to
+/// ([`ComAmazonawsMedialiveMedialiveState::claim_input_device`]).
+///
+/// On the store beside [`TransferAcceptance`], for the same reason: the rule for
+/// which unit a claim may bring into the account belongs to the slice that holds
+/// the devices, not to the handler that calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceClaim {
+    /// The unit was one this account may claim and is now its device, with
+    /// nothing configured or connected on it yet.
+    Claimed,
+    /// This account already holds the device, so the claim's promise already
+    /// held and the stored device is untouched.
+    AlreadyOwned,
+    /// The id names neither a device this account holds nor a unit stocked for
+    /// it, so there is no device to claim and nothing was registered.
+    NoSuchDevice,
+    /// The store holds as many devices as it keeps ([`MAX_INPUT_DEVICES`]), so
+    /// the unit was not registered.
+    NoRoom,
+}
+
 /// What accepting a device's pending transfer resolved to
 /// ([`InputDeviceRecord::accept_transfer`]).
 ///
@@ -1354,28 +1396,64 @@ impl ComAmazonawsMedialiveMedialiveState {
         self.input_devices.len() >= MAX_INPUT_DEVICES
     }
 
-    /// Register the device `id`, with the ARN and `InputDeviceType` the claim
-    /// resolved for it, and report whether this store now holds it.
+    /// Record that the Link unit `id` is one this account may claim, answering
+    /// whether it is now stocked.
     ///
-    /// The registration rule lives here rather than in the handler, so the two
-    /// halves of it cannot drift from the store they apply to:
+    /// This is the VENDOR selling the unit to this account: the real service
+    /// learns of a unit out of band, from the third party the device was
+    /// purchased from, rather than through an operation of its own — the same
+    /// reason [`ComAmazonawsMedialiveMedialiveState::record_input_device_thumbnail`]
+    /// exists and no operation calls it either. It answers `false` for an id
+    /// that carries no Link type prefix followed by a unit identifier
+    /// ([`input_device_type_for_id`]), because such an id names no unit there
+    /// could be one of, and for a device this account already holds, which needs
+    /// no claim.
+    pub fn stock_claimable_input_device(&mut self, id: &str) -> bool {
+        if input_device_type_for_id(id).is_none() || self.input_devices.contains_key(id) {
+            return false;
+        }
+        self.claimable_input_devices.insert(id.to_string());
+        true
+    }
+
+    /// Resolve the device `id` a claim named and, when it resolves to a unit
+    /// this account may own, register it under `arn`.
     ///
+    /// The claim rule lives here rather than in the handler, so no part of it
+    /// can drift from the store it applies to:
+    ///
+    /// * RESOLVED — a claim brings a unit that EXISTS into the account ("an AWS
+    ///   Elemental device that you have purchased from a third-party vendor"),
+    ///   so an id naming neither a device this account holds nor a unit stocked
+    ///   for it ([`ComAmazonawsMedialiveMedialiveState::stock_claimable_input_device`])
+    ///   resolves to nothing and registers nothing;
     /// * IDEMPOTENT — a device this account already owns is left exactly as it
     ///   is (its name, its tags and any open maintenance window), because the
     ///   claim's promise, that "after the request succeeds, you will own the
     ///   device", already holds for it;
-    /// * BOUNDED — a device the store has no room for is not registered, and
-    ///   `false` is what the claim answers its modelled throttle to.
-    pub fn claim_input_device(&mut self, id: String, arn: String, device_type: &str) -> bool {
-        if self.input_devices.contains_key(&id) {
-            return true;
+    /// * BOUNDED — a unit the store has no room for is not registered, which is
+    ///   what the claim answers its modelled throttle to.
+    ///
+    /// A claimed unit is the account's device from then on, so it leaves the
+    /// inventory of what is still waiting to be claimed.
+    pub fn claim_input_device(&mut self, id: &str, arn: String) -> DeviceClaim {
+        if self.input_devices.contains_key(id) {
+            return DeviceClaim::AlreadyOwned;
         }
+        let Some(device_type) = self
+            .claimable_input_devices
+            .get(id)
+            .and_then(|stocked| input_device_type_for_id(stocked))
+        else {
+            return DeviceClaim::NoSuchDevice;
+        };
         if self.input_devices_are_full() {
-            return false;
+            return DeviceClaim::NoRoom;
         }
-        let device = new_input_device(id.clone(), arn, device_type);
-        self.input_devices.insert(id, device);
-        true
+        let device = new_input_device(id.to_string(), arn, device_type);
+        self.input_devices.insert(id.to_string(), device);
+        self.claimable_input_devices.remove(id);
+        DeviceClaim::Claimed
     }
 
     /// The `TransferringInputDeviceSummary` projection of the transfer pending

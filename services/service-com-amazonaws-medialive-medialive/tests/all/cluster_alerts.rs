@@ -43,7 +43,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::support::{epoch_seconds, member, resolved_network_ids, timestamp, unix_seconds};
 use crate::wire::{
-    call, error_code, error_message, medialive, medialive_with_engine, ACCOUNT, DEFAULT_REGION,
+    call, error_code, error_message, medialive, medialive_with_engine, Medialive, ACCOUNT, DEFAULT_REGION,
 };
 
 /// The cluster collection URI
@@ -161,7 +161,7 @@ const ALL_TYPES: [&str; 6] = [
 
 /// A router carrying one cluster with [`seeded_log`] raised against it,
 /// answering the cluster's id.
-async fn cluster_with_alerts() -> (MultiServiceRouter, String) {
+async fn cluster_with_alerts() -> (Medialive, String) {
     let (router, engine) = medialive_with_engine();
     let created = create_cluster(
         &router,

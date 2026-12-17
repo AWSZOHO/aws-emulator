@@ -35,7 +35,7 @@ use service_com_amazonaws_medialive_medialive::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{channel_encoder_settings, resolved_input_body};
-use crate::wire::{call, error_code, error_message, medialive};
+use crate::wire::{call, error_code, error_message, medialive, Medialive};
 
 /// How long a poll waits for a state the clock owes before giving up. Generous
 /// on purpose: the span itself is the service's, and nothing here asserts on how
@@ -47,7 +47,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// `CreateInput`, with the resources its configuration names put in the account
 /// first (`crate::support`), answering the created input.
-async fn create_input(router: &MultiServiceRouter, case: &str, body: Value) -> Value {
+async fn create_input(router: &Medialive, case: &str, body: Value) -> Value {
     let body = resolved_input_body(router, body).await;
     let (status, response) = call(router, "POST", "/prod/inputs", Some(body)).await;
     assert_eq!(

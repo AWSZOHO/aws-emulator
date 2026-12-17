@@ -39,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::engine_version_catalog::{install, shifted};
 use crate::support::{attachable_input, resolved_channel_body};
-use crate::wire::{call, error_code, error_message, medialive, medialive_with_engine};
+use crate::wire::{call, error_code, error_message, medialive, medialive_with_engine, Medialive};
 
 /// The channel collection URI
 /// (`smithy_query(query="operation", operation="CreateChannel")`:
@@ -59,7 +59,7 @@ const OFFERED: &str = "2.0.0";
 const EXPIRED: &str = "2.1.0";
 
 /// A router whose account has [`CATALOGUE`] published to it.
-fn router_with_catalogue() -> MultiServiceRouter {
+fn router_with_catalogue() -> Medialive {
     let (router, engine) = medialive_with_engine();
     let base = SystemTime::now();
     install(

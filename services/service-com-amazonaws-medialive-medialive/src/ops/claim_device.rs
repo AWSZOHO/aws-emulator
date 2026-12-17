@@ -155,15 +155,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Which `InputDeviceType` the id names is part of the id's documented
-        // form, so an id that carries no Link type prefix is not a device id at
-        // all.
-        let device_type = crate::state::input_device_type_for_id(&id).ok_or_else(|| {
-            ClaimDeviceErrorModeled::BadRequestException(BadRequestException {
-                message: Some(crate::state::not_a_device_id_message(&id)),
-            })
-        })?;
-
         let mut state = state.lock();
         state.settle(now);
 
@@ -171,24 +162,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the device's own id, as every other MediaLive resource ARN is.
         let arn = ::engine::emulator_arn("medialive", &region, &format!("inputDevice:{id}"));
 
-        // The store owns the registration rule: a device this account already
-        // claimed is left exactly as it is (the claim is idempotent), and a
-        // store with no room for another registers none — which is the
-        // operation's own modelled throttle, bounded so a claim loop cannot grow
-        // the emulator's heap without limit.
-        if !state.claim_input_device(id, arn, device_type) {
-            return Err(ClaimDeviceErrorModeled::TooManyRequestsException(
-                TooManyRequestsException {
+        // The store owns the claim rule: a claim brings a unit that EXISTS into
+        // the account, so the id is resolved against the devices this account
+        // holds and the units stocked for it to claim — a device it already
+        // holds is left exactly as it is (the claim is idempotent), a unit the
+        // store has no room for registers none (the operation's own modelled
+        // throttle, bounded so a claim loop cannot grow the emulator's heap
+        // without limit), and an id that resolves to no unit at all is the
+        // device-not-there the slice's one reading of an unresolved device id
+        // reports, worded as this operation words it.
+        match state.claim_input_device(&id, arn) {
+            crate::state::DeviceClaim::Claimed | crate::state::DeviceClaim::AlreadyOwned => {
+                Ok(ClaimDeviceOutput {})
+            }
+            crate::state::DeviceClaim::NoSuchDevice => Err(crate::state::unresolved_input_device_id!(
+                ClaimDeviceErrorModeled,
+                &id,
+                crate::state::CLAIMED_DEVICE_NOT_FOUND_MESSAGE
+            )
+            .into()),
+            crate::state::DeviceClaim::NoRoom => Err(
+                ClaimDeviceErrorModeled::TooManyRequestsException(TooManyRequestsException {
                     message: Some(format!(
                         "This emulator stores at most {} input devices, and nothing un-claims one",
                         crate::state::MAX_INPUT_DEVICES
                     )),
-                },
-            )
-            .into());
+                })
+                .into(),
+            ),
         }
-
-        Ok(ClaimDeviceOutput {})
     }
 }
 

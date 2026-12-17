@@ -16,11 +16,11 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::resolved_input_body;
-use crate::wire::{call, medialive};
+use crate::wire::{call, medialive, Medialive};
 
 /// The ids an input configuration names are resolved first, so every create in
 /// this suite is one the service can ingest through (`crate::support`).
-async fn create_input(router: &MultiServiceRouter, body: Value) -> Value {
+async fn create_input(router: &Medialive, body: Value) -> Value {
     let body = resolved_input_body(router, body).await;
     let (status, response) = call(router, "POST", "/prod/inputs", Some(body)).await;
     assert_eq!(

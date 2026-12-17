@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
-use crate::wire::{call, medialive};
+use crate::wire::{call, medialive, Medialive};
 
 /// The input device the device row claims. A device id is the Link unit's own,
 /// which is why `ClaimDevice` takes it rather than minting one.
@@ -73,7 +73,7 @@ struct Scenario {
 
 /// An input created from `body`, with the resources its configuration names put
 /// in the account first (`crate::support`).
-async fn create_input(router: &MultiServiceRouter, case: &str, body: Value) -> Value {
+async fn create_input(router: &Medialive, case: &str, body: Value) -> Value {
     let body = crate::support::resolved_input_body(router, body).await;
     let (status, created) = call(router, "POST", "/prod/inputs", Some(body)).await;
     assert_eq!(
@@ -116,7 +116,7 @@ async fn resource_state(router: &MultiServiceRouter, case: &str, uri: &str) -> S
 }
 
 /// The resource whose derived list is under test, as it reads right now.
-async fn referenced_resource(router: &MultiServiceRouter, case: &str, scenario: &Scenario) -> Value {
+async fn referenced_resource(router: &Medialive, case: &str, scenario: &Scenario) -> Value {
     let (status, read) = call(router, "GET", &scenario.uri, None).await;
     assert_eq!(
         status, 200,
@@ -131,7 +131,7 @@ async fn referenced_resource(router: &MultiServiceRouter, case: &str, scenario: 
 /// Put one row's pair of resources in the account: the resource under test and
 /// the resource that uses it.
 async fn scenario(
-    router: &MultiServiceRouter,
+    router: &Medialive,
     case: &str,
     referenced: Referenced,
     user: User,

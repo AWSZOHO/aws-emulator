@@ -13,13 +13,25 @@
 //! is ONE row of them. The `DescribeInputDevice` reader is the
 //! `input_device_maintenance_window` suite's, so the two suites cannot disagree
 //! about how a device is read back.
+//!
+//! A claim RESOLVES the unit it names ("an AWS Elemental device that you have
+//! purchased from a third-party vendor"), and the purchase that puts a unit in
+//! the account's reach is told to the service out of band rather than through an
+//! operation of its own, exactly as a Link unit sending a thumbnail is: a suite
+//! whose rule is about what a claim persists therefore stocks the unit through
+//! the store's own seam (`crate::wire::stock_claimable_device`) and then claims
+//! it over the wire. How an id that resolves to NO unit is refused is the last
+//! rule below, beside the same rule for the eleven operations that carry an
+//! `InputDeviceId` (`crate::input_device_id_resolution`).
 
 use serde_json::{json, Value};
-use service_com_amazonaws_medialive_medialive::state::MAX_INPUT_DEVICES;
-use smithy_server_runtime::MultiServiceRouter;
+use service_com_amazonaws_medialive_medialive::state::{input_device_type_for_id, MAX_INPUT_DEVICES};
 
 use crate::input_device_maintenance_window::{describe_device_in, device_in};
-use crate::wire::{call_in_region, error_code, medialive, ACCOUNT, DEFAULT_REGION};
+use crate::wire::{
+    call_in_region, error_code, error_message, medialive, stock_claimable_device, Medialive,
+    ACCOUNT, DEFAULT_REGION,
+};
 
 /// The URI `ClaimDevice` is bound to
 /// (`smithy_query(query="operation", operation="ClaimDevice")`: POST
@@ -33,18 +45,28 @@ const DEVICES: &str = "/prod/inputDevices";
 
 /// `ClaimDevice` on one device id, signed for `region`.
 async fn claim(
-    router: &MultiServiceRouter,
+    router: &Medialive,
     region: &str,
     id: &str,
 ) -> (u16, Value) {
     call_in_region(router, region, "POST", CLAIM_DEVICE, Some(json!({ "id": id }))).await
 }
 
+/// The same claim of a unit `region`'s inventory holds: a claim resolves the
+/// unit it names, and the purchase that put one in the inventory reaches the
+/// service out of band (`crate::wire::stock_claimable_device`), so a suite whose
+/// rule is about what a claim PERSISTS stocks the unit first and then claims it
+/// over the wire, the way a client brings one in.
+async fn claim_stocked(router: &Medialive, region: &str, id: &str) -> (u16, Value) {
+    stock_claimable_device(router, region, id);
+    claim(router, region, id).await
+}
+
 /// The device ids this account holds IN `region`, as `ListInputDevices` reports
 /// them. The pagination rule is the listing suite's; this suite walks every page
 /// — the listing's published page ceiling is below the store's own bound — to see
 /// WHICH devices a claim registered, and where.
-async fn claimed_ids_in(router: &MultiServiceRouter, case: &str, region: &str) -> Vec<String> {
+async fn claimed_ids_in(router: &Medialive, case: &str, region: &str) -> Vec<String> {
     let mut ids = Vec::new();
     let mut next: Option<String> = None;
     loop {
@@ -82,12 +104,12 @@ struct Row {
 }
 
 /// Rule: `ClaimDevice` registers, in the region the request was signed for, the
-/// device its `Id` names and nothing else — the id is the unit's own, so it is
-/// persisted exactly as the request spelled it, the device's `Type` is the one
-/// its documented id prefix names, its ARN names that region, and the response
-/// itself carries no members (`ClaimDeviceResponse` models none). The device
-/// belongs to that region alone: no other region's endpoint reads it or lists
-/// it.
+/// device its `Id` resolves to in that region's inventory and nothing else — the
+/// id is the unit's own, so it is persisted exactly as the request spelled it,
+/// the device's `Type` is the one its documented id prefix names, its ARN names
+/// that region, and the response itself carries no members
+/// (`ClaimDeviceResponse` models none). The device belongs to that region alone:
+/// no other region's endpoint reads it or lists it.
 ///
 /// The rows differ along what the rule generalises over: both
 /// `InputDeviceType`s, the case the id prefix is spelled in, the length and
@@ -144,7 +166,7 @@ async fn a_claim_registers_the_device_its_id_names_in_the_region_it_was_signed_f
             "case {case:?}: expected the id to resolve to no device before the claim, got {status}: {before}"
         );
 
-        let (status, claimed) = claim(&router, region, id).await;
+        let (status, claimed) = claim_stocked(&router, region, id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: ClaimDevice({id}): expected 200, got {status}: {claimed}"
@@ -261,14 +283,14 @@ async fn a_repeated_claim_leaves_the_device_the_account_already_owns_as_it_is() 
     {
         let router = medialive();
 
-        let (status, claimed) = claim(&router, first_region, id).await;
+        let (status, claimed) = claim_stocked(&router, first_region, id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: ClaimDevice({id}): expected 200, got {status}: {claimed}"
         );
         let stored = device_in(&router, case, first_region, id).await;
 
-        let (status, repeated) = claim(&router, second_region, id).await;
+        let (status, repeated) = claim_stocked(&router, second_region, id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected a repeated claim to succeed, got {status}: {repeated}"
@@ -304,7 +326,7 @@ async fn a_repeated_claim_leaves_the_device_the_account_already_owns_as_it_is() 
 }
 
 /// Rule: the device store is BOUNDED, so once it holds as many devices as it
-/// keeps a claim of a device that is not already in it is refused with the
+/// keeps a claim of a unit that is not already in it is refused with the
 /// operation's own modelled `TooManyRequestsException` (HTTP 429) and registers
 /// nothing, while a claim of a device the account already owns still succeeds —
 /// it needs no room.
@@ -321,7 +343,7 @@ async fn a_claim_past_the_stores_bound_is_refused_and_registers_nothing() {
         })
         .collect();
     for id in &ids {
-        let (status, claimed) = claim(&router, DEFAULT_REGION, id).await;
+        let (status, claimed) = claim_stocked(&router, DEFAULT_REGION, id).await;
         assert_eq!(
             status, 200,
             "case {case:?}: ClaimDevice({id}): expected 200 while there is room, got {status}: {claimed}"
@@ -336,9 +358,10 @@ async fn a_claim_past_the_stores_bound_is_refused_and_registers_nothing() {
         full.len()
     );
 
-    // One more device, of either documented type: no room for it.
+    // One more device, of either documented type: the inventory holds the unit,
+    // and the store has no room for it.
     for id in ["hd-overflow0001", "uhd-overflow0001"] {
-        let (status, refused) = claim(&router, DEFAULT_REGION, id).await;
+        let (status, refused) = claim_stocked(&router, DEFAULT_REGION, id).await;
         assert_eq!(
             status, 429,
             "case {case:?}: expected a claim past the bound to be refused, got {status}: {refused}"
@@ -358,7 +381,7 @@ async fn a_claim_past_the_stores_bound_is_refused_and_registers_nothing() {
     // A device already owned is still claimable, and still unchanged.
     let owned = &ids[0];
     let stored = device_in(&router, case, DEFAULT_REGION, owned).await;
-    let (status, repeated) = claim(&router, DEFAULT_REGION, owned).await;
+    let (status, repeated) = claim_stocked(&router, DEFAULT_REGION, owned).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected a claim of an owned device to succeed with the store full, got {status}: {repeated}"
@@ -373,4 +396,172 @@ async fn a_claim_past_the_stores_bound_is_refused_and_registers_nothing() {
         full,
         "case {case:?}: expected the refused and repeated claims to leave the store as it was"
     );
+}
+
+/// The status, error class and whole message a claim of an id that resolves to
+/// no unit earns. `NotFoundException` and `UnprocessableEntityException` are
+/// both modelled on this operation (`smithy_query(query="operation",
+/// operation="ClaimDevice")`), at `@httpError` 404 and 422; the messages are the
+/// fixed text AWS words each refusal with, and the claim's not-found sentence is
+/// the operation's own rather than the one every `InputDeviceId` operation
+/// carries ("InputDevice not found", `crate::input_device_id_resolution`).
+struct Refusal {
+    status: u16,
+    code: &'static str,
+    message: &'static str,
+}
+
+/// The answer an id OF the published device-id form that resolves to no unit
+/// earns: a device that is not there.
+const NO_SUCH_DEVICE: Refusal = Refusal {
+    status: 404,
+    code: "NotFoundException",
+    message: "device not found",
+};
+
+/// The answer an id OUTSIDE that form earns: it is no unit id at all, so the
+/// request itself is what cannot be processed.
+const UNPROCESSABLE_ID: Refusal = Refusal {
+    status: 422,
+    code: "UnprocessableEntityException",
+    message: "invalid id",
+};
+
+/// One row of the unresolved-claim table: the id the claim names, and how the
+/// service answers it.
+struct Unresolved {
+    case: &'static str,
+    id: &'static str,
+    refusal: &'static Refusal,
+}
+
+/// Rule: a claim brings in a device that EXISTS, so `ClaimDevice` resolves its
+/// `Id` against the units this account can claim in the region the request was
+/// signed for — the devices it already holds and the units it was sold — and an
+/// id that resolves to none registers NOTHING and is refused by the form of the
+/// id: an id of the published device-id form is a device that is not there (HTTP
+/// 404 `NotFoundException`, the fixed message "device not found"), and an id
+/// outside that form is no unit id at all (HTTP 422
+/// `UnprocessableEntityException`, the fixed message "invalid id") — the same
+/// classification every operation that names a device id applies, worded as this
+/// operation words it.
+///
+/// The rows differ along what the rule generalises over: both `InputDeviceType`
+/// prefixes, the case the prefix is printed in, each side of the published
+/// identifier's length boundary, a unit identifier of the published length that
+/// is not hexadecimal, an id with a prefix but no unit identifier, an id that is
+/// no Link id at all, and a unit stocked in ANOTHER region — because what a
+/// claim resolves against is the inventory of its own region, and a device the
+/// account does hold is the control the first suite above covers.
+#[tokio::test]
+async fn a_claim_of_a_unit_the_account_cannot_claim_registers_nothing() {
+    // The published device-id form is a type prefix followed by the unit's
+    // twenty-four-character hexadecimal identifier
+    // (`state::DEVICE_UNIT_IDENTIFIER_CHARS`), so it is spanned on each side of
+    // that boundary and on a non-hexadecimal identifier of the same length.
+    let table: [Unresolved; 10] = [
+        Unresolved {
+            case: "an hd id of the published form",
+            id: "hd-0123456789abcdef01234567",
+            refusal: &NO_SUCH_DEVICE,
+        },
+        Unresolved {
+            case: "a uhd id of the published form",
+            id: "uhd-ffffffffffffffffffffffff",
+            refusal: &NO_SUCH_DEVICE,
+        },
+        Unresolved {
+            case: "a published-form id whose label is printed in upper case",
+            id: "HD-0123456789ABCDEF01234567",
+            refusal: &NO_SUCH_DEVICE,
+        },
+        Unresolved {
+            case: "one character short of the published identifier",
+            id: "hd-0123456789abcdef0123456",
+            refusal: &UNPROCESSABLE_ID,
+        },
+        Unresolved {
+            case: "one character over the published identifier",
+            id: "hd-0123456789abcdef012345678",
+            refusal: &UNPROCESSABLE_ID,
+        },
+        Unresolved {
+            case: "the published length, not hexadecimal",
+            id: "uhd-0123456789abcdefghijklmn",
+            refusal: &UNPROCESSABLE_ID,
+        },
+        Unresolved {
+            case: "the hd id the member documents by example",
+            id: "hd-123456789abcdef",
+            refusal: &UNPROCESSABLE_ID,
+        },
+        Unresolved {
+            case: "an id of neither Link form",
+            id: "not-a-device",
+            refusal: &UNPROCESSABLE_ID,
+        },
+        Unresolved {
+            case: "an hd prefix with no unit identifier",
+            id: "hd-",
+            refusal: &UNPROCESSABLE_ID,
+        },
+        Unresolved {
+            case: "a uhd prefix with no unit identifier",
+            id: "uhd-",
+            refusal: &UNPROCESSABLE_ID,
+        },
+    ];
+
+    for Unresolved { case, id, refusal } in table {
+        let router = medialive();
+        // One device the account DOES hold, so what the refusal is about is the
+        // id the claim named rather than an empty store, and the bystander is
+        // there to be left alone.
+        let bystander = "hd-bystander0001";
+        let (status, claimed) = claim_stocked(&router, DEFAULT_REGION, bystander).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the bystander's claim to succeed, got {status}: {claimed}"
+        );
+        // The unit is stocked in ANOTHER region, which is no inventory of this
+        // request's region: a resource belongs to the region its endpoint took
+        // it in. An id that carries no Link type prefix names no unit anywhere,
+        // so there is nothing to stock for it.
+        if input_device_type_for_id(id).is_some() {
+            stock_claimable_device(&router, "eu-west-1", id);
+        }
+
+        let (status, refused) = claim(&router, DEFAULT_REGION, id).await;
+        assert_eq!(
+            status, refusal.status,
+            "case {case:?}: ClaimDevice({id}): expected {}, got {status}: {refused}",
+            refusal.status
+        );
+        assert_eq!(
+            error_code(status, &refused),
+            refusal.code,
+            "case {case:?}: expected {}, got {refused}",
+            refusal.code
+        );
+        assert_eq!(
+            error_message(&refused),
+            refusal.message,
+            "case {case:?}: expected the message {:?}, got {:?}",
+            refusal.message,
+            error_message(&refused)
+        );
+
+        // Nothing was registered: the id still resolves to no device, and the
+        // listing reports the bystander alone.
+        let (status, described) = describe_device_in(&router, DEFAULT_REGION, id).await;
+        assert_eq!(
+            status, refusal.status,
+            "case {case:?}: expected the refused claim to register nothing, got {status}: {described}"
+        );
+        assert_eq!(
+            claimed_ids_in(&router, case, DEFAULT_REGION).await,
+            vec![bystander.to_string()],
+            "case {case:?}: expected the refused claim to leave the store as it was"
+        );
+    }
 }

@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{channel_encoder_settings, input_security_group, resolved_input_body};
-use crate::wire::{call, error_code, error_message, medialive};
+use crate::wire::{call, error_code, error_message, medialive, Medialive};
 
 /// An id of the shape this service mints, that nothing in the account under test
 /// minted — enough to fill an id list whose resources a row does not need.
@@ -84,7 +84,7 @@ async fn listed_channels(router: &MultiServiceRouter) -> Vec<Value> {
 
 /// `CreateInput` with `body`, after the resources the body references have been
 /// put in the account.
-async fn create_input(router: &MultiServiceRouter, body: Value) -> (Value, u16, Value) {
+async fn create_input(router: &Medialive, body: Value) -> (Value, u16, Value) {
     let resolved = resolved_input_body(router, body).await;
     let (status, answered) = call(router, "POST", "/prod/inputs", Some(resolved.clone())).await;
     (resolved, status, answered)
@@ -121,7 +121,7 @@ async fn describe_group(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
 /// One input a channel can attach, answered as its minted id: a `URL_PULL`
 /// input, which needs nothing in the account but the redundant pair of source
 /// URLs every pulled-from input needs.
-async fn pullable_input(router: &MultiServiceRouter, name: &str) -> String {
+async fn pullable_input(router: &Medialive, name: &str) -> String {
     let (_, status, created) = create_input(
         router,
         json!({ "name": name, "type": "URL_PULL" }),

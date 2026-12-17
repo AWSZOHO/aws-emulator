@@ -35,14 +35,11 @@ const TRANSFERS: &str = "/prod/inputDeviceTransfers";
 /// and the same non-local account rather than keeping a second copy of them.
 pub(crate) const OTHER_ACCOUNT: &str = "123456789012";
 
-/// `ClaimDevice` on one device id, asserting the claim succeeded.
-pub(crate) async fn claim_device(router: &MultiServiceRouter, case: &str, id: &str) {
-    let (status, body) = call(router, "POST", "/prod/claimDevice", Some(json!({ "id": id }))).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: ClaimDevice({id}): expected 200, got {status}: {body}"
-    );
-}
+/// `ClaimDevice` on one device id, asserting the claim succeeded — the crate's
+/// one claim helper, which stocks the unit the claim resolves before bringing it
+/// into the account, re-exported here so the transfer suites ask for it where
+/// they ask for the rest of their setup.
+pub(crate) use crate::input_device_maintenance_window::claim_device;
 
 /// `TransferInputDevice` on one device with `body` as the request payload.
 pub(crate) async fn transfer(router: &MultiServiceRouter, id: &str, body: Value) -> (u16, Value) {

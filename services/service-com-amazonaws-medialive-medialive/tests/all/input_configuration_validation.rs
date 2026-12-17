@@ -22,7 +22,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::support::{claimed_device, input_security_group, sdi_source};
-use crate::wire::{call, error_code, error_message, medialive};
+use crate::wire::{call, error_code, error_message, medialive, Medialive};
 
 /// `CreateInput` (`smithy_query(query="operation", operation="CreateInput")`:
 /// POST /prod/inputs).
@@ -120,7 +120,7 @@ struct ReferenceRow {
 /// The entries `member` carries for one row, and — when the row names resources
 /// the account holds — the read that reports what is using the first of them.
 async fn reference_entries(
-    router: &MultiServiceRouter,
+    router: &Medialive,
     row: &ReferenceRow,
 ) -> (Value, Option<(String, Option<&'static str>)>) {
     match (row.member, row.held) {

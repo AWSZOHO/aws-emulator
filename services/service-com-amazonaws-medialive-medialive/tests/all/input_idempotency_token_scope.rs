@@ -21,20 +21,20 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::resolved_input_body;
-use crate::wire::{call, medialive};
+use crate::wire::{call, medialive, Medialive};
 
 /// The collection `CreateInput` and `ListInputs` are bound to
 /// (`smithy_query(query="operation", operation="CreateInput,ListInputs")`).
 const INPUTS: &str = "/prod/inputs";
 
 /// `CreateInput`, pointed at resources this account really holds.
-async fn create_input(router: &MultiServiceRouter, body: Value) -> (u16, Value) {
+async fn create_input(router: &Medialive, body: Value) -> (u16, Value) {
     let body = resolved_input_body(router, body).await;
     call(router, "POST", INPUTS, Some(body)).await
 }
 
 /// `CreateInput` that has to succeed, answering the created input.
-async fn created_input(router: &MultiServiceRouter, case: &str, body: Value) -> Value {
+async fn created_input(router: &Medialive, case: &str, body: Value) -> Value {
     let (status, response) = create_input(router, body).await;
     assert_eq!(
         status, 201,
@@ -250,7 +250,7 @@ enum Create {
 
 /// Spend `token` on one create and answer the id of the input it created.
 async fn spend(
-    router: &MultiServiceRouter,
+    router: &Medialive,
     case: &str,
     primaries: &[String],
     create: Create,

@@ -19,7 +19,6 @@
 //! reused, not copied.
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::input_device_listing::MEMBERS;
@@ -27,7 +26,7 @@ use crate::input_device_maintenance_window::{
     claim_device, describe_device, device, start_maintenance_window,
 };
 use crate::support::percent_encoded;
-use crate::wire::{call, error_code, error_message, medialive, ACCOUNT, DEFAULT_REGION};
+use crate::wire::{call, error_code, error_message, medialive, Medialive, ACCOUNT, DEFAULT_REGION};
 
 /// The ARN a MediaLive input device carries: this service, the region the
 /// request was signed for, the account this emulator serves and the device's own
@@ -78,7 +77,7 @@ struct Row {
 
 /// Run the row's setup against a device, answering the ARNs of the inputs that
 /// ingest from it (what `MedialiveInputArns` must report).
-async fn apply(router: &MultiServiceRouter, case: &str, id: &str, setup: &Setup) -> Vec<String> {
+async fn apply(router: &Medialive, case: &str, id: &str, setup: &Setup) -> Vec<String> {
     claim_device(router, case, id).await;
 
     if let Some(body) = &setup.update {
