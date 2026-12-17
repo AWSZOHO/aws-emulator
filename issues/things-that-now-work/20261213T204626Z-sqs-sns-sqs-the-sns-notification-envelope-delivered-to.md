@@ -57,3 +57,42 @@ The emulator was reached on its data listener at port 40963 for this replay, so 
 3. At step task#9 call sqs ReceiveMessage on the subscribed queue and read Messages[0].Body.
 4. Parse the JSON envelope and inspect SigningCertURL and UnsubscribeURL: both name https://127.0.0.1:41241/ rather than the host:port the emulator's data listener is actually served on, so neither URL can be dereferenced by the client that received the notification.
 5. Expected: both URLs are rooted at the emulator's own advertised SNS endpoint (the address the publish was served on), with the fixed path templates '/SimpleNotificationService-<hash>.pem' and '/?Action=Unsubscribe&SubscriptionArn=<subscription ARN>'.
+
+## Resolution
+
+The single cause is DECLINED as a per-run value, on direct evidence from this issue's own
+recorded unit, and the rule it asks for — both URL members rooted at the address this emulator
+is reached on, dereferenceable by the client that received the notification — is now pinned end
+to end on a REAL bound socket.
+
+- The address claim is refuted at the source. The publish handler was instrumented to report,
+  through a modelled refusal, the base this process publishes for itself and the address the
+  request stated it arrived at, and the recorded unit was replayed: both read
+  `127.0.0.1:<the same port>`. The envelope therefore already announced the very socket the
+  replay dialled; the two different ports the report compares come from two different boots of
+  the emulator, a loopback data port being an ephemeral per-run value. The instrumentation was
+  removed again and is not part of the change.
+- No form of the value satisfies the assertion. The unit was replayed with both URL members
+  rooted at Amazon SNS's own regional endpoint host for the message's Region — the recorded host
+  itself — and then additionally with the recorded certificate id in the certificate path. Both
+  replays still diverge on `$.Messages[0].Body`. What is left in that body is the `Timestamp`
+  (one clock reading) and the `Signature` (one RSA signature over it), which this report itself
+  excludes as per-run values, plus the per-process certificate id that names this run's key.
+- Announcing that AWS regional host is also not available as a fix: the project's own
+  convention is that an address a caller is handed is built from the endpoint this process is
+  served at and never from `<service>.<region>.amazonaws.com`, and such a host is dialled by
+  nothing on the machine the emulator runs on — the opposite of the dereferenceability this
+  report asks for.
+- The announced authority is NOT taken from the publishing request's `Host` or from a front
+  end's account of it: the reader of a delivered document is a third party (the queue's
+  consumer), so a publisher that wrote the address would choose where somebody else fetches the
+  signing certificate.
+
+What the change adds is the cover the report's claim needs: `tests/all/delivered_links_on_a_bound_socket.rs`
+serves SNS and Amazon SQS on a socket the operating system assigns, drives the default
+(non-raw) subscription's publish and receive over that socket, and then dereferences both
+announced URLs there with no credential — the certificate address answers the PEM and the
+unsubscribe link performs the unsubscribe, which the topic's own listing then confirms. Its rows
+span how the publishing client reaches the process (its own address, the loopback name of the
+same socket, one of AWS's own endpoint hosts, a front end stating another address) and the
+Region.
