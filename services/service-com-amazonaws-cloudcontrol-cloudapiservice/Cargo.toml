@@ -49,6 +49,22 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 # deleted table hands back, which that crate's own streams seam applies
 # (`state::native::tables`).
 service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
+# And for the `AWS::AppConfig::*` types: an application, an environment and a hosted
+# configuration version live in the AWS AppConfig service's store, which is also where the
+# minted ids their primary identifiers are made of come from (`state::native::appconfig`).
+service-com-amazonaws-appconfig-amazonappconfig = { workspace = true }
+# And for `AWS::EC2::KeyPair`: a key pair lives in the Amazon EC2 service's store, so a key
+# pair provisioned through this service is the one `ec2:DescribeKeyPairs` then reports
+# (`state::native::key_pairs`).
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# And for `AWS::ApiGateway::RestApi`: a REST API lives in the Amazon API Gateway service's
+# store, which is also where the ten-character id its primary identifier is comes from
+# (`state::native::rest_apis`).
+service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
+# And for `AWS::Scheduler::ScheduleGroup`: a schedule group lives in the EventBridge Scheduler
+# service's store, which is also where the ARN and the state a read reports come from
+# (`state::native::schedule_groups`).
+service-com-amazonaws-scheduler-awschronosservice = { workspace = true }
 # The owning service of a resource type whose create does work of its own — it provisions
 # the resources a template declares and reports a lifecycle of its own — is reached through
 # that service's own API rather than through its store: an `AWS::CloudFormation::Stack` is

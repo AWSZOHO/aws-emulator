@@ -49,6 +49,13 @@ pub(crate) const SNS_SIGNING_NAME: &str = "sns";
 /// The API version an `awsQuery` call of that service carries, as its model declares it.
 pub(crate) const SNS_API_VERSION: &str = "2010-03-31";
 
+/// The sigv4 signing name of the Amazon EC2 service, whose own store holds the key pairs
+/// `AWS::EC2::KeyPair` names.
+pub(crate) const EC2_SIGNING_NAME: &str = "ec2";
+
+/// The API version an `awsQuery` call of that service carries, as its model declares it.
+pub(crate) const EC2_API_VERSION: &str = "2016-11-15";
+
 /// The sigv4 signing name of the CloudFormation service, which OWNS the stacks
 /// `AWS::CloudFormation::Stack` names — and provisions them through its own API.
 pub(crate) const CLOUDFORMATION_SIGNING_NAME: &str = "cloudformation";
@@ -258,6 +265,79 @@ impl Emulator {
         )
     }
 
+    /// One emulator with the service that OWNS `AWS::EC2::KeyPair` mounted beside this one.
+    pub(crate) fn with_ec2() -> Self {
+        Self::mounted(|router, engine| {
+            router
+                .register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(engine));
+        })
+    }
+
+    /// One operation of the Amazon EC2 service — the OWNING service's own API, the one a
+    /// client uses when it is not going through Cloud Control API.
+    ///
+    /// Amazon EC2 speaks the `awsQuery` protocol, so the call is a form-encoded `POST` naming
+    /// the action in its own body and the answer is an XML envelope, handed back as the
+    /// `(status, body)` text it is rather than as JSON.
+    pub(crate) async fn ec2(&self, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+        let mut body = format!("Action={action}&Version={EC2_API_VERSION}");
+        for (name, value) in params {
+            body.push('&');
+            body.push_str(name);
+            body.push('=');
+            body.push_str(&form_encoded(value));
+        }
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{SIGNING_REGION}/\
+             {EC2_SIGNING_NAME}/aws4_request, SignedHeaders=host, Signature=00"
+        );
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("{EC2_SIGNING_NAME}.localhost"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("authorization", authorization)
+            .body(Bytes::from(body))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        (
+            response.status().as_u16(),
+            String::from_utf8_lossy(response.body()).to_string(),
+        )
+    }
+
+    /// One emulator with the service that OWNS the `AWS::AppConfig::*` types mounted beside
+    /// this one.
+    pub(crate) fn with_appconfig() -> Self {
+        Self::mounted(|router, engine| {
+            router.register_service(
+                service_com_amazonaws_appconfig_amazonappconfig::EmulatedService::new(engine),
+            );
+        })
+    }
+
+    /// One emulator with the service that OWNS `AWS::ApiGateway::RestApi` mounted beside this
+    /// one.
+    pub(crate) fn with_apigateway() -> Self {
+        Self::mounted(|router, engine| {
+            router.register_service(
+                service_com_amazonaws_apigateway_backplanecontrolservice::EmulatedService::new(
+                    engine,
+                ),
+            );
+        })
+    }
+
+    /// One emulator with the service that OWNS `AWS::Scheduler::ScheduleGroup` mounted beside
+    /// this one.
+    pub(crate) fn with_scheduler() -> Self {
+        Self::mounted(|router, engine| {
+            router.register_service(
+                service_com_amazonaws_scheduler_awschronosservice::EmulatedService::new(engine),
+            );
+        })
+    }
+
     /// One emulator with the service that OWNS `AWS::IAM::ManagedPolicy` mounted beside this
     /// one.
     pub(crate) fn with_iam() -> Self {
@@ -418,6 +498,83 @@ impl Emulator {
             "{method} {path}: expected a 2xx from AWS Lambda, got {status} with body {decoded:?}"
         );
         decoded
+    }
+
+    /// One request to the AWS AppConfig service's own API — the OWNING service's own API, the
+    /// one a client uses when it is not going through Cloud Control API.
+    ///
+    /// That service speaks `restJson1` over a REST surface, so a call is a method, a path and
+    /// (where the operation takes one) a JSON document.
+    pub(crate) async fn appconfig(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (u16, Value) {
+        self.rest("appconfig", method, path, body).await
+    }
+
+    /// One request to the AWS AppConfig service's own API, required to succeed.
+    pub(crate) async fn appconfig_ok(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Value {
+        let (status, decoded) = self.appconfig(method, path, body).await;
+        assert!(
+            (200..300).contains(&status),
+            "{method} {path}: expected a 2xx from AWS AppConfig, got {status} with body \
+             {decoded:?}"
+        );
+        decoded
+    }
+
+    /// One request to the Amazon API Gateway service's own API, required to succeed; see
+    /// [`Emulator::appconfig`] for the surface.
+    pub(crate) async fn apigateway_ok(&self, method: &str, path: &str) -> Value {
+        let (status, decoded) = self.rest("apigateway", method, path, None).await;
+        assert!(
+            (200..300).contains(&status),
+            "{method} {path}: expected a 2xx from Amazon API Gateway, got {status} with body \
+             {decoded:?}"
+        );
+        decoded
+    }
+
+    /// One request to a `restJson1` service of this emulator, addressed at that service's own
+    /// signing name: the one dispatch every REST-surfaced owning service above goes through.
+    async fn rest(
+        &self,
+        signing_name: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (u16, Value) {
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{SIGNING_REGION}/\
+             {signing_name}/aws4_request, SignedHeaders=host, Signature=00"
+        );
+        let payload = body.map_or_else(Vec::new, |body| {
+            serde_json::to_vec(body).expect("the request body serializes")
+        });
+        let host = format!("{signing_name}.{SIGNING_REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header("host", host)
+            .header("content-type", "application/json")
+            .header("authorization", authorization)
+            .body(Bytes::from(payload))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let decoded = if response.body().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+        };
+        (status, decoded)
     }
 
     /// One emulator with the service that OWNS `AWS::StepFunctions::StateMachine` mounted

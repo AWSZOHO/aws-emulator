@@ -210,9 +210,22 @@ impl PropertySchema {
             .constraints
             .iter()
             .find(|constraint| !constraint.admits(value))?;
-        Some(match violated.keyword() {
-            ENUM_KEYWORD => enum_failure(self.property),
-            keyword => failure(self.property, keyword),
+        Some(match violated {
+            Constraint::AdmittedText(_) | Constraint::AdmittedIntegers(_) => {
+                enum_failure(self.property)
+            }
+            // A LENGTH bound is reported with the bound the schema states and the length the
+            // value actually carries, which is what the model validator's own diagnostic
+            // states for those two keywords.
+            Constraint::MinLength(bound) | Constraint::MaxLength(bound) => length_failure(
+                self.property,
+                violated.keyword(),
+                *bound,
+                characters(value),
+            ),
+            Constraint::Pattern(_) | Constraint::Minimum(_) => {
+                failure(self.property, violated.keyword())
+            }
         })
     }
 }
@@ -225,6 +238,11 @@ struct TypeSchema {
     /// The properties its schema declares `required`: the ones a model of the type cannot
     /// be without, in the order the schema lists them.
     required: &'static [&'static str],
+    /// EVERY property its schema declares, for a type NO provider of this emulator reads a
+    /// model of property by property — a type whose resources live in this service's own
+    /// store. Empty for a type a provider stands behind, whose declared set is that
+    /// provider's ([`TypeSchema::declares`]).
+    declared_properties: &'static [&'static str],
     /// Its properties whose VALUE this stage judges, in the order the schema publishes them
     /// — which is observable only in which property a model breaking several of them is
     /// reported for.
@@ -234,11 +252,16 @@ struct TypeSchema {
 impl TypeSchema {
     /// Whether this type's schema declares `property` at all.
     ///
-    /// The DECLARED SET is the type's provider's ([`super::native::declared_properties`]) —
-    /// the module that reads a model of the type, property by property — so there is one
-    /// catalogue of what the type declares and this stage cannot refuse as undeclared a
-    /// property that module reads.
+    /// For a type a provider stands behind the DECLARED SET is that provider's
+    /// ([`super::native::declared_properties`]) — the module that reads a model of the type,
+    /// property by property — so there is one catalogue of what the type declares and this
+    /// stage cannot refuse as undeclared a property that module reads. A type no provider
+    /// reads a model of has no such module, so its row states the set itself
+    /// ([`TypeSchema::declared_properties`]).
     fn declares(&self, property: &str) -> bool {
+        if !self.declared_properties.is_empty() {
+            return self.declared_properties.contains(&property);
+        }
         super::native::declared_properties(self.type_name).contains(&property)
     }
 }
@@ -272,6 +295,7 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
         // threshold" and "the number of periods over which data is compared to the specified
         // threshold" are the two the schema declares `required`.
         required: &["ComparisonOperator", "EvaluationPeriods"],
+        declared_properties: &[],
         properties: &[
             PropertySchema {
                 property: "ActionsEnabled",
@@ -324,6 +348,7 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
         // A log group is the name it answers to, and the schema declares even that optional:
         // "if you don't specify a name, CloudFormation generates a unique physical ID".
         required: &[],
+        declared_properties: &[],
         properties: &[
             PropertySchema {
                 property: "BearerTokenAuthenticationEnabled",
@@ -368,6 +393,7 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
         // A stream is always IN a group, so the group's name is the one property the schema
         // declares `required`; the stream's own name follows the generated-name rule.
         required: &["LogGroupName"],
+        declared_properties: &[],
         properties: &[
             PropertySchema {
                 property: "LogGroupName",
@@ -397,6 +423,7 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
         // A parameter IS the value it holds, under the type that value is stored as: the two
         // the schema declares `required`.
         required: &["Type", "Value"],
+        declared_properties: &[],
         properties: &[
             PropertySchema {
                 property: "AllowedPattern",
@@ -452,6 +479,7 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
         // A state machine runs AS a role, so the role's ARN is the one property the schema
         // declares `required` — the definition being declarable in either of its forms.
         required: &["RoleArn"],
+        declared_properties: &[],
         properties: &[
             PropertySchema {
                 property: "Arn",
@@ -485,7 +513,65 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
             },
         ],
     },
+    // `AWS::Scheduler::ScheduleGroup`: a schedule group is the name it answers to and the
+    // tags it carries; its schema bounds that name's length and holds it to a character
+    // class, and declares every other property of the type read-only — the ARN, the two
+    // timestamps and the group's state, all of which EventBridge Scheduler computes.
+    TypeSchema {
+        type_name: SCHEDULE_GROUP,
+        // "If you don't specify a name, CloudFormation generates a unique physical ID": the
+        // schema declares no property required.
+        required: &[],
+        // The type's PROVIDER states the declared set ([`super::native`]).
+        declared_properties: &[],
+        properties: &[PropertySchema {
+            property: "Name",
+            declared: DeclaredType::Text,
+            constraints: &[
+                Constraint::MinLength(SCHEDULE_GROUP_NAME_LENGTH.0),
+                Constraint::MaxLength(SCHEDULE_GROUP_NAME_LENGTH.1),
+                Constraint::Pattern(SCHEDULE_GROUP_NAME_PATTERN),
+            ],
+        }],
+    },
+    // `AWS::SecurityAgent::AgentSpace`: an agent space is the name it is created under, which
+    // its schema declares `required` — the space is addressed by that name, so a model
+    // without one describes no agent space at all — beside the description and tags a
+    // declaration may carry.
+    TypeSchema {
+        type_name: AGENT_SPACE,
+        required: &["Name"],
+        declared_properties: &["AgentSpaceId", "CreatedAt", "Description", "Name", "Tags", "UpdatedAt"],
+        properties: &[
+            PropertySchema {
+                property: "Description",
+                declared: DeclaredType::Text,
+                constraints: &[],
+            },
+            PropertySchema {
+                property: "Name",
+                declared: DeclaredType::Text,
+                constraints: &[],
+            },
+        ],
+    },
 ];
+
+/// `AWS::Scheduler::ScheduleGroup`, the EventBridge Scheduler schedule group — named here
+/// because the row above and the reading of its own name rule both state it.
+pub const SCHEDULE_GROUP: &str = "AWS::Scheduler::ScheduleGroup";
+
+/// `AWS::SecurityAgent::AgentSpace`, the agent space whose row is above.
+pub const AGENT_SPACE: &str = "AWS::SecurityAgent::AgentSpace";
+
+/// The fewest and the most characters a schedule group's `Name` may carry, as
+/// [`SCHEDULE_GROUP`]'s schema states them (`minLength` 1, `maxLength` 64).
+const SCHEDULE_GROUP_NAME_LENGTH: (usize, usize) = (1, 64);
+
+/// The character class [`SCHEDULE_GROUP`]'s schema states for its `Name`
+/// (`"pattern": "^[0-9a-zA-Z-_.]+$"`): letters, digits and the three punctuation characters
+/// EventBridge Scheduler holds a group name of, and nothing else.
+const SCHEDULE_GROUP_NAME_PATTERN: &str = r"^[0-9a-zA-Z\-_.]+\z";
 
 /// The parameter types `AWS::SSM::Parameter`'s schema publishes: the two AWS Systems Manager
 /// names that this resource type may be of, as that service's own model spells them.
@@ -553,6 +639,23 @@ fn failure(pointer: &str, keyword: &str) -> String {
         "Model validation failed ({ROOT}/{pointer}: failed validation constraint for keyword \
          [{keyword}])"
     )
+}
+
+/// How the model validator states a value outside a LENGTH bound its schema declares: the
+/// keyword, the bound that keyword states and the length the value actually carries — which is
+/// what the validator reports for `minLength` and `maxLength`, where the two numbers are what
+/// tell a caller by how much the value is off.
+fn length_failure(pointer: &str, keyword: &str, bound: usize, actual: usize) -> String {
+    format!(
+        "Model validation failed ({ROOT}/{pointer}: expected {keyword}: {bound}, actual: \
+         {actual})"
+    )
+}
+
+/// How many characters `value` carries, for a diagnostic about a length bound; none for a
+/// value that is not text, which a length keyword states nothing about.
+fn characters(value: &Value) -> usize {
+    value.as_str().map_or(0, |text| text.chars().count())
 }
 
 /// How the model validator states a value outside the set its schema publishes: the
@@ -642,13 +745,13 @@ mod tests {
                 "an empty log group name",
                 "AWS::Logs::LogGroup",
                 ::serde_json::json!({"LogGroupName": ""}),
-                Some(failure("LogGroupName", "minLength")),
+                Some(length_failure("LogGroupName", "minLength", 1, 0)),
             ),
             (
                 "a log group name one character past the most it may carry",
                 "AWS::Logs::LogGroup",
                 ::serde_json::json!({"LogGroupName": "g".repeat(513)}),
-                Some(failure("LogGroupName", "maxLength")),
+                Some(length_failure("LogGroupName", "maxLength", 512, 513)),
             ),
             (
                 "a log group name of exactly the most it may carry",
@@ -828,7 +931,7 @@ mod tests {
                 "a state machine name past the most it may carry",
                 "AWS::StepFunctions::StateMachine",
                 ::serde_json::json!({"StateMachineName": "s".repeat(81)}),
-                Some(failure("StateMachineName", "maxLength")),
+                Some(length_failure("StateMachineName", "maxLength", 80, 81)),
             ),
             (
                 "a state machine naming no role to run as",
@@ -989,10 +1092,12 @@ mod tests {
                 );
             }
             // A type this stage judges states its declared set somewhere, or the keyword
-            // that rests on it would judge nothing.
+            // that rests on it would judge nothing: the type's PROVIDER where one stands
+            // behind it, and the row itself for a type no provider reads a model of.
             assert!(
-                !crate::state::native::declared_properties(schema.type_name).is_empty(),
-                "case {:?}: expected the type's provider to state its declared properties",
+                !schema.declared_properties.is_empty()
+                    || !crate::state::native::declared_properties(schema.type_name).is_empty(),
+                "case {:?}: expected the type's declared properties to be stated",
                 schema.type_name
             );
         }

@@ -1454,42 +1454,64 @@ pub fn aws_published(region: &str, type_kind: &str, type_name: &str) -> Option<S
 /// Every RESOURCE type the registry of an account and Region holds an
 /// Amazon-Web-Services-published record for.
 ///
-/// Two catalogues, because a public resource type is in this registry whether or not
+/// Three catalogues, because a public resource type is in this registry whether or not
 /// anything provisions one: the types this emulator provisions
-/// ([`crate::state::template::IMPLEMENTED_RESOURCE_TYPES`]), and the types no resource
-/// provider stands behind at all
-/// ([`::service_common::cfn_provisioning::NON_PROVISIONABLE_RESOURCE_TYPES`]) — which
-/// CloudFormation serves itself inside a stack and which the registry therefore reports in
-/// the provisioning class that says so ([`published_provisioning_type`]). A read of ONE
-/// type and a listing of all of them both resolve the set here, so they cannot disagree
-/// about which types this registry holds.
+/// ([`crate::state::template::IMPLEMENTED_RESOURCE_TYPES`]), the types whose provider's
+/// HANDLER BLOCK the workspace records
+/// ([`::service_common::cfn_provisioning`]) — a record about a type is a record OF that type,
+/// and an API that gates its actions on that block reads it here — and the types no resource
+/// provider stands behind at all, which CloudFormation serves itself inside a stack and which
+/// the registry therefore reports in the provisioning class that says so
+/// ([`published_provisioning_type`]). A read of ONE type and a listing of all of them both
+/// resolve the set here, so they cannot disagree about which types this registry holds.
+///
+/// Each name appears ONCE, whichever catalogues carry it: a registry holds one record per
+/// type.
 pub fn aws_published_resource_types() -> impl Iterator<Item = &'static str> {
+    let mut seen: ::std::collections::BTreeSet<&'static str> = ::std::collections::BTreeSet::new();
     crate::state::template::IMPLEMENTED_RESOURCE_TYPES
         .iter()
         .copied()
+        .chain(::service_common::cfn_provisioning::handler_catalogued_resource_types())
         .chain(
             ::service_common::cfn_provisioning::NON_PROVISIONABLE_RESOURCE_TYPES
                 .iter()
                 .copied(),
         )
+        .filter(move |type_name| seen.insert(type_name))
 }
 
 /// The provisioning behaviour the registry reports for the Amazon-Web-Services-published
 /// resource type `type_name`: "for resource types, the provisioning behavior of the
 /// resource type", which the handlers that type's resource provider publishes decide.
 ///
-/// A type CloudFormation serves ITSELF inside a stack publishes no handler package at all,
-/// so it has no create, read or delete handler and is `NON_PROVISIONABLE`: "the resource
-/// type doesn't include create, read, and delete handlers, and therefore can't actually be
-/// provisioned". Every other published type here is provisioned by a provider that creates,
-/// reads, updates and deletes it — the emulator's own stack operations do all four — which
-/// is `FULLY_MUTABLE`: "the resource type includes an update handler to process updates to
-/// the type during stack update operations".
+/// The rule is the one `ProvisioningType` itself states, applied to the handler block the
+/// workspace records for the type ([`::service_common::cfn_provisioning`]): a type whose
+/// provider does not declare all of create, read and delete "can't actually be provisioned"
+/// (`NON_PROVISIONABLE`) — which is every type CloudFormation serves ITSELF inside the stack
+/// that declares it, since it publishes no handler package at all; one that declares those
+/// and an `update` handler "includes an update handler to process updates to the type during
+/// stack update operations" (`FULLY_MUTABLE`); one that declares them without an update
+/// handler "can't be updated and must instead be replaced during stack update operations"
+/// (`IMMUTABLE`).
+///
+/// A type whose handler block is not recorded is reported `FULLY_MUTABLE`: the emulator's own
+/// stack operations create, read, update and delete every such type, which is that class.
 pub fn published_provisioning_type(type_name: &str) -> &'static str {
-    if ::service_common::cfn_provisioning::is_non_provisionable(type_name) {
+    use ::service_common::cfn_provisioning::{declared_handlers, handler, PROVISIONING_HANDLERS};
+
+    let Some(handlers) = declared_handlers(type_name) else {
+        return provisioning_type::FULLY_MUTABLE;
+    };
+    if !PROVISIONING_HANDLERS
+        .iter()
+        .all(|required| handlers.contains(required))
+    {
         provisioning_type::NON_PROVISIONABLE
-    } else {
+    } else if handlers.contains(&handler::UPDATE) {
         provisioning_type::FULLY_MUTABLE
+    } else {
+        provisioning_type::IMMUTABLE
     }
 }
 

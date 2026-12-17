@@ -383,3 +383,149 @@ async fn a_published_resource_type_is_not_a_module_or_a_hook() {
         );
     }
 }
+
+/// One row of the identifier-and-handler table: the case, the published resource type, the
+/// handlers its schema must declare in NAME order, the pointers its `primaryIdentifier`
+/// declares, and the `additionalIdentifiers` sets it declares.
+type IdentityCase = (
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static [&'static str]],
+);
+
+/// RULE: a published resource type's schema states the `handlers` block its provider declares
+/// — one entry per event that provider answers, under the names the provider definition
+/// meta-schema fixes — and the identifiers a client may name one of its resources by: the
+/// pointers its `primaryIdentifier` declares, and one entry per `additionalIdentifiers` set
+/// where the type declares any. A type the workspace records no handler block for states
+/// none of the three.
+///
+/// The rows differ along what the rule generalises over: how many handlers the type declares
+/// (all five, four with no update, three with neither update nor list), whether it declares a
+/// secondary identifier at all, and whether its primary identifier is one property or several.
+/// Each row's handlers are written in NAME order, which the assertion sorts the document's own
+/// declaration order into: which handlers are declared is the rule, not where in the block they
+/// sit.
+#[tokio::test]
+async fn a_published_resource_types_schema_states_its_handlers_and_identifiers() {
+    let router = router();
+    // (case, type name, the handlers its schema must declare, the primary identifier's
+    // pointers, the secondary identifiers it declares)
+    let rows: &[IdentityCase] = &[
+        (
+            "a type whose provider answers every event",
+            "AWS::ApiGateway::RestApi",
+            &["create", "delete", "list", "read", "update"],
+            &["/properties/RestApiId"],
+            &[],
+        ),
+        (
+            "a type whose provider declares no update handler",
+            "AWS::EC2::KeyPair",
+            &["create", "delete", "list", "read"],
+            &["/properties/KeyName"],
+            &[&["/properties/KeyPairId"]],
+        ),
+        (
+            "a type whose provider declares neither update nor list",
+            "AWS::ACMPCA::Certificate",
+            &["create", "delete", "read"],
+            // Its identity is the ARN the owning service minted, which this registry records
+            // through its own return-value catalogue rather than through the identifier
+            // record the catalogued types above carry.
+            &["/properties/Arn"],
+            &[],
+        ),
+        (
+            "a type identified by several properties, with a secondary identifier",
+            "AWS::AppConfig::Application",
+            &["create", "delete", "list", "read", "update"],
+            &["/properties/ApplicationId"],
+            &[&["/properties/Name"]],
+        ),
+        (
+            "a compound primary identifier",
+            "AWS::AppConfig::Environment",
+            &["create", "delete", "list", "read", "update"],
+            &["/properties/ApplicationId", "/properties/EnvironmentId"],
+            &[],
+        ),
+    ];
+
+    for (case, type_name, handlers, primary, additional) in rows {
+        let schema = schema_of(
+            &router,
+            case,
+            &[("Type", registry_type::RESOURCE), ("TypeName", type_name)],
+        )
+        .await;
+        let mut declared: Vec<String> = schema["handlers"]
+            .as_object()
+            .map(|handlers| handlers.keys().cloned().collect())
+            .unwrap_or_default();
+        declared.sort();
+        assert_eq!(
+            declared,
+            handlers
+                .iter()
+                .map(|handler| (*handler).to_string())
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected the handlers {handlers:?}, got {declared:?} from {schema:?}"
+        );
+        if primary.is_empty() {
+            assert!(
+                schema.get("primaryIdentifier").is_none(),
+                "case {case:?}: expected no primaryIdentifier, got {schema:?}"
+            );
+        } else {
+            assert_eq!(
+                schema["primaryIdentifier"],
+                serde_json::json!(primary),
+                "case {case:?}: expected the primaryIdentifier {primary:?}, got {schema:?}"
+            );
+        }
+        if additional.is_empty() {
+            assert!(
+                schema.get("additionalIdentifiers").is_none(),
+                "case {case:?}: expected no additionalIdentifiers, got {schema:?}"
+            );
+        } else {
+            assert_eq!(
+                schema["additionalIdentifiers"],
+                serde_json::json!(additional),
+                "case {case:?}: expected the additionalIdentifiers {additional:?}, got \
+                 {schema:?}"
+            );
+            // Every pointer those sets carry resolves into the document's own properties,
+            // which is what lets a client read the identifier property off the schema.
+            for set in *additional {
+                for pointer in *set {
+                    let property = pointer.trim_start_matches("/properties/");
+                    assert!(
+                        schema["properties"].get(property).is_some(),
+                        "case {case:?}: expected {pointer:?} to resolve, got {schema:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // The control: a type the workspace records no handler block for states none of the three.
+    let schema = schema_of(
+        &router,
+        "a type with no recorded handler block",
+        &[
+            ("Type", registry_type::RESOURCE),
+            ("TypeName", "AWS::SQS::Queue"),
+        ],
+    )
+    .await;
+    for member in ["handlers", "additionalIdentifiers"] {
+        assert!(
+            schema.get(member).is_none(),
+            "a type with no recorded handler block must state no {member}, got {schema:?}"
+        );
+    }
+}

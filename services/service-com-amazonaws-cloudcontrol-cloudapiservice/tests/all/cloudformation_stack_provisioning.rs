@@ -536,10 +536,14 @@ async fn a_stack_is_read_listed_and_patched_where_it_lives() {
             .find(|description| text(description, "Identifier") == identifier)
             .map(|description| properties_of(&description))
             .unwrap_or(Value::Null);
+        // A listing is the type's LIST handler answering, which reports each row's IDENTITY:
+        // the properties the schema points `primaryIdentifier` at and nothing else, with the
+        // rest of the model read through `GetResource` above.
         assert_eq!(
-            reported, model,
-            "case {case:?}: expected the listing and the read to report one model, got \
-             {reported:?}"
+            reported,
+            json!({ "StackId": identifier }),
+            "case {case:?}: expected the listing to report the stack's primary identifier \
+             alone, got {reported:?}"
         );
 
         // A patch is applied BY the owning service: what changes is the stack itself.

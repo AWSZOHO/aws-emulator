@@ -12,9 +12,12 @@
 //! The rows differ along what the rule generalises over: which of the three shapes the
 //! refusal carries, which operation answered it, the resource type, and the form of the
 //! identifier, token or type name the request carried. The controls are the refusals the
-//! model annotates with a status that is NOT 404 — which must still carry that status, so
-//! what is asserted is a rule about the not-found shapes rather than "everything is 400" —
-//! and the same calls over a resource, a token and a type that DO resolve.
+//! model annotates with a status that is NOT 404 and which the recordings do not contradict
+//! — which must still carry that status, so what is asserted is a rule about the not-found
+//! shapes rather than "everything is 400" — and the same calls over a resource, a token and a
+//! type that DO resolve. (`UnsupportedActionException`, which the model annotates 405, is the
+//! one other shape the recordings put a different status on the wire for; `unsupported_actions`
+//! is the suite that holds it to it.)
 //!
 //! Shape source: the three `@httpError 404` shapes of this model
 //! (`smithy_query(query="shape",shape="ResourceNotFoundException,RequestTokenNotFoundException,TypeNotFoundException")`);
@@ -258,23 +261,6 @@ async fn an_unregistered_type_is_refused_with_the_status_the_service_answers_a_n
 #[tokio::test]
 async fn a_refusal_the_model_gives_another_status_keeps_that_status() {
     let emulator = Emulator::new();
-
-    // A type no resource provider stands behind: `UnsupportedActionException`, which the
-    // model annotates 405.
-    let unprovisionable = ::service_common::cfn_provisioning::NON_PROVISIONABLE_RESOURCE_TYPES
-        .first()
-        .expect("the registry publishes at least one type no provider stands behind");
-    let (status, body) = emulator.get(unprovisionable, "does-not-matter").await;
-    assert_eq!(
-        status, 405,
-        "an action no provider stands behind: expected HTTP 405, got {status} with body \
-         {body:?}"
-    );
-    assert!(
-        code(&body).contains("UnsupportedActionException"),
-        "an action no provider stands behind: expected UnsupportedActionException, got {:?}",
-        code(&body)
-    );
 
     // A `ClientToken` that already named another request: `ClientTokenConflictException`,
     // which the model annotates 409.

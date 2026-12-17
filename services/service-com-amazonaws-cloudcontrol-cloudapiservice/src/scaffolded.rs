@@ -183,24 +183,33 @@ impl SerializableStruct for ValidationException {
 /// service puts on the wire for them — see [`wire_status`].
 const MODELLED_NOT_FOUND_STATUS: u16 = 404;
 
-/// The status this service answers a refusal the model annotates
-/// [`MODELLED_NOT_FOUND_STATUS`] with.
+/// The status the model annotates this service's unsupported-action error shape with.
 ///
-/// RECORDED behaviour: the recorded wire responses of this awsJson1_0 service carry 400 for
-/// every not-found refusal — the only shapes this model annotates `@httpError 404` are its
-/// three not-found errors (a resource, a request token and a registry type that cannot be
-/// found). The wire is the truth about the wire, so the status is 400 while the error code
-/// and the `Message` stay the modelled shape's.
-const NOT_FOUND_WIRE_STATUS: u16 = 400;
+/// `UnsupportedActionException` is the one shape this model annotates `@httpError 405`, and
+/// that status is not the one this service puts on the wire for it either — see
+/// [`wire_status`].
+const MODELLED_UNSUPPORTED_ACTION_STATUS: u16 = 405;
+
+/// The status this service answers a CLIENT-FAULT refusal with where the model's own
+/// `@httpError` differs from the wire.
+///
+/// RECORDED behaviour: the recorded wire responses of this awsJson1_0 service carry 400 both
+/// for every not-found refusal — the shapes annotated `@httpError 404`: a resource, a request
+/// token and a registry type that cannot be found — and for the action a resource type does
+/// not support, which the model annotates `@httpError 405`. The wire is the truth about the
+/// wire, so the status is 400 while the error code and the `Message` stay the modelled
+/// shape's.
+const CLIENT_FAULT_WIRE_STATUS: u16 = 400;
 
 /// The status this service puts on the wire for a refusal the MODEL gives `modelled`.
 ///
-/// Every status but the modelled not-found one is the model's own; that one is the status
-/// the service answers a not-found with ([`NOT_FOUND_WIRE_STATUS`]), so no operation of this
-/// service can answer one refusal class with two statuses.
+/// Every status but the two the recordings contradict is the model's own; those two are
+/// answered with the status this service is recorded answering them with
+/// ([`CLIENT_FAULT_WIRE_STATUS`]), so no operation of this service can answer one refusal
+/// class with two statuses.
 fn wire_status(modelled: u16) -> u16 {
-    if modelled == MODELLED_NOT_FOUND_STATUS {
-        NOT_FOUND_WIRE_STATUS
+    if modelled == MODELLED_NOT_FOUND_STATUS || modelled == MODELLED_UNSUPPORTED_ACTION_STATUS {
+        CLIENT_FAULT_WIRE_STATUS
     } else {
         modelled
     }
@@ -214,7 +223,7 @@ pub enum Scaffolded<E> {
     NotImplemented(NotImplemented),
     /// A modeled error the operation declares. Renders with the status this service puts on
     /// the wire for it ([`wire_status`]), which is the model's own for every refusal class
-    /// but a not-found.
+    /// but a not-found and an unsupported action.
     Modeled(E),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
@@ -280,8 +289,8 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
 /// implemented operation's error channel changes nothing about the payload or the error
 /// code that error renders with. The synthetic variants are the ones that behave
 /// differently — one of them must answer 501 — and the one status a MODELED error does not
-/// take from the model is the not-found one, which this service answers on the wire with
-/// [`NOT_FOUND_WIRE_STATUS`].
+/// take from the model are the not-found and unsupported-action ones, which this service
+/// answers on the wire with [`CLIENT_FAULT_WIRE_STATUS`].
 impl<E: OperationError> OperationError for Scaffolded<E> {
     fn as_serializable(&self) -> &dyn SerializableStruct {
         match self {

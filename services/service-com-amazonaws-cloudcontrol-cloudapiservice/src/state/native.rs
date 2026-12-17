@@ -34,16 +34,28 @@
 //! round: nothing in an owning service reaches back into this one.
 
 mod alarms;
+/// The `AWS::AppConfig::*` types, whose resources live in the AWS AppConfig service's store
+/// and whose identifiers that service mints.
+mod appconfig;
 mod buckets;
 mod destinations;
 mod log_groups;
 mod log_streams;
+/// `AWS::EC2::KeyPair`, whose resources live in the Amazon EC2 service's store.
+mod key_pairs;
 mod managed_policies;
 mod parameters;
 mod queues;
+/// `AWS::ApiGateway::RestApi`, whose resources live in the Amazon API Gateway service's
+/// store and whose identifier that service mints.
+mod rest_apis;
+pub use rest_apis::IMPORT_PROPERTIES as REST_API_IMPORT_PROPERTIES;
 /// Whether the IAM role a resource operation request named lets this service make the calls
 /// the type's handler has to make on the owning service.
 mod role_permissions;
+/// `AWS::Scheduler::ScheduleGroup`, whose resources live in the EventBridge Scheduler
+/// service's store.
+mod schedule_groups;
 mod secrets;
 mod state_machines;
 mod tables;
@@ -207,6 +219,28 @@ impl UnreadableReference {
 /// state.
 pub const DECLARED_PROPERTIES: &[(&str, &[&str])] = &[
     (alarms::TYPE_NAME, alarms::DECLARED_PROPERTIES),
+    (
+        appconfig::APPLICATION_TYPE_NAME,
+        appconfig::APPLICATION_DECLARED_PROPERTIES,
+    ),
+    (
+        appconfig::ENVIRONMENT_TYPE_NAME,
+        appconfig::ENVIRONMENT_DECLARED_PROPERTIES,
+    ),
+    (
+        appconfig::CONFIGURATION_PROFILE_TYPE_NAME,
+        appconfig::CONFIGURATION_PROFILE_DECLARED_PROPERTIES,
+    ),
+    (
+        appconfig::HOSTED_VERSION_TYPE_NAME,
+        appconfig::HOSTED_VERSION_DECLARED_PROPERTIES,
+    ),
+    (key_pairs::TYPE_NAME, key_pairs::DECLARED_PROPERTIES),
+    (rest_apis::TYPE_NAME, rest_apis::DECLARED_PROPERTIES),
+    (
+        schedule_groups::TYPE_NAME,
+        schedule_groups::DECLARED_PROPERTIES,
+    ),
     (log_groups::TYPE_NAME, log_groups::DECLARED_PROPERTIES),
     (log_streams::TYPE_NAME, log_streams::DECLARED_PROPERTIES),
     (parameters::TYPE_NAME, parameters::DECLARED_PROPERTIES),
@@ -338,6 +372,24 @@ pub trait NativeResourceProvider: Send + Sync {
     /// The resource model of `identifier` in `region`, or `None` when the owning service
     /// holds no such resource there.
     fn read(&self, region: &str, identifier: &str) -> Option<Value>;
+
+    /// The PRIMARY identifier of the resource a SECONDARY identifier names: the value the
+    /// resource answers to, for the `value` a request carried under the identifier property
+    /// `property`.
+    ///
+    /// A type whose schema declares `additionalIdentifiers` can be addressed by one of them
+    /// instead of by its primary identifier, and every answer this service gives about the
+    /// resource names the PRIMARY one — so the reference is translated here, against the
+    /// owning store, before anything resolves it.
+    ///
+    /// `None` is the answer for a value that names no resource of the type, and for every
+    /// type whose schema declares no secondary identifier: the reference is then carried on as
+    /// it was, so the read reports a resource that cannot be found rather than one the caller
+    /// never named.
+    fn identifier_of_secondary(&self, property: &str, value: &str) -> Option<String> {
+        let _ = (property, value);
+        None
+    }
 
     /// Why the OWNING service would refuse the call this type's READ handler carries
     /// `identifier` in, or `None` where that call is one it would take.
@@ -534,6 +586,27 @@ impl NativeResources {
         if let Some(provider) = secrets::SecretProvider::for_engine(engine) {
             providers.push(Box::new(provider));
         }
+        if let Some(provider) = appconfig::ApplicationProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = appconfig::EnvironmentProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = appconfig::ConfigurationProfileProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = appconfig::HostedVersionProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = key_pairs::KeyPairProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = rest_apis::RestApiProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
+        if let Some(provider) = schedule_groups::ScheduleGroupProvider::for_engine(engine) {
+            providers.push(Box::new(provider));
+        }
         Self {
             providers,
             roles: RolePermissions::for_engine(engine),
@@ -624,6 +697,33 @@ pub type SsmState = ::service_com_amazonaws_ssm_amazonssm::ComAmazonawsSsmAmazon
 /// as not found.
 pub type SecretsManagerState =
     ::service_com_amazonaws_secretsmanager_secretsmanager::state::ComAmazonawsSecretsmanagerSecretsmanagerState;
+
+/// The AWS AppConfig store the resources of the `AWS::AppConfig::*` types live in — that
+/// service's OWN state struct, reached through the shared engine, so an application
+/// `appconfig:CreateApplication` created is the application Cloud Control API resolves, and a
+/// hosted configuration version that service holds is one this API reads whichever API wrote
+/// it.
+pub type AppConfigState =
+    ::service_com_amazonaws_appconfig_amazonappconfig::state::ComAmazonawsAppconfigAmazonappconfigState;
+
+/// The Amazon EC2 store the resources of the `AWS::EC2::KeyPair` type live in — that service's
+/// OWN state struct, reached through the shared engine, so a key pair Cloud Control API
+/// provisions is the one `ec2:DescribeKeyPairs` then reports and `ec2:RunInstances` accepts.
+pub type Ec2State = ::service_com_amazonaws_ec2_amazonec2::state::ComAmazonawsEc2Amazonec2State;
+
+/// The Amazon API Gateway store the resources of the `AWS::ApiGateway::RestApi` type live in
+/// — that service's OWN state struct, reached through the shared engine, so an api Cloud
+/// Control API provisions is the one `apigateway:GetRestApi` reports and the one its own
+/// resources, methods and stages hang under.
+pub type ApiGatewayState =
+    ::service_com_amazonaws_apigateway_backplanecontrolservice::state::ComAmazonawsApigatewayBackplanecontrolserviceState;
+
+/// The EventBridge Scheduler store the resources of the `AWS::Scheduler::ScheduleGroup` type
+/// live in — that service's OWN state struct, reached through the shared engine, so a group
+/// Cloud Control API provisions is the one `scheduler:GetScheduleGroup` reports and the one a
+/// schedule of that service hangs under.
+pub type SchedulerState =
+    ::service_com_amazonaws_scheduler_awschronosservice::state::ComAmazonawsSchedulerAwschronosserviceState;
 
 /// The window `(after, limit)` names of an owning store keyed by its resources' own
 /// identifiers: the entries whose key sorts AFTER `after`, in key order, at most `limit`

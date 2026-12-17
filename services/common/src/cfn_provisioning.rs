@@ -16,6 +16,14 @@
 //! class on every registry read of such a type, and Cloud Control API REFUSES an action
 //! against a type in it. Held apart, a client could discover a non-provisionable type
 //! through the registry and then have Cloud Control API accept a create against it.
+//!
+//! The class is the coarse reading of one thing the registry publishes per type: the
+//! `handlers` block of its resource provider definition schema, which names the events that
+//! provider answers one by one. That block is here too ([`DECLARED_HANDLERS`]), for the same
+//! reason and for the same two readers: CloudFormation REPORTS it as part of the type's
+//! schema, and Cloud Control API gates each of its actions on the one handler that action
+//! would call — so a type the registry reports as having no list handler cannot be one whose
+//! `ListResources` that API serves.
 
 /// The Amazon-Web-Services-published RESOURCE types no resource provider stands behind.
 ///
@@ -46,6 +54,259 @@ pub const NON_PROVISIONABLE_RESOURCE_TYPES: &[&str] = &[
 /// have NO provider, not which ones exist.
 pub fn is_non_provisionable(type_name: &str) -> bool {
     NON_PROVISIONABLE_RESOURCE_TYPES.contains(&type_name)
+}
+
+/// The names a resource provider definition schema declares its handlers under — the keys of
+/// the schema's `handlers` object, one per event a provider answers.
+pub mod handler {
+    /// The handler that provisions one resource of the type.
+    pub const CREATE: &str = "create";
+    /// The handler that reports one resource of the type.
+    pub const READ: &str = "read";
+    /// The handler that changes one resource of the type in place.
+    pub const UPDATE: &str = "update";
+    /// The handler that removes one resource of the type.
+    pub const DELETE: &str = "delete";
+    /// The handler that enumerates the resources of the type an account and Region hold.
+    pub const LIST: &str = "list";
+}
+
+/// The handlers a provider must declare for the type to be provisionable at all: without
+/// all three the type "doesn't include create, read, and delete handlers, and therefore
+/// can't actually be provisioned".
+pub const PROVISIONING_HANDLERS: &[&str] = &[handler::CREATE, handler::READ, handler::DELETE];
+
+/// Every handler a resource provider may declare, in the order a schema lists them.
+pub const ALL_HANDLERS: &[&str] = &[
+    handler::CREATE,
+    handler::READ,
+    handler::UPDATE,
+    handler::DELETE,
+    handler::LIST,
+];
+
+/// The handler block of a type whose provider answers for every event — the row most
+/// catalogued types carry, written once so the five names are not repeated per row.
+const EVERY_HANDLER: &[&str] = ALL_HANDLERS;
+
+/// The handlers the resource provider of each catalogued type declares, keyed by `TypeName`
+/// — the keys of that type's published resource provider definition schema's `handlers`
+/// object, in the order [`ALL_HANDLERS`] lists them.
+///
+/// Catalog source: the `handlers` block of each type's resource provider definition schema,
+/// as CloudFormation publishes it (`DescribeType`). The block is what states WHICH events
+/// that provider answers, and therefore which actions an API acting through it can perform:
+/// "the necessary permissions for each event handler are defined in the handlers section of
+/// the resource type definition schema".
+///
+/// The catalogue is deliberately PARTIAL: a type with no row is one whose handler block this
+/// emulator does not record, which states nothing — neither that an action is supported nor
+/// that it is not — so every reader here falls open for it ([`declares_handler`]). A type
+/// whose row is EMPTY is the other extreme and says something definite: its provider
+/// declares no handler at all, which is the `NON_PROVISIONABLE` class
+/// ([`NON_PROVISIONABLE_RESOURCE_TYPES`] names those, and the test below pins the two
+/// statements together).
+const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
+    // A certificate AWS Private CA issued: created, read and removed. A certificate is
+    // re-issued rather than changed in place, and it is enumerated through the certificate
+    // authority that issued it rather than on its own, so its provider declares neither an
+    // update nor a list handler.
+    (
+        "AWS::ACMPCA::Certificate",
+        &[handler::CREATE, handler::READ, handler::DELETE],
+    ),
+    // The certificate authority itself, which its provider answers for in full.
+    ("AWS::ACMPCA::CertificateAuthority", EVERY_HANDLER),
+    // The activation that installs a CA certificate on a certificate authority: created,
+    // read, updated and removed, and not listed.
+    (
+        "AWS::ACMPCA::CertificateAuthorityActivation",
+        &[handler::CREATE, handler::READ, handler::UPDATE, handler::DELETE],
+    ),
+    // A resource-based permission on a certificate authority: granted, read and revoked,
+    // never changed in place and not listed.
+    (
+        "AWS::ACMPCA::Permission",
+        &[handler::CREATE, handler::READ, handler::DELETE],
+    ),
+    // A deployment of a configuration to an AppConfig environment: started, read, listed and
+    // stopped. A deployment that has been started is not changed in place.
+    (
+        "AWS::AppConfig::Deployment",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
+    // The three AppConfig resources their provider answers for in full: an application, an
+    // environment under it, and a configuration profile of that application.
+    ("AWS::AppConfig::Application", EVERY_HANDLER),
+    ("AWS::AppConfig::ConfigurationProfile", EVERY_HANDLER),
+    ("AWS::AppConfig::Environment", EVERY_HANDLER),
+    // An API Gateway REST API, which its provider answers for in full.
+    ("AWS::ApiGateway::RestApi", EVERY_HANDLER),    // A hosted configuration version: a new version is created rather than an existing one
+    // changed, so the provider declares no update handler.
+    (
+        "AWS::AppConfig::HostedConfigurationVersion",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
+    // An App Runner VPC connector: created, read, listed and removed. A connector's subnets
+    // and security groups are settled when it is created, so there is no update handler.
+    (
+        "AWS::AppRunner::VpcConnector",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
+    // An AppStream 2.0 app block: created, read and removed, with no update and no list
+    // handler.
+    (
+        "AWS::AppStream::AppBlock",
+        &[handler::CREATE, handler::READ, handler::DELETE],
+    ),
+    // An Amazon Bedrock guardrail, which its provider answers for in full.
+    ("AWS::Bedrock::Guardrail", EVERY_HANDLER),
+    // A published VERSION of a guardrail: cut, read and removed. A version is a snapshot, so
+    // it is neither changed in place nor enumerated on its own.
+    (
+        "AWS::Bedrock::GuardrailVersion",
+        &[handler::CREATE, handler::READ, handler::DELETE],
+    ),
+    // An EC2 key pair: created (generated or imported), read, listed and removed. Its every
+    // writable property is settled when the pair is made, so its provider declares no update
+    // handler.
+    (
+        "AWS::EC2::KeyPair",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
+    // An EventBridge Scheduler schedule group: created, read, listed and removed. A group
+    // carries nothing an update could change beside its tags.
+    (
+        "AWS::Scheduler::ScheduleGroup",
+        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+    ),
+    // The three types CloudFormation serves ITSELF inside the stack that declares them: no
+    // handler package at all, which is what [`NON_PROVISIONABLE_RESOURCE_TYPES`] states.
+    ("AWS::CloudFormation::CustomResource", &[]),
+    ("AWS::CloudFormation::WaitCondition", &[]),
+    ("AWS::CloudFormation::WaitConditionHandle", &[]),
+];
+
+/// The handlers `type_name`'s resource provider declares, or `None` for a type whose handler
+/// block this emulator does not record ([`DECLARED_HANDLERS`]).
+pub fn declared_handlers(type_name: &str) -> Option<&'static [&'static str]> {
+    DECLARED_HANDLERS
+        .iter()
+        .find(|(name, _)| *name == type_name)
+        .map(|(_, handlers)| *handlers)
+}
+
+/// Every resource type this catalogue records a handler block for.
+///
+/// A record ABOUT a type is a record OF that type: the registry that reports a type's
+/// `handlers` holds a record for every type named here, so the two cannot disagree about which
+/// types exist.
+pub fn handler_catalogued_resource_types() -> impl Iterator<Item = &'static str> {
+    DECLARED_HANDLERS.iter().map(|(type_name, _)| *type_name)
+}
+
+/// Whether `type_name`'s resource provider declares `handler` — asked by every API that acts
+/// on a resource THROUGH that handler, before it dispatches.
+///
+/// FAIL-OPEN for a type the catalogue does not record: "this emulator does not know the
+/// handler block" is not "the provider declares nothing", so such a type is served exactly as
+/// it was. A type the catalogue DOES record is held to its row.
+pub fn declares_handler(type_name: &str, handler: &str) -> bool {
+    declared_handlers(type_name).is_none_or(|handlers| handlers.contains(&handler))
+}
+
+/// The IDENTIFIERS a resource type's schema declares, for the types whose handler block is
+/// catalogued above: the `primaryIdentifier` pointers whose values together identify one
+/// resource, and each `additionalIdentifiers` set a request may name one by instead.
+///
+/// Catalog source: the `primaryIdentifier` and `additionalIdentifiers` of each type's
+/// published resource provider definition schema, with the `/properties/` prefix of each
+/// pointer dropped.
+///
+/// Two readers, so it lives here once: the registry REPORTS these members as part of the
+/// type's schema — a client reads them to learn which property to pass as the identifier of a
+/// resource — and Cloud Control API RESOLVES a reference against them. Held apart, a client
+/// could read one identifier off the registry and have that API refuse it.
+///
+/// A type absent from here states nothing: its identifier is whatever the reader that needs
+/// one derives, which for Cloud Control API is the property the type's own name convention
+/// gives it.
+const DECLARED_IDENTIFIERS: &[(&str, DeclaredIdentifiers)] = &[
+    (
+        "AWS::ApiGateway::RestApi",
+        DeclaredIdentifiers {
+            primary: &["RestApiId"],
+            additional: &[],
+        },
+    ),
+    (
+        "AWS::AppConfig::Application",
+        DeclaredIdentifiers {
+            primary: &["ApplicationId"],
+            // An application's NAME addresses it in AWS AppConfig — every
+            // `ApplicationIdentifier` member of that service is "the application ID or name" —
+            // so the schema publishes it as a second way to name one.
+            additional: &[&["Name"]],
+        },
+    ),
+    (
+        "AWS::AppConfig::ConfigurationProfile",
+        DeclaredIdentifiers {
+            primary: &["ApplicationId", "ConfigurationProfileId"],
+            additional: &[],
+        },
+    ),
+    (
+        "AWS::AppConfig::Environment",
+        DeclaredIdentifiers {
+            primary: &["ApplicationId", "EnvironmentId"],
+            additional: &[],
+        },
+    ),
+    (
+        "AWS::AppConfig::HostedConfigurationVersion",
+        DeclaredIdentifiers {
+            primary: &["ApplicationId", "ConfigurationProfileId", "VersionNumber"],
+            additional: &[],
+        },
+    ),
+    (
+        "AWS::EC2::KeyPair",
+        DeclaredIdentifiers {
+            primary: &["KeyName"],
+            // Amazon EC2 addresses a key pair by the id it assigned as well as by the name
+            // the request supplied, so the schema publishes that id as a second way to name
+            // one.
+            additional: &[&["KeyPairId"]],
+        },
+    ),
+    (
+        "AWS::Scheduler::ScheduleGroup",
+        DeclaredIdentifiers {
+            primary: &["Name"],
+            additional: &[],
+        },
+    ),
+];
+
+/// The identifiers one catalogued resource type's schema declares.
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredIdentifiers {
+    /// The `primaryIdentifier` pointers, in the order the schema lists them — which is the
+    /// order their values are joined in where there is more than one.
+    pub primary: &'static [&'static str],
+    /// Each `additionalIdentifiers` set: one entry per SECONDARY identifier, each the
+    /// properties that identifier is made of.
+    pub additional: &'static [&'static [&'static str]],
+}
+
+/// The identifiers `type_name`'s schema declares ([`DECLARED_IDENTIFIERS`]), or `None` for a
+/// type this catalogue states none for.
+pub fn declared_identifiers(type_name: &str) -> Option<DeclaredIdentifiers> {
+    DECLARED_IDENTIFIERS
+        .iter()
+        .find(|(name, _)| *name == type_name)
+        .map(|(_, identifiers)| *identifiers)
 }
 
 #[cfg(test)]
@@ -97,6 +358,86 @@ mod tests {
                 segments.len() == 3 && segments.iter().all(|segment| !segment.is_empty()),
                 "case {type_name:?}: expected three non-empty `::`-separated segments, got \
                  {segments:?}"
+            );
+        }
+    }
+
+    /// RULE: the handler catalogue names each type once, every row names only handlers a
+    /// provider definition schema declares, and the two statements about a type with no
+    /// provider agree — a type is `NON_PROVISIONABLE` exactly when its catalogued handler set
+    /// is missing one of create, read and delete.
+    #[test]
+    fn the_handler_catalogue_and_the_provisioning_class_agree() {
+        let mut seen: Vec<&str> = Vec::new();
+        for (type_name, handlers) in DECLARED_HANDLERS {
+            assert!(
+                !seen.contains(type_name),
+                "case {type_name:?}: the handler catalogue carries it twice"
+            );
+            seen.push(type_name);
+            for declared in *handlers {
+                assert!(
+                    ALL_HANDLERS.contains(declared),
+                    "case {type_name:?}: {declared:?} is not a handler a resource provider \
+                     definition schema declares, expected one of {ALL_HANDLERS:?}"
+                );
+            }
+            let provisionable = PROVISIONING_HANDLERS
+                .iter()
+                .all(|required| handlers.contains(required));
+            assert_eq!(
+                provisionable,
+                !is_non_provisionable(type_name),
+                "case {type_name:?}: the handler set {handlers:?} and the provisioning class \
+                 disagree"
+            );
+        }
+        for type_name in NON_PROVISIONABLE_RESOURCE_TYPES {
+            assert_eq!(
+                declared_handlers(type_name),
+                Some(&[] as &[&str]),
+                "case {type_name:?}: a type with no provider must be catalogued with no \
+                 handler, got {:?}",
+                declared_handlers(type_name)
+            );
+        }
+    }
+
+    /// RULE: a catalogued type is held to its row, and a type the catalogue does not record
+    /// falls open — every handler is taken to be declared for it, so nothing it serves today
+    /// is refused because this catalogue is silent about it.
+    #[test]
+    fn only_a_catalogued_type_is_held_to_its_handler_set() {
+        // The rows differ along which handler is asked for and whether the type declares it:
+        // a type with no list handler, one with no update handler, one that declares every
+        // handler, a type with no provider at all, a type the catalogue does not record, and
+        // a value that is no type name.
+        let cases: &[(&str, &str, bool)] = &[
+            ("AWS::ACMPCA::Certificate", handler::LIST, false),
+            ("AWS::ACMPCA::Certificate", handler::UPDATE, false),
+            ("AWS::ACMPCA::Certificate", handler::READ, true),
+            ("AWS::ACMPCA::CertificateAuthority", handler::LIST, true),
+            ("AWS::ACMPCA::Permission", handler::LIST, false),
+            ("AWS::ACMPCA::Permission", handler::UPDATE, false),
+            ("AWS::ACMPCA::Permission", handler::READ, true),
+            ("AWS::AppRunner::VpcConnector", handler::UPDATE, false),
+            ("AWS::AppRunner::VpcConnector", handler::LIST, true),
+            ("AWS::Bedrock::Guardrail", handler::LIST, true),
+            ("AWS::Bedrock::GuardrailVersion", handler::LIST, false),
+            ("AWS::Scheduler::ScheduleGroup", handler::UPDATE, false),
+            ("AWS::CloudFormation::WaitCondition", handler::READ, false),
+            // Not recorded: every handler falls open.
+            ("AWS::SQS::Queue", handler::LIST, true),
+            ("AWS::Logs::LogGroup", handler::UPDATE, true),
+            ("My::Sample::Resource", handler::CREATE, true),
+            ("", handler::DELETE, true),
+        ];
+        for (type_name, asked, expected) in cases {
+            let actual = declares_handler(type_name, asked);
+            assert_eq!(
+                actual, *expected,
+                "case {type_name:?}/{asked:?}: expected declares_handler {expected}, got \
+                 {actual}"
             );
         }
     }

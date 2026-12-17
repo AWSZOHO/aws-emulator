@@ -34,6 +34,11 @@
 //!   identifier of a resource of this type, for a type whose identifier this emulator
 //!   RECORDS: the parts of a composite one, or the published return value that carries the
 //!   resource's identity;
+//! * `handlers` — one entry per event the type's resource provider answers (`create`,
+//!   `read`, `update`, `delete`, `list`), for a type whose handler block the workspace
+//!   records ([`::service_common::cfn_provisioning`]). That block is what states which
+//!   actions the type supports, so a client that pre-checks capability reads it here and the
+//!   API that acts through those handlers gates on the same record;
 //! * `sourceUrl` — the repository the type's resource provider is published in.
 //!
 //! What it deliberately does NOT carry is anything the emulator does not know:
@@ -48,9 +53,10 @@
 //!   property a resource of such a type is identified by is not something the return-value
 //!   catalogue records — a pointer derived from the type's own name would be a guess, and a
 //!   client addressing a resource by it would name a property the type does not have;
-//! * no `handlers`, because what a handler of one of these types requires — the permissions
-//!   [`schema_handler_permissions`] reads back out of a schema that declares them — is not
-//!   something the return-value catalogue records either;
+//! * no `handlers`, for a type whose handler block the workspace does not record: what a
+//!   handler of such a type requires — the permissions [`schema_handler_permissions`] reads
+//!   back out of a schema that declares them — is not something the return-value catalogue
+//!   records either, and neither is the handler block itself;
 //! * no `description`, which is prose about the type that this emulator holds nowhere —
 //!   the same reason the record's own `Description` member stays absent.
 //!
@@ -124,7 +130,13 @@ pub fn configuration_definition_schema(type_name: &str, properties: &[&str]) -> 
 /// no published properties for, which is a type its registry holds no record for either.
 pub fn resource_type_schema(type_name: &str) -> Option<String> {
     let published = super::template::published_attribute_names(type_name);
-    if published.is_empty() {
+    // A type whose HANDLER BLOCK the workspace records has a defining document here even when
+    // the return-value catalogue carries nothing for it: that block is part of what the type's
+    // publisher declares about it, and a record whose schema is absent cannot be told apart
+    // from a type that is not registered at all.
+    let handlers = ::service_common::cfn_provisioning::declared_handlers(type_name)
+        .unwrap_or_default();
+    if published.is_empty() && handlers.is_empty() {
         return None;
     }
     Some(document(type_name, published).to_string())
@@ -164,6 +176,61 @@ fn document(type_name: &str, published: &[&str]) -> Value {
     }
     if let Some(source_url) = super::registry::aws_published_source_url(type_name) {
         document.insert("sourceUrl".to_string(), Value::String(source_url));
+    }
+    // The SECONDARY identifiers the type's schema declares, where the workspace records any:
+    // each set is a further way a client may name one of its resources, and the API that takes
+    // one reads the same record.
+    let additional = ::service_common::cfn_provisioning::declared_identifiers(type_name)
+        .map_or(&[] as &[&[&str]], |declared| declared.additional);
+    if !additional.is_empty() {
+        if let Some(declared) = document
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+        {
+            for properties in additional {
+                for property in *properties {
+                    define_property(declared, property);
+                }
+            }
+        }
+        document.insert(
+            "additionalIdentifiers".to_string(),
+            Value::Array(
+                additional
+                    .iter()
+                    .map(|properties| {
+                        Value::Array(
+                            properties
+                                .iter()
+                                .map(|property| Value::String(property_pointer(property)))
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    // The events the type's resource provider answers, for a type whose handler block the
+    // workspace records: one entry per declared handler, under the names the provider
+    // definition meta-schema fixes. Each entry is an object because that is the shape the
+    // meta-schema gives a handler — the `permissions` it would carry are not recorded here,
+    // so the entry states that the handler exists and nothing more.
+    //
+    // A type recorded with NO handler gets no member rather than an empty object: such a type
+    // publishes no handler package at all, and an empty `handlers` object would be a claim
+    // about a block its schema does not have.
+    let handlers = ::service_common::cfn_provisioning::declared_handlers(type_name)
+        .unwrap_or_default();
+    if !handlers.is_empty() {
+        document.insert(
+            "handlers".to_string(),
+            Value::Object(
+                handlers
+                    .iter()
+                    .map(|handler| ((*handler).to_string(), json!({})))
+                    .collect(),
+            ),
+        );
     }
     Value::Object(document)
 }
@@ -311,6 +378,17 @@ const UPDATE_HANDLER: &str = "update";
 /// which is why the identifier an IMPORT summary reports is recorded per type
 /// ([`super::import_identifiers`]) wherever the convention would answer something else.
 fn declared_primary_identifier(type_name: &str) -> Vec<String> {
+    // The workspace's own record of the type's `primaryIdentifier`, where it holds one: the
+    // same record Cloud Control API resolves a reference against
+    // ([`::service_common::cfn_provisioning::declared_identifiers`]), so a client that reads
+    // the identifier property off this schema names the property that API takes.
+    if let Some(declared) = ::service_common::cfn_provisioning::declared_identifiers(type_name) {
+        return declared
+            .primary
+            .iter()
+            .map(|property| (*property).to_string())
+            .collect();
+    }
     super::primary_identifier::recorded_identity(type_name)
 }
 

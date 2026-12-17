@@ -37,7 +37,8 @@ mod request_listing;
 
 pub use primary_identifiers::{
     addressed_identifier, compound_identifier_properties, handler_rendered_identifier,
-    identifier_properties, model_identifier, COMPOUND_IDENTIFIER_DELIMITER,
+    identifier_properties, model_identifier, primary_identifier_property,
+    COMPOUND_IDENTIFIER_DELIMITER,
 };
 pub use registry_schema::model_validation_failure;
 pub use reported_instants::reported_instant;
@@ -262,9 +263,56 @@ impl From<&StoredResource> for ResolvedResource {
             type_name: stored.type_name.clone(),
             identifier: stored.identifier.clone(),
             identifier_property: stored.identifier_property.clone(),
-            properties: stored.properties.clone(),
+            properties: stamped_instants(stored),
         }
     }
+}
+
+/// The resource types whose schema declares the INSTANTS the service that owns the resource
+/// stamps on it, with the property each one is reported under: when the resource was created,
+/// and when it was last changed.
+///
+/// Catalog source: the `properties` of each type's resource provider schema that its
+/// `readOnlyProperties` names as a timestamp. A property the OWNING service computes is part
+/// of the model every read reports, and for a type whose resources live in THIS service's own
+/// store the instants the store already records ([`StoredResource::created_at`],
+/// [`StoredResource::updated_at`]) are those values — so the read reports them rather than
+/// leaving a declared property the resource really has out of the model.
+///
+/// A type absent from here declares no such property, so its model is exactly what was
+/// applied.
+const STAMPED_INSTANTS: &[(&str, &str, &str)] =
+    &[("AWS::SecurityAgent::AgentSpace", "CreatedAt", "UpdatedAt")];
+
+/// The resource model `stored` reports, with the instants its type's schema declares filled
+/// in from what the store recorded ([`STAMPED_INSTANTS`]).
+///
+/// Reported at the resolution this API states an instant to, never at the host clock's own
+/// ([`reported_instant`]), the same way every other instant this service reports is.
+fn stamped_instants(stored: &StoredResource) -> Value {
+    let Some((_, created, updated)) = STAMPED_INSTANTS
+        .iter()
+        .find(|(type_name, _, _)| *type_name == stored.type_name)
+    else {
+        return stored.properties.clone();
+    };
+    let mut properties = stored.properties.clone();
+    let Some(model) = properties.as_object_mut() else {
+        return properties;
+    };
+    model.insert((*created).to_string(), rendered_instant(stored.created_at));
+    model.insert((*updated).to_string(), rendered_instant(stored.updated_at));
+    properties
+}
+
+/// An instant as a resource model carries one: the instant this API reports
+/// ([`reported_instant`]), written as the date-time text a document holds.
+fn rendered_instant(at: SystemTime) -> Value {
+    Value::String(
+        reported_instant(at)
+            .fmt(::aws_smithy_types::date_time::Format::DateTime)
+            .unwrap_or_default(),
+    )
 }
 
 /// The work a resource operation request still owes the store.
@@ -1251,7 +1299,14 @@ pub fn resource_segment(type_name: &str) -> &str {
 /// ([`derive_identifier`]): a type name spells an acronym in full where the property
 /// spells it as a word (`AWS::EC2::VPC` carries `VpcId`), and that is a difference in
 /// spelling rather than a different property.
+///
+/// Where the type's schema is RECORDED as pointing `primaryIdentifier` at a property the
+/// convention would not look at ([`primary_identifier_property`]), that property is the only
+/// candidate: the schema's own answer is not a guess to be ranked against one.
 pub fn identifier_property_candidates(type_name: &str) -> Vec<String> {
+    if let Some(recorded) = primary_identifier_property(type_name) {
+        return vec![recorded.to_string()];
+    }
     let resource = resource_segment(type_name);
     vec![
         format!("{resource}Name"),
@@ -1334,7 +1389,14 @@ pub fn derive_identifier(properties: &Value, type_name: &str) -> DerivedIdentifi
     }
     DerivedIdentifier::Assigned {
         property: assigned_identifier_property(type_name),
-        identifier: mint_token(),
+        // The form the OWNING service mints an identifier of this type in: the kind of
+        // resource it stamps into one, where it stamps one
+        // ([`primary_identifiers::minted_identifier_prefix`]), around the drawn value.
+        identifier: format!(
+            "{}{}",
+            primary_identifiers::minted_identifier_prefix(type_name),
+            mint_token()
+        ),
     }
 }
 
@@ -1821,6 +1883,7 @@ const REGISTERED_NAMESPACES: &[&str] = &[
     "AWS::AutoScalingPlans",
     "AWS::Backup",
     "AWS::Batch",
+    "AWS::Bedrock",
     "AWS::Budgets",
     "AWS::CE",
     "AWS::Cassandra",
@@ -1971,7 +2034,9 @@ const REGISTERED_NAMESPACES: &[&str] = &[
     "AWS::SSMIncidents",
     "AWS::SSO",
     "AWS::SageMaker",
+    "AWS::Scheduler",
     "AWS::SecretsManager",
+    "AWS::SecurityAgent",
     "AWS::SecurityHub",
     "AWS::ServiceCatalog",
     "AWS::ServiceCatalogAppRegistry",
@@ -2016,18 +2081,45 @@ pub fn type_is_registered(type_name: &str) -> bool {
         .is_some_and(|namespace| REGISTERED_NAMESPACES.contains(&namespace.as_str()))
 }
 
-/// Whether a resource type's provider publishes handlers for this service to call at all.
+/// Whether a resource type's provider publishes the handler the ACTION `action` would call.
 ///
 /// Cloud Control API acts on a resource ONLY through the handlers the resource type's
 /// provider publishes — "the necessary permissions for each event handler are defined in
 /// the handlers section of the resource type definition schema"
-/// (`CreateResource$RoleArn`) — so a type whose provider publishes none of them, the
-/// provisioning class the CloudFormation registry reports as `NON_PROVISIONABLE`, has
-/// nothing for any action of this service to run. Which types those are is
-/// [`::service_common::cfn_provisioning`]'s to answer, so the registry that REPORTS the
-/// class and this service, which REFUSES the action, cannot disagree about one type.
-pub fn type_supports_actions(type_name: &str) -> bool {
-    !::service_common::cfn_provisioning::is_non_provisionable(type_name)
+/// (`CreateResource$RoleArn`) — so every action is gated on the ONE handler it would call:
+/// a type whose provider declares no `list` handler has nothing for `ListResources` to run,
+/// one that declares no `update` handler has nothing for `UpdateResource` to run, and a type
+/// whose provider declares none of them at all — the provisioning class the CloudFormation
+/// registry reports as `NON_PROVISIONABLE` — has nothing for any action of this service.
+///
+/// WHICH handlers a type declares is [`::service_common::cfn_provisioning`]'s to answer, so
+/// the registry that REPORTS the type's `handlers` block and this service, which REFUSES the
+/// action, cannot disagree about one type. A type whose block that catalogue does not record
+/// supports every action, which is how every type of this emulator was served before any
+/// block was recorded.
+pub fn type_supports_action(type_name: &str, action: &str) -> bool {
+    let Some(handler) = action_handler(action) else {
+        return true;
+    };
+    ::service_common::cfn_provisioning::declares_handler(type_name, handler)
+}
+
+/// The handler an action of this service calls: the `handlers` entry a type's resource
+/// provider declares it under.
+///
+/// `None` for anything that is not one of this service's five resource actions, which names
+/// no handler to look for.
+fn action_handler(action: &str) -> Option<&'static str> {
+    use ::service_common::cfn_provisioning::handler;
+
+    match action {
+        OPERATION_CREATE => Some(handler::CREATE),
+        ACTION_READ => Some(handler::READ),
+        OPERATION_UPDATE => Some(handler::UPDATE),
+        OPERATION_DELETE => Some(handler::DELETE),
+        ACTION_LIST => Some(handler::LIST),
+        _ => None,
+    }
 }
 
 /// The `READ` action, which `GetResource` performs: the action names this service refuses
@@ -2265,12 +2357,26 @@ const PROPERTY_POINTER_PREFIX: &str = "/properties/";
 /// cannot change while the resource stays the same resource. That is what
 /// [`create_only_properties`] adds for every type, catalogued or not.
 const CREATE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
+    // An api's name and every member of an import are settled when API Gateway makes it:
+    // `apigateway:PATCH` carries no operation for them, so a patch that would change one asks
+    // for a different api.
+    (
+        "AWS::ApiGateway::RestApi",
+        &["Body", "BodyS3Location", "CloneFrom", "Parameters"],
+    ),
     // An api's PROTOCOL is settled when API Gateway v2 makes it: `UpdateApi` carries no
     // member for it, so a patch that would change it asks for a different api.
     ("AWS::ApiGatewayV2::Api", &["ProtocolType"]),
     ("AWS::CloudFormation::Stack", &["StackName"]),
     ("AWS::CloudWatch::Alarm", &["AlarmName"]),
     ("AWS::DynamoDB::Table", &["TableName", "KeySchema"]),
+    // A key pair's material is settled when Amazon EC2 makes it: the name the pair answers to,
+    // the type of key it is of, the encoding its private half was handed back in and the
+    // public key an imported pair was made from are each a property of that one act.
+    (
+        "AWS::EC2::KeyPair",
+        &["KeyName", "KeyType", "KeyFormat", "PublicKeyMaterial"],
+    ),
     ("AWS::EC2::VPC", &["CidrBlock", "Ipv4IpamPoolId"]),
     ("AWS::Kinesis::Stream", &["Name"]),
     ("AWS::Logs::LogGroup", &["LogGroupName"]),
@@ -2330,16 +2436,27 @@ pub fn not_updatable_message(properties: &[&str]) -> String {
 /// A read-only property is one the OWNING service computes: it is part of the model every
 /// read reports, and no desired state or patch may set it ([`read_only_properties`]).
 const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
+    ("AWS::ApiGateway::RestApi", &["RestApiId", "RootResourceId"]),
     ("AWS::ApiGatewayV2::Api", &["ApiEndpoint", "ApiId", "ExecuteApiArn"]),
+    ("AWS::AppConfig::Application", &["ApplicationId"]),
+    (
+        "AWS::AppConfig::ConfigurationProfile",
+        &["ConfigurationProfileId", "KmsKeyArn"],
+    ),
+    ("AWS::AppConfig::Environment", &["EnvironmentId"]),
+    ("AWS::AppConfig::HostedConfigurationVersion", &["VersionNumber"]),
+    ("AWS::Scheduler::ScheduleGroup", &["Arn", "CreationDate", "LastModificationDate", "State"]),
     ("AWS::CloudFormation::Stack", &["StackId", "ChangeSetId", "CreationTime", "Description", "LastUpdateTime", "Outputs", "ParentId", "RootId", "StackStatus", "StackStatusReason"]),
     ("AWS::CloudWatch::Alarm", &["Arn"]),
     ("AWS::DynamoDB::Table", &["Arn", "StreamArn"]),
+    ("AWS::EC2::KeyPair", &["KeyPairId", "KeyFingerprint"]),
     ("AWS::IAM::ManagedPolicy", &["PolicyArn", "PolicyId", "AttachmentCount", "CreateDate", "DefaultVersionId", "IsAttachable", "PermissionsBoundaryUsageCount", "UpdateDate"]),
     ("AWS::Lambda::Function", &["Arn", "SnapStartResponse"]),
     ("AWS::Logs::LogGroup", &["Arn"]),
     ("AWS::S3::Bucket", &["Arn", "DomainName", "DualStackDomainName", "RegionalDomainName", "WebsiteURL"]),
     ("AWS::SecretsManager::Secret", &["Id"]),
     ("AWS::SNS::Topic", &["TopicArn"]),
+    ("AWS::SecurityAgent::AgentSpace", &["AgentSpaceId", "CreatedAt", "UpdatedAt"]),
     ("AWS::SQS::Queue", &["Arn", "QueueUrl"]),
     // A parameter's own ARN, which Systems Manager builds from the Region and the name and
     // no caller supplies ([`native::parameters`]).
@@ -2408,6 +2525,16 @@ fn invalid_patch_update_message(classification: &str, properties: &[&str]) -> St
 /// and no read reports, while the structure that holds it is part of the model either way.
 /// That is the form an entry keeps here, and [`reported_model`] is what applies it.
 const WRITE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
+    // `AWS::ApiGateway::RestApi`: the OpenAPI definition an api is imported from, where that
+    // document lives, how warnings and extension parameters are handled, the mode an import is
+    // applied in and the api a create clones — none of which `apigateway:GetRestApi`, the call
+    // the type's read handler reads an api with, reports. The set is the provider's own
+    // (`native::rest_apis`), which is the module that reads a model of the type property by
+    // property, so the two cannot name different properties.
+    (
+        "AWS::ApiGateway::RestApi",
+        native::REST_API_IMPORT_PROPERTIES,
+    ),
     // `AWS::ApiGatewayV2::Api`: the OpenAPI definition an api is imported from and how that
     // document is read, and the `RouteKey`, `Target` and `CredentialsArn` of a quick-create
     // api — none of which `apigatewayv2:GetApi`, the call the type's read handler reads an
@@ -2423,6 +2550,14 @@ const WRITE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
             "RouteKey",
             "Target",
         ],
+    ),
+    // `AWS::AppConfig::HostedConfigurationVersion`: the version a declaration states it was
+    // created AGAINST, which `appconfig:GetHostedConfigurationVersion` — the call the type's
+    // read handler reads a version with — does not report: that call answers the version the
+    // profile actually gave it.
+    (
+        "AWS::AppConfig::HostedConfigurationVersion",
+        &["LatestVersionNumber"],
     ),
     // `AWS::CloudFormation::Stack`: a stack's own read reports neither the template it was
     // deployed from nor the policy document it carries, so neither is in the model a patch
@@ -2796,13 +2931,76 @@ pub fn request_summary(record: &RequestRecord) -> crate::ops::types::ProgressEve
 /// The `ResourceDescription` one stored resource reports as.
 ///
 /// Shared by `GetResource` and `ListResources`, so the two cannot report different
-/// properties for one resource.
+/// properties for one resource. A LISTING reports the narrower projection
+/// [`listed_resource_description`] builds from the same resource.
 pub fn resource_description(
     resolved: &ResolvedResource,
 ) -> crate::ops::types::ResourceDescription {
     crate::ops::types::ResourceDescription {
         identifier: Some(resolved.identifier.clone()),
         properties: Some(rendered_properties(&resolved.type_name, &resolved.properties)),
+    }
+}
+
+/// The resource types whose LIST handler answers each resource's WHOLE model rather than its
+/// identity alone.
+///
+/// Catalog source: the call each type's list handler makes on the OWNING service. The handler
+/// of most types enumerates identities — `ListResources` is the cheap inventory and
+/// `GetResource` the authoritative read — but a handler whose owning service answers a whole
+/// record per entry has the whole record to report and reports it:
+/// `scheduler:ListScheduleGroups` answers each group's summary (its ARN, its state and the
+/// instants it carries), `apigateway:GetRestApis` answers each api's own record and
+/// `logs:DescribeLogGroups` answers each group's whole record, so none of those handlers has
+/// anything left to fetch and the listing carries what it got.
+///
+/// A type absent from here is listed as its identity, which is what the generated resource
+/// provider's list handler answers.
+const LISTED_IN_FULL: &[&str] = &[
+    "AWS::ApiGateway::RestApi",
+    "AWS::Logs::LogGroup",
+    "AWS::Scheduler::ScheduleGroup",
+];
+
+/// The `ResourceDescription` one resource reports as in a LISTING of its type.
+///
+/// A listing is the resource type's own LIST handler answering, and what that handler answers
+/// for each resource is its IDENTITY: `ResourceDescription.Identifier` is "the primary
+/// identifier for the resource", and the rest of the model is what `GetResource` "can be used
+/// to return information about" — so a listing reports each row's `Properties` as the
+/// properties the type's schema points `primaryIdentifier` at and nothing else, and a caller
+/// that wants the whole model reads the resource. A type whose list handler answers the whole
+/// record is the exception, and [`LISTED_IN_FULL`] is where it is stated.
+///
+/// Held apart from [`resource_description`] for exactly that reason: a client that
+/// distinguishes the cheap enumeration from the authoritative read has to be able to, and a
+/// listing that carried the stored model for every type would report properties no listing of
+/// the real service populates.
+///
+/// The properties are read off the resource's own model by the name the type's schema spells
+/// them with, IGNORING ASCII case the way every other reading of an identifier property does
+/// ([`property_named`]); a property the model does not carry is left out rather than reported
+/// empty, because the listing reports what the resource holds.
+pub fn listed_resource_description(
+    resolved: &ResolvedResource,
+) -> crate::ops::types::ResourceDescription {
+    if LISTED_IN_FULL.contains(&resolved.type_name.as_str()) {
+        return resource_description(resolved);
+    }
+    let mut projected = ::serde_json::Map::new();
+    for property in identifier_properties(&resolved.type_name, &resolved.identifier_property) {
+        if let Some((spelled, value)) = property_named(&resolved.properties, &property) {
+            projected.insert(spelled, value.clone());
+        }
+    }
+    crate::ops::types::ResourceDescription {
+        identifier: Some(resolved.identifier.clone()),
+        // Projected through the same schema rendering every reported model goes through, so a
+        // property the schema keeps out of the model is out of a listing too.
+        properties: Some(rendered_properties(
+            &resolved.type_name,
+            &Value::Object(projected),
+        )),
     }
 }
 

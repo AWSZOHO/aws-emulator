@@ -1,25 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! An action against a resource type NO RESOURCE PROVIDER stands behind.
+//! An action a resource type's provider publishes NO HANDLER for.
 //!
 //! The rule every case here holds the service to: **Cloud Control API acts on a resource
-//! only through the handlers the resource type's provider publishes, so a type whose
-//! provider publishes none of them — the provisioning class the CloudFormation registry
-//! reports as `NON_PROVISIONABLE`, "the resource type doesn't include create, read, and
-//! delete handlers, and therefore can't actually be provisioned" — has no handler for any
-//! action to call, and every action against it is refused with the modelled
-//! `UnsupportedActionException` (HTTP 405) naming the type the request carried and the
-//! action the operation performs; a type a provider DOES stand behind is served as
-//! before.**
+//! only through the handlers the resource type's provider publishes, so every action is
+//! gated on the ONE handler it would call — `create`, `read`, `update`, `delete` or `list` —
+//! and an action whose handler the type does not declare is refused with the modelled
+//! `UnsupportedActionException`, naming the type the request carried and the action the
+//! operation performs, before the identifier or the desired state the request names is
+//! resolved and before any handler runs; every action whose handler the type DOES declare is
+//! served as before.**
 //!
-//! The first table is one row per `(type, operation)` pair: every type in that class
-//! (`service_common::cfn_provisioning::NON_PROVISIONABLE_RESOURCE_TYPES`, the one catalogue
-//! the registry reports the class from, so this suite cannot target a type the registry
-//! publishes differently) against every operation of this service that names a `TypeName`.
-//! The rows differ in the desired state and the identifier they carry too, because the
-//! refusal is reached before either is resolved. The second table is the positive control —
-//! including a type from the SAME namespace as the refused ones, so what is asserted is a
-//! rule about the TYPE rather than about its namespace.
+//! The handler block of each type is `service_common::cfn_provisioning`'s record, the one
+//! catalogue the registry reports a type's `handlers` from, so this suite cannot target a
+//! type the registry publishes differently.
+//!
+//! The first table is one row per `(type, operation)` pair over the types whose provider
+//! declares NO handler at all — the provisioning class the CloudFormation registry reports as
+//! `NON_PROVISIONABLE`, "the resource type doesn't include create, read, and delete handlers,
+//! and therefore can't actually be provisioned" — so every one of the five actions is
+//! refused. The rows differ in the desired state and the identifier they carry too, because
+//! the refusal is reached before either is resolved. The second table is the heart of the
+//! rule: types that declare SOME handlers, each asked for one action it declares and one it
+//! does not. The third is the positive control — including a type from the SAME namespace as
+//! the refused ones, so what is asserted is a rule about the TYPE rather than about its
+//! namespace.
+//!
+//! The STATUS is 400 rather than the `@httpError 405` the model annotates the shape with:
+//! the recorded wire responses of this service carry 400 for it, and the wire is the truth
+//! about the wire (`crate::scaffolded`'s `wire_status`).
 
 use serde_json::{json, Value};
 
@@ -49,6 +58,34 @@ fn identifiers() -> Vec<&'static str> {
         "stack/whatever/0123456789abcdef",
         "WhateverTheCallerHappenedToName",
     ]
+}
+
+/// The status this service answers an unsupported action with: the recorded wire status,
+/// which is not the `@httpError 405` the model annotates the shape with.
+const UNSUPPORTED_ACTION_STATUS: u16 = 400;
+
+/// Check that `body` is the refusal of `action` against `type_name`, answered with the status
+/// this service answers one with.
+fn assert_unsupported(status: u16, body: &Value, type_name: &str, action: &str, case: &str) {
+    assert_eq!(
+        status, UNSUPPORTED_ACTION_STATUS,
+        "case {case:?}: expected HTTP {UNSUPPORTED_ACTION_STATUS}, got {status} with body \
+         {body:?}"
+    );
+    assert!(
+        code(body).contains("UnsupportedActionException"),
+        "case {case:?}: expected UnsupportedActionException, got {:?}",
+        code(body)
+    );
+    assert_eq!(
+        message(body),
+        format!("Resource type {type_name} does not support {action} action"),
+        "case {case:?}: unexpected wording"
+    );
+    assert!(
+        progress(body).is_null(),
+        "case {case:?}: a refused request mints no resource operation, got {body:?}"
+    );
 }
 
 #[tokio::test]
@@ -104,24 +141,93 @@ async fn every_action_against_a_type_with_no_provider_is_unsupported() {
         ];
         for (operation, action, (status, body)) in answers {
             let case = format!("{type_name} ({operation})");
-            assert_eq!(
-                status, 405,
-                "case {case:?}: expected HTTP 405, got {status} with body {body:?}"
-            );
-            assert!(
-                code(&body).contains("UnsupportedActionException"),
-                "case {case:?}: expected UnsupportedActionException, got {:?}",
-                code(&body)
-            );
-            assert_eq!(
-                message(&body),
-                format!("Resource type {type_name} does not support {action} action"),
-                "case {case:?}: unexpected wording"
-            );
-            assert!(
-                progress(&body).is_null(),
-                "case {case:?}: a refused request mints no resource operation, got {body:?}"
-            );
+            assert_unsupported(status, &body, type_name, action, &case);
+        }
+    }
+}
+
+/// Which operation of this service performs `action`, called against `type_name`.
+async fn answer_for(emulator: &Emulator, type_name: &str, action: &str) -> (u16, Value) {
+    match action {
+        "CREATE" => {
+            emulator
+                .create(type_name, &json!({ "Name": "whatever" }), None)
+                .await
+        }
+        "READ" => emulator.get(type_name, "does-not-matter").await,
+        "LIST" => {
+            emulator
+                .cc(
+                    "ListResources",
+                    Emulator::list_request(type_name, None, None, None),
+                )
+                .await
+        }
+        "UPDATE" => {
+            emulator
+                .update(type_name, "does-not-matter", &inert_patch(), None)
+                .await
+        }
+        "DELETE" => emulator.delete(type_name, "does-not-matter").await,
+        other => panic!("{other} is not an action this service performs"),
+    }
+}
+
+#[tokio::test]
+async fn an_action_whose_handler_the_type_does_not_declare_is_unsupported() {
+    let emulator = Emulator::new();
+    // One row per recorded type that declares SOME handlers, taken from the catalogue the
+    // registry reports a type's `handlers` from — so the rows differ along the type, its
+    // namespace, and WHICH handler is the missing one (no `list`, no `update`, or neither).
+    // Every action the row's type does not declare must be refused, and every action it does
+    // declare must NOT be: the gate is about the one handler the action calls.
+    let recorded: Vec<(&str, &'static [&'static str])> = [
+        "AWS::ACMPCA::Certificate",
+        "AWS::ACMPCA::CertificateAuthority",
+        "AWS::ACMPCA::CertificateAuthorityActivation",
+        "AWS::ACMPCA::Permission",
+        "AWS::AppConfig::Deployment",
+        "AWS::AppConfig::HostedConfigurationVersion",
+        "AWS::AppRunner::VpcConnector",
+        "AWS::AppStream::AppBlock",
+        "AWS::Bedrock::Guardrail",
+        "AWS::Bedrock::GuardrailVersion",
+        "AWS::Scheduler::ScheduleGroup",
+    ]
+    .into_iter()
+    .map(|type_name| {
+        let handlers = ::service_common::cfn_provisioning::declared_handlers(type_name)
+            .unwrap_or_else(|| panic!("{type_name} must have a recorded handler block"));
+        (type_name, handlers)
+    })
+    .collect();
+
+    // The action each handler name is the handler of, which is what the refusal names.
+    let actions: &[(&str, &str)] = &[
+        ("create", "CREATE"),
+        ("read", "READ"),
+        ("update", "UPDATE"),
+        ("delete", "DELETE"),
+        ("list", "LIST"),
+    ];
+
+    for (type_name, handlers) in recorded {
+        assert!(
+            !handlers.is_empty(),
+            "case {type_name:?}: this table is about types that declare SOME handlers"
+        );
+        for (handler, action) in actions {
+            let case = format!("{type_name} ({action})");
+            let (status, body) = answer_for(&emulator, type_name, action).await;
+            if handlers.contains(handler) {
+                assert!(
+                    !code(&body).contains("UnsupportedActionException"),
+                    "case {case:?}: the type declares the {handler} handler, so the action \
+                     must not be refused as unsupported, got {body:?}"
+                );
+            } else {
+                assert_unsupported(status, &body, type_name, action, &case);
+            }
         }
     }
 }

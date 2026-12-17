@@ -35,6 +35,89 @@ use super::*;
 /// `GetResource`/`UpdateResource`/`DeleteResource` take it back in.
 pub const COMPOUND_IDENTIFIER_DELIMITER: char = '|';
 
+/// The property a resource type's schema points its SINGLE `primaryIdentifier` pointer at,
+/// for the types where that property is NOT the one the name convention would pick.
+///
+/// Catalog source: the `primaryIdentifier` of each type's published resource provider
+/// definition schema, with the `/properties/` prefix dropped. The convention
+/// [`super::identifier_property_candidates`] falls back to answers "which property would a
+/// type name after its own resource", which is the right answer across most of the registry
+/// and the wrong one wherever a schema points somewhere else: `AWS::EC2::KeyPair` is
+/// identified by `/properties/KeyName` and has no `KeyPairName` at all, so a resource of it
+/// addressed by the convention's answer would be addressed by a property the type does not
+/// have — and a create would mint an identifier of its own beside the name the request
+/// supplied.
+///
+/// A type absent from here is identified by the convention, which is what it is for, unless
+/// the workspace's own record of the type's `primaryIdentifier` states it
+/// ([`::service_common::cfn_provisioning::declared_identifiers`]) — the record the registry
+/// reports that member from, which [`primary_identifier_property`] reads first so the two
+/// cannot name different properties. A type a PROVIDER stands behind states the same property
+/// itself ([`super::native::NativeResourceProvider::identifier_property`]), and nothing may
+/// make the two disagree: one type identified two ways is one resource under two handles.
+const PRIMARY_IDENTIFIER_PROPERTIES: &[(&str, &str)] =
+    &[("AWS::SecurityAgent::AgentSpace", "AgentSpaceId")];
+
+/// The prefix the OWNING service writes at the front of an identifier it MINTS, for the types
+/// whose minted identifier carries one.
+///
+/// Catalog source: the identifiers each owning service is recorded assigning. A service that
+/// mints a resource's identifier generally stamps the kind of resource into it — an agent
+/// space answers to `as-<uuid>` — so an identifier without that stamp is one no call of that
+/// service would take back. A type absent from here is minted without a prefix.
+const MINTED_IDENTIFIER_PREFIXES: &[(&str, &str)] =
+    &[("AWS::SecurityAgent::AgentSpace", "as-")];
+
+/// The prefix an identifier this service MINTS for `type_name` carries
+/// ([`MINTED_IDENTIFIER_PREFIXES`]), or the empty string for a type whose minted identifier
+/// carries none.
+pub fn minted_identifier_prefix(type_name: &str) -> &'static str {
+    MINTED_IDENTIFIER_PREFIXES
+        .iter()
+        .find(|(name, _)| *name == type_name)
+        .map_or("", |(_, prefix)| *prefix)
+}
+
+/// The property `type_name`'s schema points its single `primaryIdentifier` pointer at, where
+/// that is recorded ([`PRIMARY_IDENTIFIER_PROPERTIES`]); `None` for every other type, whose
+/// identifier property the name convention answers.
+pub fn primary_identifier_property(type_name: &str) -> Option<&'static str> {
+    // The workspace's own record of the type's `primaryIdentifier`, where it holds one: the
+    // registry REPORTS that member and this service RESOLVES a reference against it, so the
+    // two read one record ([`::service_common::cfn_provisioning`]).
+    if let Some(declared) = ::service_common::cfn_provisioning::declared_identifiers(type_name) {
+        if let [single] = declared.primary {
+            return Some(single);
+        }
+    }
+    PRIMARY_IDENTIFIER_PROPERTIES
+        .iter()
+        .find(|(name, _)| *name == type_name)
+        .map(|(_, property)| *property)
+}
+
+/// The SECONDARY identifiers a resource type's schema declares, by `TypeName` — the
+/// properties a request may address one of its resources by BESIDE the primary identifier.
+///
+/// Catalog source: the `additionalIdentifiers` list of each type's published resource provider
+/// definition schema, with the `/properties/` prefix of each pointer dropped.
+/// `GetResource$Identifier` admits "any secondary identifier defined for the resource type in
+/// its resource schema" alongside the primary one, and that admission is what this catalogue
+/// is: a type whose own service addresses a resource by a name as well as by the id it minted
+/// publishes that name as a secondary identifier, so a client that holds the name can read,
+/// update and delete the resource without first looking its id up.
+///
+/// A type absent from here declares none, so its primary identifier is the whole set a
+/// reference can name.
+const _ADDITIONAL_IDENTIFIERS_LIVE_IN_THE_WORKSPACE_RECORD: () = ();
+
+/// The properties `type_name`'s schema declares as SECONDARY identifiers
+/// ([`ADDITIONAL_IDENTIFIERS`]), or none where it declares no such identifier.
+fn additional_identifier_properties(type_name: &str) -> &'static [&'static [&'static str]] {
+    ::service_common::cfn_provisioning::declared_identifiers(type_name)
+        .map_or(&[], |declared| declared.additional)
+}
+
 /// The properties a resource type's registry schema points `primaryIdentifier` at, for the
 /// types whose identifier is made of MORE THAN ONE of them — in the order the schema lists
 /// the pointers, which is the order their values are joined in.
@@ -106,6 +189,14 @@ const WAFV2_ENTITY_IDENTIFIER: &[&str] = &["Name", "Id", "Scope"];
 /// identifier is made of several of them; `None` for every other type, whose identifier is
 /// the value of one property.
 pub fn compound_identifier_properties(type_name: &str) -> Option<&'static [&'static str]> {
+    // The workspace's own record of the type's `primaryIdentifier`, for the same reason
+    // [`primary_identifier_property`] reads it: one record, read by the registry that reports
+    // the member and by this service, which resolves a reference against it.
+    if let Some(declared) = ::service_common::cfn_provisioning::declared_identifiers(type_name) {
+        if declared.primary.len() > 1 {
+            return Some(declared.primary);
+        }
+    }
     COMPOUND_PRIMARY_IDENTIFIERS
         .iter()
         .find(|(name, _)| *name == type_name)
@@ -229,11 +320,18 @@ pub fn handler_rendered_identifier(type_name: &str, identifier: &str) -> String 
 ///   others: a property that does not identify a resource of the type is refused rather
 ///   than resolved as if it did.
 ///
-/// The identifier a JSON object may name is the type's PRIMARY one. `GetResource$Identifier`
-/// also admits "any secondary identifier defined for the resource type in its resource
-/// schema", and no type of this emulator declares one — no schema it serves carries
-/// `additionalIdentifiers` — so the primary identifier is the whole set a reference can name
-/// here, and the refusals below list exactly it.
+/// The identifier a JSON object may name is the type's PRIMARY one, or any SECONDARY
+/// identifier its schema declares: `GetResource$Identifier` admits "any secondary identifier
+/// defined for the resource type in its resource schema" beside the primary one, and the
+/// workspace's record of each type's `additionalIdentifiers` is what it declares there
+/// ([`additional_identifier_properties`]). A secondary identifier names the resource only in
+/// the JSON form — the bare string form is the PRIMARY identifier, so a secondary identifier
+/// written as one identifies nothing — which is why the admission is read here, where the two
+/// forms are told apart. The value a secondary identifier carries is translated into the
+/// primary identifier by the type's own provider, which is where the two are joined
+/// ([`native::NativeResourceProvider::identifier_of_secondary`]); a value that provider
+/// resolves to nothing is carried on as it was, so the read reports a resource that cannot be
+/// found rather than a reference the caller may not use.
 ///
 /// `assigned_property` is the property the OWNING service's provider holds a single-pointer
 /// type's identifier under, where one stands behind the type ([`native`]'s
@@ -241,6 +339,7 @@ pub fn handler_rendered_identifier(type_name: &str, identifier: &str) -> String 
 /// the ones the type's own name convention gives it
 /// ([`super::identifier_property_candidates`]).
 pub fn addressed_identifier(
+    native: &NativeResources,
     type_name: &str,
     reference: &str,
     assigned_property: Option<&str>,
@@ -258,8 +357,35 @@ pub fn addressed_identifier(
                 .take(1)
                 .collect(),
         };
+        // A reference may name the type's primary identifier or ONE of its secondary
+        // identifiers, and exactly one of them: an object whose entries are a declared
+        // secondary identifier's properties names THAT identifier, and the resource it names
+        // is the one the type's provider resolves it to.
+        let secondary = additional_identifier_properties(type_name)
+            .iter()
+            .find(|properties| names_exactly(&named, properties));
+        if let Some(properties) = secondary {
+            let mut segments = Vec::with_capacity(properties.len());
+            for property in *properties {
+                let carried = named
+                    .iter()
+                    .find(|(named, _)| named.eq_ignore_ascii_case(property))
+                    .and_then(|(_, value)| identifier_text(value));
+                match carried {
+                    Some(segment) => segments.push(segment),
+                    None => return Err(json_identifier_message(type_name, &declared)),
+                }
+            }
+            let value = segments.join(&COMPOUND_IDENTIFIER_DELIMITER.to_string());
+            return Ok(native
+                .provider(type_name)
+                .and_then(|provider| {
+                    provider.identifier_of_secondary(properties.first().copied()?, &value)
+                })
+                .unwrap_or(value));
+        }
         // "You must specify exactly one identifier … and no additional properties": the
-        // object names the identifier's properties and nothing else, so an entry that is
+        // object names ONE identifier's properties and nothing else, so an entry that is
         // not one of them makes the whole object name no identifier.
         let accepted: Vec<String> = match (pointers, assigned_property) {
             (None, None) => super::identifier_property_candidates(type_name),
@@ -272,7 +398,7 @@ pub fn addressed_identifier(
                     .any(|accepted| accepted.eq_ignore_ascii_case(property))
             })
         {
-            return Err(json_identifier_message(&declared));
+            return Err(json_identifier_message(type_name, &declared));
         }
         let mut segments = Vec::with_capacity(declared.len());
         for property in &declared {
@@ -289,7 +415,7 @@ pub fn addressed_identifier(
             };
             match carried {
                 Some(segment) => segments.push(segment),
-                None => return Err(json_identifier_message(&declared)),
+                None => return Err(json_identifier_message(type_name, &declared)),
             }
         }
         return Ok(segments.join(&COMPOUND_IDENTIFIER_DELIMITER.to_string()));
@@ -324,19 +450,39 @@ fn malformed_identifier(reference: &str, properties: &[&str]) -> String {
 /// own, and nothing beside it.
 ///
 /// The identifiers are listed as a list OF identifiers, each the pointers one of them is
-/// made of, because a type may declare more than one way to be addressed; a type of this
-/// emulator declares the one its `primaryIdentifier` does, and no secondary identifier, so
-/// the list carries that one.
+/// made of, because a type may declare more than one way to be addressed: its
+/// `primaryIdentifier` and each set of its `additionalIdentifiers`
+/// ([`additional_identifier_properties`]), which is exactly what a caller may send instead.
 ///
 /// Every word of the template but the pointer list is FIXED text, the closing clause
 /// included: it is what states what is disallowed, so a caller reading the refusal learns
 /// that nothing may be specified beside the one identifier.
-fn json_identifier_message(declared: &[String]) -> String {
+fn json_identifier_message(type_name: &str, declared: &[String]) -> String {
+    let mut sets = vec![pointer_list(declared.iter().cloned())];
+    for secondary in additional_identifier_properties(type_name) {
+        sets.push(pointer_list(
+            secondary.iter().map(|property| (*property).to_string()),
+        ));
+    }
     format!(
         "When specifying the identifier as JSON, you must specify exactly one identifier \
-         from [[{}]], and no additional properties can be specified",
-        pointer_list(declared.iter().cloned())
+         from [{}], and no additional properties can be specified",
+        sets.iter()
+            .map(|set| format!("[{set}]"))
+            .collect::<Vec<String>>()
+            .join(", ")
     )
+}
+
+/// Whether `named` carries exactly the properties `properties` names and no others, ignoring
+/// ASCII case the way every other reading of an identifier property does.
+fn names_exactly(named: &[(String, Value)], properties: &[&str]) -> bool {
+    named.len() == properties.len()
+        && properties.iter().all(|property| {
+            named
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(property))
+        })
 }
 
 /// The properties as the pointers a type's schema spells them with, comma-separated — the
@@ -623,8 +769,11 @@ mod tests {
                      can be specified"),
             ),
         ];
+        // No provider stands behind any of the types above in this unit's engine, so every
+        // reference resolves against the schema alone — which is what these rows are about.
+        let native = NativeResources::for_engine(&());
         for (case, type_name, assigned, reference, expected) in rows {
-            let resolved = addressed_identifier(type_name, reference, assigned);
+            let resolved = addressed_identifier(&native, type_name, reference, assigned);
             match expected {
                 Ok(identifier) => assert_eq!(
                     resolved.as_deref(),

@@ -377,10 +377,14 @@ async fn a_listing_reports_the_functions_aws_lambda_holds() {
     );
     for description in descriptions(&listed) {
         let properties = properties_of(&description);
-        assert!(
-            properties.get(CODE) == Some(&json!({})) && properties.get(ARN).is_some(),
-            "expected a listed function to carry its readable properties and an empty {CODE}, \
-             got {properties:?}"
+        // A listing is the type's LIST handler answering, which reports each row's IDENTITY:
+        // the property the schema points `primaryIdentifier` at and nothing else — the
+        // configuration and the empty `Code` are what a read of the function reports.
+        assert_eq!(
+            properties,
+            json!({ FUNCTION_NAME: text(&description, "Identifier") }),
+            "expected a listed function to carry its primary identifier alone, got \
+             {properties:?}"
         );
     }
 }

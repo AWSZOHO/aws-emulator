@@ -242,11 +242,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The registry's record also says whether the type has a provider to run at all:
-        // a type whose provider publishes no create, read or delete handler has nothing
-        // this create could call, so the action is refused as one the type does not
-        // support rather than accepted and then failed by a handler that does not exist.
-        if !crate::state::type_supports_actions(&input.type_name) {
+        // The registry's record also names the handlers the type's provider publishes: a
+        // type that declares no CREATE handler has nothing this operation could call, so the
+        // action is refused as one the type does not support — before the desired state is
+        // read and before any handler runs, rather than accepted and then failed by a handler
+        // that does not exist.
+        if !crate::state::type_supports_action(&input.type_name, crate::state::OPERATION_CREATE) {
             return Err(CreateResourceErrorModeled::UnsupportedActionException(
                 UnsupportedActionException {
                     message: Some(crate::state::unsupported_action_message(

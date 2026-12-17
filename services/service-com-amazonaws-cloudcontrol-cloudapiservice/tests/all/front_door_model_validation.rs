@@ -56,6 +56,15 @@ fn keyword_failure(pointer: &str, keyword: &str) -> String {
     )
 }
 
+/// The diagnostic it states a value outside a LENGTH bound with: the bound the keyword states
+/// and the length the value carries.
+fn length_failure(pointer: &str, keyword: &str, bound: usize, actual: usize) -> String {
+    format!(
+        "Model validation failed ({ROOT}/{pointer}: expected {keyword}: {bound}, actual: \
+         {actual})"
+    )
+}
+
 /// The diagnostic it states a value outside a published set with.
 fn enum_failure(pointer: &str) -> String {
     format!(
@@ -110,13 +119,13 @@ async fn a_value_outside_a_schema_constraint_is_refused_by_the_call_itself() {
             "a log group name of nothing at all".to_string(),
             LOG_GROUP,
             json!({ "LogGroupName": "" }),
-            keyword_failure("LogGroupName", "minLength"),
+            length_failure("LogGroupName", "minLength", 1, 0),
         ),
         (
             "a log group name one character past the most the schema admits".to_string(),
             LOG_GROUP,
             json!({ "LogGroupName": "g".repeat(513) }),
-            keyword_failure("LogGroupName", "maxLength"),
+            length_failure("LogGroupName", "maxLength", 512, 513),
         ),
         (
             "a retention outside the set the schema publishes".to_string(),
@@ -200,7 +209,7 @@ async fn a_value_outside_a_schema_constraint_is_refused_by_the_call_itself() {
                 "RoleArn": "arn:aws:iam::123456789012:role/states",
                 "DefinitionString": "{}",
             }),
-            keyword_failure("StateMachineName", "maxLength"),
+            length_failure("StateMachineName", "maxLength", 80, 81),
         ),
     ];
 
@@ -221,6 +230,82 @@ async fn a_value_outside_a_schema_constraint_is_refused_by_the_call_itself() {
         "a refusal reached before any handler must mint no request, got {listed:?}"
     );
 }
+
+#[tokio::test]
+async fn the_newly_registered_types_are_judged_by_their_own_schemas() {
+    let emulator = Emulator::new();
+    // The two type schemas this change records, each judged over what its own row states: the
+    // agent space's `required` key, and the schedule group's name bounds and character class.
+    // The rows differ along which keyword the model breaks and by how much: a required key
+    // absent, a name one character past the maximum, one far past it, a name of nothing at
+    // all, and a name carrying a character the class does not admit.
+    let rows: Vec<(String, &str, Value, String)> = vec![
+        (
+            "an agent space with no name at all".to_string(),
+            AGENT_SPACE,
+            json!({}),
+            format!("Model validation failed ({ROOT}: required key [Name] not found)"),
+        ),
+        (
+            "an agent space naming only a description".to_string(),
+            AGENT_SPACE,
+            json!({ "Description": "a space with no name" }),
+            format!("Model validation failed ({ROOT}: required key [Name] not found)"),
+        ),
+        (
+            "a schedule group name one character past the most the schema admits".to_string(),
+            SCHEDULE_GROUP,
+            json!({ "Name": "g".repeat(65) }),
+            length_failure("Name", "maxLength", 64, 65),
+        ),
+        (
+            "a schedule group name far past it".to_string(),
+            SCHEDULE_GROUP,
+            json!({ "Name": "g".repeat(200) }),
+            length_failure("Name", "maxLength", 64, 200),
+        ),
+        (
+            "a schedule group name of nothing at all".to_string(),
+            SCHEDULE_GROUP,
+            json!({ "Name": "" }),
+            length_failure("Name", "minLength", 1, 0),
+        ),
+        (
+            "a schedule group name carrying a character the class does not admit".to_string(),
+            SCHEDULE_GROUP,
+            json!({ "Name": "group/with/slashes" }),
+            keyword_failure("Name", "pattern"),
+        ),
+    ];
+
+    for (case, type_name, desired, expected) in &rows {
+        let answer = emulator.create(type_name, desired, None).await;
+        refused(case, &answer, expected);
+    }
+
+    // The admitted side of each keyword: a name of exactly the most the schema admits, one of
+    // the punctuation the class carries, and an agent space that names one.
+    let admitted: Vec<(&str, Value)> = vec![
+        (SCHEDULE_GROUP, json!({ "Name": "g".repeat(64) })),
+        (SCHEDULE_GROUP, json!({ "Name": "group-1_2.3" })),
+        (AGENT_SPACE, json!({ "Name": "named-space" })),
+    ];
+    for (type_name, desired) in admitted {
+        let accepted = emulator.create_ok(type_name, &desired, None).await;
+        let settled = emulator.settled(&text(&accepted, "RequestToken")).await;
+        assert_eq!(
+            text(&settled, "OperationStatus"),
+            STATUS_SUCCESS,
+            "a model the schema admits must be provisioned, got {settled:?}"
+        );
+    }
+}
+
+/// The agent space type, whose schema declares its name `required`.
+const AGENT_SPACE: &str = "AWS::SecurityAgent::AgentSpace";
+
+/// The schedule group type, whose schema bounds its name's length and holds it to a class.
+const SCHEDULE_GROUP: &str = "AWS::Scheduler::ScheduleGroup";
 
 #[tokio::test]
 async fn a_value_the_schema_admits_is_accepted_and_provisioned() {

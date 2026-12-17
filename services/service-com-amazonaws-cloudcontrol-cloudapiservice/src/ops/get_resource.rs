@@ -227,11 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The registry's record also says whether the type has a provider to run at all:
-        // a type whose provider publishes no create, read or delete handler has no read
-        // handler for this operation to call, so the action is refused as one the type
-        // does not support rather than reported as a resource that cannot be found.
-        if !crate::state::type_supports_actions(&input.type_name) {
+        // The registry's record also names the handlers the type's provider publishes: a
+        // type that declares no READ handler has nothing this operation could call, so the
+        // action is refused as one the type does not support — before the identifier is
+        // resolved — rather than reported as a resource that cannot be found.
+        if !crate::state::type_supports_action(&input.type_name, crate::state::ACTION_READ) {
             return Err(GetResourceErrorModeled::UnsupportedActionException(
                 UnsupportedActionException {
                     message: Some(crate::state::unsupported_action_message(
@@ -257,6 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identifier properties — and a reference of neither form is refused by the front
         // door rather than reported as a resource that cannot be found.
         input.identifier = crate::state::addressed_identifier(
+            &native,
             &input.type_name,
             &input.identifier,
             crate::state::owning_api::identifier_property(&input.type_name).or_else(|| {

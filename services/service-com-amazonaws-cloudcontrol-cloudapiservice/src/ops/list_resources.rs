@@ -229,11 +229,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The registry's record also says whether the type has a provider to run at all:
-        // a type whose provider publishes no create, read or delete handler has no list
-        // handler for this operation to call, so the action is refused as one the type
-        // does not support rather than answered with an empty inventory.
-        if !crate::state::type_supports_actions(&input.type_name) {
+        // The registry's record also names the handlers the type's provider publishes: a
+        // type that declares no LIST handler has nothing this operation could call, so the
+        // action is refused as one the type does not support rather than answered with an
+        // empty inventory — "this type cannot be listed" and "the account holds none of this
+        // type" are different facts, and only the refusal states the first.
+        if !crate::state::type_supports_action(&input.type_name, crate::state::ACTION_LIST) {
             return Err(ListResourcesErrorModeled::UnsupportedActionException(
                 UnsupportedActionException {
                     message: Some(crate::state::unsupported_action_message(
@@ -359,7 +360,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             type_name: Some(input.type_name.clone()),
             resource_descriptions: Some(
                 page.iter()
-                    .map(crate::state::resource_description)
+                    .map(crate::state::listed_resource_description)
                     .collect(),
             ),
             next_token,

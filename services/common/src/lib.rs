@@ -440,10 +440,11 @@ pub mod chime_phone_number_settings;
 /// keyed by its ARN, so whichever member serves one of the generic tagging routes reads
 /// and writes the same tags.
 pub mod chime_tags;
-/// The ONE answer to which Amazon-Web-Services-published CloudFormation resource types no
-/// resource provider stands behind: the class CloudFormation reports on a registry read of
-/// such a type, and the one an API that acts through a provider's handlers has nothing to
-/// call for — so the registry and that API cannot disagree about one type.
+/// The ONE answer to which handlers each Amazon-Web-Services-published CloudFormation
+/// resource type's provider declares, and therefore which types no provider stands behind at
+/// all: the `handlers` block CloudFormation reports on a registry read of such a type, and
+/// the one an API that acts through a provider's handlers gates each action on — so the
+/// registry and that API cannot disagree about one type.
 pub mod cfn_provisioning;
 /// The ONE answer to what the resource provider that owns a CloudFormation resource type
 /// reports for a resource it cannot find: the diagnostic Cloud Control API carries in its

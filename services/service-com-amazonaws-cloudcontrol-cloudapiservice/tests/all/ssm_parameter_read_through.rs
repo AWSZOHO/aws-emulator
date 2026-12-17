@@ -808,17 +808,22 @@ async fn a_write_only_property_is_in_no_resource_model_this_service_reports() {
         );
 
         // ...and one no model THIS service reports carries, whichever read reports it.
-        for (source, model) in [
-            ("GetResource", resolved(&emulator, case, name).await.1),
-            ("ListResources", listed(&emulator, case, name).await),
-        ] {
-            assert_projection(&model, case, source);
-            assert_eq!(
-                model["Value"], put["Value"],
-                "case {case:?} ({source}): expected the value the parameter holds, got \
-                 {model:?}"
-            );
-        }
+        let read = resolved(&emulator, case, name).await.1;
+        assert_projection(&read, case, "GetResource");
+        assert_eq!(
+            read["Value"], put["Value"],
+            "case {case:?} (GetResource): expected the value the parameter holds, got {read:?}"
+        );
+        // A LISTING is the type's LIST handler answering, which reports each row's IDENTITY:
+        // the property the schema points `primaryIdentifier` at and nothing else, so a
+        // write-only property is out of it for the same reason every other property is.
+        let listed = listed(&emulator, case, name).await;
+        assert_eq!(
+            listed,
+            json!({ "Name": name }),
+            "case {case:?} (ListResources): expected the parameter's primary identifier \
+             alone, got {listed:?}"
+        );
     }
 }
 

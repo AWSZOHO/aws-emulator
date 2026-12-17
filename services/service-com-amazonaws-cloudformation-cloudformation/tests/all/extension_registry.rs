@@ -600,6 +600,22 @@ async fn each_version_reports_the_instant_it_was_registered() {
     }
 }
 
+/// The resource types the workspace records as declaring no `update` handler, whose version
+/// the registry therefore reports `IMMUTABLE`: "the resource type doesn't include an update
+/// handler". Written out rather than derived, so the class each type is reported in is pinned
+/// by this suite rather than re-computed from the code under test.
+const IMMUTABLE_PUBLISHED_TYPES: &[&str] = &[
+    "AWS::ACMPCA::Certificate",
+    "AWS::ACMPCA::Permission",
+    "AWS::AppConfig::Deployment",
+    "AWS::AppConfig::HostedConfigurationVersion",
+    "AWS::AppRunner::VpcConnector",
+    "AWS::AppStream::AppBlock",
+    "AWS::Bedrock::GuardrailVersion",
+    "AWS::EC2::KeyPair",
+    "AWS::Scheduler::ScheduleGroup",
+];
+
 /// Every resource type this emulator implements is in the registry as the
 /// Amazon-Web-Services-published public extension it is, without anybody registering it.
 #[tokio::test]
@@ -607,6 +623,15 @@ async fn every_implemented_resource_type_is_an_aws_published_public_extension() 
     let (router, _engine) = router_with_registry();
 
     for type_name in IMPLEMENTED_RESOURCE_TYPES {
+        // The class the version is reported in: `IMMUTABLE` for a type whose recorded handler
+        // block declares no `update` handler ([`IMMUTABLE_PUBLISHED_TYPES`]), and
+        // `FULLY_MUTABLE` for every other implemented type, whose provider this emulator
+        // creates, reads, updates and deletes through.
+        let provisioning = if IMMUTABLE_PUBLISHED_TYPES.contains(type_name) {
+            provisioning_type::IMMUTABLE
+        } else {
+            provisioning_type::FULLY_MUTABLE
+        };
         let (status, body) = describe_type(
             &router,
             &[("Type", registry_type::RESOURCE), ("TypeName", type_name)],
@@ -625,10 +650,7 @@ async fn every_implemented_resource_type_is_an_aws_published_public_extension() 
             ),
             ("Visibility", present(visibility::PUBLIC)),
             ("DeprecatedStatus", present(deprecated_status::LIVE)),
-            (
-                "ProvisioningType",
-                present(provisioning_type::FULLY_MUTABLE),
-            ),
+            ("ProvisioningType", present(provisioning)),
             ("IsDefaultVersion", present("true")),
             // Not known for a published extension, so not reported: no publisher and no
             // private-extension members. (`Schema` IS reported — the registry derives the

@@ -412,11 +412,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The registry's record also says whether the type has a provider to run at all:
-        // a type whose provider publishes no create, read or delete handler has nothing
-        // this update could call, so the action is refused as one the type does not
-        // support rather than accepted and then failed by a handler that does not exist.
-        if !crate::state::type_supports_actions(&input.type_name) {
+        // The registry's record also names the handlers the type's provider publishes: a
+        // type that declares no UPDATE handler has nothing this operation could call, so the
+        // action is refused as one the type does not support — before the identifier is
+        // resolved and before any handler runs, rather than accepted and then failed by a
+        // handler that does not exist.
+        if !crate::state::type_supports_action(&input.type_name, crate::state::OPERATION_UPDATE) {
             return Err(UpdateResourceErrorModeled::UnsupportedActionException(
                 UnsupportedActionException {
                     message: Some(crate::state::unsupported_action_message(
@@ -450,6 +451,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request carried is read as the identifier the resource answers to before anything
         // is resolved, the way every operation that takes an `Identifier` reads it.
         input.identifier = crate::state::addressed_identifier(
+            &native,
             &input.type_name,
             &input.identifier,
             crate::state::owning_api::identifier_property(&input.type_name).or_else(|| {
