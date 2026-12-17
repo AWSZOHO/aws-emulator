@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartLendingAnalysis
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartLendingAnalysis`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartLendingAnalysis::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -223,18 +214,240 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartLendingAnalysis` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartLendingAnalysisErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // looking at the request's input, so a caller whose identity-based policies do not
+        // allow this action is refused before any job is started. Starting a job addresses
+        // no resource of its own, so it is judged against the resource IAM writes for such
+        // a request.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::ANY_RESOURCE,
+        )
+        .map_err(StartLendingAnalysisErrorModeled::AccessDeniedException)?;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(StartLendingAnalysisErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("Textract state is unavailable".to_string()),
+                    code: None,
+                },
+            )
+            .into());
+        };
+
+        // "StartLendingAnalysis operates on a document file located in an Amazon S3
+        // bucket": the submit names an object and nothing else, so a `DocumentLocation`
+        // that carries no usable bucket/name values names no document to analyse.
+        let reference = match crate::state::reference_for_location(&input.document_location) {
+            Ok(reference) => reference,
+            Err(message) => {
+                return Err(
+                    StartLendingAnalysisErrorModeled::InvalidParameterException(
+                        InvalidParameterException {
+                            message: Some(message),
+                            code: None,
+                        },
+                    )
+                    .into(),
+                )
+            }
+        };
+
+        let kind = crate::state::JobKind::LendingAnalysis;
+        let key = reference.identity_key();
+        let slot = input
+            .client_request_token
+            .as_deref()
+            .map(|token| format!("{}:{token}", kind.as_str()));
+        // Every input parameter this submit carries beside its token, which is what a
+        // reused token is compared against: this operation takes no `FeatureTypes` and no
+        // `QueriesConfig`, so those stay empty for every one of its submits.
+        let submission = crate::state::JobSubmission {
+            job_tag: input.job_tag,
+            notification_channel: input.notification_channel,
+            output_config: input.output_config,
+            kms_key_id: input.kms_key_id,
+            ..crate::state::JobSubmission::of(reference.clone())
+        };
+
+        // Idempotency: "[i]f you use the same token with multiple StartLendingAnalysis
+        // requests, the same JobId is returned", and a submit that differs in any other
+        // input parameter is the modelled parameter mismatch.
+        if let Some(slot) = &slot {
+            let existing = state.lock().job_for_token(slot, &submission);
+            if let Some((job_id, same_submission)) = existing {
+                if same_submission {
+                    return Ok(StartLendingAnalysisOutput {
+                        job_id: Some(job_id),
+                    });
+                }
+                return Err(parameter_mismatch());
+            }
+        }
+
+        // Reading the document and deriving its result happens OUTSIDE the state lock,
+        // so one caller's work is never serialised in front of another caller's request.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartLendingAnalysis"))
+        // A `DocumentLocation` names an S3 object only, so the bytes come from this
+        // emulator's own Amazon S3, over the in-process callback.
+        let read = crate::state::read_submitted_document(
+            &state,
+            ctx,
+            &reference,
+            None,
+            crate::state::Reads::EveryPage,
+        )
+        .await;
+        // AWS validates the document's LOCATION and SIZE at submit time — the two things
+        // it can establish without processing the document — so a location Amazon S3
+        // answers for with no such object, and an object over the documented ceiling, are
+        // refused here and no job is created. Anything the read of the document itself
+        // established is a job that ENDS in the modelled FAILED state carrying the reason,
+        // not a hollow success.
+        let (outcome, status_message, content, results) = match read {
+            crate::state::DocumentRead::Read(content) => {
+                // The packet is classified and analysed once, with the document's own
+                // text, so the job's later `GetLendingAnalysis` reads report the same
+                // result for the same document.
+                let results = crate::state::lending::lending_results(&key, &content);
+                (
+                    crate::state::JobOutcome::Succeeded,
+                    None,
+                    content,
+                    results,
+                )
+            }
+            crate::state::DocumentRead::NotTakenOn(reason) => return Err(not_taken_on(&reason)),
+            crate::state::DocumentRead::Unreadable(reason) => (
+                crate::state::JobOutcome::Failed,
+                Some(reason.message().to_string()),
+                crate::state::DocumentContent::default(),
+                Vec::new(),
+            ),
+            crate::state::DocumentRead::DidNotComplete => {
+                return Err(StartLendingAnalysisErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some("reading the document did not complete".to_string()),
+                        code: None,
+                    },
+                )
+                .into())
+            }
+        };
+
+        let now = std::time::SystemTime::now();
+        let mut store = state.lock();
+        // Re-check the token under the lock that mints: a concurrent start with the same
+        // token may have created the job while this one was reading the document, and
+        // the contract is that one token names one job.
+        if let Some(slot) = &slot {
+            let existing = store.job_for_token(slot, &submission);
+            if let Some((job_id, same_submission)) = existing {
+                if same_submission {
+                    return Ok(StartLendingAnalysisOutput {
+                        job_id: Some(job_id),
+                    });
+                }
+                return Err(parameter_mismatch());
+            }
+        }
+        // The job carries the result derived from what was read, so nothing has to be
+        // registered for it: a `DocumentLocation` is an S3 object, whose bytes a later
+        // `PutObject` can replace, and this service keeps no stale copy of one.
+        let job_id = store.mint_job_id(&key);
+        let job = crate::state::Job {
+            job_id: job_id.clone(),
+            kind,
+            submission,
+            client_request_token: input.client_request_token,
+            outcome,
+            status_message,
+            warnings: Vec::new(),
+            created_at: now,
+            settles_at: now + crate::state::JOB_COMPLETION_DELAY,
+            pages: content.page_count(),
+            // This job's result is its per-page lending analysis; it reports no block list
+            // of its own, so it holds none.
+            blocks: Vec::new(),
+            lending_results: results,
+            model_version: crate::state::lending::ANALYZE_LENDING_MODEL_VERSION.to_string(),
+        };
+        if let Some(slot) = slot {
+            store.idempotency.insert(slot, job_id.clone());
+        }
+        // The status this job owes its `NotificationChannel`, taken off the record that is
+        // about to be stored so the published status and a `Get*` of the same job cannot
+        // disagree. `None` for a job that carries no channel, which owes none.
+        let notice = crate::state::completion_notification::CompletionStatus::of(
+            &job,
+            &crate::state::request_region(ctx.parts()),
+        );
+        store.insert_job(job);
+        // No store lock is held across the publication, and this call does not wait for it:
+        // the job is still running when this answers, and the status falls due later.
+        drop(store);
+        if let Some(notice) = notice {
+            notice.publish_when_due(ctx.callback().clone());
+        }
+
+        Ok(StartLendingAnalysisOutput {
+            job_id: Some(job_id),
+        })
     }
+}
+
+/// The modelled answer for a `ClientRequestToken` this operation was already called with,
+/// carrying a submit that differs in one of its other input parameters.
+///
+/// The sentence is the one Amazon Textract states this refusal class with
+/// ([`crate::state::IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`]) and it carries nothing of the
+/// request or of the store: the job the token already names is not disclosed to a call
+/// that was refused.
+fn parameter_mismatch() -> StartLendingAnalysisError {
+    StartLendingAnalysisErrorModeled::IdempotentParameterMismatchException(
+        IdempotentParameterMismatchException {
+            message: Some(crate::state::IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE.to_string()),
+            code: None,
+        },
+    )
+    .into()
+}
+
+/// The modelled answer for a document this operation cannot take on, which it refuses at
+/// submit time rather than creating a job for.
+///
+/// Only the two reasons that are established BEFORE the document is processed reach this:
+/// an object Amazon S3 answers for with no such object (`InvalidS3ObjectException`, the
+/// error this operation documents as "Amazon Textract is unable to access the S3 object
+/// that's specified in the request") and an object over a documented size ceiling
+/// (`DocumentTooLargeException`). The remaining variants cannot be produced here, and the
+/// one honest answer for a reason this operation did not expect is its own server fault
+/// rather than a client error blaming the caller's document.
+fn not_taken_on(reason: &crate::state::Unreadable) -> StartLendingAnalysisError {
+    let message = Some(reason.message().to_string());
+    match reason {
+        crate::state::Unreadable::S3Unreadable(_) => {
+            StartLendingAnalysisErrorModeled::InvalidS3ObjectException(InvalidS3ObjectException {
+                message,
+                code: None,
+            })
+        }
+        crate::state::Unreadable::TooLarge(_) => {
+            StartLendingAnalysisErrorModeled::DocumentTooLargeException(
+                DocumentTooLargeException {
+                    message,
+                    code: None,
+                },
+            )
+        }
+        crate::state::Unreadable::UnsupportedFormat | crate::state::Unreadable::InvalidInput => {
+            StartLendingAnalysisErrorModeled::InternalServerError(InternalServerError {
+                message,
+                code: None,
+            })
+        }
+    }
+    .into()
 }

@@ -14,8 +14,8 @@
 //!
 //! The table spans what the rule generalises over: WHICH parameter differs (every optional
 //! member of the submit, the document location, and the feature configuration the analysis
-//! takes), and which asynchronous start was called — both share one comparison, so neither
-//! can drift from the other.
+//! takes), and which asynchronous start was called — they share one comparison, so none can
+//! drift from the others.
 
 use image::ImageFormat;
 use serde_json::{json, Value};
@@ -58,6 +58,11 @@ fn starts() -> Vec<Start> {
             // The feature configuration is an input parameter of this start, so it is
             // compared like every other one.
             own_parameter: Some(("FeatureTypes", json!(["TABLES"]))),
+        },
+        Start {
+            name: "StartLendingAnalysis",
+            required: json!({}),
+            own_parameter: None,
         },
     ]
 }

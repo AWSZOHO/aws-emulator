@@ -132,6 +132,8 @@ pub mod identity;
 pub mod intelligence;
 /// What a document insights job EXTRACTS, and where it writes it.
 pub mod insights;
+/// What an ANALYZE LENDING job reports for the packet it was pointed at.
+pub mod lending;
 pub mod ocr;
 /// The text a PDF document states, read out of its own pages.
 pub mod pdf;
@@ -145,7 +147,7 @@ use sha2::{Digest, Sha256};
 use crate::ops::types::{
     AdapterOverview, AdapterVersionOverview, Block, BoundingBox, Document, DocumentLocation,
     DocumentMetadata, ExpenseCurrency, ExpenseDetection, ExpenseDocument, ExpenseField,
-    ExpenseType, Geometry, InvalidParameterException, LineItemFields, LineItemGroup,
+    ExpenseType, Geometry, InvalidParameterException, LendingResult, LineItemFields, LineItemGroup,
     NotificationChannel, OutputConfig, Point, QueriesConfig, Query, Relationship,
     ResourceNotFoundException, ValidationException, Warning,
     AUTO_UPDATE_VALUES, FEATURE_TYPE_VALUES,
@@ -1104,6 +1106,8 @@ pub enum JobKind {
     TextDetection,
     /// Started by `StartDocumentAnalysis`, read by `GetDocumentAnalysis`.
     DocumentAnalysis,
+    /// Started by `StartLendingAnalysis`, read by `GetLendingAnalysis`.
+    LendingAnalysis,
 }
 
 impl JobKind {
@@ -1112,6 +1116,7 @@ impl JobKind {
         match self {
             Self::TextDetection => "TextDetection",
             Self::DocumentAnalysis => "DocumentAnalysis",
+            Self::LendingAnalysis => "LendingAnalysis",
         }
     }
 
@@ -1122,6 +1127,7 @@ impl JobKind {
         match self {
             Self::TextDetection => "StartDocumentTextDetection",
             Self::DocumentAnalysis => "StartDocumentAnalysis",
+            Self::LendingAnalysis => "StartLendingAnalysis",
         }
     }
 }
@@ -1204,6 +1210,13 @@ pub struct Job {
     pub pages: i32,
     /// The job's whole result, computed once when the job was started.
     pub blocks: Vec<Block>,
+    /// The job's whole lending result, one entry per page, computed once when the job was
+    /// started ([`lending::lending_results`]).
+    ///
+    /// Empty for a job of any other kind, whose read path reports no lending result: the
+    /// result a job carries is the result the operation that started it derives, and the
+    /// `Get*` of its own kind is the only one that serves it.
+    pub lending_results: Vec<LendingResult>,
     pub model_version: String,
 }
 

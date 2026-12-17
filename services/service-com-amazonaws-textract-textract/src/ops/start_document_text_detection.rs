@@ -366,6 +366,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             settles_at: now + crate::state::JOB_COMPLETION_DELAY,
             pages: content.page_count(),
             blocks,
+            // This job's result is its block list; it reports no lending result.
+            lending_results: Vec::new(),
             model_version: crate::state::DETECT_DOCUMENT_TEXT_MODEL_VERSION.to_string(),
         };
         if let Some(slot) = slot {

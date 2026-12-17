@@ -19,7 +19,7 @@
 //! in the completion notification published to the Amazon SNS topic").
 //!
 //! The table spans what the rule generalises over: which asynchronous operation started the
-//! job (both implemented starts, each with its own `API` value), whether the request chose a
+//! job (every implemented start, each with its own `API` value), whether the request chose a
 //! `JobTag`, the shape of the document's key and the format it is stored in (each raster the
 //! service reads, and a PDF of one page and of several), and the terminal status the job
 //! reaches — a document that is read (`SUCCEEDED`) and an object in no document format,
@@ -431,6 +431,19 @@ async fn an_asynchronous_job_publishes_its_completion_status_to_its_notification
             staged: Staged::Pdf(&[
                 &["Opening balance 40 USD"],
                 &["Closing balance 95 USD"],
+            ]),
+            status: "SUCCEEDED",
+        },
+        Row {
+            case: "lending analysis of a PDF of two pages, with a job tag",
+            start: "StartLendingAnalysis",
+            read: "GetLendingAnalysis",
+            extra: json!({}),
+            job_tag: Some("lending-packet"),
+            key: "in/packet.pdf",
+            staged: Staged::Pdf(&[
+                &["BANK STATEMENT", "Account Number: 48213"],
+                &["W-2", "Employee Name: A PERSON"],
             ]),
             status: "SUCCEEDED",
         },

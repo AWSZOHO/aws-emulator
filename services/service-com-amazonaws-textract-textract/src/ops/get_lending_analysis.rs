@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetLendingAnalysis
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetLendingAnalysis`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetLendingAnalysis::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -188,18 +179,113 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetLendingAnalysis` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetLendingAnalysisErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetLendingAnalysis"))
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything, so a caller whose identity-based policies do not allow this
+        // action is refused without being told whether the job exists. A job is addressed
+        // by its `JobId` and is no resource an IAM policy names, so this is judged against
+        // the resource IAM writes for such a request.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::ANY_RESOURCE,
+        )
+        .map_err(GetLendingAnalysisErrorModeled::AccessDeniedException)?;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetLendingAnalysisErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some("Textract state is unavailable".to_string()),
+                    code: None,
+                },
+            )
+            .into());
+        };
+
+        let store = state.lock();
+        // Only a job `StartLendingAnalysis` started is readable here — "pass the job
+        // identifier (JobId) from the initial call to StartLendingAnalysis" — so the id of
+        // a job of another kind is no valid `JobId` for this operation. The refusal is the
+        // one sentence Amazon Textract states for a `JobId` it never issued, and it quotes
+        // the id back no more than the sibling read paths do.
+        let job = store
+            .jobs
+            .get(&input.job_id)
+            .filter(|job| job.kind == crate::state::JobKind::LendingAnalysis);
+        let Some(job) = job else {
+            return Err(GetLendingAnalysisErrorModeled::InvalidJobIdException(
+                InvalidJobIdException {
+                    message: Some(crate::state::INVALID_JOB_ID_MESSAGE.to_string()),
+                    code: None,
+                },
+            )
+            .into());
+        };
+
+        let status = job.status(std::time::SystemTime::now());
+
+        // `NextToken` is checked before anything is reported: a cursor that was not
+        // issued for this job is a bad request whatever the job's status is.
+        let offset = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => match crate::state::decode_page_token(&job.job_id, token) {
+                Some(offset) => offset,
+                None => {
+                    return Err(GetLendingAnalysisErrorModeled::InvalidParameterException(
+                        crate::state::invalid_parameters(),
+                    )
+                    .into())
+                }
+            },
+        };
+
+        if status != "SUCCEEDED" {
+            // There is no result to report: the job is still running, or it ended in
+            // the modelled FAILED state and `StatusMessage` says why.
+            return Ok(GetLendingAnalysisOutput {
+                document_metadata: Some(DocumentMetadata {
+                    pages: Some(job.pages),
+                }),
+                job_status: Some(status.to_string()),
+                next_token: None,
+                results: None,
+                warnings: None,
+                status_message: job.status_message.clone(),
+                analyze_lending_model_version: Some(job.model_version.clone()),
+            });
+        }
+
+        // A page holds at most the documented ceiling of results, which is also what a
+        // read naming no `MaxResults` is served; a read asking for more is served that
+        // many rather than refused.
+        let max_results = input
+            .max_results
+            .unwrap_or(crate::state::lending::MAX_RESULTS_PER_PAGE)
+            .min(crate::state::lending::MAX_RESULTS_PER_PAGE);
+        let Some((results, next_token)) = crate::state::page_of(
+            &job.job_id,
+            &job.lending_results,
+            Some(max_results),
+            offset,
+        ) else {
+            return Err(GetLendingAnalysisErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameters(),
+            )
+            .into());
+        };
+
+        Ok(GetLendingAnalysisOutput {
+            // "Information about the input document": the pages the submitted document
+            // holds, which is also how many results the whole analysis has.
+            document_metadata: Some(DocumentMetadata {
+                pages: Some(job.pages),
+            }),
+            job_status: Some(status.to_string()),
+            next_token,
+            results: Some(results),
+            warnings: (!job.warnings.is_empty()).then(|| job.warnings.clone()),
+            status_message: job.status_message.clone(),
+            analyze_lending_model_version: Some(job.model_version.clone()),
+        })
     }
 }
