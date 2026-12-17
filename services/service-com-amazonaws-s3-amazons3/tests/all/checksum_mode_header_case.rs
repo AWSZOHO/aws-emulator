@@ -8,8 +8,9 @@
 //! `ENABLED`, so a request spelling that value in any case asks for the same thing and is
 //! served: the read answers 200 and reports the checksum the object was STORED with, whatever
 //! its address form and whichever operation binds the header. Only the CASE is read loosely: a
-//! value that is not one of the modes the model lists is still refused `InvalidArgument`
-//! (HTTP 400).**
+//! value that is not one of the modes the model lists is still refused — the read with
+//! `InvalidRequest` (HTTP 400), the METADATA read of the same address with the status alone
+//! (HTTP 404), because a `HEAD` response carries no error document to put a code in.**
 //!
 //! That is the form every current AWS client sends. The AWS CLI's `s3 cp` download path (and
 //! the SDKs' "validate the response checksum when supported" default behind it) puts the mode
@@ -221,11 +222,18 @@ async fn a_value_that_is_not_a_mode_the_model_lists_is_still_refused() {
                     &[(MODE_HEADER, value)],
                 )
                 .await;
+                // WHICH refusal depends on the kind of read, because a `HEAD` answers no
+                // body: the read carries S3's published document for a checksum header whose
+                // value it cannot use, and the metadata read carries the status alone.
+                let expected_status = match method {
+                    "HEAD" => 404,
+                    _ => 400,
+                };
                 assert_eq!(
                     answer.status,
-                    400,
+                    expected_status,
                     "case {case:?}: a value that is not a mode the model lists must be \
-                     refused with HTTP 400, got {} with body {:?}",
+                     refused with HTTP {expected_status}, got {} with body {:?}",
                     answer.status,
                     text(&answer)
                 );
@@ -236,6 +244,12 @@ async fn a_value_that_is_not_a_mode_the_model_lists_is_still_refused() {
                         "case {case:?}: expected the InvalidRequest code S3 answers a \
                          checksum header it cannot use with, got {:?}",
                         answer.error_code()
+                    );
+                } else {
+                    assert!(
+                        answer.body.is_empty(),
+                        "case {case:?}: a metadata read answers no body at all, got {:?}",
+                        text(&answer)
                     );
                 }
             }

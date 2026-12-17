@@ -229,6 +229,11 @@ use aws_smithy_types::{BigDecimal, BigInteger, Blob, DateTime, Document};
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer};
 
+/// The REQUEST DOCUMENT's own folds and judgements, which this module hands the codec — see
+/// the file's header.
+mod request_document;
+pub use request_document::*;
+
 /// The `xmlns` every S3 response document carries, from the model's own
 /// `@xmlNamespace` (`smithy_query(query="service_info")` reports
 /// `xmlNamespace.uri`). The framework stamps it on an enveloped response's root; an
@@ -308,6 +313,12 @@ pub const JSON_PAYLOAD_CONTENT_TYPE: &str = "application/json";
 /// sends a document describes it by, and the one an answer that sends none carries at all
 /// ([`without_unbound_body`]).
 const CONTENT_TYPE_HEADER: &str = "content-type";
+
+/// The media type S3's error document is written in, which every refusal of this service
+/// describes itself by — the type the restXml envelope serializes an `<Error>` as, and the one
+/// a metadata read's refusal still names for the document the matching GET would have carried
+/// ([`METADATA_REQUEST_REFUSAL_STATUS`]).
+const ERROR_DOCUMENT_MEDIA_TYPE: &str = "application/xml";
 
 /// Whether a name is an address this emulator serves a bucket's objects at — the one
 /// question an ADDRESS cannot answer from its own shape (see [`super::addressed_in_host`]).
@@ -1236,751 +1247,6 @@ fn union_without_exactly_one_member(
 }
 
 
-/// `document` with every `@xmlAttribute` member moved out of its element's start tag and
-/// into a child element of that element, or `None` when it carries none (in which case
-/// nothing is rewritten and the original bytes are used).
-///
-/// The namespace declarations are left exactly where they were: an unused `xmlns:xsi` is
-/// legal, and removing it would change a document the client chose.
-fn attributes_as_elements(document: &[u8]) -> Option<Vec<u8>> {
-    let mut reader = Reader::from_reader(document);
-    reader.config_mut().trim_text(false);
-    let mut writer = Writer::new(Vec::new());
-    let mut moved = false;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(start)) => {
-                let (clean, children) = split_attribute_members(&start);
-                moved |= !children.is_empty();
-                writer.write_event(Event::Start(clean)).ok()?;
-                for (element, value) in children {
-                    write_text_element(&mut writer, element, &value)?;
-                }
-            }
-            Ok(Event::Empty(empty)) => {
-                let (clean, children) = split_attribute_members(&empty);
-                if children.is_empty() {
-                    writer.write_event(Event::Empty(clean)).ok()?;
-                    continue;
-                }
-                // An element that held its members in attributes alone is self-closing;
-                // it has to open and close now that they are children of it.
-                moved = true;
-                let name = String::from_utf8_lossy(clean.name().as_ref()).into_owned();
-                writer.write_event(Event::Start(clean)).ok()?;
-                for (element, value) in children {
-                    write_text_element(&mut writer, element, &value)?;
-                }
-                writer.write_event(Event::End(BytesEnd::new(name))).ok()?;
-            }
-            Ok(other) => {
-                writer.write_event(other).ok()?;
-            }
-            // A document the XML reader cannot walk is left for the framework's own
-            // parser to refuse, so the refusal a client sees is the framework's.
-            Err(_) => return None,
-        }
-    }
-    moved.then(|| writer.into_inner())
-}
-
-/// `start` without the attributes that are really members, beside the elements those
-/// members become.
-///
-/// Both halves carry the attribute's bytes VERBATIM — the kept attributes because
-/// `push_attribute` copies an `Attribute`'s raw value unchanged, and a moved one because
-/// it is written as pre-escaped character data. XML spells an entity reference the same
-/// way in an attribute value and in character data, so the value the codec finally reads
-/// is the one the client sent, decoded exactly once.
-fn split_attribute_members(
-    start: &BytesStart<'_>,
-) -> (BytesStart<'static>, Vec<(&'static str, Vec<u8>)>) {
-    let name = String::from_utf8_lossy(start.name().as_ref()).into_owned();
-    let mut clean = BytesStart::new(name).into_owned();
-    let mut members: Vec<(&'static str, Vec<u8>)> = Vec::new();
-    for attribute in start.attributes().flatten() {
-        match member_by_attribute(attribute.key.as_ref()) {
-            Some(member) => members.push((member.element, attribute.value.to_vec())),
-            None => clean.push_attribute(attribute),
-        }
-    }
-    (clean, members)
-}
-
-/// Write `<name>text</name>`, with `text` taken as already-escaped character data.
-fn write_text_element(writer: &mut Writer<Vec<u8>>, name: &str, text: &[u8]) -> Option<()> {
-    let escaped = String::from_utf8_lossy(text).into_owned();
-    writer.write_event(Event::Start(BytesStart::new(name))).ok()?;
-    writer
-        .write_event(Event::Text(BytesText::from_escaped(escaped)))
-        .ok()?;
-    writer.write_event(Event::End(BytesEnd::new(name))).ok()?;
-    Some(())
-}
-
-/// One UNION member whose element the API publishes under a name the framework's XML codec
-/// does not match it by.
-///
-/// The codec reads a union's set member from the child element whose local name is the
-/// member's own SMITHY name; a union member carrying an `@xmlName` therefore arrives under
-/// a name that matches nothing, and the union deserializes as "no member set". The
-/// published name is what every S3 client sends, so an incoming document is normalized onto
-/// the name the codec binds — the same normalization [`XML_ATTRIBUTE_MEMBERS`] does for a
-/// member that travels as an attribute, and for the same reason.
-#[derive(Debug, Clone, Copy)]
-pub struct XmlNamedUnionMember {
-    /// The element the API publishes (`ObjectEncryption$SSEKMS`'s `@xmlName`, `SSE-KMS`).
-    pub published: &'static str,
-    /// The member's own Smithy name, which is the element the codec binds it from
-    /// (`SSEKMS`).
-    pub member: &'static str,
-}
-
-/// Every union member of this service's model whose `@xmlName` differs from its member
-/// name.
-///
-/// One row today — `ObjectEncryption$SSEKMS`
-/// (`smithy_query(query="shape",shape="ObjectEncryption")` reports
-/// `SSEKMS: {xmlName: "SSE-KMS"}`) — and the normalization below is written over the TABLE
-/// rather than over that row. `tests/all/object_encryption_update.rs` re-derives the set
-/// from the model, so a model update that names another one cannot quietly go unmatched.
-pub const XML_NAMED_UNION_MEMBERS: &[XmlNamedUnionMember] = &[XmlNamedUnionMember {
-    published: "SSE-KMS",
-    member: "SSEKMS",
-}];
-
-/// The union member the API publishes under the element named `element`, if any.
-fn union_member_by_published_name(element: &[u8]) -> Option<&'static XmlNamedUnionMember> {
-    XML_NAMED_UNION_MEMBERS
-        .iter()
-        .find(|member| member.published.as_bytes() == element)
-}
-
-/// `document` with every published union-member element renamed to the member name the
-/// codec binds, or `None` when it carries none.
-///
-/// Only the element NAME changes: its attributes, its children and their text are written
-/// back exactly as they arrived.
-fn published_names_as_members(document: &[u8]) -> Option<Vec<u8>> {
-    let mut reader = Reader::from_reader(document);
-    reader.config_mut().trim_text(false);
-    let mut writer = Writer::new(Vec::new());
-    let mut renamed = false;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(start)) => match union_member_by_published_name(start.name().as_ref()) {
-                Some(member) => {
-                    renamed = true;
-                    writer
-                        .write_event(Event::Start(renamed_start(&start, member.member)))
-                        .ok()?;
-                }
-                None => {
-                    writer.write_event(Event::Start(start)).ok()?;
-                }
-            },
-            Ok(Event::Empty(empty)) => match union_member_by_published_name(empty.name().as_ref()) {
-                Some(member) => {
-                    renamed = true;
-                    writer
-                        .write_event(Event::Empty(renamed_start(&empty, member.member)))
-                        .ok()?;
-                }
-                None => {
-                    writer.write_event(Event::Empty(empty)).ok()?;
-                }
-            },
-            Ok(Event::End(end)) => match union_member_by_published_name(end.name().as_ref()) {
-                Some(member) => {
-                    renamed = true;
-                    writer
-                        .write_event(Event::End(BytesEnd::new(member.member)))
-                        .ok()?;
-                }
-                None => {
-                    writer.write_event(Event::End(end)).ok()?;
-                }
-            },
-            Ok(other) => {
-                writer.write_event(other).ok()?;
-            }
-            // A document the XML reader cannot walk is left for the framework's own
-            // parser to refuse, so the refusal a client sees is the framework's.
-            Err(_) => return None,
-        }
-    }
-    renamed.then(|| writer.into_inner())
-}
-
-/// Every ELEMENT a request document of this service carries an OBJECT KEY in, under the name
-/// restXml writes it with.
-///
-/// An object key is bytes the CALLER chose and S3 addresses the object by exactly — "an object
-/// that's composed entirely of whitespace characters" is a key `DeleteObjects` names in its own
-/// documentation — so the whitespace at either end of such an element's text is part of the
-/// value rather than layout around it. The framework's codec reads an element's text TRIMMED,
-/// which is right for every value whose own lexical space ignores surrounding whitespace (a
-/// boolean, a number, a timestamp) and wrong for a key: a key of spaces arrives as the empty
-/// string, which the model's `length {min 1}` then refuses, and a key with a leading space
-/// arrives as another key altogether. [`verbatim_text_folded`] is what keeps it.
-///
-/// ONE element name carries the two members the model targets at `ObjectKey`:
-/// `ObjectIdentifier$Key`, the key a batch delete names, and `Tag$Key`, which that shape
-/// documents as "name of the object key"
-/// (`smithy_query(query="shape",shape="ObjectIdentifier,Tag")`). Both are kept, and for the
-/// same reason: whitespace is a character a tag key may carry too (the published tag
-/// restrictions admit "letters, whitespace, and numbers representable in UTF-8"), so a tag key
-/// stated with it is a tag key with it.
-///
-/// Source: the members of this service's request documents whose target is the `ObjectKey`
-/// shape, re-derived from the model by `tests/all/zzz_batch_probe.rs`.
-pub const XML_OBJECT_KEY_DOCUMENT_ELEMENTS: &[&str] = &["Key"];
-
-/// Every ELEMENT a request document of this service carries a caller-chosen IDENTIFIER in,
-/// under the name restXml writes it with.
-///
-/// The same reading as [`XML_OBJECT_KEY_DOCUMENT_ELEMENTS`], for the same reason: such a value
-/// is an opaque string the CALLER chose, which the service stores, reports back and matches
-/// verbatim, so the whitespace at either end of the element's text is part of the identifier
-/// rather than layout around it. The framework's codec reads an element's text TRIMMED, which
-/// would make two identifiers that differ only in that whitespace one identifier — and a
-/// configuration that names both would then be refused as naming one twice, as
-/// `PutBucketLifecycleConfiguration` is recorded accepting two such rule identifiers.
-///
-/// `ID` is the one element name the four such members of this service's request documents
-/// arrive in, so keeping it keeps the rule for all four: `LifecycleRule$ID` ("unique identifier
-/// for the rule"), `ReplicationRule$ID` and `CORSRule$ID` (each "a unique identifier for the
-/// rule", each bounded in length and required to be unique within its configuration), and the
-/// canonical user id an ACL's `Grantee$ID` and `Owner$ID` name a grantee by
-/// (`smithy_query(query="shape",shape="LifecycleRule,ReplicationRule,CORSRule,Grantee")`
-/// reports no `xmlName` on any of them, so each is spelled by its own declared name).
-pub const XML_VERBATIM_IDENTIFIER_DOCUMENT_ELEMENTS: &[&str] = &["ID"];
-
-/// Every element whose text is kept VERBATIM — the two catalogs above as the one list a
-/// document is scanned against and walked with, so the fold is one pass whatever a document
-/// carries.
-pub const XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS: &[&str] = &["Key", "ID"];
-
-/// The XML character reference for each whitespace character an element's text may begin or end
-/// with — the form that states that character where the codec's trim cannot take it away, and
-/// which the codec then decodes back to the character itself.
-///
-/// XML 1.0's own whitespace (§2.3 `S`): space, tab, carriage return and line feed.
-const XML_WHITESPACE_REFERENCES: [(char, &str); 4] = [
-    (' ', "&#32;"),
-    ('\t', "&#9;"),
-    ('\r', "&#13;"),
-    ('\n', "&#10;"),
-];
-
-/// `document` with the leading and trailing whitespace of every element whose text is kept
-/// verbatim re-spelled as the character references that state it
-/// ([`XML_WHITESPACE_REFERENCES`]), or `None` when no such element's text has any (in which case
-/// nothing is rewritten and the original bytes are used).
-///
-/// Only the whitespace AT THE ENDS is re-spelled, and only inside an element of
-/// [`XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS`]: the text between those ends is written back
-/// exactly as it arrived — a reference the client itself sent included, because the text is
-/// handed on pre-escaped and so is decoded exactly once, the way [`attributes_as_elements`]
-/// hands on an attribute's value.
-fn verbatim_text_folded(document: &[u8]) -> Option<Vec<u8>> {
-    fold_element_text(
-        document,
-        XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS,
-        &end_whitespace_as_references,
-    )
-}
-
-/// `raw` with the whitespace it begins and ends with written as character references, or `None`
-/// when it begins and ends with none (and so states itself already), and for text the ends of
-/// which are not the whole of it and whose middle is not UTF-8 — which no re-spelling can
-/// state, and which the framework's own parser is left to refuse.
-///
-/// Read as BYTES: every character folded is ASCII ([`XML_WHITESPACE_REFERENCES`]), so the ends
-/// are found without decoding, and the middle travels through unchanged.
-fn end_whitespace_as_references(raw: &[u8]) -> Option<String> {
-    let is_xml_whitespace =
-        |byte: u8| XML_WHITESPACE_REFERENCES.iter().any(|(ws, _)| *ws as u32 == u32::from(byte));
-    let reference = |byte: u8| {
-        XML_WHITESPACE_REFERENCES
-            .iter()
-            .find(|(ws, _)| *ws as u32 == u32::from(byte))
-            .map(|(_, reference)| *reference)
-            .unwrap_or_default()
-    };
-    let leading = raw.iter().take_while(|byte| is_xml_whitespace(**byte)).count();
-    let trailing = raw[leading..]
-        .iter()
-        .rev()
-        .take_while(|byte| is_xml_whitespace(**byte))
-        .count();
-    if leading == 0 && trailing == 0 {
-        return None;
-    }
-    // The middle is what the ends leave: for text that is whitespace all the way through there
-    // is none, and every character of it is stated once.
-    let middle = ::std::str::from_utf8(&raw[leading..raw.len() - trailing]).ok()?;
-    let mut stated: String = raw[..leading].iter().map(|byte| reference(*byte)).collect();
-    stated.push_str(middle);
-    stated.extend(raw[raw.len() - trailing..].iter().map(|byte| reference(*byte)));
-    Some(stated)
-}
-
-/// `document` with the TEXT of every element named in `catalog` replaced by what `folded`
-/// states it as, or `None` when `folded` states none of them differently (in which case nothing
-/// is rewritten and the original bytes are used).
-///
-/// The ONE walk both text folds of this module are written over, so the two cannot drift apart
-/// in how they read a document: an element is matched by NAME, which is what the codec matches
-/// it by too, its text is handed to `folded` as the BYTES it arrived as, and what comes back is
-/// written as pre-escaped character data — so a value is decoded exactly once, the way
-/// [`attributes_as_elements`] hands on an attribute's. Everything else — every other element,
-/// every attribute, every comment — is written back exactly as it arrived.
-fn fold_element_text(
-    document: &[u8],
-    catalog: &[&str],
-    folded: &dyn Fn(&[u8]) -> Option<String>,
-) -> Option<Vec<u8>> {
-    let mut reader = Reader::from_reader(document);
-    reader.config_mut().trim_text(false);
-    let mut writer = Writer::new(Vec::new());
-    let mut changed = false;
-    // Whether the element whose text is being read is one of the catalog's.
-    let mut in_catalog = false;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(start)) => {
-                in_catalog = catalog
-                    .iter()
-                    .any(|element| element.as_bytes() == start.name().as_ref());
-                writer.write_event(Event::Start(start)).ok()?;
-            }
-            Ok(Event::Text(text)) if in_catalog => match folded(text.as_ref()) {
-                Some(stated) => {
-                    changed = true;
-                    writer
-                        .write_event(Event::Text(BytesText::from_escaped(stated)))
-                        .ok()?;
-                }
-                None => {
-                    writer.write_event(Event::Text(text)).ok()?;
-                }
-            },
-            Ok(Event::End(end)) => {
-                in_catalog = false;
-                writer.write_event(Event::End(end)).ok()?;
-            }
-            Ok(other) => {
-                writer.write_event(other).ok()?;
-            }
-            // A document the XML reader cannot walk is left for the framework's own
-            // parser to refuse, so the refusal a client sees is the framework's.
-            Err(_) => return None,
-        }
-    }
-    changed.then(|| writer.into_inner())
-}
-
-/// `start` under the element name `name`, carrying its attributes verbatim —
-/// `push_attribute` copies an `Attribute`'s raw value unchanged, so nothing is re-escaped.
-fn renamed_start(start: &BytesStart<'_>, name: &'static str) -> BytesStart<'static> {
-    let mut renamed = BytesStart::new(name).into_owned();
-    for attribute in start.attributes().flatten() {
-        renamed.push_attribute(attribute);
-    }
-    renamed
-}
-
-/// Every ELEMENT a request document of this service binds a BOOLEAN member from, under the
-/// name restXml writes it with (the member's `@xmlName`, else its own name).
-///
-/// The fold below is keyed on the element name, so this is the catalog that says which
-/// elements it may touch: an element naming anything else keeps its text exactly as the
-/// client sent it, whatever that text is.
-///
-/// Source: the members of this service's request documents whose target is a `boolean` shape,
-/// re-derived from the model by `tests/all/zzz_batch_probe.rs` so a model update that adds one
-/// cannot quietly keep being refused.
-pub const XML_BOOLEAN_DOCUMENT_ELEMENTS: &[&str] = &[
-    "AllowQuotedRecordDelimiter",
-    "BlockPublicAcls",
-    "BlockPublicPolicy",
-    "BucketKeyEnabled",
-    "ExpiredObjectDeleteMarker",
-    "IgnorePublicAcls",
-    "IsEnabled",
-    "Quiet",
-    "RestrictPublicBuckets",
-];
-
-/// `document` with every boolean element spelled the numeric way re-spelled as the WORD that
-/// spelling states, or `None` when none of them is spelled that way (in which case nothing is
-/// rewritten and the original bytes are used).
-///
-/// The framework's codec reads the two words alone, while the published space a request
-/// document states a boolean in carries the numeric spelling of each as well
-/// (`crate::state::document_boolean`), so each is folded onto the word it states before the
-/// codec reads the document, which leaves the VALUE the client stated unchanged.
-///
-/// Only the TEXT of an element the model declares a boolean changes
-/// ([`XML_BOOLEAN_DOCUMENT_ELEMENTS`]), and only when that text states a boolean at all: text
-/// in no spelling of one is left exactly as it arrived, every other element, every attribute
-/// and every other value with it.
-fn document_booleans_folded(document: &[u8]) -> Option<Vec<u8>> {
-    fold_element_text(document, XML_BOOLEAN_DOCUMENT_ELEMENTS, &|raw| {
-        let spelled = ::std::str::from_utf8(raw).ok()?;
-        let word = match crate::state::document_boolean(spelled)? {
-            true => crate::state::DOCUMENT_BOOLEAN_TRUE,
-            false => crate::state::DOCUMENT_BOOLEAN_FALSE,
-        };
-        (word != spelled).then(|| word.to_string())
-    })
-}
-
-/// Every ELEMENT a request document of this service binds a TIMESTAMP member from — under the
-/// name restXml writes it with (the member's `@xmlName`, else its own name) — with the
-/// `@timestampFormat` that member declares.
-///
-/// The fold and the refusal below are keyed on the element name, so this is the catalog that
-/// says which elements they may touch: an element naming anything else keeps its text exactly
-/// as the client sent it, whatever that text is. The FORMAT is what says which spellings of an
-/// instant that element may carry: the one the codec reads
-/// ([`DOCUMENT_TIMESTAMP_FORMAT`]) and, when the member declares another, that one too —
-/// because an SDK writes the member in the format the model declares for it.
-///
-/// Source: the members of this service's request documents whose target is a `timestamp`
-/// shape, with each member's own `@timestampFormat` — `LifecycleExpiration$Date`,
-/// `Transition$Date` and `ObjectLockRetention$RetainUntilDate` declare `date-time` and
-/// `ObjectIdentifier$LastModifiedTime` declares `http-date`
-/// (`smithy_query(query="shape",shape="LifecycleExpiration,Transition,ObjectLockRetention,ObjectIdentifier")`).
-/// Re-derived from the model by `tests/all/boundary_refusal_wording.rs`, so a model update that
-/// adds one, or moves one to another format, cannot quietly go unread.
-pub const REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS: &[(&str, ::aws_smithy_types::date_time::Format)] = &[
-    ("Date", ::aws_smithy_types::date_time::Format::DateTime),
-    (
-        "LastModifiedTime",
-        ::aws_smithy_types::date_time::Format::HttpDate,
-    ),
-    (
-        "RetainUntilDate",
-        ::aws_smithy_types::date_time::Format::DateTime,
-    ),
-];
-
-/// The format the body codec reads EVERY timestamp of a request document in — `date-time`,
-/// whatever `@timestampFormat` the member itself declares
-/// (`aws_smithy_schema_server::xml`'s element deserializer reads one with
-/// `Format::DateTime` and is handed no member schema to ask).
-///
-/// So a document member whose own declared format is another one — `ObjectIdentifier`'s
-/// `LastModifiedTime` is `http-date` — arrives in a spelling that codec cannot read, which is
-/// what [`document_timestamps_folded`] re-spells.
-const DOCUMENT_TIMESTAMP_FORMAT: ::aws_smithy_types::date_time::Format =
-    ::aws_smithy_types::date_time::Format::DateTime;
-
-/// The declared format of the timestamp element `element`, or `None` for an element no
-/// timestamp member of a request document is bound from.
-fn document_timestamp_format(element: &str) -> Option<::aws_smithy_types::date_time::Format> {
-    REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS
-        .iter()
-        .find(|(named, _)| *named == element)
-        .map(|(_, format)| *format)
-}
-
-/// Every element name of [`REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS`], as the one list a document is
-/// scanned against and walked with.
-fn timestamp_document_elements() -> Vec<&'static str> {
-    REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS
-        .iter()
-        .map(|(element, _)| *element)
-        .collect()
-}
-
-/// `document` with the text of every timestamp element re-spelled in the format the body
-/// codec reads ([`DOCUMENT_TIMESTAMP_FORMAT`]), or `None` when every one of them already
-/// states an instant that way (in which case nothing is rewritten and the original bytes are
-/// used).
-///
-/// The INSTANT is what is preserved: the text is read in the format the MEMBER declares and
-/// written back in the one the codec reads, which names the same instant to the second. Text
-/// that already states an instant that way is left alone, and so is text that states no
-/// instant in either — such a document does not validate against the published schema, which
-/// is the refusal [`document_timestamp_violation`] makes.
-///
-/// Only the TEXT of an element the model declares a timestamp changes
-/// ([`REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS`]); every other element, every attribute and every
-/// other value travels through unchanged.
-fn document_timestamps_folded(document: &[u8]) -> Option<Vec<u8>> {
-    let mut folded: Option<Vec<u8>> = None;
-    for (element, declared) in REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS {
-        if *declared == DOCUMENT_TIMESTAMP_FORMAT {
-            continue;
-        }
-        let current: &[u8] = folded.as_deref().unwrap_or(document);
-        if let Some(document) = fold_element_text(current, &[element], &|raw| {
-            let spelled = ::std::str::from_utf8(raw).ok()?;
-            as_declared_timestamp(spelled.trim(), *declared)
-        }) {
-            folded = Some(document);
-        }
-    }
-    folded
-}
-
-/// `value` re-spelled in the format the body codec reads, for a document element whose member
-/// declares `declared` — or `None` when it already states an instant that way, and when it
-/// states one in neither.
-///
-/// The counterpart of [`as_bound_timestamp`] for a document's text: there the member's own
-/// format is what the codec reads and the HTTP-date a client sends is what is re-spelled, here
-/// the codec reads `date-time` and the member's declared format is what is re-spelled.
-fn as_declared_timestamp(
-    value: &str,
-    declared: ::aws_smithy_types::date_time::Format,
-) -> Option<String> {
-    if DateTime::from_str(value, DOCUMENT_TIMESTAMP_FORMAT).is_ok() {
-        return None;
-    }
-    DateTime::from_str(value, declared)
-        .ok()?
-        .fmt(DOCUMENT_TIMESTAMP_FORMAT)
-        .ok()
-}
-
-/// Whether `text` states no instant in either form the element `element` may carry one in: the
-/// `date-time` the codec reads ([`DOCUMENT_TIMESTAMP_FORMAT`]) and the format that element's
-/// own member declares, which is what [`as_declared_timestamp`] re-spells.
-///
-/// The ONE reading of that question, so the fold that re-spells a readable instant and the
-/// refusal of an unreadable one cannot disagree about which texts state one.
-fn states_no_instant(element: &str, text: &str) -> bool {
-    let declared = document_timestamp_format(element).unwrap_or(DOCUMENT_TIMESTAMP_FORMAT);
-    DateTime::from_str(text, DOCUMENT_TIMESTAMP_FORMAT).is_err()
-        && DateTime::from_str(text, declared).is_err()
-}
-
-/// The first element of `document` named in [`REQUEST_DOCUMENT_TIMESTAMP_ELEMENTS`] whose text
-/// states no instant, as `(element, the text it spelled)` — or `None` when every one of them
-/// states one.
-///
-/// An element the document spells EMPTY — written self-closing, or opened and closed with no
-/// text between — states no instant either: there is nothing in it to read as one.
-fn first_unreadable_timestamp(document: &[u8]) -> Option<(String, String)> {
-    let named = |name: &[u8]| {
-        let name = String::from_utf8_lossy(name).into_owned();
-        document_timestamp_format(&name).map(|_| name)
-    };
-    let mut reader = Reader::from_reader(document);
-    reader.config_mut().trim_text(false);
-    // The timestamp element being read, and the text seen inside it so far.
-    let mut open: Option<(String, String)> = None;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(start)) => {
-                open = named(start.name().as_ref()).map(|name| (name, String::new()));
-            }
-            Ok(Event::Empty(empty)) => {
-                if let Some(name) = named(empty.name().as_ref()) {
-                    return Some((name, String::new()));
-                }
-            }
-            Ok(Event::Text(text)) => {
-                if let Some((_, spelled)) = open.as_mut() {
-                    if let Ok(decoded) = text.xml10_content() {
-                        spelled.push_str(&decoded);
-                    }
-                }
-            }
-            Ok(Event::End(_)) => {
-                if let Some((name, spelled)) = open.take() {
-                    if states_no_instant(&name, spelled.trim()) {
-                        return Some((name, spelled));
-                    }
-                }
-            }
-            // A document the XML reader cannot walk is left for the framework's own parser
-            // to refuse, so the refusal a client sees is the framework's.
-            Ok(Event::Eof) | Err(_) => return None,
-            _ => {}
-        }
-    }
-}
-
-/// The form a request document's timestamp element has to state an instant in, as the refusal
-/// above names the rule its text broke: the ISO 8601 `date-time`
-/// ("the date value must conform to the ISO 8601 format", `LifecycleExpiration$Date`).
-///
-/// It names the rule and never reaches a client: the refusal that carries it is answered with
-/// the code and the FIXED sentence S3 publishes for a document that does not validate
-/// (`crate::state::MALFORMED_XML_MESSAGE`).
-const DOCUMENT_TIMESTAMP_RULE: &str = "ISO 8601 date-time";
-
-/// The violation to refuse `request` with when its body is an XML DOCUMENT one of whose
-/// TIMESTAMP elements states no instant at all, or `None` when every one of them does (and
-/// for every request whose body is not a document).
-///
-/// A timestamp element carries an instant: "the date value must conform to the ISO 8601
-/// format" (`LifecycleExpiration$Date`). Text that states none in any form a client writes
-/// one in ([`states_no_instant`]) is therefore a document the published schema does not
-/// validate, which is S3's `MalformedXML` (`crate::service::s3_refusal` chooses the code from
-/// the member the violation names). Refused HERE, before the codec reads the body, because
-/// the codec reports the same text as a timestamp-parse failure it has no S3 code for, and a
-/// client would then read the framework's own generic one instead — for the WHOLE request,
-/// where a document whose other members are readable is refused for the one element that is
-/// not.
-fn document_timestamp_violation(request: &Request, input_schema: &Schema) -> Option<Violation> {
-    let payload = input_schema
-        .members()
-        .iter()
-        .find(|member| is_xml_document_payload(member))?;
-    let payload_member = path::member(payload.member_name()?);
-    let document = request.body().bytes()?;
-    if !timestamp_document_elements()
-        .iter()
-        .any(|element| holds(document, format!("<{element}").as_bytes()))
-    {
-        return None;
-    }
-    let (element, spelled) = first_unreadable_timestamp(document)?;
-    Some(Violation {
-        path: ::aws_smithy_schema_server::constraints::path::join(&[
-            payload_member,
-            path::member(&element),
-        ]),
-        kind: ViolationKind::Pattern(DOCUMENT_TIMESTAMP_RULE.to_string()),
-        value: Some(spelled),
-        sensitive: false,
-    })
-}
-
-/// Every ELEMENT a request document of this service turns a MODE ON with, under the name
-/// restXml writes it with.
-///
-/// Such an element states no value the service keeps BEYOND whether it is on: its published
-/// rule is that ADDING it with the value `true` turns the switch on, so the only thing it can
-/// state is that. `Delete$Quiet` is one — "Element to enable quiet mode for the request. When
-/// you add this element, you must set its value to `true`"
-/// (`smithy_query(query="doc",shape="Delete",member="Quiet")`), the mode being the one
-/// `DeleteObjects` documents as "the operation supports two modes for the response: verbose and
-/// quiet. By default, the operation uses verbose mode" — and so is each of the four switches of
-/// a `PublicAccessBlockConfiguration`, every one of which is published as "specifies whether
-/// Amazon S3 should … Setting this element to TRUE causes the following behavior"
-/// (`smithy_query(query="shape",shape="PublicAccessBlockConfiguration")`), with no third state
-/// a reader could report. Text that states no `true` therefore
-/// leaves the switch OFF — the reading the member's own absence has — rather than making the
-/// document one that does not validate, which is why such an element is folded onto a word the
-/// codec reads instead of being left for it to refuse.
-///
-/// Every entry is also one of [`XML_BOOLEAN_DOCUMENT_ELEMENTS`], the model-derived catalog of
-/// the elements a request document binds a boolean from; `tests/all/zzz_batch_probe.rs`
-/// re-checks that, so an element named here cannot drift away from the member it belongs to.
-pub const XML_MODE_SWITCH_DOCUMENT_ELEMENTS: &[&str] = &[
-    "BlockPublicAcls",
-    "BlockPublicPolicy",
-    "IgnorePublicAcls",
-    "Quiet",
-    "RestrictPublicBuckets",
-];
-
-/// The two words a mode-switch element is folded onto: the mode on, and the mode off.
-///
-/// The words rather than any other spelling of a boolean, because the codec reads those two
-/// alone (`crate::state::DOCUMENT_BOOLEAN_TRUE`).
-const MODE_ON: &str = "true";
-/// The mode off — see [`MODE_ON`].
-const MODE_OFF: &str = "false";
-
-/// `document` with the text of every mode-switch element
-/// ([`XML_MODE_SWITCH_DOCUMENT_ELEMENTS`]) re-spelled as the state it puts that switch in —
-/// [`MODE_ON`] where its text states true in any case, [`MODE_OFF`] for text
-/// that states no true at all, an element carrying no text included — or `None` when it carries
-/// no such element whose text is not already that word (in which case nothing is rewritten and
-/// the original bytes are used).
-///
-/// Only the TEXT of an element the catalog names changes: every other element, every attribute
-/// and every other value is written back exactly as it arrived, and a document in which such an
-/// element carries anything but text is left for the framework's own parser to refuse.
-///
-/// A walk of its own rather than one of [`fold_element_text`]'s: that walk hands an element's
-/// text to its fold as the BYTES it arrived as and writes what comes back where that text was,
-/// which is what keeps an object key's escaping untouched and what a fold re-spelling a VALUE
-/// needs. This one answers a different question — which state the element puts the mode in —
-/// so it reads the text DECODED, and it must be able to write a word into an element that
-/// carried no text at all (`<Quiet></Quiet>`, `<Quiet/>`), where there is no text event to fold.
-fn mode_switch_booleans_folded(document: &[u8]) -> Option<Vec<u8>> {
-    let names = |name: &[u8]| {
-        XML_MODE_SWITCH_DOCUMENT_ELEMENTS
-            .iter()
-            .any(|element| element.as_bytes() == name)
-    };
-    let mut reader = Reader::from_reader(document);
-    reader.config_mut().trim_text(false);
-    let mut writer = Writer::new(Vec::new());
-    let mut changed = false;
-    // The start tag of the mode-switch element being read and the text it has carried so far.
-    // Written at its END tag rather than as each event arrives, because an element carrying no
-    // text at all still states which state the mode is in.
-    let mut reading: Option<(BytesStart<'static>, String)> = None;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Eof) => break,
-            Ok(Event::Start(start)) if reading.is_none() && names(start.name().as_ref()) => {
-                reading = Some((start.into_owned(), String::new()));
-            }
-            Ok(Event::Empty(empty)) if reading.is_none() && names(empty.name().as_ref()) => {
-                changed = true;
-                let start = empty.into_owned();
-                let end =
-                    BytesEnd::new(::std::str::from_utf8(start.name().as_ref()).ok()?.to_owned());
-                writer.write_event(Event::Start(start)).ok()?;
-                writer
-                    .write_event(Event::Text(BytesText::from_escaped(MODE_OFF)))
-                    .ok()?;
-                writer.write_event(Event::End(end)).ok()?;
-            }
-            Ok(Event::Text(text)) if reading.is_some() => {
-                if let Some((_, carried)) = reading.as_mut() {
-                    carried.push_str(&text.xml10_content().unwrap_or_default());
-                }
-            }
-            Ok(Event::End(end)) if reading.is_some() => {
-                let (start, carried) = reading.take()?;
-                // The state the text puts the switch in: ON only where it states the boolean
-                // true, which is read in any case
-                // (`crate::state::document_switch_is_on`) — text stating no true leaves the
-                // switch off, the reading the element's own absence has.
-                let stated = match crate::state::document_switch_is_on(&carried) {
-                    true => MODE_ON,
-                    false => MODE_OFF,
-                };
-                changed |= carried != stated;
-                writer.write_event(Event::Start(start)).ok()?;
-                writer
-                    .write_event(Event::Text(BytesText::from_escaped(stated)))
-                    .ok()?;
-                writer.write_event(Event::End(end)).ok()?;
-            }
-            // Anything else inside such an element is no text a boolean can be read from, so
-            // the document is left exactly as it arrived.
-            Ok(_) if reading.is_some() => return None,
-            Ok(other) => {
-                writer.write_event(other).ok()?;
-            }
-            // A document the XML reader cannot walk is left for the framework's own parser to
-            // refuse, so the refusal a client sees is the framework's.
-            Err(_) => return None,
-        }
-    }
-    // A start tag the document never closed is not one this walk can have written back whole.
-    if reading.is_some() {
-        return None;
-    }
-    changed.then(|| writer.into_inner())
-}
-
 /// `document` with every `@xmlAttribute` member moved out of its own element and onto its
 /// parent's start tag, with the namespace its prefix needs declared there, or `None` when
 /// it carries none.
@@ -2158,7 +1424,7 @@ pub(super) fn request_query(uri: &str) -> &str {
 /// the operation's own input binds it.
 const MODE_HEADER_VALUES: &[(&str, &[&str])] = &[
     (
-        "x-amz-checksum-mode",
+        CHECKSUM_MODE_HEADER,
         crate::ops::types::CHECKSUM_MODE_VALUES,
     ),
     (
@@ -2166,6 +1432,12 @@ const MODE_HEADER_VALUES: &[(&str, &[&str])] = &[
         crate::ops::types::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES,
     ),
 ];
+
+/// The header a read asks for the checksum the object was STORED with in: the `@httpHeader`
+/// every operation that binds `ChecksumMode` carries it on
+/// (`smithy_query(query="operation",operation="GetObject,HeadObject,GetObjectAnnotation,GetPart")`
+/// reports `ChecksumMode: {httpHeader: "x-amz-checksum-mode"}` on each).
+pub(crate) const CHECKSUM_MODE_HEADER: &str = "x-amz-checksum-mode";
 
 /// `request`'s headers with every [`MODE_HEADER_VALUES`] value the request spells in another
 /// case folded to the model's spelling — or `None` when there is nothing to fold, which is
@@ -2300,11 +1572,21 @@ fn as_bound_timestamp(value: &str, format: ::aws_smithy_types::date_time::Format
 /// headers ([`rejected_canned_acl`], [`rejected_object_ownership`],
 /// [`rejected_storage_class`], [`rejected_bucket_namespace`]). The set is still enforced, in
 /// that one place: nothing outside it is ever stored.
-const HEADERS_JUDGED_BY_THE_HANDLER: [&str; 4] = [
+///
+/// `x-amz-checksum-mode` is the fifth, and it is here for a different half of the same
+/// reason: what S3 answers a mode it cannot read is decided by the REQUEST'S METHOD, which the
+/// boundary's one rendering of a refused value cannot express. A read answers the sentence S3
+/// publishes for a checksum header whose value it cannot use
+/// ([`crate::state::invalid_header_value_message`]), while a metadata read answers a status
+/// and nothing else, because its response carries no error document at all
+/// ([`METADATA_REQUEST_REFUSAL_STATUS`] states which status and why) — so the two are answered
+/// by the operations that know which they are ([`rejected_checksum_mode`]).
+const HEADERS_JUDGED_BY_THE_HANDLER: [&str; 5] = [
     crate::state::CANNED_ACL_ARGUMENT,
     crate::state::OBJECT_OWNERSHIP_ARGUMENT,
     crate::service::object_write::STORAGE_CLASS_HEADER,
     crate::state::BUCKET_NAMESPACE_ARGUMENT,
+    CHECKSUM_MODE_HEADER,
 ];
 
 /// The request headers that carry an ACKNOWLEDGEMENT rather than an instruction, each
@@ -2508,6 +1790,32 @@ pub(crate) fn rejected_bucket_namespace<'p>(
         crate::state::BUCKET_NAMESPACE_ARGUMENT,
     )?)?;
     (!permitted.contains(&value)).then_some(value)
+}
+
+/// The `x-amz-checksum-mode` value `parts` carried that names no mode `input_schema`'s own
+/// `ChecksumMode` member publishes, or `None` for a request naming a published mode — in any
+/// case ([`MODE_HEADER_VALUES`]: the value is the NAME OF A MODE, which S3 reads
+/// case-insensitively) — or carrying no such header at all.
+///
+/// The judgement the boundary would have made, made where the refusal can be answered by the
+/// operation that knows WHICH KIND of read it is — see [`HEADERS_JUDGED_BY_THE_HANDLER`],
+/// which is what withholds the value from the codec, and [`rejected_canned_acl`], the same
+/// reading for another header judged that way. The case is folded exactly as the fold that
+/// decides whether the value reaches the codec at all folds it, so the value this reports
+/// refused is the value that was withheld and no other.
+pub(crate) fn rejected_checksum_mode<'p>(
+    parts: &'p ::http::request::Parts,
+    input_schema: &Schema,
+) -> Option<&'p str> {
+    let value = parts
+        .headers
+        .get(CHECKSUM_MODE_HEADER)
+        .and_then(|value| value.to_str().ok())?;
+    let permitted = permitted_values(header_member(input_schema, CHECKSUM_MODE_HEADER)?)?;
+    (!permitted
+        .iter()
+        .any(|mode| mode.eq_ignore_ascii_case(value)))
+    .then_some(value)
 }
 
 /// The `max-buckets` value `parts` carried that bounds no page of buckets, with the fault it
@@ -3534,6 +2842,28 @@ fn forget_any_unanswered_encryption_context() {
 /// (`smithy_query(query="operation",operation="HeadBucket,HeadObject")` reports
 /// `http {method: "HEAD"}` for each).
 const HEAD_REQUEST_METHOD: &str = "HEAD";
+
+/// The status S3 answers a metadata read it refuses for a value of the request itself with:
+/// 404.
+///
+/// "If the HEAD request generates an error, it returns a generic code, such as 400 Bad
+/// Request, 403 Forbidden, 404 Not Found … It's not possible to retrieve the exact exception
+/// of these error codes" (`HeadObject`'s own documentation): the answer to a `HEAD` carries no
+/// body, so it carries no `<Code>` and no `<Message>` either and the STATUS is the whole of
+/// what the refusal says. The only error either metadata read of this model declares is
+/// `NotFound` (`smithy_query(query="operation",operation="HeadObject,HeadBucket")`), whose
+/// `@httpError` the model reports as `httpErrorDefaulted` — Smithy's own 400 default for a
+/// client error rather than a status S3 states — and the status S3 answers that condition with
+/// is HTTP's own for a target it will not describe, 404.
+///
+/// So a metadata read refused for a value of its own input is answered with this status and an
+/// empty body ([`crate::scaffolded::Scaffolded::metadata_read_refusal`]), where the GET of the
+/// same address answers that value with S3's published document naming the header and the rule
+/// it broke. The refusals HTTP ITSELF defines a status for — an unauthorized or forbidden
+/// caller, a method the target does not allow, a precondition that did not hold, a
+/// representation the caller already holds, a range nothing can satisfy — keep their own,
+/// because each of those statuses states the condition on its own.
+pub(crate) const METADATA_REQUEST_REFUSAL_STATUS: u16 = 404;
 
 ::std::thread_local! {
     /// Whether the request this thread is answering asked for its target's metadata ALONE.
@@ -4850,10 +4180,19 @@ impl ServerProtocol for UnwrappedXmlRestXml {
             let status = StatusCode::try_from(http_status).map_err(|_| {
                 ProtocolError::Malformed(format!("the unusable refusal status {http_status}"))
             })?;
-            return Ok(with_delete_marker_headers(
-                Response::new(status, SdkBody::empty()),
-                marker,
-            ));
+            let mut response = Response::new(status, SdkBody::empty());
+            // A metadata read answers "the header fields of the matching GET" — "the response
+            // is identical to the GET response except that there is no response body"
+            // (`HeadObject`'s own documentation) — so its refusal still DESCRIBES the error
+            // document the GET of the same request would have carried, in the media type every
+            // refusal of this service goes out in, while carrying none of it
+            // ([`METADATA_REQUEST_REFUSAL_STATUS`]).
+            if answering_head_request() {
+                response
+                    .headers_mut()
+                    .insert(CONTENT_TYPE_HEADER, ERROR_DOCUMENT_MEDIA_TYPE);
+            }
+            return Ok(with_delete_marker_headers(response, marker));
         }
         // The pair an error response names its request by. This model sets
         // `noErrorWrapping` ([`NO_ERROR_WRAPPING`]), so the inner serializer writes one

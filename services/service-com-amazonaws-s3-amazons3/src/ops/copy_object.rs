@@ -1031,12 +1031,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // storage class, so the code a client branches on is the one it is for a read of
         // such an object rather than the legacy Glacier-tier code. The message depends on
         // which object the class barred, so it travels with it through the unmodelled
-        // channel.
+        // channel, and the envelope names the SOURCE's own class: that is what decides the
+        // restore a caller has to run before this copy can be served.
         if source_object.archived_at(now) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_OBJECT_STATE_CODE,
-                crate::state::INVALID_OBJECT_STATE_STATUS,
+            return Err(crate::scaffolded::Scaffolded::invalid_object_state(
                 crate::state::INVALID_OBJECT_STATE_COPY_SOURCE_MESSAGE,
+                &source_object.storage_class,
             ));
         }
 

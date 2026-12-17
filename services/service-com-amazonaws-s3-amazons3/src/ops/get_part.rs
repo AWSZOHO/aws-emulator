@@ -313,6 +313,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the MODE this read asks for the recorded checksum in has to be a mode the member
+        // publishes: "to retrieve the checksum, this mode must be enabled"
+        // (`GetPartRequest$ChecksumMode`), so a value naming no mode at all asks for nothing S3
+        // can carry out — answered with S3's published sentence for a checksum header whose
+        // value it cannot use, exactly as `super::get_object` answers it
+        // (`crate::service::wire::HEADERS_JUDGED_BY_THE_HANDLER` says why the operation is what
+        // judges the value).
+        if crate::service::wire::rejected_checksum_mode(
+            ctx.parts(),
+            super::types::GET_PART_INPUT_SCHEMA,
+        )
+        .is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_header_value(
+                crate::service::wire::CHECKSUM_MODE_HEADER,
+            ));
+        }
+
         // "The account ID of the expected bucket owner. If the account ID that you provide
         // does not match the actual owner of the bucket, the request fails with the HTTP
         // status code 403 Forbidden (access denied)"
@@ -617,12 +635,12 @@ fn addressed_part(
     // (this operation's own documentation) — so the bar is the CLASS alone, and a restored copy
     // does not lift it, which is what tells this refusal from the one an object read answers.
     // The code is modelled but the `<Message>` is the sentence S3 words for a call barred by
-    // the storage class the bytes are in, so it goes out through the unmodelled channel.
+    // the storage class the bytes are in, so it goes out through the unmodelled channel, with
+    // the object's own class in the member that error declares for it.
     if CLASSES_WITHOUT_RETRIEVABLE_PARTS.contains(&object.storage_class.as_str()) {
-        return Err(crate::scaffolded::Scaffolded::unmodeled(
-            crate::state::INVALID_OBJECT_STATE_CODE,
-            crate::state::INVALID_OBJECT_STATE_STATUS,
+        return Err(crate::scaffolded::Scaffolded::invalid_object_state(
             crate::state::INVALID_OBJECT_STATE_READ_MESSAGE,
+            &object.storage_class,
         ));
     }
     let Some(span) = object.part_span(input.part_number) else {

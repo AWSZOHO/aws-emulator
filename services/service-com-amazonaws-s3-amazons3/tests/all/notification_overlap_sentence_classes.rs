@@ -5,23 +5,27 @@
 //!
 //! The rule under test: **two of the rules a `NotificationConfiguration` describes collide
 //! when both are notified of one event AND their key filters admit a common key, and WHICH
-//! field the refusal is about follows from whether those filters are part of it.** Where
-//! either rule restricts the keys it matches, what the caller has to change is the rules
-//! themselves — "Configuration is ambiguously defined. Cannot have overlapping suffixes in two
-//! rules if the prefixes are overlapping for the same event type" — and the refusal names the
-//! `FilterRule`. Where NEITHER restricts them, there is no rule to narrow: the two
-//! configurations simply share an event type over the whole bucket, which is what
-//! "Configurations overlap. Configurations on the same bucket cannot share a common event
-//! type" states, and that refusal names the `Event` values they overlap in.
+//! field the refusal is about follows from whether there are TWO key-name rules in the
+//! collision.** Where BOTH rules restrict the keys they match, two such rules stand beside each
+//! other and what the caller has to change is the rules themselves — "Configuration is
+//! ambiguously defined. Cannot have overlapping suffixes in two rules if the prefixes are
+//! overlapping for the same event type", a condition stated over two rules — and the refusal
+//! names the `FilterRule`. Where one of them restricts nothing, it is notified about every key
+//! of the bucket: there is no second rule to compare with, so nothing but the event they share
+//! tells the pair apart, which is what "Configurations overlap. Configurations on the same
+//! bucket cannot share a common event type" states, and that refusal names the `Event` values
+//! they overlap in. Two entries of ONE configuration's `Events` list are such a pair too: they
+//! stand under that configuration's single filter, so there is no second rule at all.
 //!
 //! What a bucket may therefore still do is FAN OUT: configurations that are notified of
 //! different events are all kept, however they filter and whichever destination each publishes
 //! to, which is what lets one prefix be split by event type across two destinations.
 //!
 //! The rows span what the rule generalises over: whether either configuration carries a key
-//! filter (neither, both, one of them, and one configuration whose own `Events` list overlaps
-//! itself), whether the two name the same event value or a type's wildcard beside one of its
-//! events, and which destination each publishes to (two queues, a queue and a topic).
+//! filter (neither, both, one of them by a prefix, one of them by a suffix, and one
+//! configuration whose own `Events` list overlaps itself), whether the two name the same event
+//! value or a type's wildcard beside one of its events, and which destination each publishes
+//! to (two queues, a queue and a topic).
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the
 //! wire document and the configuration a later read reports.
@@ -149,9 +153,11 @@ async fn get_notification(router: &MultiServiceRouter, bucket: &str) -> Answer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
     Stored,
-    /// The filters are part of the collision, so the refusal is about the rules.
+    /// Both rules restrict the keys they match, so two key-name rules stand beside each other
+    /// and the refusal is about them.
     AmbiguousFilters,
-    /// Nothing narrows a key, so the refusal is about the event type the two share.
+    /// No second key-name rule narrows a key, so the refusal is about the event type the two
+    /// share.
     SharedEventType,
 }
 
@@ -211,22 +217,34 @@ async fn a_colliding_notification_document_is_refused_about_the_field_the_collis
         ),
         (
             // ONE side filters and the other does not: the one that does admits a subset of
-            // the keys the other admits, so they still collide — and a rule is there to
-            // change.
-            "one event where only one side filters",
+            // the keys the other admits, so they still collide — but the other names no
+            // key-name rule, so there is no pair of rules to change and what the two share is
+            // the event type.
+            "one event where only one side filters by a suffix",
             vec![
                 Configuration::queue(&["s3:ObjectRestore:Post"]).filtering(&[("suffix", ".csv")]),
                 Configuration::topic(&["s3:ObjectRestore:Post"]),
             ],
-            Expected::AmbiguousFilters,
+            Expected::SharedEventType,
+        ),
+        (
+            // ...and the same where the one that filters names a PREFIX, so the kind of rule
+            // is not what decides it.
+            "one event where only one side filters by a prefix",
+            vec![
+                Configuration::queue(&["s3:ObjectAcl:Put"]).filtering(&[("prefix", "audited/")]),
+                Configuration::second_queue(&["s3:ObjectAcl:Put"]),
+            ],
+            Expected::SharedEventType,
         ),
         (
             // ONE configuration whose own `Events` list overlaps itself, under a filter: both
-            // entries carry that filter, so nothing tells the two rules apart.
+            // entries carry that one filter, so there is no second rule to change and the
+            // events are what collide.
             "one filtering configuration naming a wildcard and an event of its type",
             vec![Configuration::queue(&["s3:ObjectCreated:*", "s3:ObjectCreated:Put"])
                 .filtering(&[("prefix", "self/")])],
-            Expected::AmbiguousFilters,
+            Expected::SharedEventType,
         ),
         (
             // ...and the same list with no filter at all: there is no rule to narrow.

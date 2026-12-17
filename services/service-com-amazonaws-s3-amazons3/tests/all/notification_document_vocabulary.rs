@@ -23,8 +23,9 @@
 //!   refused by QUOTING that pattern. Both name the member in `<ArgumentName>` and echo the
 //!   value.
 //! * One configuration's own `Events` list may not overlap itself: its entries all carry that
-//!   configuration's filter, so a list naming a type's wildcard beside an event of that type
-//!   is refused, while two different events of one type are kept.
+//!   configuration's single filter, so a list naming a type's wildcard beside an event of that
+//!   type is refused — about the `Event`, there being no second key-name rule to change — while
+//!   two different events of one type are kept.
 //! * A configuration that names no `Id` reads back with the one Amazon S3 assigned, in the
 //!   SHAPE S3 mints: the base64 of a UUID's text.
 //!
@@ -55,15 +56,13 @@ const INVALID_ARGUMENT_STATUS: u16 = 400;
 const INVALID_FILTER_RULE_NAME: &str = "filter rule name must be either prefix or suffix";
 const UNSUPPORTED_EVENT: &str = "The event is not supported for notifications";
 const UNPARSEABLE_DESTINATION: &str = "The ARN could not be parsed";
-const AMBIGUOUS: &str = "Configuration is ambiguously defined. Cannot have overlapping \
-                         suffixes in two rules if the prefixes are overlapping for the same \
-                         event type.";
+const OVERLAPPING_EVENTS: &str = "Configurations overlap. Configurations on the same bucket \
+                                  cannot share a common event type.";
 
 /// The `<ArgumentName>` each class names: the field the caller has to change — for a refusal
 /// about one filter rule's `Name`, that MEMBER by its dotted path rather than the
 /// `FilterRule` element carrying it.
 const FILTER_RULE_NAME_ARGUMENT: &str = "FilterRule.Name";
-const FILTER_RULE_ARGUMENT: &str = "FilterRule";
 const EVENT_ARGUMENT: &str = "Event";
 
 /// A destination of each kind, in this emulator's account. Validation of the destinations
@@ -570,19 +569,19 @@ async fn one_configurations_own_event_list_may_not_overlap_itself() {
     let router = router();
 
     // (case, the events one configuration names, whether the list is refused). Two entries of
-    // one list carry that configuration's filter, so nothing tells them apart — and because
-    // that filter narrows the keys the configuration matches, the rules are what the refusal
-    // is about.
-    let rows: Vec<(&str, Vec<&str>, bool)> = vec![
+    // one list carry that configuration's single filter, so nothing tells them apart — and
+    // because there is no SECOND key-name rule to change, the EVENTS are what the refusal is
+    // about, carrying the two values the list overlaps in.
+    let rows: Vec<(&str, Vec<&str>, Option<&str>)> = vec![
         (
             "a type's wildcard beside an event of that type",
             vec!["s3:ObjectCreated:*", "s3:ObjectCreated:Put"],
-            true,
+            Some("s3:ObjectCreated:*, s3:ObjectCreated:Put"),
         ),
         (
             "an event of a type beside that type's wildcard",
             vec!["s3:ObjectTagging:Delete", "s3:ObjectTagging:*"],
-            true,
+            Some("s3:ObjectTagging:Delete, s3:ObjectTagging:*"),
         ),
         (
             "a wildcard among events of other types",
@@ -591,27 +590,27 @@ async fn one_configurations_own_event_list_may_not_overlap_itself() {
                 "s3:ObjectRemoved:*",
                 "s3:ObjectRemoved:Delete",
             ],
-            true,
+            Some("s3:ObjectRemoved:*, s3:ObjectRemoved:Delete"),
         ),
         (
             "two different details of one type",
             vec!["s3:ObjectRemoved:Delete", "s3:ObjectRemoved:DeleteMarkerCreated"],
-            false,
+            None,
         ),
         (
             "one event named twice",
             vec!["s3:ObjectCreated:Put", "s3:ObjectCreated:Put"],
-            false,
+            None,
         ),
         (
             "two wildcards of two types",
             vec!["s3:ObjectCreated:*", "s3:ObjectRemoved:*"],
-            false,
+            None,
         ),
         (
             "a value that carries no detail beside a wildcard",
             vec!["s3:ReducedRedundancyLostObject", "s3:ObjectCreated:*"],
-            false,
+            None,
         ),
     ];
 
@@ -631,7 +630,7 @@ async fn one_configurations_own_event_list_may_not_overlap_itself() {
         )
         .await;
         match refused {
-            true => {
+            Some(overlapping) => {
                 assert_eq!(
                     answer.status, INVALID_ARGUMENT_STATUS,
                     "case {case:?}: expected HTTP {INVALID_ARGUMENT_STATUS}, got {} with body \
@@ -647,15 +646,22 @@ async fn one_configurations_own_event_list_may_not_overlap_itself() {
                 );
                 assert_eq!(
                     answer.error_message(),
-                    AMBIGUOUS,
-                    "case {case:?}: expected the message {AMBIGUOUS:?}, got {:?}",
+                    OVERLAPPING_EVENTS,
+                    "case {case:?}: expected the message {OVERLAPPING_EVENTS:?}, got {:?}",
                     answer.error_message()
                 );
                 assert_eq!(
                     answer.element("ArgumentName").as_deref(),
-                    Some(FILTER_RULE_ARGUMENT),
+                    Some(EVENT_ARGUMENT),
                     "case {case:?}: expected the refusal to name the argument \
-                     {FILTER_RULE_ARGUMENT:?}, got body {:?}",
+                     {EVENT_ARGUMENT:?}, got body {:?}",
+                    String::from_utf8_lossy(&answer.body)
+                );
+                assert_eq!(
+                    answer.element("ArgumentValue").as_deref(),
+                    Some(overlapping),
+                    "case {case:?}: expected the refusal to name the values the list overlaps \
+                     in, got body {:?}",
                     String::from_utf8_lossy(&answer.body)
                 );
                 let reported = read(&router, &bucket).await;
@@ -666,7 +672,7 @@ async fn one_configurations_own_event_list_may_not_overlap_itself() {
                     String::from_utf8_lossy(&reported.body)
                 );
             }
-            false => {
+            None => {
                 assert_eq!(
                     answer.status, 200,
                     "case {case:?}: the list must be applied as given, got {} with body {:?}",

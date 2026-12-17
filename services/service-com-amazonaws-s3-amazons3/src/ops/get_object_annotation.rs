@@ -222,6 +222,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // And the MODE this read asks for the stored checksum in has to be a mode the member
+        // publishes: "set to ENABLED to validate the checksum"
+        // (`GetObjectAnnotationRequest$ChecksumMode`), so a value naming no mode at all asks
+        // for nothing S3 can carry out — answered with S3's published sentence for a checksum
+        // header whose value it cannot use, exactly as `super::get_object` answers it
+        // (`crate::service::wire::HEADERS_JUDGED_BY_THE_HANDLER` says why the operation is what
+        // judges the value).
+        if crate::service::wire::rejected_checksum_mode(
+            ctx.parts(),
+            super::types::GET_OBJECT_ANNOTATION_INPUT_SCHEMA,
+        )
+        .is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_header_value(
+                crate::service::wire::CHECKSUM_MODE_HEADER,
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store there is nothing to read the annotation out of, and none of
             // the modelled errors says that, so the scaffold's 501 carries what is true.

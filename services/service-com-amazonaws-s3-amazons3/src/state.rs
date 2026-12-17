@@ -2505,16 +2505,21 @@ pub enum NotificationConfigurationRejection {
         kind: &'static str,
     },
     /// Two rules the KEY FILTERS leave ambiguous: both are notified of one event, their
-    /// prefixes overlap AND their suffixes overlap, and at least one of them restricts the
-    /// keys it matches — so what the caller has to change is those filter rules, which is what
-    /// the refusal names ([`NotificationConfigurationRejection::argument`]).
+    /// prefixes overlap, their suffixes overlap, and EACH of them restricts the keys it
+    /// matches ([`both_restrict_keys`]) — so two key-name rules stand beside each other, which
+    /// is the condition this refusal's own sentence states, and what the caller has to change
+    /// is those rules, the field the refusal names
+    /// ([`NotificationConfigurationRejection::argument`]).
     AmbiguousConfiguration,
-    /// Two rules that share an event type over the WHOLE bucket: both are notified of one
-    /// event and NEITHER restricts the keys it matches, so there is no filter rule to narrow
-    /// and the conflict is in the EVENT, which is the field the refusal names. One names the
-    /// `s3:<Type>:*` form, which "stands for every event of that type", and the other an event
-    /// of that type, or both name one value outright; either way one object event would be
-    /// published for both.
+    /// Two rules that share an event type and are told apart by no second key-name rule: both
+    /// are notified of one event and their key filters admit a common key, so one object event
+    /// would be published for both, and the conflict is in the EVENT — which is the field the
+    /// refusal names and carries the shared values of. Two configurations over the whole bucket
+    /// are such a pair, so is a pair only one of which restricts the keys it matches, and so
+    /// are two entries of ONE configuration's `Events` list, which stand under that
+    /// configuration's single key filter. One may name the `s3:<Type>:*` form, which "stands
+    /// for every event of that type", and the other an event of that type, or both may name one
+    /// value outright.
     OverlappingEventTypes {
         /// The two `Event` values the pair overlaps in, as the request spelled them: the one
         /// each configuration names that the other is notified of too, in the order the
@@ -2656,7 +2661,7 @@ impl NotificationConfigurationRejection {
     /// which part of the document to change, and the field it names is the one the class is
     /// ABOUT:
     ///
-    /// * a document whose configurations share an event type names the `Event`, carrying the
+    /// * a document whose rules share an event type names the `Event`, carrying the
     ///   two values the pair overlaps in;
     /// * an `Events` entry outside the published set names the `Event` and echoes the value as
     ///   sent;
@@ -3072,26 +3077,29 @@ pub fn validate_notification_configuration(
     // event in common and are both kept, which is what lets one bucket fan the details of a
     // type out to destinations of their own.
     //
-    // WHICH field S3 reports such a conflict against is decided by whether the KEY FILTERS
-    // are part of it:
+    // WHICH field S3 reports such a conflict against is decided by whether there are TWO
+    // key-name rules in the conflict at all, which is what the two published sentences each
+    // name:
     //
-    // * where either rule restricts the keys it matches, what the caller has to change is
-    //   those rules — "configuration is ambiguously defined. Cannot have overlapping suffixes
-    //   in two rules if the prefixes are overlapping for the same event type" — so the refusal
-    //   is about the FILTER RULES ([`NotificationConfigurationRejection::AmbiguousConfiguration`]);
-    // * where NEITHER restricts them, there is no rule to narrow: the two configurations
-    //   simply share an event type over the whole bucket, which is what the refusal about the
-    //   EVENT states ([`NotificationConfigurationRejection::OverlappingEventTypes`]).
+    // * where BOTH rules restrict the keys they match ([`both_restrict_keys`]), two key-name
+    //   rules stand beside each other and what the caller has to change is those rules —
+    //   "configuration is ambiguously defined. Cannot have overlapping suffixes in two rules if
+    //   the prefixes are overlapping for the same event type", a condition stated over two
+    //   rules ([`NotificationConfigurationRejection::AmbiguousConfiguration`]);
+    // * where one of them restricts nothing, it is notified about every key of the bucket: there
+    //   is no second rule to compare with, so nothing but the event they share tells the pair
+    //   apart, which is what the refusal about the EVENT states
+    //   ([`NotificationConfigurationRejection::OverlappingEventTypes`]), naming the values they
+    //   overlap in.
     //
     // The walk inside one configuration comes first, so a list that overlaps itself is
     // reported for the entries that do rather than for whichever other configuration it also
-    // meets.
+    // meets. Such a pair is ALWAYS the event refusal: both entries stand under that one
+    // configuration's single key filter, so there is no second key-name rule at all and no
+    // filter rule tells them apart — only the events are in conflict.
     for (_, target) in configuration.targets() {
         if let Some(events) = self_overlapping_events(target) {
-            return Err(match restricts_keys(target) {
-                true => NotificationConfigurationRejection::AmbiguousConfiguration,
-                false => NotificationConfigurationRejection::OverlappingEventTypes { events },
-            });
+            return Err(NotificationConfigurationRejection::OverlappingEventTypes { events });
         }
     }
 
@@ -3114,7 +3122,7 @@ pub fn validate_notification_configuration(
             if one_events & other_events == 0 || !filters_overlap(one, other) {
                 continue;
             }
-            if restricts_keys(one) || restricts_keys(other) {
+            if both_restrict_keys(one, other) {
                 return Err(NotificationConfigurationRejection::AmbiguousConfiguration);
             }
             return Err(NotificationConfigurationRejection::OverlappingEventTypes {
@@ -3205,18 +3213,29 @@ fn overlapping_event(target: &NotificationTarget, events: u64) -> String {
         .unwrap_or_default()
 }
 
-/// Whether one destination configuration RESTRICTS the object keys it is notified about: its
-/// key filter names a prefix, a suffix, or both.
+/// Whether BOTH of two destination configurations RESTRICT the object keys they are notified
+/// about: each of them carries a key-name rule — a prefix, a suffix, or both.
 ///
 /// What this decides is which field a conflict between two configurations is reported against
-/// (see the pair walk in [`validate_notification_configuration`]): a configuration carrying no
-/// key-name rule is notified about every key of the bucket, so a pair of such configurations
-/// has no rule to narrow and shares an event type outright, while a pair where either of them
-/// restricts keys is one whose FILTER RULES the caller has to change.
+/// (see the pair walk in [`validate_notification_configuration`]). The ambiguity refusal states
+/// its own condition over TWO RULES — "Cannot have overlapping suffixes in two rules if the
+/// prefixes are overlapping for the same event type" — so it is the refusal of a pair each of
+/// whose members really does restrict the keys it matches: there are then two key-name rules
+/// standing beside each other, and changing them is the caller's way out. Where one of the two
+/// restricts nothing it is notified about every key of the bucket, so there is no second rule
+/// to compare with and nothing but the shared event type tells the pair apart — which is what
+/// the other refusal states, naming the `Event` and the values they share.
 ///
-/// Read off the values keys are MATCHED by ([`NotificationTarget::filtered_by`]), the same
-/// reading [`filters_overlap`] compares two configurations with, so "restricts nothing" means
-/// the same thing to both.
+/// Whether the rules they do name OVERLAP is asked by [`filters_overlap`] ahead of this, over
+/// the values keys are MATCHED by ([`NotificationTarget::filtered_by`]) — the same reading this
+/// makes, so "restricts nothing" means the same thing to both — so a pair that reaches here is
+/// already one some key passes both filters of.
+fn both_restrict_keys(one: &NotificationTarget, other: &NotificationTarget) -> bool {
+    restricts_keys(one) && restricts_keys(other)
+}
+
+/// Whether one destination configuration RESTRICTS the object keys it is notified about: its
+/// key filter names a prefix, a suffix, or both.
 fn restricts_keys(target: &NotificationTarget) -> bool {
     !target.filtered_by(FILTER_RULE_PREFIX).is_empty()
         || !target.filtered_by(FILTER_RULE_SUFFIX).is_empty()

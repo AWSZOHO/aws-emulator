@@ -386,6 +386,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the MODE this read asks for the stored checksum in has to be a mode the member
+        // publishes: "to retrieve the checksum, this parameter must be enabled"
+        // (`HeadObjectRequest$ChecksumMode`), so a value naming no mode at all asks for nothing
+        // S3 can carry out. What a METADATA read answers such a value with is the status alone
+        // ([`crate::scaffolded::Scaffolded::metadata_read_refusal`]): this response carries no
+        // body, so it carries no code and no sentence either, and the status is the one S3
+        // answers a `HEAD` it will not serve with — which is why the value is judged by the
+        // operation rather than at the boundary, where one rendering would have to answer the
+        // GET of the same address and this HEAD alike
+        // (`crate::service::wire::HEADERS_JUDGED_BY_THE_HANDLER`; `super::get_object` answers
+        // the same value with S3's published document).
+        if crate::service::wire::rejected_checksum_mode(
+            ctx.parts(),
+            super::types::HEAD_OBJECT_INPUT_SCHEMA,
+        )
+        .is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::metadata_read_refusal());
+        }
+
         // The RESPONSE HEADERS this read is asked to override have to be ones it can override,
         // by the same rule and from the same source — the model's own override members
         // ([`crate::service::wire::unoverridable_response_header`]).

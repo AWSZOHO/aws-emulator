@@ -381,12 +381,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
         // `InvalidObjectState` reports. The message is the one S3 words for THIS cause (the
         // same code reports an archived object to a reader with different wording), so it
         // travels on the unmodelled channel beside its code and the shape's own 403 rather
-        // than through the modelled one, which would word it as the read-time refusal.
+        // than through the modelled one, which would word it as the read-time refusal — and
+        // the envelope names the class the version is actually in, which is what says why no
+        // copy can be restored from it.
         if !crate::state::ARCHIVED_STORAGE_CLASSES.contains(&object.storage_class.as_str()) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_OBJECT_STATE_CODE,
-                crate::state::INVALID_OBJECT_STATE_STATUS,
+            return Err(crate::scaffolded::Scaffolded::invalid_object_state(
                 crate::state::RESTORE_NOT_ALLOWED_MESSAGE,
+                &object.storage_class,
             ));
         }
 

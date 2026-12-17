@@ -1110,6 +1110,26 @@ static REFUSED_DETAIL: Schema = Schema::new_member(
 )
 .with_xml_name("Detail");
 
+/// The `<StorageClass>` of an S3 error document: the storage class the OBJECT whose state
+/// barred the call is stored in, as this emulator holds it.
+///
+/// The one error class of this service whose own shape declares such a member
+/// (`smithy_query(query="shape",shape="InvalidObjectState")` reports `StorageClass` targeting
+/// the `StorageClass` enum, beside an `AccessTier` targeting `IntelligentTieringAccessTier`),
+/// and the only place that refusal says which archive the object sits in — which is what
+/// decides the parameters of the restore that would lift the bar. See [`BUCKET_NAME`].
+static OBJECT_STORAGE_CLASS: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RefusedResource$storageClass",
+        "smithy.framework",
+        "storageClass",
+    ),
+    ShapeType::String,
+    "storageClass",
+    29,
+)
+.with_xml_name("StorageClass");
+
 /// The `<Message>` S3 sends with [`crate::state::NOT_IMPLEMENTED_CODE`] when it is a QUERY
 /// PARAMETER that asked for functionality the service does not implement for the resource
 /// addressed: "NotImplemented — A query parameter you provided implies functionality that is
@@ -1335,6 +1355,18 @@ pub enum ErrorDetail {
     /// whose grant cannot work — since the sentence of such a refusal states the condition
     /// alone and names no part of the document.
     Detail(String),
+    /// A refusal about the STATE one OBJECT's bytes are in, named by `<StorageClass>`: the
+    /// class that object is stored in, read from the emulator's own record of it.
+    ///
+    /// The member `InvalidObjectState` itself declares
+    /// (`smithy_query(query="shape",shape="InvalidObjectState")`), and the whole of what such
+    /// a refusal says about WHICH archive the object sits in — its sentence states the
+    /// condition and names no class — which is what decides whether a restore is possible at
+    /// all and under which retrieval tier. The shape's second member, `AccessTier`, names a
+    /// tier of `INTELLIGENT_TIERING`, a state no object of this emulator is held in (the
+    /// classes that bar a read are [`crate::state::ARCHIVED_STORAGE_CLASSES`]), so no refusal
+    /// of this service reports one.
+    StorageClass(String),
 }
 
 /// Which END of a published size range a payload was refused against — see
@@ -1486,6 +1518,7 @@ impl ErrorDetail {
             | Self::MissingHeader(header) => s.write_string(&REFUSED_HEADER, header),
             Self::BucketNamespace(bucket) => s.write_string(&BUCKET_NAMESPACE, bucket),
             Self::Detail(detail) => s.write_string(&REFUSED_DETAIL, detail),
+            Self::StorageClass(class) => s.write_string(&OBJECT_STORAGE_CLASS, class),
             Self::Unimplemented(UnimplementedBy::QueryParameter(parameter)) => {
                 s.write_string(&UNIMPLEMENTED_QUERY_PARAMETER, parameter)
             }
@@ -1509,7 +1542,8 @@ impl ErrorDetail {
             | Self::StorageClassRequested(name)
             | Self::MissingHeader(name)
             | Self::BucketNamespace(name)
-            | Self::Detail(name) => name.clone(),
+            | Self::Detail(name)
+            | Self::StorageClass(name) => name.clone(),
             Self::Unimplemented(by) => by.name().to_string(),
             // The first of the series, which is the one such a refusal is reported by.
             Self::Arguments(arguments) => arguments
@@ -1662,6 +1696,13 @@ impl<E> Scaffolded<E> {
             key: key.to_string(),
             version_id: version_id.map(str::to_string),
         })
+    }
+
+    /// [`Scaffolded::naming`] for the STORAGE CLASS the object whose state barred the call is
+    /// stored in — the member `InvalidObjectState` declares for exactly that, and the only
+    /// place such a refusal says which archive a caller would have to restore from.
+    pub fn naming_storage_class(self, storage_class: &str) -> Self {
+        self.naming(ErrorDetail::StorageClass(storage_class.to_string()))
     }
 
     /// [`Scaffolded::naming`] for the multipart UPLOAD a refusal is about, where that is not
@@ -2000,6 +2041,62 @@ impl<E> Scaffolded<E> {
             }),
             None => refusal,
         }
+    }
+
+    /// The refusal every call barred by the STATE one object's bytes are in answers with:
+    /// `InvalidObjectState` at the status its own shape carries
+    /// ([`crate::state::INVALID_OBJECT_STATE_STATUS`]), the sentence S3 words for the
+    /// condition that barred THIS call, and the `<StorageClass>` member the shape declares
+    /// ([`ErrorDetail::StorageClass`]), naming the class that object is stored in.
+    ///
+    /// ONE place, so every call this service bars for an object's storage class — a read, a
+    /// copy from such a source, a part read of a completed upload, and a restore of an object
+    /// that has nothing to restore — answers the same envelope: the sentence states the
+    /// condition and names no class, so the member is the whole of what tells the caller which
+    /// archive the object sits in, and therefore whether a restore is possible at all and
+    /// under which retrieval tier. `storage_class` is read from the stored object rather than
+    /// from the request, because it is the OBJECT's state that barred the call.
+    pub fn invalid_object_state(message: impl Into<String>, storage_class: &str) -> Self {
+        Self::unmodeled(
+            crate::state::INVALID_OBJECT_STATE_CODE,
+            crate::state::INVALID_OBJECT_STATE_STATUS,
+            message,
+        )
+        .naming_storage_class(storage_class)
+    }
+
+    /// The refusal every read answers a request HEADER whose value it cannot use at all with:
+    /// the code S3 answers a parameter it cannot carry out ([`crate::state::INVALID_REQUEST_CODE`])
+    /// and the one sentence it publishes for such a header
+    /// ([`crate::state::invalid_header_value_message`], which names the header the caller has
+    /// to change and nothing else).
+    ///
+    /// ONE place, so the reads that judge a header's value themselves cannot word that refusal
+    /// differently from each other or from the boundary.
+    pub fn invalid_header_value(header: &str) -> Self {
+        Self::unmodeled(
+            crate::state::INVALID_REQUEST_CODE,
+            crate::state::INVALID_REQUEST_STATUS,
+            crate::state::invalid_header_value_message(header),
+        )
+    }
+
+    /// The refusal a METADATA READ answers a value of its own input that it cannot use with:
+    /// the bare status S3 answers such a request with and an empty body
+    /// ([`crate::service::wire::METADATA_REQUEST_REFUSAL_STATUS`] states which status, and why
+    /// there is nothing else in the answer).
+    ///
+    /// Not an error class, the way [`Scaffolded::not_modified`] is not: there is no `<Code>`
+    /// and no `<Message>`, because a `HEAD` response carries no body to put them in, so the
+    /// status is the whole of what the refusal says. It travels on the refusal channel through
+    /// the code that renders exactly that — a refusal with no error document
+    /// ([`crate::service::object_write::ERRORLESS_REFUSAL_CODE`]).
+    pub fn metadata_read_refusal() -> Self {
+        Self::unmodeled(
+            crate::service::object_write::ERRORLESS_REFUSAL_CODE,
+            crate::service::wire::METADATA_REQUEST_REFUSAL_STATUS,
+            String::new(),
+        )
     }
 
     /// The refusal a READ of an object stored under a customer-provided key answers a request

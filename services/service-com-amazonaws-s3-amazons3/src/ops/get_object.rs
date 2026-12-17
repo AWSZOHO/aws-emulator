@@ -403,6 +403,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the MODE this read asks for the stored checksum in has to be a mode the member
+        // publishes: "to retrieve the checksum, this parameter must be enabled"
+        // (`GetObjectRequest$ChecksumMode`), so a value naming no mode at all asks for nothing
+        // S3 can carry out. The value is judged here rather than at the boundary because WHAT
+        // S3 answers it with depends on the kind of read
+        // (`crate::service::wire::HEADERS_JUDGED_BY_THE_HANDLER`): a read answers the sentence
+        // S3 publishes for a checksum header whose value it cannot use, where the metadata read
+        // of the same address answers a status alone.
+        if crate::service::wire::rejected_checksum_mode(
+            ctx.parts(),
+            super::types::GET_OBJECT_INPUT_SCHEMA,
+        )
+        .is_some()
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_header_value(
+                crate::service::wire::CHECKSUM_MODE_HEADER,
+            ));
+        }
+
         // The RESPONSE HEADERS this read is asked to override have to be ones it can override:
         // the model binds one member per overridable header, so a `response-`-prefixed
         // parameter it binds no member for names no overridable header at all — which S3
@@ -768,12 +787,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // from the storage class and the state of the restore), so the read is refused
         // rather than answered with the bytes the store happens to hold. The code is
         // modelled but the `<Message>` depends on which state barred the call, so it goes
-        // out through the unmodelled channel with the sentence S3 words for this one.
+        // out through the unmodelled channel with the sentence S3 words for this one — and
+        // the envelope names the object's own storage class, the one thing that tells the
+        // reader which archive it has to restore from.
         if object.archived_at(now) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_OBJECT_STATE_CODE,
-                crate::state::INVALID_OBJECT_STATE_STATUS,
+            return Err(crate::scaffolded::Scaffolded::invalid_object_state(
                 crate::state::INVALID_OBJECT_STATE_READ_MESSAGE,
+                &object.storage_class,
             ));
         }
 

@@ -604,10 +604,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bars the copy, exactly when a READ of that same version is barred, and `CopyObject`
         // answers the same cause with the same code and sentence.
         if source_object.archived_at(now) {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_OBJECT_STATE_CODE,
-                crate::state::INVALID_OBJECT_STATE_STATUS,
+            return Err(crate::scaffolded::Scaffolded::invalid_object_state(
                 crate::state::INVALID_OBJECT_STATE_COPY_SOURCE_MESSAGE,
+                &source_object.storage_class,
             ));
         }
 
