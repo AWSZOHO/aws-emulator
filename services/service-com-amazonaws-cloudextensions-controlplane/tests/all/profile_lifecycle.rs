@@ -14,9 +14,9 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    call, call_in, create_entry, create_profile, create_profile_in, duplicate_value, error_code,
-    error_message, id_of, ACCOUNT, CACHE_EXTENSION, PARAMETERS_EXTENSION, REGION,
-    SECRETS_EXTENSION,
+    call, call_in, create_entry, create_profile, create_profile_in, dependency_state,
+    duplicate_value, error_code, error_message, id_of, ACCOUNT, CACHE_EXTENSION,
+    PARAMETERS_EXTENSION, REGION, SECRETS_EXTENSION,
 };
 
 /// A profile `Id` is what the model says it is: `^[a-z0-9]{10,63}$`.
@@ -619,13 +619,14 @@ async fn an_entry_conflicts_on_its_name_and_on_its_extension() {
     .await;
     assert_eq!(status, 409, "a second entry per extension: got {refused}");
     assert_eq!(
-        duplicate_value(&refused),
+        dependency_state(&refused),
         Some((
-            "extensionIdentifier".to_string(),
-            SECRETS_EXTENSION.to_string(),
-            first_id.clone()
+            "ProfileEntry".to_string(),
+            first_id.clone(),
+            "EXTENSION_ALREADY_IN_PROFILE".to_string(),
         )),
-        "a second entry per extension: got {refused}"
+        "a second entry per extension: the conflict names the entry that holds it, got \
+         {refused}"
     );
 
     // Another extension under the name the first entry holds: unique within the profile.

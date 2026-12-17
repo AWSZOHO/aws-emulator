@@ -18,8 +18,10 @@ pub const RESOURCE_NOT_FOUND_MESSAGE: &str =
     "The specified resource does not exist or the caller does not have permission to \
      access it.";
 
-/// The summary every `ConflictException` of this service carries.
-pub const CONFLICT_MESSAGE: &str = "The request conflicts with the current state of the resource.";
+/// The summary every `ConflictException` of this service carries: the short, fixed
+/// sentence AWS words this error class with, identical for every instance ("A short summary
+/// that is the same for every" one of them), with the detail in `conflict`.
+pub const CONFLICT_MESSAGE: &str = "Conflicting request";
 
 /// The summary every `ValidationException` of this service carries.
 pub const VALIDATION_MESSAGE: &str =
@@ -92,6 +94,29 @@ pub fn duplicate_value(field: &str, value: &str, conflicts_with: &str) -> Confli
         })),
     }
 }
+
+/// The modelled `ConflictException` for a request blocked by the state of a resource it
+/// depends on: `dependency` is "The dependency causing the conflict", `identifier` the
+/// dependency's own identifier, and `problem` "The problem caused by the dependency's
+/// state."
+pub fn dependency_state(dependency: &str, identifier: &str, problem: &str) -> ConflictException {
+    ConflictException {
+        message: CONFLICT_MESSAGE.to_string(),
+        conflict: Some(Conflict::dependencyState(DependencyStateConflict {
+            dependency: Some(dependency.to_string()),
+            identifier: Some(identifier.to_string()),
+            // The dependency is in no lifecycle state that explains the refusal: what
+            // blocks the request is that it already exists, which `problem` names.
+            state: None,
+            problem: Some(problem.to_string()),
+        })),
+    }
+}
+
+/// The `problem` code for a second entry binding an extension the profile already has an
+/// entry for ("Each profile can have one entry per extension." — the `ProfileEntry`
+/// resource).
+pub const PROBLEM_EXTENSION_ALREADY_IN_PROFILE: &str = "EXTENSION_ALREADY_IN_PROFILE";
 
 /// The modelled `ValidationException` for one field whose value failed a constraint:
 /// `field` is "The path of the field that failed validation, with nested members joined by

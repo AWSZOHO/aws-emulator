@@ -196,6 +196,24 @@ pub fn duplicate_value(body: &Value) -> Option<(String, String, String)> {
     ))
 }
 
+/// The `dependencyState` conflict a `ConflictException` reports as `(dependency,
+/// identifier, problem)`, or `None` when it reports another kind of conflict.
+pub fn dependency_state(body: &Value) -> Option<(String, String, String)> {
+    let conflict = body.get("conflict")?.get("dependencyState")?;
+    let member = |name: &str| {
+        conflict
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Some((
+        member("dependency"),
+        member("identifier"),
+        member("problem"),
+    ))
+}
+
 /// Create the profile `name` in `region` and answer its body. Panics with the answer when
 /// the create did not succeed, so a suite's own assertions are about what it is testing.
 pub async fn create_profile_in(router: &MultiServiceRouter, region: &str, name: &str) -> Value {

@@ -298,7 +298,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = input
             .name
             .clone()
-            .unwrap_or_else(|| default_name(&extension.id));
+            .unwrap_or_else(|| crate::state::extension_name(&extension.id).to_string());
 
         // The release the entry's policy selects, and the release it is pinned to when the
         // policy names no selector to re-select from.
@@ -440,6 +440,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Both uniqueness rules of a profile's entries, checked against the profile the
         // entry is about to join.
+        //
+        // A name another entry holds is a field whose value is taken, so the conflict names
+        // that field and the entry holding it. A second entry for one extension is not a
+        // field clash at all — "Each profile can have one entry per extension", so what
+        // blocks the request is the ENTRY the profile already has for it, which the
+        // conflict names as the dependency it is about with the problem it caused.
         if let Some(held) = store
             .profile(&region, &profile_id)
             .and_then(|profile| profile.entry_by_name(&name))
@@ -454,10 +460,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|profile| profile.entry_for_extension(&extension_id))
         {
             return Err(CreateProfileEntryErrorModeled::ConflictException(
-                crate::state::duplicate_value(
-                    EXTENSION_IDENTIFIER_FIELD,
-                    &extension_id,
+                crate::state::dependency_state(
+                    crate::state::PROFILE_ENTRY_RESOURCE_TYPE,
                     &held.id,
+                    crate::state::PROBLEM_EXTENSION_ALREADY_IN_PROFILE,
                 ),
             )
             .into());
@@ -506,9 +512,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The request member carrying the entry's name, as a refusal names it.
 const NAME_FIELD: &str = "name";
 
-/// The request member carrying the extension the entry references.
-const EXTENSION_IDENTIFIER_FIELD: &str = "extensionIdentifier";
-
 /// The request member carrying the capability paths the entry approves.
 const APPROVE_FIELD: &str = "approve";
 
@@ -531,14 +534,6 @@ const SELECTOR_MATCHES_NO_RELEASE_CONSTRAINT: &str =
 
 /// Why a request that sets an interface's base path is refused.
 const BASE_PATH_CONSTRAINT: &str = "is set by the service and cannot be set by the request";
-
-/// The name part of an `ExtensionId` — "its namespace and name joined by a colon" — which
-/// is what an entry's `name` defaults to.
-fn default_name(extension_id: &str) -> String {
-    extension_id
-        .split_once(':')
-        .map_or_else(|| extension_id.to_string(), |(_, name)| name.to_string())
-}
 
 /// The stored entry `entry_id` of the profile `profile_id`, as this operation's output.
 ///

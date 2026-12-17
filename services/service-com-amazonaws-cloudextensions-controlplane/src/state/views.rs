@@ -3,14 +3,15 @@
 //! What a read REPORTS about a profile entry, computed from the catalog and the owning
 //! profile rather than copied into the entry when it was created.
 //!
-//! Five members of a `ProfileEntrySummary` are not the entry's own data: its extension's
-//! display name, the extension's `latestVersion`, the `resolvedVersion` its version policy
-//! selects, the `inherited` defaults of its profile, and the `effectiveSettings` that
-//! result from its settings and the extension's declared defaults. Each is derived HERE,
-//! once, so `CreateProfileEntry` and `GetProfileEntry` cannot answer differently and
-//! nothing an entry reports can drift from the catalog it references.
+//! Several members a read reports about an entry are not the entry's own data: its
+//! extension's display name, the extension's `latestVersion`, the `resolvedVersion` its
+//! version policy selects, the `inherited` defaults in force for it, the
+//! `effectiveSettings` that result from its settings and the extension's declared defaults,
+//! and the `interfaces` the extension serves with the base path the service assigns each.
+//! Each is derived HERE, once, so `CreateProfileEntry` and `GetProfileEntry` cannot answer
+//! differently and nothing an entry reports can drift from the catalog it references.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::ops::types::*;
 
@@ -118,9 +119,11 @@ pub struct ProfileEntryView {
     /// "A map of capability paths to their approved specifications", read from the
     /// resolved version's declared configuration.
     pub approved_capabilities: Option<HashMap<String, CapabilityDefinition>>,
-    /// "The profile's extension defaults."
+    /// "The profile's extension defaults", filled out with the service's own default for
+    /// each one the profile does not set.
     pub inherited: Option<ExtensionDefaults>,
-    /// The entry's per-interface options.
+    /// The interfaces the entry's extension serves, each with the options the entry set for
+    /// it and the base path the service assigns it.
     pub interfaces: Option<HashMap<String, InterfaceOptions>>,
 }
 
@@ -200,18 +203,83 @@ pub fn entry_view(
                 })
                 .collect()
         }),
-        inherited,
-        interfaces: match entry.interfaces.is_empty() {
-            true => None,
-            false => Some(
-                entry
-                    .interfaces
-                    .iter()
-                    .map(|(id, options)| (id.clone(), options.clone()))
-                    .collect(),
-            ),
-        },
+        inherited: Some(inherited_defaults(profile)),
+        interfaces: served_interfaces(entry, resolved),
     }
+}
+
+/// The defaults the entries of `profile` inherit, as a read reports them: "The profile's
+/// extension defaults", filled out — the profile's own value for every default it sets, and
+/// the service's own default where it sets none.
+///
+/// Reported in FULL rather than as the profile stored it, because an entry inherits a value
+/// for each default whether or not the profile named one: where the profile states no http
+/// interface default, the credentials in force for the extension are the Cloud Extensions
+/// Runtime's own, so that is the default the entry reports inheriting. (What the PROFILE
+/// reports is what was set on it, which is a different question and a different member.)
+fn inherited_defaults(profile: &Profile) -> ExtensionDefaults {
+    let defaults = profile.extension_defaults.as_ref();
+    let http = defaults
+        .and_then(|defaults| defaults.interface_defaults.as_ref())
+        .and_then(|interface_defaults| interface_defaults.http.as_ref());
+    ExtensionDefaults {
+        execution_role: defaults.and_then(|defaults| defaults.execution_role.clone()),
+        interface_defaults: Some(InterfaceDefaults {
+            http: Some(HttpInterfaceDefaults {
+                authentication: http
+                    .and_then(|http| http.authentication.clone())
+                    .or(Some(Authentication::runtimeCredentials(RuntimeCredentials {}))),
+            }),
+        }),
+    }
+}
+
+/// The interfaces a read reports for `entry`, with `release` the version its policy
+/// selects: ONE member per interface the release declares ("The interfaces this extension
+/// serves to clients"), carrying the options the entry set for it and the `basePath` the
+/// service assigns it.
+///
+/// The member is not an echo of the request: `basePath` is "Set by the service; a request
+/// that sets it is rejected", so an interface the extension serves is reported with its
+/// prefix whether or not the entry configured anything for it. An option the entry holds
+/// for an interface the resolved release no longer declares is still reported, so nothing
+/// a caller set disappears from the read.
+///
+/// `None` when neither the release nor the entry names an interface: there is then nothing
+/// being served, rather than an empty map.
+fn served_interfaces(
+    entry: &ProfileEntry,
+    release: Option<&ExtensionVersion>,
+) -> Option<HashMap<String, InterfaceOptions>> {
+    let declared = release.map(ExtensionVersion::interfaces).unwrap_or_default();
+    let served: HashMap<String, InterfaceOptions> = declared
+        .iter()
+        .map(|interface| interface.id.as_str())
+        .chain(entry.interfaces.keys().map(String::as_str))
+        .collect::<BTreeSet<&str>>()
+        .into_iter()
+        .map(|id| (id.to_string(), served_interface(entry, id)))
+        .collect();
+    (!served.is_empty()).then_some(served)
+}
+
+/// The entry's options for the interface `id` as a read reports them: the options the
+/// caller gave for it, with the `basePath` the service fills in — "Set by the service; a
+/// request that sets it is rejected", so it is never stored on the entry and is derived on
+/// every read.
+///
+/// An extension's interface is served under the extension's own name
+/// ([`super::extension_name`]), so two entries of one extension are served under the same
+/// prefix and an entry's prefix does not change when the entry is renamed.
+fn served_interface(entry: &ProfileEntry, id: &str) -> InterfaceOptions {
+    let authentication = match entry.interfaces.get(id) {
+        Some(InterfaceOptions::Http(http)) => http.authentication.clone(),
+        None => None,
+    };
+    InterfaceOptions::Http(HttpInterfaceOptions {
+        authentication,
+        base_path: Some(super::extension_name(&entry.extension_id).to_string()),
+    })
 }
 
 /// The release `entry`'s version policy selects out of `extension`, or `None` when the

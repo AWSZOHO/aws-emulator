@@ -188,6 +188,18 @@ impl ComAmazonawsCloudextensionsControlplaneState {
     }
 }
 
+/// The NAME part of an `ExtensionId` — "its namespace and name joined by a colon" — which
+/// is written in the same production a profile entry's `Name` is.
+///
+/// It is what an entry's `name` defaults to ("Defaults to the name in the extension's id")
+/// and the prefix the service serves that extension's interfaces under, so both are read
+/// from the catalog id here rather than spelled out twice.
+pub fn extension_name(extension_id: &str) -> &str {
+    extension_id
+        .split_once(':')
+        .map_or(extension_id, |(_, name)| name)
+}
+
 /// `version` as the comparable semantic version it spells, read by the crate this
 /// workspace already orders versions with.
 ///
@@ -468,12 +480,43 @@ fn secretsmanager_configuration() -> ExtensionConfiguration {
     }
 }
 
-/// The configuration schema every released `aws:parameterstore` version declares. Its
-/// `advanced` group is what makes a DOTTED capability path (`advanced.kmsDecrypt`)
-/// approvable.
+/// The configuration schema every released `aws:parameterstore` version declares: the
+/// cache settings a deployer tunes, the read capability it asks the host for, the interface
+/// it serves, and the `advanced` group that makes a DOTTED capability path
+/// (`advanced.kmsDecrypt`) approvable.
+///
+/// Only a setting the published release declares a DEFAULT for is in force without being
+/// submitted, so a release that defaults nothing reports exactly the values a deployer gave
+/// as its settings in force.
 fn parameterstore_configuration() -> ExtensionConfiguration {
     ExtensionConfiguration {
         settings: Some(vec![
+            Setting {
+                id: "ttlSeconds".to_string(),
+                display_name: "Cache TTL".to_string(),
+                description: "How long a resolved parameter value is cached, in seconds."
+                    .to_string(),
+                required: Some(false),
+                active_when: None,
+                definition: SettingDefinition::Integer(IntegerSetting {
+                    default: Some(120),
+                    min: Some(0),
+                    max: Some(3600),
+                }),
+            },
+            Setting {
+                id: "maxCacheEntries".to_string(),
+                display_name: "Cache size".to_string(),
+                description: "How many resolved parameter values are cached at once."
+                    .to_string(),
+                required: Some(false),
+                active_when: None,
+                definition: SettingDefinition::Integer(IntegerSetting {
+                    default: Some(3000),
+                    min: Some(1),
+                    max: Some(100_000),
+                }),
+            },
             Setting {
                 id: "parameterPath".to_string(),
                 display_name: "Parameter path".to_string(),
@@ -482,7 +525,7 @@ fn parameterstore_configuration() -> ExtensionConfiguration {
                 required: Some(false),
                 active_when: None,
                 definition: SettingDefinition::String(StringSetting {
-                    default: Some("/".to_string()),
+                    default: None,
                     format: Some("filepath".to_string()),
                     pattern: None,
                     r#enum: None,
@@ -505,9 +548,7 @@ fn parameterstore_configuration() -> ExtensionConfiguration {
                             .to_string(),
                         required: Some(false),
                         active_when: None,
-                        definition: SettingDefinition::Boolean(BooleanSetting {
-                            default: Some(false),
-                        }),
+                        definition: SettingDefinition::Boolean(BooleanSetting { default: None }),
                     }],
                     capabilities: Some(vec![Capability {
                         id: "kmsDecrypt".to_string(),
@@ -524,7 +565,7 @@ fn parameterstore_configuration() -> ExtensionConfiguration {
             },
         ]),
         capabilities: Some(vec![Capability {
-            id: "awsAccess".to_string(),
+            id: "parameterStoreRead".to_string(),
             purpose: "Reads the parameters this extension serves.".to_string(),
             required: Some(true),
             definition: CapabilityDefinition::Aws(AwsServiceCapability {
@@ -539,7 +580,9 @@ fn parameterstore_configuration() -> ExtensionConfiguration {
                 .collect(),
             }),
         }]),
-        interfaces: None,
+        interfaces: Some(vec![Interface {
+            id: "serviceSdk".to_string(),
+        }]),
     }
 }
 

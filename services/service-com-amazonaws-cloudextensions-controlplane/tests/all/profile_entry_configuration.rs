@@ -275,21 +275,23 @@ async fn the_settings_in_force_are_the_submitted_values_over_the_declared_defaul
             }),
         },
         SettingsCase {
-            case: "a group setting's declared defaults are an object of their own",
-            extension: PARAMETERS_EXTENSION,
-            settings: Value::Null,
-            effective: json!({
-                "parameterPath": "/",
-                "advanced": { "decryptValues": false },
-            }),
-        },
-        SettingsCase {
-            case: "a value submitted inside a group leaves the group's siblings alone",
+            case: "a release's own declared defaults, with a value submitted inside a group",
             extension: PARAMETERS_EXTENSION,
             settings: json!({ "advanced": { "decryptValues": true } }),
             effective: json!({
-                "parameterPath": "/",
+                "maxCacheEntries": 3000,
+                "ttlSeconds": 120,
                 "advanced": { "decryptValues": true },
+            }),
+        },
+        SettingsCase {
+            case: "a submitted value replaces its own default and leaves the others",
+            extension: PARAMETERS_EXTENSION,
+            settings: json!({ "ttlSeconds": 0, "parameterPath": "/app" }),
+            effective: json!({
+                "maxCacheEntries": 3000,
+                "ttlSeconds": 0,
+                "parameterPath": "/app",
             }),
         },
         SettingsCase {
@@ -484,7 +486,7 @@ async fn naming_something_the_extension_does_not_declare_is_refused() {
             field: None,
         },
         UndeclaredCase {
-            case: "an interface on an extension that declares none",
+            case: "an interface another extension declares",
             extension: PARAMETERS_EXTENSION,
             request: json!({ "interfaces": { "httpApi": { "http": {} } } }),
             problem: Some(("UNKNOWN_INTERFACE", "interfaces.httpApi")),
