@@ -273,7 +273,12 @@ async fn dialled(published: &str, path: &str) -> Option<(u16, String)> {
 /// Exchange `count` requests for `path` on ONE connection, the way a client with a session
 /// keeps one open: HTTP/1.1 with no `Connection: close`, each answer read by the framing its
 /// head states. Answers the (status, body) of each exchange that completed.
-async fn kept_alive(published: &str, path: &str, count: usize) -> Vec<(u16, String)> {
+///
+/// `pub(crate)` because a run of reads over ONE connection is how a stock client's session
+/// reads a published address, and the sibling suite
+/// [`crate::elbv2_refused_rule_move_reports_the_estate_in_force`] reads the same address that
+/// way: a second spelling of it could drift from this one on the framing it holds an answer to.
+pub(crate) async fn kept_alive(published: &str, path: &str, count: usize) -> Vec<(u16, String)> {
     let Some(port) = published
         .rsplit(':')
         .next()

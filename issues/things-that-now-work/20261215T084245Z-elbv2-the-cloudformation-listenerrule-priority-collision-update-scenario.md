@@ -56,3 +56,37 @@ Actual (emulator): no leg graded. The check consumes its whole 60 s budget and i
 4. Verify the failed update left no effect: same RuleAArn in Outputs; DescribeRules shows exactly RuleA and RuleB as the non-default rules; RuleA Priority "10" and MessageBody "a1"; RuleB Priority "20"; GET /a still 200 "a1".
 5. UpdateStack moving RuleA to the free priority 15 with body "a2" — expect UPDATE_COMPLETE, the same RuleAArn, DescribeRules Priority "15", and GET /a serving 200 "a2".
 6. Replay elbv2.deploy-elbv2-2-rule-priority-collision-update-rejected: it is cut off at the 60 s harness cap with nothing observed.
+
+## Resolution
+
+Every leg this report calls unreachable is SERVED, and each is now pinned by a suite that reads it
+the way the check reads it. The sequence — create, the refused move, its rollback, the move onto a
+free priority — settles and serves in about two seconds in process and about the same on the built
+binary over a real socket, in two Regions.
+
+What this report adds to what was already pinned
+(`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/elbv2_rule_priority_collision_update_lifecycle.rs`,
+`core/router/tests/all/elbv2_stack_rule_priority_move_is_served_as_settled.rs`) is the READS the
+check takes that nothing held the stack to, in
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/elbv2_refused_rule_move_reports_the_estate_in_force.rs`:
+
+* the stack's `Outputs` read BACK at the status each LATER operation settles in — after the refused
+  update's rollback and after the applied one — with every output the template declares reported
+  WITH its value (an `OutputKey` carrying no `OutputValue` is the read this very check once failed
+  on, `_outputs#15|KeyError`), and the rolled-back stack reporting exactly the handles its create
+  published;
+* the published address held to being one this emulator is REACHED at
+  (`service_common::data_plane_addressing::authority_names_a_bound_socket`), which is what a client
+  handed `DNSName` needs to dial it at all;
+* the run of five agreeing answers taken over ONE kept connection, the way a stock client's session
+  reads it, so an answer framed such that the next request cannot be read fails the row;
+* exactly the two NON-DEFAULT rules the template declares on the listener after the rollback;
+* the whole sequence deployed in a second Region, since a stack lives in the Region it was created
+  in and its load balancer, listener and rules are read back there.
+
+Residue, recorded here rather than only in the fix's explanation: the replayed check still reports
+`Check timed out after 60.0s`, raised inside the harness' own `_poll_stable` sleep
+(`_poll_stable#42|Timeout|time.sleep(interval_s)`), with no answer of the emulator's reported as
+diverging from the recording. No non-terminal stack, no unvalued output, no unreachable published
+address and no non-serving listener could be reproduced on any drive of this estate: in process, on
+the started binary with a connection-keeping client, and in both Regions.

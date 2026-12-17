@@ -396,6 +396,19 @@ pub(crate) async fn elbv2(
     action: &str,
     members: &[(String, String)],
 ) -> (u16, String) {
+    elbv2_in(router, REGION, action, members).await
+}
+
+/// The same call signed for — and addressed to the endpoint host of — `region`, for a suite
+/// that deploys its estate in a Region of its own: a stack lives in the Region it was created
+/// in, so the load balancer, listener and rules it declares are read back there and nowhere
+/// else ([`elbv2`] is this call in the Region these suites deploy in).
+pub(crate) async fn elbv2_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    action: &str,
+    members: &[(String, String)],
+) -> (u16, String) {
     let mut form = form_urlencoded::Serializer::new(String::new());
     form.append_pair("Action", action);
     form.append_pair("Version", "2015-12-01");
@@ -405,14 +418,14 @@ pub(crate) async fn elbv2(
     let request = http::Request::builder()
         .method("POST")
         .uri(format!(
-            "https://elasticloadbalancing.{REGION}.amazonaws.com/"
+            "https://elasticloadbalancing.{region}.amazonaws.com/"
         ))
         .header("content-type", "application/x-www-form-urlencoded")
         .header(
             "authorization",
             format!(
                 "AWS4-HMAC-SHA256 \
-                 Credential=AKIDEXAMPLE/20260101/{REGION}/elasticloadbalancing/aws4_request, \
+                 Credential=AKIDEXAMPLE/20260101/{region}/elasticloadbalancing/aws4_request, \
                  SignedHeaders=host, Signature=0123456789abcdef"
             ),
         )
