@@ -407,11 +407,10 @@ pub struct RuntimeMetadataConfiguration {
     pub require_mmdsv2: bool,
 }
 
-// `AgentRuntime` is declared WITHOUT `#[smithy_macros::smithy(shape = ...)]` because its
-// `lastUpdatedAt` targets `DateTimestamp`, which carries `@timestampFormat("date-time")`,
-// and the derive puts no format on a member schema: its schema and codec are written
-// out member for member in `src/ops/types/shared_types_wire.rs` (declared from
-// `src/ops/types_local/mod.rs`, which a model refresh does not rewrite).
+/// `AgentRuntime`. Its schema and codec come from `agentcore_schema_and_codec!` in
+/// `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`,
+/// because its `lastUpdatedAt` targets a `@timestampFormat("date-time")` shape and the
+/// derive emits no `with_timestamp_format` call — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct AgentRuntime {
     pub agent_runtime_arn: String,
@@ -896,8 +895,10 @@ pub struct RateConfig {
     pub period: String,
 }
 
-// Declared without the derive for the same reason as `AgentRuntime` above: `createdAt` and
-// `updatedAt` target `DateTimestamp`. Schema and codec: `types/shared_types_wire.rs`.
+/// `GatewayRateLimitDetail`. Its schema and codec come from `agentcore_schema_and_codec!`
+/// in `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`,
+/// because its `createdAt` / `updatedAt` target a `@timestampFormat("date-time")` shape and
+/// the derive emits no `with_timestamp_format` call — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct GatewayRateLimitDetail {
     pub rate_limit_id: String,
@@ -1528,8 +1529,10 @@ pub struct OAuth2AuthorizationData {
     pub user_id: Option<String>,
 }
 
-// Declared without the derive for the same reason as `AgentRuntime` above: `createdAt` and
-// `updatedAt` target `DateTimestamp`. Schema and codec: `types/shared_types_wire.rs`.
+/// `HarnessEndpoint`. Its schema and codec come from `agentcore_schema_and_codec!` in
+/// `types/shared_types_wire.rs` rather than `#[smithy_macros::smithy(shape = ...)]`,
+/// because its `createdAt` / `updatedAt` target a `@timestampFormat("date-time")` shape and
+/// the derive emits no `with_timestamp_format` call — see `types/date_time_wire.rs`.
 #[derive(Debug, Clone)]
 pub struct HarnessEndpoint {
     pub harness_id: String,
@@ -1876,14 +1879,10 @@ pub struct ContentConfiguration {
     pub level: String,
 }
 
-// `Memory` and `MemoryStrategy` carry one member the on-disk model declares on neither of
-// them — the `extractionHealth` every answer carrying a memory reports — so they are
-// declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`, which refuses a field that
-// corresponds to no member of the shape it names. Their schema, serializer and deserializer
-// are written out member for member, that member included, in
-// `src/ops/types/memory_extraction_health.rs` (declared from `src/ops/types_local/mod.rs`,
-// which a model update does not rewrite). The two declarations stay HERE, where every
-// rendered `types/<operation>_types.rs` that holds a memory resolves them from.
+/// `Memory`, plus the `extractionHealth` member every recorded answer carrying a memory
+/// reports and the on-disk model does not declare. The derive refuses a field that
+/// corresponds to no member of the shape, so this shape's schema and codec come from
+/// `agentcore_schema_and_codec!` in `types/memory_extraction_health.rs` instead.
 #[derive(Debug, Clone)]
 pub struct Memory {
     pub arn: String,
@@ -1902,11 +1901,14 @@ pub struct Memory {
     pub namespace_keys: Option<Vec<NamespaceKeyEntry>>,
     pub stream_delivery_resources: Option<StreamDeliveryResources>,
     pub managed_by_resource_arn: Option<String>,
+    /// Reported beside the modelled members; see `types/memory_extraction_health.rs`.
     pub extraction_health: Option<crate::ops::types_local::memory_extraction_health::ExtractionHealth>,
 }
 
-// Declared without the derive for the same reason as `Memory` above, and with the same
-// member: each element of a memory's `strategies` reports its own extraction health.
+/// `MemoryStrategy`, plus the `extractionHealth` member every recorded answer carrying a
+/// strategy reports and the on-disk model does not declare. The derive refuses a field
+/// that corresponds to no member of the shape, so this shape's schema and codec come from
+/// `agentcore_schema_and_codec!` in `types/memory_extraction_health.rs` instead.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStrategy {
     pub strategy_id: String,
@@ -1921,6 +1923,7 @@ pub struct MemoryStrategy {
     pub status: Option<String>,
     pub memory_record_schema: Option<MemoryRecordSchema>,
     pub record_expiry_duration_days: Option<i32>,
+    /// Reported beside the modelled members; see `types/memory_extraction_health.rs`.
     pub extraction_health: Option<crate::ops::types_local::memory_extraction_health::ExtractionHealth>,
 }
 
@@ -2127,6 +2130,7 @@ pub struct CustomOauth2ProviderConfigInput {
     pub client_secret_config: Option<SecretReference>,
     pub client_secret_source: Option<String>,
     pub on_behalf_of_token_exchange_config: Option<OnBehalfOfTokenExchangeConfigType>,
+    pub token_refresh_config: Option<TokenRefreshConfigType>,
     pub client_authentication_method: Option<String>,
     pub private_key_jwt_config: Option<PrivateKeyJwtConfig>,
     pub private_endpoint: Option<PrivateEndpoint>,
@@ -2171,6 +2175,12 @@ pub struct TokenExchangeGrantTypeConfigType {
 #[derive(Debug, Clone, Default)]
 pub struct OnBehalfOfAuthenticationConfig {
     pub client_authentication_method: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#TokenRefreshConfigType")]
+#[derive(Debug, Clone, Default)]
+pub struct TokenRefreshConfigType {
+    pub refresh_before_expiry_seconds: i32,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#PrivateKeyJwtConfig")]
@@ -2292,6 +2302,7 @@ pub struct CustomOauth2ProviderConfigOutput {
     pub oauth_discovery: Oauth2Discovery,
     pub client_id: Option<String>,
     pub on_behalf_of_token_exchange_config: Option<OnBehalfOfTokenExchangeConfigType>,
+    pub token_refresh_config: Option<TokenRefreshConfigType>,
     pub client_authentication_method: Option<String>,
     pub private_endpoint: Option<PrivateEndpoint>,
     pub private_endpoint_overrides: Option<Vec<PrivateEndpointOverride>>,

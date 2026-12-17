@@ -547,6 +547,9 @@ impl RequestedOauth2Configuration {
                             on_behalf_of_token_exchange_config: custom
                                 .on_behalf_of_token_exchange_config
                                 .clone(),
+                            // How long before an access token expires a new one is
+                            // obtained, as the request configured it.
+                            token_refresh_config: custom.token_refresh_config.clone(),
                             client_authentication_method: custom
                                 .client_authentication_method
                                 .clone(),
