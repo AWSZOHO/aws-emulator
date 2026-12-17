@@ -10,9 +10,12 @@
 //! listing stops reporting it, and a create may take the name again — while the training
 //! jobs it launched stay as they are and keep reporting it as their `TuningJobArn`.
 //!
-//! A name this account holds no tuning job under names nothing to release, so the call is
-//! refused rather than answered 200: the modelled `ResourceNotFound`, widened onto this
-//! operation's error channel, carrying the one sentence this family words that fact with.
+//! Releasing the entry is IDEMPOTENT: a name this account holds no tuning job under names
+//! nothing to release, so the call has already reached the state it asks for and is
+//! answered with the modelled empty output (HTTP 200) while changing nothing. This
+//! operation models no error — unlike the describe and the stop beside it, which each
+//! declare `ResourceNotFound` for a name they cannot resolve — so no not-found fact is
+//! stated here.
 //!
 //! ## Shape of an operation
 //!
@@ -65,10 +68,8 @@
 //!
 //! ## Errors
 //!
-//! * `ResourceNotFound` (HTTP 400) — Resource being access is not found. Widened onto this
-//!   operation's error channel through `extra_errors` (see the `#[operation_error]` note
-//!   below): the model lists no error for this operation, while every other operation that
-//!   resolves a tuning job by name declares this one.
+//! The model declares NO error for this operation: its output is `smithy.api#Unit`, so
+//! every request that satisfies the input constraints is answered 200 with an empty body.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -103,20 +104,11 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteHyperParameterTuni
 // here — hence the `DeleteHyperParameterTuningJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-// `ResourceNotFound` is widened in through `extra_errors`: this operation does not list
-// it, but the SERVICE models the shape and the other operations that resolve a tuning job
-// by name declare it — `DescribeHyperParameterTuningJob` and
-// `StopHyperParameterTuningJob` both state a name they cannot resolve through it — so the
-// delete states that same fact about that same resource under the same code rather than
-// under a second one.
-#[smithy_macros::operation_error(
-    "com.amazonaws.sagemaker#DeleteHyperParameterTuningJob",
-    extra_errors = ["ResourceNotFound"]
-)]
+// That is the case here: this operation declares no error, and a name it cannot resolve is
+// not a refusal but a delete that has nothing left to release, so the enum stays empty.
+#[smithy_macros::operation_error("com.amazonaws.sagemaker#DeleteHyperParameterTuningJob")]
 #[derive(Debug)]
-pub enum DeleteHyperParameterTuningJobErrorModeled {
-    ResourceNotFound(ResourceNotFound),
-}
+pub enum DeleteHyperParameterTuningJobErrorModeled {}
 
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::delete_hyper_parameter_tuning_job::DeleteHyperParameterTuningJobError`). Wrapping the modeled enum is what
@@ -188,19 +180,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.hyper_parameter_tuning_job_name,
             ))
         else {
-            // A name nothing created names no job, so there is nothing to release and
-            // nothing is mutated. The fact is stated the way every other operation that
-            // resolves a tuning job by name states it: the modelled `ResourceNotFound`,
-            // carrying the tuning-job family's own sentence, with the name as the request
-            // spelled it.
-            return Err(DeleteHyperParameterTuningJobErrorModeled::ResourceNotFound(
-                ResourceNotFound {
-                    message: Some(crate::state::tuning_job_not_found(
-                        &input.hyper_parameter_tuning_job_name,
-                    )),
-                },
-            )
-            .into());
+            // A name this account holds no tuning job under names nothing to release, so
+            // the entry this call asks to be gone is already gone: the delete is idempotent
+            // and succeeds with the modelled empty output. No error is stated — the model
+            // declares none for this operation, unlike the describe and the stop, which
+            // each resolve the job and so declare `ResourceNotFound` — and nothing is
+            // mutated, so the call accounts for no state change either.
+            return Ok(DeleteHyperParameterTuningJobOutput);
         };
         // The entry is all this call releases: "It does not delete training jobs,
         // artifacts, or the IAM role that you specified", so the training jobs the tuning

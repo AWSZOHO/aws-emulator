@@ -15,9 +15,11 @@
 //!   existed and the name is free for another create;
 //! * the training jobs the tuning job LAUNCHED survive the delete and keep reporting the
 //!   deleted job's ARN, because the entry is all the delete releases;
-//! * a name this account holds no tuning job under is refused 400 `ResourceNotFound`
-//!   carrying the tuning-job family's not-found sentence, and releases nothing else;
-//! * the delete CHANGES state, so it leaves one structured audit record.
+//! * a name this account holds no tuning job under names nothing to release, so the delete
+//!   is answered 200 with an empty body — the operation models no error at all — and
+//!   releases nothing else;
+//! * the delete CHANGES state, so it leaves one structured audit record, while a delete
+//!   that found nothing to release leaves none.
 
 use std::time::Duration;
 
@@ -241,7 +243,8 @@ async fn a_delete_releases_the_entry_whatever_status_the_job_is_in() {
             "case {case:?}: the listing no longer reports the deleted job, got {listed:?}"
         );
 
-        // A second delete has nothing left to release, so it is the refusal and not a 200.
+        // A second delete has nothing left to release, so the entry this call asks to be
+        // gone is already gone: it succeeds with the same empty body as the first.
         let (again, answer) = emulator
             .call(
                 "DeleteHyperParameterTuningJob",
@@ -249,19 +252,14 @@ async fn a_delete_releases_the_entry_whatever_status_the_job_is_in() {
             )
             .await;
         assert_eq!(
-            again, 400,
-            "case {case:?}: a repeat delete releases nothing, got {again} with {answer}"
+            again, 200,
+            "case {case:?}: a repeat delete has nothing left to release and succeeds, got \
+             {again} with {answer}"
         );
         assert_eq!(
-            error_code(&answer),
-            "ResourceNotFound",
-            "case {case:?}: a repeat delete states the fact every tuning-job lookup states, \
-             got {answer}"
-        );
-        assert_eq!(
-            message(&answer),
-            service_com_amazonaws_sagemaker_sagemaker::state::tuning_job_not_found(&addressed),
-            "case {case:?}: the refusal names the job as the request spelled it, got {answer}"
+            answer,
+            json!({}),
+            "case {case:?}: the repeat delete answers the modelled empty output, got {answer}"
         );
 
         // "It does not delete training jobs, artifacts, or the IAM role": every child is
@@ -302,14 +300,18 @@ async fn a_delete_releases_the_entry_whatever_status_the_job_is_in() {
     }
 }
 
-/// RULE: a name this account holds no tuning job under names nothing to delete, so the call
-/// is refused 400 `ValidationException` with the tuning-job family's not-found sentence and
-/// releases nothing — the jobs the account does hold are untouched.
+/// RULE: releasing the tuning-job entry is IDEMPOTENT — a name this account holds no tuning
+/// job under names nothing to release, so the state the call asks for already holds and it
+/// is answered 200 with the modelled empty body, releasing nothing else; the operation
+/// declares no error, so no not-found fact is stated for it, while the readers beside it
+/// (`Describe`, `Stop`, `ListTrainingJobsForHyperParameterTuningJob`), which the model does
+/// declare `ResourceNotFound` on, still refuse that same name.
 ///
-/// The rows differ in WHY the name resolves to nothing: never created, created under
-/// another name, and a name whose job an earlier delete already released.
+/// The rows differ in WHY the name resolves to nothing: never created, a prefix and a suffix
+/// of a name the account does hold, a name whose job an earlier delete already released, and
+/// the shortest and longest names the member's `@length 1..32` admits.
 #[tokio::test]
-async fn an_unknown_name_names_nothing_to_delete() {
+async fn an_unknown_name_names_nothing_to_release() {
     let emulator = Emulator::new();
     let held = "kept-tuning-job";
     emulator
@@ -326,13 +328,17 @@ async fn an_unknown_name_names_nothing_to_delete() {
         )
         .await;
 
-    // Every row is a name inside `HyperParameterTuningJobName`'s modelled length and
-    // pattern, so what is refused is the lookup and not the boundary validator.
+    // Every row is a name inside `HyperParameterTuningJobName`'s modelled bounds (len 1..32,
+    // pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,31}$ — `smithy_query(query="operation",
+    // operation="DeleteHyperParameterTuningJob")`), so what each row exercises is the lookup
+    // and not the boundary validator: the two bounds of that length are rows of their own.
     let cases = [
         "no-such-tuning-job",
         "kept",
         "kept-tuning-job-suffix",
         released,
+        "a",
+        "a2345678901234567890123456789012",
     ];
     for case in cases {
         let (status, answer) = emulator
@@ -342,28 +348,54 @@ async fn an_unknown_name_names_nothing_to_delete() {
             )
             .await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: a name naming no job is refused, got {status} with {answer}"
+            status, 200,
+            "case {case:?}: a name naming no job has nothing to release and succeeds, got \
+             {status} with {answer}"
         );
         assert_eq!(
-            error_code(&answer),
-            "ResourceNotFound",
-            "case {case:?}: a name naming no job is the not-found every tuning-job lookup \
-             states, got {answer}"
+            answer,
+            json!({}),
+            "case {case:?}: the delete answers the modelled empty output, got {answer}"
         );
-        assert_eq!(
-            message(&answer),
-            format!("Amazon SageMaker can't find a tuning job called {case}. Type another name."),
-            "case {case:?}: the refusal is worded as SageMaker words this fact, with the name \
-             the request spelled, got {answer}"
-        );
+
+        // The operations the model DOES declare `ResourceNotFound` on still state that fact
+        // about the very same name, so the delete's 200 is this operation's contract and not
+        // a name the service resolves.
+        for reader in [
+            "DescribeHyperParameterTuningJob",
+            "StopHyperParameterTuningJob",
+        ] {
+            let (status, answer) = emulator
+                .call(reader, &json!({ "HyperParameterTuningJobName": case }))
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}/{reader}: the operations that resolve the job refuse the name, \
+                 got {status} with {answer}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                "ResourceNotFound",
+                "case {case:?}/{reader}: the refusal is the not-found those operations model, \
+                 got {answer}"
+            );
+            assert_eq!(
+                message(&answer),
+                format!(
+                    "Amazon SageMaker can't find a tuning job called {case}. Type another name."
+                ),
+                "case {case:?}/{reader}: the refusal is worded as SageMaker words this fact, \
+                 with the name the request spelled, got {answer}"
+            );
+        }
     }
 
-    // The job the account does hold is still readable, so no refusal released anything.
+    // The job the account does hold is still readable, so no delete of an unresolved name
+    // released anything.
     assert_eq!(
         described_status(&emulator, held).await,
         "InProgress",
-        "case {held:?}: a refused delete leaves the jobs this account holds alone"
+        "case {held:?}: a delete that found nothing leaves the jobs this account holds alone"
     );
     assert_eq!(
         listed_names(&emulator, "tuning-job").await,
@@ -389,18 +421,22 @@ async fn the_delete_leaves_one_audit_record() {
     // lookup filters on the ARN of the job THIS test created.
     let own = [arn.clone()];
 
-    // A refused delete releases nothing, so it accounts for nothing.
-    let (status, _) = emulator
+    // A delete that finds nothing to release changes nothing, so it accounts for nothing —
+    // even though it succeeds.
+    let (status, answer) = emulator
         .call(
             "DeleteHyperParameterTuningJob",
             &json!({ "HyperParameterTuningJobName": "audited-missing-job" }),
         )
         .await;
-    assert_eq!(status, 400, "case {name:?}: the unknown name is refused");
+    assert_eq!(
+        status, 200,
+        "case {name:?}: the unresolved name has nothing to release, got {status} with {answer}"
+    );
     let records = capture.records_for("DeleteHyperParameterTuningJob", &own);
     assert!(
         records.is_empty(),
-        "case {name:?}: a refused delete leaves no record, captured {records:?}"
+        "case {name:?}: a delete that released nothing leaves no record, captured {records:?}"
     );
 
     emulator
