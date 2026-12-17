@@ -177,8 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`ListAccessGrantsRequest$GrantScope`), so it is an S3 path like every
         // other path of this surface: one that is not is input this surface will
         // not take ([`crate::state::access_grants_input`]), answered before any
-        // grant is read.
-        crate::state::access_grants_input::check_s3_path(input.grant_scope.as_deref())?;
+        // grant is read, in the sentence that names the grant scope — the same
+        // member the caller listing is narrowed by.
+        crate::state::access_grants_input::check_grant_scope(input.grant_scope.as_deref())?;
         // The token is the opaque form of the last grant id the previous page
         // reported; the scan resumes strictly after it.
         let resume_after =

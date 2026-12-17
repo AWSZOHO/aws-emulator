@@ -8,10 +8,13 @@
 //! operation="CreateAccessGrant,ListCallerAccessGrants,GetDataAccess")`: `errors`
 //! is empty on each), so the answer to a request this surface will not carry out
 //! is recorded behaviour rather than a modelled shape: the wire `<Code>`
-//! [`INPUT_INVALID_CODE`] at [`INPUT_INVALID_STATUS`] with the fixed sentence
-//! [`INPUT_INVALID_MESSAGE`]. The sentence names the CLASS and echoes nothing the
-//! request carried, so a client reads one answer for every value this surface
-//! will not take, whatever the value was.
+//! [`INPUT_INVALID_CODE`] at [`INPUT_INVALID_STATUS`] with a fixed sentence
+//! beside it. Each sentence names the CLASS of value the request got wrong and
+//! echoes nothing the request carried, so a client reads one answer per class of
+//! unusable value, whatever the value was: the GRANT SCOPE a listing is narrowed
+//! by has its own ([`INVALID_GRANT_SCOPE_MESSAGE`]), and every other value this
+//! surface will not take reads the surface's general one
+//! ([`INPUT_INVALID_MESSAGE`]).
 //!
 //! Two rules are read through it, both stated by the model:
 //!
@@ -26,6 +29,11 @@
 //!   and nothing else — so the scheme is read here rather than at the request
 //!   boundary, which is also what makes a path without it this surface's own
 //!   refusal instead of a shape violation stated in the framework's vocabulary.
+//!   A path sent as the GRANT SCOPE of a listing ([`check_grant_scope`]) is
+//!   refused in the sentence that names the grant scope; the location scope a
+//!   registration carries and the target a data-access request asks about are a
+//!   different member each, and are refused in the surface's general sentence
+//!   ([`check_s3_path`]).
 //! * **A tag is held to the published tag text rules.** The character class and
 //!   the two length limits are the ones every tagging surface of this service
 //!   reads ([`super::resource_tag_text`]) — this module adds no second reading of
@@ -50,6 +58,11 @@ pub const INPUT_INVALID_STATUS: u16 = 400;
 /// taken from the request.
 pub const INPUT_INVALID_MESSAGE: &str = "Invalid Request";
 
+/// The message of the [`INPUT_INVALID_CODE`] refusal of a GRANT SCOPE that is not
+/// an S3 path: fixed text naming that member class, with no part taken from the
+/// request — the offending scope is not interpolated into it.
+pub const INVALID_GRANT_SCOPE_MESSAGE: &str = "Invalid grant scope in the request";
+
 /// The scheme every S3 path of this surface is written in, with the separator the
 /// S3 URI form carries.
 ///
@@ -63,6 +76,16 @@ pub fn input_invalid<E>() -> crate::scaffolded::Scaffolded<E> {
         INPUT_INVALID_CODE,
         INPUT_INVALID_STATUS,
         INPUT_INVALID_MESSAGE,
+    )
+}
+
+/// [`INPUT_INVALID_CODE`]: the grant scope the request narrows a listing by is
+/// not an S3 path.
+pub fn invalid_grant_scope<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_failure(
+        INPUT_INVALID_CODE,
+        INPUT_INVALID_STATUS,
+        INVALID_GRANT_SCOPE_MESSAGE,
     )
 }
 
@@ -90,6 +113,21 @@ pub fn check_s3_path<E>(path: Option<&str>) -> Result<(), crate::scaffolded::Sca
     match path.is_none_or(names_an_s3_path) {
         true => Ok(()),
         false => Err(input_invalid()),
+    }
+}
+
+/// `Ok(())` when the grant scope `scope` narrows a listing by names an S3 path,
+/// or was not sent at all, and the [`invalid_grant_scope`] refusal when it is a
+/// value that is not one.
+///
+/// The same reading of the text as [`check_s3_path`] — this adds no second one —
+/// answered in the sentence that names the grant scope, which is the member both
+/// listings narrow by (`ListCallerAccessGrantsRequest$GrantScope`,
+/// `ListAccessGrantsRequest$GrantScope`).
+pub fn check_grant_scope<E>(scope: Option<&str>) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    match scope.is_none_or(names_an_s3_path) {
+        true => Ok(()),
+        false => Err(invalid_grant_scope()),
     }
 }
 
@@ -145,11 +183,60 @@ mod tests {
                 checked, expected,
                 "case {case:?}: expected the check of {value:?} to be ok={expected}, got {checked}"
             );
+            let as_grant_scope = check_grant_scope::<()>(Some(value)).is_ok();
+            assert_eq!(
+                as_grant_scope, expected,
+                "case {case:?}: expected the grant-scope check of {value:?} to be ok={expected}, \
+                 got {as_grant_scope}"
+            );
         }
         assert!(
             check_s3_path::<()>(None).is_ok(),
             "a member the request leaves out names no path to refuse"
         );
+        assert!(
+            check_grant_scope::<()>(None).is_ok(),
+            "a listing that narrows by no grant scope names no path to refuse"
+        );
+    }
+
+    /// The sentence a refusal of `checked` states, for a check that refused.
+    fn refused_message(checked: Result<(), crate::scaffolded::Scaffolded<()>>) -> String {
+        match checked {
+            Err(crate::scaffolded::Scaffolded::Service(failure)) => failure.message,
+            other => panic!("expected this surface's own refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_grant_scope_outside_the_rule_is_refused_in_the_sentence_that_names_it() {
+        // (case, the value a listing is narrowed by)
+        let cases: [(&str, &str); 4] = [
+            ("a path fragment with no scheme at all", "reports/daily"),
+            ("a bare bucket name", "reports"),
+            ("another scheme", "https://reports.example"),
+            ("the scheme missing a slash", "s3:/reports"),
+        ];
+        for (case, value) in cases {
+            let message = refused_message(check_grant_scope::<()>(Some(value)));
+            assert_eq!(
+                message, INVALID_GRANT_SCOPE_MESSAGE,
+                "case {case:?}: expected the grant-scope sentence for {value:?}, got {message:?}"
+            );
+            // The value is a member of the request, so no part of it is echoed
+            // back: the sentence states the class alone.
+            assert!(
+                !message.contains(value),
+                "case {case:?}: the sentence echoed the scope the request carried: {message:?}"
+            );
+            // The other S3 path members of this surface keep the surface's
+            // general sentence, which is the one their refusals are recorded in.
+            let general = refused_message(check_s3_path::<()>(Some(value)));
+            assert_eq!(
+                general, INPUT_INVALID_MESSAGE,
+                "case {case:?}: expected the general sentence for {value:?}, got {general:?}"
+            );
+        }
     }
 
     #[test]

@@ -11,6 +11,48 @@ Issue-Commit: 40fe90adf792742b13cc49928526afc48e5597b6
 
 # REOPENS: s3control Access Grants checks still never reach the emulator — the modeled {AccountId}. host prefix is still unserved
 
+## Resolution
+
+The emulator half of this cause is implemented and is pinned end to end, and the Access Grants
+input validation the issue asks to be re-checked once reachable is now right.
+
+* The account-prefixed address is one this emulator ANSWERS on, over a real socket: the whole
+  Access Grants chain (instance, location, grant) is created, read, listed and released at
+  `<12-digit account id>.<authority>` for the loopback address, the loopback name, the public
+  `s3-control.<region>.amazonaws.com` endpoint and a named host of an operator's own, with the
+  bare authority as the control
+  (`services/service-com-amazonaws-s3control-awss3controlservicev20180820/tests/all/account_prefixed_address_access_grants_lifecycle.rs`).
+  The account a prefixed request names is read from the host label beside the
+  `x-amz-account-id` header and authorized ahead of every operation
+  (`src/service/authorization.rs`, `tests/all/account_authorization.rs`,
+  `tests/all/account_host_prefix_letter_case.rs`).
+* `CreateAccessGrant` holds its tag set to the published tag text rules before anything is
+  resolved or recorded: a key one character past the 128-character limit is refused
+  `400 InvalidRequest` / `Invalid Request` and leaves no grant, while a key exactly at the limit
+  is served and reads back whole through `ListTagsForResource` on the grant's ARN
+  (`src/state/access_grants_input.rs`, `tests/all/access_grants_input_refusals.rs`).
+* `ListCallerAccessGrants` (and `ListAccessGrants`, which binds the same member) refuses a
+  `GrantScope` that does not carry the `s3://` scheme with `400 InvalidRequest` and the sentence
+  that names that member class — `Invalid grant scope in the request` — which was the one
+  divergence this re-check turned up: both listings previously answered the surface's general
+  `Invalid Request` sentence. The refusal interpolates nothing the request carried and leaves the
+  listing untouched (`src/state/access_grants_input.rs::check_grant_scope`,
+  `tests/all/access_grants_grant_scope_refusal.rs`).
+
+What remains is outside this repository and unchanged: an SDK builds the host CLIENT-side from
+the modelled `@endpoint(hostPrefix "{AccountId}.")`, and a run may dial only the endpoint under
+test, so `<12-digit account id>.<endpoint host>` never becomes a request. No value the emulator
+can put in a well-formed `AccountId` (twelve digits) makes that derived host equal the bare
+authority, the emulator announces one authority (the one it is bound on) and cannot change the
+run's name resolution, and the process certificate names only the loopback addresses it is bound
+to (`vendor/server/src/tls_certificate_authority.rs`, read-only here), so a labelled host would
+not verify either. The two checks reach a verdict once a run resolves `<label>.<endpoint host>`
+to the endpoint under test — the same thing the sibling records need
+(`20261116T222947Z-s3control-the-account-id-host-prefix-every-operation.md`,
+`20261216T221148Z-s3control-reopens-the-modeled-s3control-accountid-host-prefix-is.md`, and
+`things-that-now-work/20261202T063641Z-cloudfront-keyvaluestore-the-data-plane-host-a-client-derives-resolves-nowhere.md`,
+which records the same platform limitation).
+
 > _Note: this issue was identified against the code base at commit `40fe90adf792742b13cc49928526afc48e5597b6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

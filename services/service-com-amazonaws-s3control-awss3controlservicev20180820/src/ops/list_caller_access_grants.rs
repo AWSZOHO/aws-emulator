@@ -190,10 +190,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with `s3://`" (`ListCallerAccessGrantsRequest$GrantScope`): a filter
         // that is not an S3 path at all is input this surface will not take
         // ([`crate::state::access_grants_input`]), answered before any grant is
-        // read. A fragment is still a path — "you can optionally pass only the
-        // beginning characters of a path" — so what is read is the SCHEME and
-        // not how much of a path follows it.
-        crate::state::access_grants_input::check_s3_path(input.grant_scope.as_deref())?;
+        // read, in the sentence that names the grant scope. A fragment is still
+        // a path — "you can optionally pass only the beginning characters of a
+        // path" — so what is read is the SCHEME and not how much of a path
+        // follows it.
+        crate::state::access_grants_input::check_grant_scope(input.grant_scope.as_deref())?;
         // The token is the opaque form of the last grant id the previous page
         // reported; the scan resumes strictly after it.
         let resume_after =

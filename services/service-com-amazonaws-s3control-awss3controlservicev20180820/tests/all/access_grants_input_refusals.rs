@@ -9,8 +9,10 @@
 //! a tag whose key or value is outside the published tag text rules, or an S3
 //! path member that does not carry the `s3://` scheme those paths are written in
 //! — is refused with this surface's own answer to a request it will not carry
-//! out: the wire `<Code>` `InvalidRequest` at HTTP 400 with the fixed sentence
-//! `Invalid Request`, which echoes nothing the request carried, and nothing is
+//! out: the wire `<Code>` `InvalidRequest` at HTTP 400 with the fixed sentence of
+//! the member class the value belongs to — `Invalid grant scope in the request`
+//! for the grant scope a listing is narrowed by, `Invalid Request` for every
+//! other value — which echoes nothing the request carried, and nothing is
 //! recorded. Input inside those rules is carried out, whatever the endpoint
 //! authority the request was addressed at.**
 //!
@@ -67,6 +69,10 @@ const INPUT_INVALID_STATUS: u16 = 400;
 const INPUT_INVALID_CODE: &str = "InvalidRequest";
 /// See [`INPUT_INVALID_STATUS`]. No request value is interpolated into it.
 const INPUT_INVALID_MESSAGE: &str = "Invalid Request";
+/// The sentence that refusal states for the GRANT SCOPE a listing is narrowed
+/// by, which is its own member class. See [`INPUT_INVALID_STATUS`]: no request
+/// value is interpolated into it either, the offending scope included.
+const INVALID_GRANT_SCOPE_MESSAGE: &str = "Invalid grant scope in the request";
 
 /// The published tag limits, in Unicode characters: `TagKeyString` is `@length`
 /// 1..128 and `TagValueString` `@length` 0..256.
@@ -100,20 +106,32 @@ const UNGRANTED_STATUS: u16 = 403;
 /// See [`UNGRANTED_STATUS`].
 const UNGRANTED_CODE: &str = "AccessDenied";
 
-/// Assert `reply` is this surface's refusal of input it will not take.
-fn assert_input_invalid(case: &str, reply: &Reply) {
+/// Assert `reply` is this surface's refusal of input it will not take, stated in
+/// the sentence `message`.
+fn assert_refused_with(case: &str, message: &str, reply: &Reply) {
     assert_eq!(
         (reply.status, reply.code(), reply.text("Message")),
         (
             INPUT_INVALID_STATUS,
             INPUT_INVALID_CODE.to_string(),
-            Some(INPUT_INVALID_MESSAGE.to_string())
+            Some(message.to_string())
         ),
-        "case {case:?}: expected {INPUT_INVALID_STATUS} {INPUT_INVALID_CODE} \
-         {INPUT_INVALID_MESSAGE:?}, got {} with body {}",
+        "case {case:?}: expected {INPUT_INVALID_STATUS} {INPUT_INVALID_CODE} {message:?}, got {} \
+         with body {}",
         reply.status,
         reply.body
     );
+}
+
+/// Assert `reply` is that refusal in the surface's general sentence, which every
+/// value but the grant scope is refused in.
+fn assert_input_invalid(case: &str, reply: &Reply) {
+    assert_refused_with(case, INPUT_INVALID_MESSAGE, reply);
+}
+
+/// Assert `reply` is that refusal in the sentence that names the grant scope.
+fn assert_grant_scope_invalid(case: &str, reply: &Reply) {
+    assert_refused_with(case, INVALID_GRANT_SCOPE_MESSAGE, reply);
 }
 
 /// One `<Tag>` list body fragment carrying exactly `pairs`.
@@ -540,6 +558,9 @@ struct PathCall {
     /// authorization refusal because no grant covers the target, which is still
     /// the call being carried out.
     served: (u16, Option<&'static str>),
+    /// The sentence a path outside the rule is refused in: the member class the
+    /// path travels in decides it.
+    refusal_message: &'static str,
 }
 
 /// Every call of this surface that takes an S3 path in its request.
@@ -555,6 +576,7 @@ fn path_calls() -> Vec<PathCall> {
                 )
             },
             served: (200, None),
+            refusal_message: INVALID_GRANT_SCOPE_MESSAGE,
         },
         PathCall {
             case: "ListAccessGrants, narrowed by a grant scope",
@@ -566,6 +588,7 @@ fn path_calls() -> Vec<PathCall> {
                 )
             },
             served: (200, None),
+            refusal_message: INVALID_GRANT_SCOPE_MESSAGE,
         },
         PathCall {
             case: "GetDataAccess, asking about a target",
@@ -577,6 +600,7 @@ fn path_calls() -> Vec<PathCall> {
                 )
             },
             served: (UNGRANTED_STATUS, Some(UNGRANTED_CODE)),
+            refusal_message: INPUT_INVALID_MESSAGE,
         },
     ]
 }
@@ -620,7 +644,11 @@ async fn every_s3_path_this_surface_takes_has_to_carry_the_s3_uri_scheme() {
                     );
                 }
             } else {
-                assert_input_invalid(&format!("{case} with path {path:?}"), &reply);
+                assert_refused_with(
+                    &format!("{case} with path {path:?}"),
+                    call.refusal_message,
+                    &reply,
+                );
             }
         }
     }
@@ -694,7 +722,7 @@ async fn the_refusal_is_the_same_at_every_address_the_account_prefix_builds() {
             "",
         )
         .await;
-        assert_input_invalid(
+        assert_grant_scope_invalid(
             &format!("{case}: a caller listing narrowed by a path with no scheme"),
             &refused,
         );
