@@ -11045,6 +11045,7 @@ dependencies = [
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-route53-awsdnsv20130401",
  "service-com-amazonaws-route53domains-route53domains-v20140515",
+ "service-com-amazonaws-sns-amazonsimplenotificationservice",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-common",
  "sha2 0.10.9",

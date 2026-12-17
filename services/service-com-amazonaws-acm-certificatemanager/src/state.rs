@@ -105,6 +105,7 @@
 pub mod acme_socket;
 mod amazon_n2;
 mod dns_validation;
+mod inventory;
 mod leaf_key_material;
 mod private_ca;
 mod projections;
@@ -115,6 +116,7 @@ mod validation_zone;
 
 pub use amazon_n2::*;
 pub use dns_validation::first_unvalidatable_name_in;
+pub use inventory::*;
 pub use leaf_key_material::*;
 pub use private_ca::*;
 pub use projections::*;
@@ -2272,6 +2274,14 @@ pub struct ComAmazonawsAcmCertificatemanagerState {
     /// with, for as long as that token stays live. Repeating a token with the same
     /// request is the same request; repeating it with another is a conflict.
     pub account_configuration_requests: HashMap<String, AccountConfigurationRequest>,
+    /// The organization's Certificate inventory configuration, as the last successful
+    /// `PutInventoryConfiguration` saved it, and `None` until one has — when the
+    /// organization has no configuration and `GetInventoryConfiguration` answers
+    /// `ResourceNotFoundException`.
+    ///
+    /// ONE record rather than a map: no operation names a configuration by id, because
+    /// an organization has exactly one ([`InventoryConfigurationRecord`]).
+    pub inventory_configuration: Option<InventoryConfigurationRecord>,
     /// The socket this emulator serves every endpoint's ACME surface on, and the handle
     /// that keeps it open ([`acme_socket`]) — `None` until an endpoint has been created,
     /// and for an engine that vends no listener at all.
@@ -2390,6 +2400,9 @@ impl ComAmazonawsAcmCertificatemanagerState {
         }
         for validation in self.acme_domain_validations.values_mut() {
             validation.materialize_due(now);
+        }
+        if let Some(inventory) = self.inventory_configuration.as_mut() {
+            inventory.materialize_due(now);
         }
         self.expire_certificate_idempotency_tokens(now);
         self.expire_account_configuration_tokens(now);
