@@ -153,6 +153,27 @@ pub fn dataset_export_job_of(record: &DatasetExportJobRecord) -> DatasetExportJo
     }
 }
 
+/// The `DatasetExportJobSummary` `ListDatasetExportJobs` returns for a stored record.
+///
+/// "Provides a summary of the properties of a dataset export job. For a complete listing,
+/// call the DescribeDatasetExportJob API" (`smithy_query(query="shape",
+/// shape="DatasetExportJobSummary")`), so each member it carries reports exactly what the
+/// full [`dataset_export_job_of`] reports for the same record — the summary is a
+/// projection of the job, never a second account of it.
+pub fn dataset_export_job_summary_of(
+    record: &DatasetExportJobRecord,
+) -> crate::ops::types::DatasetExportJobSummary {
+    let job = dataset_export_job_of(record);
+    crate::ops::types::DatasetExportJobSummary {
+        dataset_export_job_arn: job.dataset_export_job_arn,
+        job_name: job.job_name,
+        status: job.status,
+        creation_date_time: job.creation_date_time,
+        last_updated_date_time: job.last_updated_date_time,
+        failure_reason: job.failure_reason,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Refusal and failure wording
 // ---------------------------------------------------------------------------
