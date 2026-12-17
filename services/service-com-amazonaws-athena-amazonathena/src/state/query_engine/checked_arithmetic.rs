@@ -30,23 +30,28 @@
 //! The rewrite is on the PARSE — the statement is re-rendered from the tree it changed, so
 //! nothing is spliced into the submitted text.
 
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 use ::sqlparser::ast::{
     BinaryOperator, DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
     FunctionArguments, Ident, ObjectName, ObjectNamePart, UnaryOperator, Value as SqlValue,
 };
-use std::ops::ControlFlow;
-
 use super::trino_math::{self, Number};
 use super::{ColumnType, SourceColumnTypes};
-use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::catalog_sql::statement::{self as parse, parse_statements};
 
 /// The name the engine function is registered and called under.
 ///
 /// It carries the prefix every name this crate puts in a statement of its own carries (see
 /// `super::table_functions`), so it is no name of Athena's own SQL.
 pub(super) const ARITHMETIC_FUNCTION: &str = "__athena_arithmetic";
+
+/// The name the engine function that COMPARES two approximate values is registered and called
+/// under; see [`ARITHMETIC_FUNCTION`] for the prefix.
+pub(super) const COMPARISON_FUNCTION: &str = "__athena_compare";
+
+/// How many arguments that function takes: the operator and the two values.
+const COMPARISON_ARGUMENTS: i32 = 3;
 
 /// How many arguments that function takes: the operator, the width its answer has, and the two
 /// values.
@@ -64,8 +69,14 @@ pub(super) fn register_checked_arithmetic(
     connection.create_scalar_function(
         ARITHMETIC_FUNCTION,
         ARITHMETIC_ARGUMENTS,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        super::READING_FLAGS,
         computed,
+    )?;
+    connection.create_scalar_function(
+        COMPARISON_FUNCTION,
+        COMPARISON_ARGUMENTS,
+        super::READING_FLAGS,
+        compared,
     )
 }
 
@@ -177,9 +188,14 @@ enum Width {
     Integer,
     /// A 64-bit integer.
     BigInt,
-    /// An approximate or exact-decimal number, whose arithmetic this engine performs through
-    /// its own double.
-    Approximate,
+    /// An EXACT fixed-point number, whose arithmetic this engine performs through its own
+    /// double — and whose division by zero is no value of the type, exactly as an exact
+    /// integer's is.
+    Decimal,
+    /// An APPROXIMATE number, the one type whose values include the non-finite ones: an answer
+    /// outside its range, and a quotient by zero, are the infinities and the not-a-number of
+    /// the binary floating-point arithmetic Athena performs over it (see [`Operator::divided`]).
+    Double,
 }
 
 impl Width {
@@ -189,13 +205,14 @@ impl Width {
         match self {
             Self::Integer => "integer",
             Self::BigInt => "bigint",
-            Self::Approximate => "double",
+            Self::Decimal => "decimal",
+            Self::Double => "double",
         }
     }
 
     /// The same, read back off the name the rewriting wrote.
     fn by_name(named: &str) -> Option<Self> {
-        [Self::Integer, Self::BigInt, Self::Approximate]
+        [Self::Integer, Self::BigInt, Self::Decimal, Self::Double]
             .into_iter()
             .find(|width| width.named() == named)
     }
@@ -204,7 +221,7 @@ impl Width {
     fn holds(self, answer: i64) -> bool {
         match self {
             Self::Integer => i32::try_from(answer).is_ok(),
-            Self::BigInt | Self::Approximate => true,
+            Self::BigInt | Self::Decimal | Self::Double => true,
         }
     }
 
@@ -213,10 +230,25 @@ impl Width {
         match self {
             Self::Integer => Some(ColumnType::Integer),
             Self::BigInt => Some(ColumnType::BigInt),
-            // An approximate expression's type is the one the values the run produced report:
+            // An EXACT-DECIMAL expression's type is the one the values the run produced report:
             // a sum of two exact decimals is no double, and nothing here narrows it.
-            Self::Approximate => None,
+            Self::Decimal => None,
+            // An APPROXIMATE one is a double whatever value it answered — including the
+            // non-finite ones, which are no number the engine holds as one of its own
+            // ([`approximate_value`]).
+            Self::Double => Some(ColumnType::Double),
         }
+    }
+
+    /// Whether a value of this width is EXACT, so an answer outside it, and a division by zero,
+    /// are no value of the type at all.
+    ///
+    /// Every type here is exact but the approximate one: Athena's `double` is binary
+    /// floating-point arithmetic, whose value space carries the infinities and the
+    /// not-a-number, so a quotient by zero over it is one of those values rather than a
+    /// failure.
+    fn is_exact(self) -> bool {
+        self != Self::Double
     }
 
     /// The width that holds the answer of an operator over operands of `left` and `right`: the
@@ -247,7 +279,9 @@ fn computed(context: &Context<'_>) -> ::rusqlite::Result<Value> {
     match (left, right) {
         // The EXACT path: two whole numbers at an exact-integer width stay whole, and the
         // answer has to be a value of that width.
-        (Number::Whole(left), Number::Whole(right)) if width != Width::Approximate => {
+        (Number::Whole(left), Number::Whole(right))
+            if width == Width::Integer || width == Width::BigInt =>
+        {
             if operator.divides() && right == 0 {
                 return Err(trino_math::divided_by_zero());
             }
@@ -258,12 +292,124 @@ fn computed(context: &Context<'_>) -> ::rusqlite::Result<Value> {
         }
         (left, right) => {
             let (left, right) = (left.as_double(), right.as_double());
-            if operator.divides() && right == 0.0 {
+            // A divisor of zero is no value of an EXACT type, and is one of the non-finite
+            // values of the approximate one.
+            if operator.divides() && right == 0.0 && width.is_exact() {
                 return Err(trino_math::divided_by_zero());
             }
-            Ok(Value::Real(operator.approximate(left, right)))
+            Ok(approximate_value(operator.approximate(left, right)))
         }
     }
+}
+
+/// ONE comparison operator over two APPROXIMATE values, under the name the rewriting writes it
+/// into the statement as.
+///
+/// Source: Athena's SQL is Trino's, whose comparison of two values of the approximate type is
+/// the IEEE 754 one — `nan() = nan()` is false and `nan() <> nan()` is true, because a
+/// not-a-number stands in no order with any value, itself included. The engine under [`super`]
+/// compares two doubles by their order alone and answers "equal" where neither is less nor
+/// greater, which makes a not-a-number equal to itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    /// Whether the two are the same value.
+    Equal,
+    /// Whether they are not.
+    NotEqual,
+    /// Whether the left stands before the right.
+    Less,
+    /// The same, or the same value.
+    LessOrEqual,
+    /// Whether the left stands after the right.
+    Greater,
+    /// The same, or the same value.
+    GreaterOrEqual,
+}
+
+impl Comparison {
+    /// The symbol this comparison is written as, which is how the rewriting names it.
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Equal => "=",
+            Self::NotEqual => "<>",
+            Self::Less => "<",
+            Self::LessOrEqual => "<=",
+            Self::Greater => ">",
+            Self::GreaterOrEqual => ">=",
+        }
+    }
+
+    /// The same, read back off the symbol the rewriting wrote into the statement.
+    fn by_symbol(symbol: &str) -> Option<Self> {
+        [
+            Self::Equal,
+            Self::NotEqual,
+            Self::Less,
+            Self::LessOrEqual,
+            Self::Greater,
+            Self::GreaterOrEqual,
+        ]
+        .into_iter()
+        .find(|comparison| comparison.symbol() == symbol)
+    }
+
+    /// The comparison `op` is, and `None` for every other binary operator.
+    fn of(op: &BinaryOperator) -> Option<Self> {
+        match op {
+            BinaryOperator::Eq => Some(Self::Equal),
+            BinaryOperator::NotEq => Some(Self::NotEqual),
+            BinaryOperator::Lt => Some(Self::Less),
+            BinaryOperator::LtEq => Some(Self::LessOrEqual),
+            BinaryOperator::Gt => Some(Self::Greater),
+            BinaryOperator::GtEq => Some(Self::GreaterOrEqual),
+            _ => None,
+        }
+    }
+
+    /// Whether the two values stand in this relation, under the arithmetic's own comparison:
+    /// a not-a-number stands in none of them.
+    fn holds(self, left: f64, right: f64) -> bool {
+        match self {
+            Self::Equal => left == right,
+            Self::NotEqual => left != right,
+            Self::Less => left < right,
+            Self::LessOrEqual => left <= right,
+            Self::Greater => left > right,
+            Self::GreaterOrEqual => left >= right,
+        }
+    }
+}
+
+/// ONE comparison of two approximate values, answered as the truth value the arithmetic's own
+/// comparison gives it.
+fn compared(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+    let symbol = context.get::<String>(0).unwrap_or_default();
+    let Some(comparison) = Comparison::by_symbol(&symbol) else {
+        return Err(refused(format!(
+            "{COMPARISON_FUNCTION} was handed {symbol:?}, which names no comparison operator"
+        )));
+    };
+    // NULL is a value of every type, and a comparison with it is NULL.
+    let (Some(left), Some(right)) = (reading(context, 1), reading(context, 2)) else {
+        return Ok(Value::Null);
+    };
+    Ok(Value::Integer(i64::from(
+        comparison.holds(left.as_double(), right.as_double()),
+    )))
+}
+
+/// One APPROXIMATE answer as the engine carries it.
+///
+/// An infinity is one of this engine's own doubles, but a NOT-A-NUMBER is not: the engine holds
+/// no such double at all and stores one as NULL, which would report no value where Athena
+/// reports one. So a not-a-number is carried as the text Athena renders it as
+/// ([`trino_math::NOT_A_NUMBER_VALUE`]), which the numeric reading of a value reads back as that
+/// same double wherever one is computed over again.
+fn approximate_value(answer: f64) -> Value {
+    if answer.is_nan() {
+        return Value::Text(trino_math::NOT_A_NUMBER_VALUE.to_string());
+    }
+    Value::Real(answer)
 }
 
 /// Athena's message for an answer the expression's own type does not hold: the class it belongs
@@ -315,54 +461,108 @@ pub(super) fn checked(sql: &str, source_types: &SourceColumnTypes) -> Option<Str
         return None;
     }
     let mut statement = statements.remove(0);
-    let mut rewritten = false;
-    let _ = ::sqlparser::ast::visit_expressions_mut(&mut statement, |expression: &mut Expr| {
-        if let Some(call) = call_for(expression, source_types) {
-            *expression = call;
-            rewritten = true;
-        }
-        ControlFlow::<()>::Continue(())
+    // Walked through the one walk over a statement's expressions in this crate.
+    let rewritten = parse::replace_expressions(&mut statement, &mut |expression| {
+        call_for(expression, source_types)
     });
     rewritten.then(|| statement.to_string())
 }
 
 /// The call that computes `expression` at its own width, where it is arithmetic over operands
-/// the statement types — and `None` for every other expression, which is left exactly as it was
-/// written.
+/// the statement types, or compares two of its approximate values — and `None` for every other
+/// expression, which is left exactly as it was written.
 fn call_for(expression: &Expr, source_types: &SourceColumnTypes) -> Option<Expr> {
     let Expr::BinaryOp { left, op, right } = expression else {
         return None;
     };
+    let quoted = |text: &str| {
+        Expr::Value(SqlValue::SingleQuotedString(text.to_string()).with_empty_span())
+    };
+    // A COMPARISON of two values the statement types as APPROXIMATE follows that arithmetic's
+    // own comparison, which the engine does not perform (see [`Comparison`]). It carries no
+    // width: the comparison is the same whatever precision the two values were written at.
+    if let Some(comparison) = Comparison::of(op) {
+        if !approximate(left, source_types) || !approximate(right, source_types) {
+            return None;
+        }
+        return Some(call(
+            COMPARISON_FUNCTION,
+            vec![
+                quoted(comparison.symbol()),
+                left.as_ref().clone(),
+                right.as_ref().clone(),
+            ],
+        ));
+    }
     let operator = Operator::of(op)?;
     let width = Width::widest(
         width_of(left, source_types, 0)?,
         width_of(right, source_types, 0)?,
     );
-    let unnamed = |expression: Expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(expression));
-    let quoted = |text: &str| {
-        Expr::Value(SqlValue::SingleQuotedString(text.to_string()).with_empty_span())
-    };
-    Some(Expr::Function(Function {
-        name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new(
-            ARITHMETIC_FUNCTION,
-        ))]),
+    Some(call(
+        ARITHMETIC_FUNCTION,
+        vec![
+            quoted(operator.symbol()),
+            quoted(width.named()),
+            left.as_ref().clone(),
+            right.as_ref().clone(),
+        ],
+    ))
+}
+
+/// One call of `named` over `arguments`, built as the tree the statement is re-rendered from.
+fn call(named: &str, arguments: Vec<Expr>) -> Expr {
+    Expr::Function(Function {
+        name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new(named))]),
         uses_odbc_syntax: false,
         parameters: FunctionArguments::None,
         args: FunctionArguments::List(FunctionArgumentList {
             duplicate_treatment: None,
-            args: vec![
-                unnamed(quoted(operator.symbol())),
-                unnamed(quoted(width.named())),
-                unnamed(left.as_ref().clone()),
-                unnamed(right.as_ref().clone()),
-            ],
+            args: arguments
+                .into_iter()
+                .map(|argument| FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)))
+                .collect(),
             clauses: Vec::new(),
         }),
         filter: None,
         null_treatment: None,
         over: None,
         within_group: Vec::new(),
-    }))
+    })
+}
+
+/// Whether `expression` is of the APPROXIMATE type by the statement's own signature for it: one
+/// whose width is that type ([`width_of`]), or a call of a reading of Athena's own library whose
+/// signature answers a double whatever it is applied to (`super::projection`).
+fn approximate(expression: &Expr, source_types: &SourceColumnTypes) -> bool {
+    if width_of(expression, source_types, 0) == Some(Width::Double) {
+        return true;
+    }
+    match expression {
+        Expr::Nested(inner) => approximate(inner, source_types),
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus | UnaryOperator::Plus,
+            expr,
+        } => approximate(expr, source_types),
+        Expr::Function(function) => folded_name(function)
+            .and_then(|named| super::projection::signature_type(&named))
+            .is_some_and(|reported| reported == ColumnType::Double),
+        _ => false,
+    }
+}
+
+/// The name a call is matched by: its LAST part, read without its quoting and folded, because a
+/// function name is matched without regard to case.
+fn folded_name(function: &Function) -> Option<String> {
+    Some(
+        function
+            .name
+            .0
+            .last()?
+            .to_string()
+            .trim_matches('"')
+            .to_ascii_lowercase(),
+    )
 }
 
 /// How deep into an operand the width is read, so a statement cannot drive the reading to the
@@ -396,10 +596,16 @@ fn width_of(
             op: UnaryOperator::Minus | UnaryOperator::Plus,
             expr,
         } => width_of(expr, source_types, deeper),
-        // A number written with a point or an exponent is an exact decimal or an approximate
-        // double, both of which this engine computes through its own double.
+        // A number written with a POINT is an exact decimal, and one written with an EXPONENT
+        // an approximate double — which is how Athena types each of those literals. This
+        // engine computes both through its own double; what the two widths decide is whether a
+        // quotient by zero is a value at all.
         Expr::Value(value) => match &value.value {
-            SqlValue::Number(..) => Some(Width::Approximate),
+            SqlValue::Number(digits, _) => Some(if digits.to_ascii_lowercase().contains('e') {
+                Width::Double
+            } else {
+                Width::Decimal
+            }),
             _ => None,
         },
         Expr::Cast { data_type, .. } => cast_width(data_type),
@@ -460,10 +666,10 @@ fn cast_width(data_type: &DataType) -> Option<Width> {
         | DataType::Float(..)
         | DataType::Double(..)
         | DataType::DoublePrecision
-        | DataType::Float8
-        | DataType::Decimal(..)
-        | DataType::Numeric(..)
-        | DataType::Dec(..) => Some(Width::Approximate),
+        | DataType::Float8 => Some(Width::Double),
+        DataType::Decimal(..) | DataType::Numeric(..) | DataType::Dec(..) => {
+            Some(Width::Decimal)
+        }
         _ => None,
     }
 }
@@ -481,21 +687,15 @@ fn declared_width(expression: &Expr, source_types: &SourceColumnTypes) -> Option
         // 32-bit width, exactly as a cast to one of them is ([`cast_width`]).
         ColumnType::TinyInt | ColumnType::SmallInt | ColumnType::Integer => Some(Width::Integer),
         ColumnType::BigInt => Some(Width::BigInt),
-        ColumnType::Double | ColumnType::Decimal { .. } => Some(Width::Approximate),
+        ColumnType::Double => Some(Width::Double),
+        ColumnType::Decimal { .. } => Some(Width::Decimal),
         _ => None,
     }
 }
 
 /// The width the call `function` names, where it is one this rewriting wrote.
 fn called_width(function: &Function) -> Option<Width> {
-    let named = function
-        .name
-        .0
-        .last()?
-        .to_string()
-        .trim_matches('"')
-        .to_ascii_lowercase();
-    if named != ARITHMETIC_FUNCTION {
+    if folded_name(function)? != ARITHMETIC_FUNCTION {
         return None;
     }
     let FunctionArguments::List(FunctionArgumentList { args, .. }) = &function.args else {
@@ -513,8 +713,12 @@ fn called_width(function: &Function) -> Option<Width> {
     Width::by_name(named)
 }
 
-/// The type a column this checked arithmetic produced reports: the width the call names.
+/// The type a column this rewriting produced reports: a TRUTH VALUE for the comparison, whatever
+/// it compared, and the width the call names for the arithmetic.
 pub(super) fn projected_type(function: &Function) -> Option<ColumnType> {
+    if folded_name(function)?.as_str() == COMPARISON_FUNCTION {
+        return Some(ColumnType::Boolean);
+    }
     called_width(function).and_then(Width::reported)
 }
 
@@ -560,9 +764,14 @@ mod tests {
                 Some("SELECT __athena_arithmetic('+', 'bigint', 9223372036854775000, 1) AS n"),
             ),
             (
-                "a number written with a point, which is no exact integer",
+                "a number written with a point, which is an exact decimal",
                 "SELECT 1.5 * 2 AS n",
-                Some("SELECT __athena_arithmetic('*', 'double', 1.5, 2) AS n"),
+                Some("SELECT __athena_arithmetic('*', 'decimal', 1.5, 2) AS n"),
+            ),
+            (
+                "a number written with an exponent, which is an approximate double",
+                "SELECT 1.5e0 * 2 AS n",
+                Some("SELECT __athena_arithmetic('*', 'double', 1.5e0, 2) AS n"),
             ),
             (
                 "a column the catalog declares as a 32-bit integer",
@@ -601,8 +810,23 @@ mod tests {
                 None,
             ),
             (
-                "a comparison, which is no arithmetic",
+                "a comparison of two exact operands, which this rewriting leaves as written",
                 "SELECT small > 1 AS n FROM \"t\"",
+                None,
+            ),
+            (
+                "a comparison of two approximate operands, which follows that arithmetic's own",
+                "SELECT rate > 1.5e0 AS n FROM \"t\"",
+                Some("SELECT __athena_compare('>', rate, 1.5e0) AS n FROM \"t\""),
+            ),
+            (
+                "a comparison of two readings that answer a double",
+                "SELECT nan() = nan() AS n",
+                Some("SELECT __athena_compare('=', nan(), nan()) AS n"),
+            ),
+            (
+                "a comparison of an approximate value with character data, left as written",
+                "SELECT rate > label AS n FROM \"t\"",
                 None,
             ),
             (
@@ -651,7 +875,7 @@ mod tests {
             ("__athena_arithmetic('/', 'integer', -7, 2)", Some("-3")),
             ("__athena_arithmetic('/', 'integer', 1, 0)", None),
             ("__athena_arithmetic('%', 'integer', 7, 0)", None),
-            ("__athena_arithmetic('/', 'double', 1.0, 0.0)", None),
+            ("__athena_arithmetic('/', 'decimal', 1.0, 0.0)", None),
             ("__athena_arithmetic('%', 'integer', 7, 3)", Some("1")),
             ("__athena_arithmetic('*', 'double', 1.5, 2)", Some("3.0")),
             ("__athena_arithmetic('+', 'integer', NULL, 1)", Some("")),
@@ -699,5 +923,106 @@ mod tests {
             wider.contains("bigint multiplication overflow: 3 * 4"),
             "case a 64-bit product: unexpected refusal {wider:?}"
         );
+    }
+
+    /// RULE: a quotient by zero is no value of an EXACT type, and is one of the non-finite
+    /// values of the APPROXIMATE one — which is the arithmetic Athena performs over each.
+    ///
+    /// Driven through the engine itself. The rows span both exact-integer widths, the exact
+    /// decimal, both operators a zero divisor applies to, and the three non-finite answers an
+    /// approximate quotient by zero has.
+    #[test]
+    fn a_quotient_by_zero_is_exact_or_non_finite_by_the_expressions_own_type() {
+        let connection = ::rusqlite::Connection::open_in_memory().expect("an engine to register on");
+        register_checked_arithmetic(&connection).expect("the reading must register");
+        trino_math::register_trino_math(&connection).expect("the math readings must register");
+
+        // (the call, the value the engine answers for it: `None` where it must be refused)
+        let cases: Vec<(&str, Option<&str>)> = vec![
+            ("__athena_arithmetic('/', 'integer', 1, 0)", None),
+            ("__athena_arithmetic('%', 'bigint', 9223372036854775807, 0)", None),
+            ("__athena_arithmetic('/', 'decimal', 1.5, 0)", None),
+            ("__athena_arithmetic('%', 'decimal', 1.5, 0)", None),
+            (
+                "__athena_arithmetic('/', 'double', 1.0, 0.0)",
+                Some(trino_math::INFINITY_VALUE),
+            ),
+            (
+                "__athena_arithmetic('/', 'double', -1.0, 0.0)",
+                Some(trino_math::NEGATIVE_INFINITY_VALUE),
+            ),
+            (
+                "__athena_arithmetic('/', 'double', 0.0, 0.0)",
+                Some(trino_math::NOT_A_NUMBER_VALUE),
+            ),
+            ("__athena_arithmetic('/', 'double', 6.0, 2.0)", Some("3.0")),
+        ];
+
+        for (expression, expected) in &cases {
+            let answered: Result<Value, _> =
+                connection.query_row(&format!("SELECT {expression}"), [], |row| row.get(0));
+            match expected {
+                None => assert!(
+                    answered.is_err(),
+                    "case {expression:?}: the call must be refused, got {answered:?}"
+                ),
+                Some(value) => {
+                    let got = answered.unwrap_or_else(|error| {
+                        panic!("case {expression:?}: the engine refused: {error}")
+                    });
+                    // The answer is read as the text a result set would report for it, which
+                    // for a non-finite value is the text it is carried or rendered as.
+                    let rendered = match got {
+                        Value::Real(number) => trino_math::non_finite_text(number)
+                            .map_or_else(|| format!("{number:?}"), str::to_string),
+                        Value::Text(ref text) => text.clone(),
+                        ref other => format!("{other:?}"),
+                    };
+                    assert_eq!(
+                        rendered, *value,
+                        "case {expression:?}: expected {value:?}, got {rendered:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: two APPROXIMATE values compare under that arithmetic's own comparison, in which a
+    /// not-a-number stands in no relation to any value, itself included.
+    ///
+    /// The rows span the operators, a not-a-number on either side, the infinities, an ordinary
+    /// pair of values and a NULL.
+    #[test]
+    fn two_approximate_values_compare_under_that_arithmetics_own_comparison() {
+        let connection = ::rusqlite::Connection::open_in_memory().expect("an engine to register on");
+        register_checked_arithmetic(&connection).expect("the reading must register");
+        trino_math::register_trino_math(&connection).expect("the math readings must register");
+
+        // (the call, the truth value the engine answers: `None` for NULL)
+        let cases: Vec<(&str, Option<i64>)> = vec![
+            ("__athena_compare('=', nan(), nan())", Some(0)),
+            ("__athena_compare('<>', nan(), nan())", Some(1)),
+            ("__athena_compare('<', nan(), 1.0)", Some(0)),
+            ("__athena_compare('>', nan(), 1.0)", Some(0)),
+            ("__athena_compare('>=', 1.0, nan())", Some(0)),
+            ("__athena_compare('=', infinity(), infinity())", Some(1)),
+            ("__athena_compare('>', infinity(), 1.0)", Some(1)),
+            ("__athena_compare('<', -infinity(), 1.0)", Some(1)),
+            ("__athena_compare('=', 1.5, 1.5)", Some(1)),
+            ("__athena_compare('<=', 1.5, 2.5)", Some(1)),
+            ("__athena_compare('>', 1.5, 2.5)", Some(0)),
+            ("__athena_compare('=', NULL, 1.0)", None),
+            ("__athena_compare('=', 1.0, NULL)", None),
+        ];
+
+        for (expression, expected) in &cases {
+            let answered: Option<i64> = connection
+                .query_row(&format!("SELECT {expression}"), [], |row| row.get(0))
+                .unwrap_or_else(|error| panic!("case {expression:?}: the engine refused: {error}"));
+            assert_eq!(
+                answered, *expected,
+                "case {expression:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
     }
 }

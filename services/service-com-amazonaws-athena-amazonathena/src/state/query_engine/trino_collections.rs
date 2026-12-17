@@ -6,7 +6,11 @@
 //!
 //! Athena's SQL is Trino's, whose array-functions and map-functions chapters carry
 //! `cardinality`, `element_at`, `contains`, `array_position`, `array_join`, `array_max`,
-//! `array_min`, `array_distinct`, `array_sort`, `slice`, `map_keys` and `map_values`. The
+//! `array_min`, `array_distinct`, `array_sort`, `slice`, `map_keys` and `map_values`, and
+//! whose language BUILDS a collection as well: `map(array(K), array(V))` is one of these
+//! chapters' own readings, and the subscript `x[n]` and the row constructor `ROW(…)` are
+//! syntax forms the sibling module rewrites to a reading here
+//! ([`super::trino_syntax`]). The
 //! engine under [`super`] (SQLite) carries none of those names and resolves a call of one as
 //! no function at all, so a statement AWS answers — the projection of a JSON-SerDe table's
 //! nested columns is the standard one — was refused as naming a function that does not exist.
@@ -31,7 +35,7 @@
 
 use ::std::cmp::Ordering;
 
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 use ::serde_json::Value as Json;
 
@@ -78,6 +82,47 @@ pub(super) const MAP_KEYS: &str = "map_keys";
 /// `map_values(x)`: "Returns all the values in the map x."
 pub(super) const MAP_VALUES: &str = "map_values";
 
+/// The name the engine function that answers a SUBSCRIPT — `x[n]` over an array, `m[k]` over a
+/// map — is registered and called under.
+///
+/// The subscript is a SYNTAX FORM rather than a call, and the engine under [`super`] has no
+/// production for it at all, so a statement that writes one is rewritten to this call
+/// ([`super::trino_syntax`]). The name carries the prefix every name this crate puts in a
+/// statement of its own carries, so it is no name of Athena's own SQL.
+pub(super) const SUBSCRIPT_FUNCTION: &str = "__athena_subscript";
+
+/// `map(array(K), array(V))`: "Returns a map created using the given key/value arrays."
+pub(super) const MAP_CONSTRUCTOR: &str = "map";
+
+/// The name the engine function that builds a ROW from the fields written out is registered and
+/// called under; see [`SUBSCRIPT_FUNCTION`] for the prefix.
+///
+/// A ROW is Trino's record type: an ordered list of FIELDS, each with a name and a value. The
+/// values are carried as a document of `[name, value]` pairs, so the field ORDER a row is
+/// written in is the order its document holds — which a map's own document, keyed by its keys,
+/// does not carry.
+pub(super) const ROW_FUNCTION: &str = "__athena_row";
+
+/// The name the engine function that NAMES a row's fields is registered and called under; see
+/// [`SUBSCRIPT_FUNCTION`] for the prefix. That is what a cast to a named row type does: the
+/// values stay as they are and each field takes the name the type declares for it.
+pub(super) const ROW_FIELDS_FUNCTION: &str = "__athena_row_fields";
+
+/// The name the engine function that answers a CAST to a collection type is registered and
+/// called under; see [`SUBSCRIPT_FUNCTION`] for the prefix.
+///
+/// Such a cast names the type a column reports and leaves the value as it stands: a value of a
+/// collection type is already carried as the document that collection is, and the engine under
+/// [`super`] has no production for the type name at all.
+pub(super) const TYPED_COLLECTION_FUNCTION: &str = "__athena_typed_collection";
+
+/// What Athena names a field of a row the statement declared no name for: the word `field`
+/// and the field's own position, counted from zero.
+///
+/// Source: the rendering of such a row in a result set, which names each field that way —
+/// Trino's own name for an anonymous row field.
+pub(super) const ANONYMOUS_FIELD_PREFIX: &str = "field";
+
 /// Where an ARRAY's first element is, as Athena's SQL counts: "the first element of an array
 /// is at index 1" — the same count the readings into a stored array use
 /// (`super::super::catalog_sql::nested_values`).
@@ -92,7 +137,7 @@ const NO_POSITION: i64 = 0;
 pub(super) fn register_trino_collections(
     connection: &::rusqlite::Connection,
 ) -> ::rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let flags = super::READING_FLAGS;
     connection.create_scalar_function(CARDINALITY, 1, flags, size_of_collection)?;
     connection.create_scalar_function(ELEMENT_AT, 2, flags, element_at)?;
     connection.create_scalar_function(CONTAINS, 2, flags, contains)?;
@@ -115,7 +160,200 @@ pub(super) fn register_trino_collections(
     })?;
     connection.create_scalar_function(MAP_VALUES, 1, flags, |context| {
         map_members(context, MAP_VALUES, Member::Value)
+    })?;
+    connection.create_scalar_function(SUBSCRIPT_FUNCTION, 2, flags, subscript)?;
+    connection.create_scalar_function(MAP_CONSTRUCTOR, 2, flags, entries_of)?;
+    // VARIADIC: a row carries as many fields as the statement writes, and each one arrives as
+    // its name and then its value.
+    connection.create_scalar_function(ROW_FUNCTION, -1, flags, fields_of)?;
+    connection.create_scalar_function(ROW_FIELDS_FUNCTION, -1, flags, named_fields)?;
+    // The VALUE a cast to a collection type answers, which is the value it was given: what the
+    // cast decides is the type the column reports (see [`TYPED_COLLECTION_FUNCTION`]).
+    connection.create_scalar_function(TYPED_COLLECTION_FUNCTION, 2, flags, |context| {
+        Ok(owned(context.get_raw(1)))
     })
+}
+
+/// One value as the engine's own owned value, so a reading that answers the value it was given
+/// answers it in the storage class it arrived in.
+fn owned(value: ValueRef<'_>) -> Value {
+    match value {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(number) => Value::Integer(number),
+        ValueRef::Real(number) => Value::Real(number),
+        ValueRef::Text(bytes) => Value::Text(String::from_utf8_lossy(bytes).into_owned()),
+        ValueRef::Blob(bytes) => Value::Blob(bytes.to_vec()),
+    }
+}
+
+/// `map(array(K), array(V))`: the map whose entries are the keys of one array against the
+/// values of the other, "created using the given key/value arrays".
+fn entries_of(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+    let (Some(keys), Some(values)) = (
+        elements(context, 0, MAP_CONSTRUCTOR)?,
+        elements(context, 1, MAP_CONSTRUCTOR)?,
+    ) else {
+        return Ok(Value::Null);
+    };
+    if keys.len() != values.len() {
+        return Err(refused(format!(
+            "{}: Key and value arrays must be the same length",
+            super::trino_math::INVALID_FUNCTION_ARGUMENT
+        )));
+    }
+    let mut entries = ::serde_json::Map::with_capacity(keys.len());
+    for (key, value) in keys.iter().zip(values) {
+        // A map's keys are the member names of its document, so a key of any type is held
+        // under its own text ([`member_name`]).
+        let named = member_name(key);
+        if entries.insert(named.clone(), value).is_some() {
+            return Err(refused(format!(
+                "{}: Duplicate map key: {named}",
+                super::trino_math::INVALID_FUNCTION_ARGUMENT
+            )));
+        }
+    }
+    Ok(Value::Text(Json::Object(entries).to_string()))
+}
+
+/// `ROW(…)`: the row whose fields are the values written out, each under the name its position
+/// gives it ([`ANONYMOUS_FIELD_PREFIX`]) unless a cast names it otherwise.
+///
+/// The arguments arrive as a name and then a value, one pair per field, which is how the
+/// rewriting writes the form ([`super::trino_syntax`]).
+fn fields_of(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+    let mut fields: Vec<Json> = Vec::with_capacity(context.len() / 2);
+    let mut index = 0;
+    while index + 1 < context.len() {
+        let named = String::from_utf8_lossy(match context.get_raw(index) {
+            ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes,
+            _ => return Err(not_a_row()),
+        })
+        .into_owned();
+        fields.push(Json::Array(vec![
+            Json::String(named),
+            super::trino_syntax::element_of(context.get_raw(index + 1)),
+        ]));
+        index += 2;
+    }
+    if index != context.len() {
+        return Err(not_a_row());
+    }
+    Ok(as_document(&fields))
+}
+
+/// The row `document` with its fields renamed to `named`, in order: what a CAST to a row type
+/// whose fields carry names does.
+///
+/// A field the type names nothing for keeps the name it had, and a value that is no row at all
+/// is answered as it stands — the cast names fields, it does not build a row out of something
+/// else.
+fn named_fields(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+    let Some(document) = document(context, 0)? else {
+        return Ok(Value::Null);
+    };
+    let Json::Array(held) = document else {
+        return Err(not_a_row());
+    };
+    let mut fields: Vec<Json> = Vec::with_capacity(held.len());
+    for (position, field) in held.into_iter().enumerate() {
+        // The NAMES are the arguments after the value, and how many fields the value carries is
+        // decided by the value itself: a field past the last name the call carries keeps the
+        // name it had, and no name is reached for past the arguments the call was given.
+        let at = position.saturating_add(1);
+        let named = match (at < context.len()).then(|| context.get_raw(at)) {
+            Some(ValueRef::Text(bytes) | ValueRef::Blob(bytes)) => {
+                Some(String::from_utf8_lossy(bytes).into_owned())
+            }
+            _ => None,
+        };
+        fields.push(match (named, field) {
+            // The field is already a `[name, value]` pair: only its name changes.
+            (Some(named), Json::Array(pair)) => Json::Array(vec![
+                Json::String(named),
+                pair.into_iter().nth(1).unwrap_or(Json::Null),
+            ]),
+            (Some(named), value) => Json::Array(vec![Json::String(named), value]),
+            (None, field) => field,
+        });
+    }
+    Ok(as_document(&fields))
+}
+
+/// What a row reading reports when what it was handed is no row at all.
+fn not_a_row() -> ::rusqlite::Error {
+    refused("A row carries a name and a value for each of its fields".to_string())
+}
+
+/// `x[n]` and `m[k]`: the element an array holds at a position, or the value a map holds under
+/// a key.
+///
+/// The SUBSCRIPT differs from [`element_at`] in exactly one way, which is why it is a reading of
+/// its own: an element that is not there FAILS the query, as a user error naming what was
+/// addressed, where `element_at` answers NULL for it. Trino's array-functions chapter words that
+/// difference as "returns NULL for out-of-range", beside the subscript operator which does not.
+fn subscript(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+    let Some(document) = document(context, 0)? else {
+        return Ok(Value::Null);
+    };
+    let addressed = context.get_raw(1);
+    match document {
+        Json::Array(held) => {
+            let at = match addressed {
+                ValueRef::Null => return Ok(Value::Null),
+                ValueRef::Integer(number) => number,
+                #[allow(clippy::cast_possible_truncation)]
+                ValueRef::Real(number) => number as i64,
+                ValueRef::Text(..) | ValueRef::Blob(..) => {
+                    return Err(refused(
+                        "A subscript addresses an array by a position".to_string(),
+                    ))
+                }
+            };
+            let count = i64::try_from(held.len()).unwrap_or(i64::MAX);
+            if at < 0 {
+                return Err(out_of_bounds(format!("Array subscript is negative: {at}")));
+            }
+            if at == 0 {
+                return Err(out_of_bounds(format!(
+                    "SQL array indices start at {FIRST_ELEMENT}"
+                )));
+            }
+            if at > count {
+                return Err(out_of_bounds(format!(
+                    "Array subscript must be less than or equal to array length: {at} > {count}"
+                )));
+            }
+            Ok(usize::try_from(at - FIRST_ELEMENT)
+                .ok()
+                .and_then(|at| held.get(at))
+                .map_or(Value::Null, as_sql))
+        }
+        Json::Object(held) => {
+            let key = match addressed {
+                ValueRef::Null => return Ok(Value::Null),
+                value => json_of(value),
+            };
+            // A map's keys are the member names of its document, so a key of any type
+            // addresses the member its own text names.
+            let named = member_name(&key);
+            held.get(&named)
+                .map(as_sql)
+                .ok_or_else(|| out_of_bounds(format!("Key not present in map: {named}")))
+        }
+        _ => Err(refused(
+            "A subscript addresses an array or a map".to_string(),
+        )),
+    }
+}
+
+/// What a subscript reports for an element that is not there: the class of an argument the
+/// reading is not defined over, and the sentence naming what was addressed.
+fn out_of_bounds(sentence: String) -> ::rusqlite::Error {
+    refused(format!(
+        "{}: {sentence}",
+        super::trino_math::INVALID_FUNCTION_ARGUMENT
+    ))
 }
 
 /// The engine's own refusal, carrying the sentence the execution reports.
@@ -595,6 +833,61 @@ fn rendered_element(element: &Json) -> String {
     }
 }
 
+/// What Athena writes between the NAME of a map's entry or a row's field and its value.
+const NAMED_VALUE_SEPARATOR: &str = "=";
+
+/// The document `text` holds RENDERED as a value of the MAP type: its entries between braces,
+/// separated by a comma and a space, each one its key, an equals sign and its value — and
+/// `None` for text that is no map document, which is reported as it stands.
+///
+/// This is how Athena reports a value of the map type, exactly as [`rendered_array`] is how it
+/// reports a value of the array type.
+pub(super) fn rendered_map(text: &str) -> Option<String> {
+    let Json::Object(entries) = ::serde_json::from_str::<Json>(text).ok()? else {
+        return None;
+    };
+    let written: Vec<String> = entries
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{key}{NAMED_VALUE_SEPARATOR}{}",
+                rendered_element(value)
+            )
+        })
+        .collect();
+    Some(format!("{{{}}}", written.join(ELEMENT_SEPARATOR)))
+}
+
+/// The document `text` holds RENDERED as a value of the ROW type: its fields between braces, in
+/// the order the row declares them, each one its name, an equals sign and its value — and
+/// `None` for text that is no row document.
+///
+/// A row is carried as the `[name, value]` pairs its fields are
+/// ([`ROW_FUNCTION`]), so the ORDER the statement wrote them in is the order they are rendered
+/// in; a field that is no such pair is rendered as the value it is.
+pub(super) fn rendered_row(text: &str) -> Option<String> {
+    let Json::Array(fields) = ::serde_json::from_str::<Json>(text).ok()? else {
+        return None;
+    };
+    let written: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .map(|(position, field)| match field {
+            Json::Array(pair) => match (pair.first(), pair.get(1)) {
+                (Some(Json::String(named)), Some(value)) => {
+                    format!("{named}{NAMED_VALUE_SEPARATOR}{}", rendered_element(value))
+                }
+                _ => rendered_element(field),
+            },
+            value => format!(
+                "{ANONYMOUS_FIELD_PREFIX}{position}{NAMED_VALUE_SEPARATOR}{}",
+                rendered_element(value)
+            ),
+        })
+        .collect();
+    Some(format!("{{{}}}", written.join(ELEMENT_SEPARATOR)))
+}
+
 /// The MEMBER NAME a map key addresses: a map's document holds each entry under its key's own
 /// text, so a key of any type addresses the member that text names.
 fn member_name(key: &Json) -> String {
@@ -913,6 +1206,51 @@ mod tests {
                 *answered,
                 "case {case:?}: expected it answered: {answered}, got {:?}",
                 reading.map(|_| "a value")
+            );
+        }
+    }
+
+    /// RULE: a ROW reading reaches for no name the call did not carry, so a value whose document
+    /// holds more fields than the call names answers with those fields under the names they had —
+    /// and one holding fewer answers the fields it has.
+    ///
+    /// The rows differ along how many names the call carries beside how many fields the document
+    /// holds: fewer, the same, more, and none at all.
+    #[test]
+    fn a_row_reading_reaches_for_no_name_the_call_did_not_carry() {
+        let connection = engine();
+        // (case, the call, the document it answers)
+        let cases: Vec<(&str, &str, Option<&str>)> = vec![
+            (
+                "fewer names than the value has fields",
+                "__athena_row_fields('[1,2,3]', 'a')",
+                Some(r#"[["a",1],2,3]"#),
+            ),
+            (
+                "a name for each field",
+                "__athena_row_fields('[1,2]', 'a', 'b')",
+                Some(r#"[["a",1],["b",2]]"#),
+            ),
+            (
+                "more names than fields",
+                "__athena_row_fields('[1]', 'a', 'b')",
+                Some(r#"[["a",1]]"#),
+            ),
+            (
+                "the fields of a row already built, renamed",
+                r#"__athena_row_fields('[["field0",1],["field1",2]]', 'a', 'b')"#,
+                Some(r#"[["a",1],["b",2]]"#),
+            ),
+            ("no field at all", "__athena_row_fields('[]', 'a')", Some("[]")),
+            ("a NULL value", "__athena_row_fields(NULL, 'a')", None),
+        ];
+
+        for (case, expression, expected) in &cases {
+            let answered = projected(&connection, &format!("SELECT {expression}"));
+            assert_eq!(
+                answered.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {answered:?}"
             );
         }
     }

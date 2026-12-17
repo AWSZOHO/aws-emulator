@@ -60,10 +60,14 @@ pub mod hive_types;
 pub mod nested_values;
 /// The partitions a table PROJECTS rather than registers, as its properties declare them.
 pub mod partition_projection;
+/// The PARAMETERIZED COLLECTION TYPE a statement names, in the form the reader reads.
+pub mod parameterized_types;
 /// The statements that MANAGE a prepared statement by name.
 pub mod prepared_statement_sql;
 /// The objects a statement WRITES, and the format and layout they are written in.
 pub mod query_output;
+/// The SESSION IDENTIFIERS a statement reads: the catalog and the schema it is running in.
+pub mod session_identifiers;
 /// What one submitted statement is, and the plan for running it.
 pub mod statement;
 /// What the catalog REPORTS about one table: its columns, its properties and its DDL.
@@ -120,6 +124,14 @@ pub const ERROR_TYPE_DDL_TASK: i32 = ERROR_TYPE_CATALOG_LAYER;
 /// RECORDED behaviour: such an execution settles FAILED with this type beside
 /// [`ERROR_CATEGORY_USER`].
 pub const ERROR_TYPE_EVALUATION: i32 = 1100;
+
+/// The `AthenaError$ErrorType` Athena publishes for a failure over an ARGUMENT a reading is
+/// not defined over: a subscript outside the collection it addresses, a key a map does not
+/// hold, a text that names no number.
+///
+/// RECORDED behaviour, like [`ERROR_TYPE_EVALUATION`]: such an execution settles FAILED with
+/// this type beside [`ERROR_CATEGORY_USER`].
+pub const ERROR_TYPE_FUNCTION_ARGUMENT: i32 = 1106;
 
 /// The `AthenaError$ErrorType` Athena publishes for the NOT-FOUND class: a statement
 /// naming a table or a database the data catalog does not hold.
@@ -468,18 +480,6 @@ impl Failure {
             "{TYPE_MISMATCH}: line {}:{}: {LOGICAL_TERM_NOT_BOOLEAN} (actual: {actual})",
             at.line, at.column
         ))
-    }
-
-    /// The statement asked for a value to be read as a type it is not a value of, which the
-    /// engine raised while the statement RAN.
-    ///
-    /// `message` is the engine's own, in Athena's words for that class
-    /// (`super::query_engine::strict_casts`), and what is added here is the classification:
-    /// the caller's own statement is the cause, and the type Athena publishes for a failure
-    /// its EVALUATION raises over the values the statement asked for
-    /// ([`ERROR_TYPE_EVALUATION`]).
-    pub fn invalid_cast_argument(message: String) -> Self {
-        Self::classified(message, ERROR_CATEGORY_USER, ERROR_TYPE_EVALUATION)
     }
 
     /// The statement names a column no relation it reads carries.
@@ -1065,6 +1065,19 @@ pub fn execute<Eng: Send + Sync + 'static>(
     let pinned = iceberg_time_travel::read(sql)
         .map(|travel| travel.pinned)
         .unwrap_or_default();
+    // The SESSION IDENTIFIERS the statement reads are resolved here, where the catalog and the
+    // database this submission runs in are in hand: the engine knows neither, and read
+    // `current_catalog` as a column of the relations the statement reads (see
+    // [`session_identifiers`]). A statement that reads neither runs exactly as submitted.
+    let named = session_identifiers::resolved(sql, context);
+    let sql = named.as_deref().unwrap_or(sql);
+    // The TYPE an expression has by its own text — a literal, a cast, a reading whose
+    // signature fixes its result type — is resolved here for the same reason: a statement that
+    // names no catalog relation is handed straight to the engine, which knows only the storage
+    // class of the values it produced (see [`expression_types`]). A statement whose relations
+    // ARE resolved has every such call resolved again against the columns they declare.
+    let typed = expression_types::resolved_text(sql, &expression_types::ColumnTypes::default());
+    let sql = typed.as_deref().unwrap_or(sql);
     match reading.plan {
         Plan::Engine => query_engine::run(handle, sql, reading.counts_rows, parameters),
         // A `DROP TABLE` naming a database the catalog does not hold addresses no catalog
@@ -2197,12 +2210,6 @@ const OPERATOR_NOT_APPLICABLE: &str = "cannot be applied to";
 /// clause naming the type the term actually has ([`Failure::logical_term_not_boolean`]).
 const LOGICAL_TERM_NOT_BOOLEAN: &str = "Logical expression term must evaluate to a boolean";
 
-/// What Athena's message for a CAST it could not perform opens with: the class of a value
-/// that is not a value of the type the cast names. The engine itself raises the message, in
-/// those words (`super::query_engine::strict_casts`); this is where the CLASS it belongs to
-/// is put back on it.
-const INVALID_CAST_ARGUMENT: &str = "INVALID_CAST_ARGUMENT";
-
 /// Report a run the SQL engine stopped over a NAME the SUBMITTED statement wrote and it
 /// could not resolve as the failure of Athena's own class for it.
 ///
@@ -2230,14 +2237,6 @@ fn classify_unresolvable_name(
     else {
         return;
     };
-    // A failure the engine reports in ATHENA's own words is one of Athena's published
-    // classes already — the checked reading of a cast raises exactly that
-    // (`super::query_engine::strict_casts`) — so it carries that class's category and type
-    // rather than being reported as a plain engine error.
-    if message.starts_with(INVALID_CAST_ARGUMENT) {
-        completion.outcome = Failure::invalid_cast_argument(message.clone()).outcome();
-        return;
-    }
     let Some(column) = unresolvable_column(message) else {
         return;
     };
@@ -3049,12 +3048,18 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
             objects.push(object);
         }
     }
-    objects.extend(
-        resolution
-            .views
-            .into_iter()
-            .map(|(name, sql)| LocalObject::View { name, sql }),
-    );
+    objects.extend(resolution.views.into_iter().map(|(name, sql)| {
+        // What a view's COLUMNS are is the view's own projection, read here: the engine
+        // declares nothing for a column of a view, so a view over a date-valued expression
+        // would otherwise report its values as the text they are carried as (see
+        // [`query_engine::projected_columns`]).
+        let columns = query_engine::projected_columns(&sql);
+        LocalObject::View {
+            name,
+            sql,
+            columns,
+        }
+    }));
 
     // A relation the catalog holds nothing for may still be a table an earlier statement
     // defined in THIS engine database, which is where a query that defined its own table
@@ -3083,6 +3088,20 @@ fn resolved_sql<Eng: Send + Sync + 'static>(
             .iter()
             .flat_map(data::DataSource::visible_columns),
     );
+    // A VIEW's columns are among them: they are the ones its own query PROJECTS, each with the
+    // type that query's own signature gives it, which no catalog entry declares (see
+    // [`query_engine::projected_columns`]).
+    let mut column_types = column_types;
+    for object in &objects {
+        let LocalObject::View { columns, .. } = object else {
+            continue;
+        };
+        for column in columns {
+            if let Some(reported) = column.reported {
+                column_types.report(&column.name, reported);
+            }
+        }
+    }
     // What those types make IMPOSSIBLE is judged here, before the engine is handed anything:
     // an operator applied across two type families it is not defined between is a failure of
     // Athena's analysis, and this engine would otherwise read one operand as the other and
@@ -3426,6 +3445,7 @@ fn view_sql<Eng: Send + Sync + 'static>(
     };
     let relations = statement::relations_of(&parsed, context);
     if relations.is_empty() {
+        resolve_expression_types(&mut parsed, resolution);
         return Ok(statement::rewritten(&mut parsed, &HashMap::new()));
     }
     let resolved = resolve(engine, &relations, depth + 1, resolution, budget, access)?;
@@ -3434,7 +3454,26 @@ fn view_sql<Eng: Send + Sync + 'static>(
     if let Some((_, miss)) = resolved.unresolved.into_iter().next() {
         return Err(miss);
     }
+    resolve_expression_types(&mut parsed, resolution);
     Ok(statement::rewritten(&mut parsed, &resolved.rewrites))
+}
+
+/// Resolve the TYPE of every expression of a view's own definition whose answer this analysis
+/// fixes, against the columns the relations resolved so far declare.
+///
+/// A view's rows are the rows its own query computes, so a `typeof` IN that query is the
+/// view's own to answer: the engine is handed the view's definition as the statement it defines
+/// the view with, and the engine answers nothing about the type of an expression (see
+/// [`expression_types`]). Resolved after the view's relations are, so the columns it reads are
+/// among the ones the answer is read from.
+fn resolve_expression_types(parsed: &mut ::sqlparser::ast::Statement, resolution: &Resolution) {
+    let column_types = expression_types::ColumnTypes::of(
+        resolution
+            .sources
+            .iter()
+            .flat_map(data::DataSource::visible_columns),
+    );
+    expression_types::resolve(parsed, &column_types);
 }
 
 /// One of the catalog's own reporting tables, as the rows it holds.
@@ -3442,6 +3481,11 @@ fn view_sql<Eng: Send + Sync + 'static>(
 /// `information_schema` is how a SQL client asks the engine what the catalog holds, and
 /// every row below is read off the catalog itself: the databases it holds, the relations
 /// in each, what kind each relation is, and the columns each one declares.
+///
+/// The schema is SELF-DESCRIBING, as every SQL engine's is: it reports itself among the
+/// schemas, its own relations among the tables, and their columns among the columns — so a
+/// client that asks the catalog what it holds (a JDBC or ODBC metadata read, a BI tool's
+/// introspection) finds the schema it is asking through.
 fn reporting_table(
     store: &glue_state::ComAmazonawsGlueAwsglueState,
     catalog_id: &str,
@@ -3453,19 +3497,24 @@ fn reporting_table(
     let databases = held
         .map(glue_state::Catalog::databases_ordered_in_any_region)
         .unwrap_or_default();
+    let Some(reported) = ReportingTable::named(&relation.table) else {
+        return Err(Failure::table_not_found(relation));
+    };
     let mut rows: Vec<Vec<::rusqlite::types::Value>> = Vec::new();
-    let columns: Vec<&str> = match relation.table.as_str() {
-        "schemata" => {
+    match reported {
+        ReportingTable::Schemata => {
             for database in &databases {
-                budget.charge_row(relation, SCHEMATA_COLUMNS)?;
+                budget.charge_row(relation, reported.columns().len())?;
                 rows.push(vec![text(&catalog), text(&database.name)]);
             }
-            vec!["catalog_name", "schema_name"]
+            // The schema this read is answered through is one of the catalog's schemas.
+            budget.charge_row(relation, reported.columns().len())?;
+            rows.push(vec![text(&catalog), text(statement::INFORMATION_SCHEMA)]);
         }
-        "tables" => {
+        ReportingTable::Tables => {
             for database in &databases {
                 for table in database.tables_ordered() {
-                    budget.charge_row(relation, TABLES_COLUMNS)?;
+                    budget.charge_row(relation, reported.columns().len())?;
                     rows.push(vec![
                         text(&catalog),
                         text(&database.name),
@@ -3478,15 +3527,24 @@ fn reporting_table(
                     ]);
                 }
             }
-            vec!["table_catalog", "table_schema", "table_name", "table_type"]
+            // The relations this schema itself holds, each of which a read resolves to.
+            for reporting in ReportingTable::ALL {
+                budget.charge_row(relation, reported.columns().len())?;
+                rows.push(vec![
+                    text(&catalog),
+                    text(statement::INFORMATION_SCHEMA),
+                    text(reporting.table_name()),
+                    text(RELATION_TYPE_BASE_TABLE),
+                ]);
+            }
         }
-        "views" => {
+        ReportingTable::Views => {
             for database in &databases {
                 for table in database.tables_ordered() {
                     if !ddl::is_view(table) {
                         continue;
                     }
-                    budget.charge_row(relation, VIEWS_COLUMNS)?;
+                    budget.charge_row(relation, reported.columns().len())?;
                     rows.push(vec![
                         text(&catalog),
                         text(&database.name),
@@ -3501,26 +3559,18 @@ fn reporting_table(
                     ]);
                 }
             }
-            vec![
-                "table_catalog",
-                "table_schema",
-                "table_name",
-                "view_definition",
-            ]
         }
-        "columns" => {
+        ReportingTable::Columns => {
             for database in &databases {
                 for table in database.tables_ordered() {
                     for (position, column) in ddl::relation_columns(table).iter().enumerate() {
-                        budget.charge_row(relation, COLUMNS_COLUMNS)?;
+                        budget.charge_row(relation, reported.columns().len())?;
                         rows.push(vec![
                             text(&catalog),
                             text(&database.name),
                             text(&table.name),
                             text(&column.name),
-                            ::rusqlite::types::Value::Integer(
-                                i64::try_from(position.saturating_add(1)).unwrap_or(i64::MAX),
-                            ),
+                            ordinal(position),
                             text(&column.data_type),
                             text(COLUMN_IS_NULLABLE),
                             column
@@ -3531,26 +3581,32 @@ fn reporting_table(
                     }
                 }
             }
-            vec![
-                "table_catalog",
-                "table_schema",
-                "table_name",
-                "column_name",
-                "ordinal_position",
-                "data_type",
-                "is_nullable",
-                "comment",
-            ]
+            // The columns of this schema's own relations, declared the same way.
+            for reporting in ReportingTable::ALL {
+                for (position, column) in reporting.columns().iter().enumerate() {
+                    budget.charge_row(relation, reported.columns().len())?;
+                    rows.push(vec![
+                        text(&catalog),
+                        text(statement::INFORMATION_SCHEMA),
+                        text(reporting.table_name()),
+                        text(column),
+                        ordinal(position),
+                        text(reported_column_type(column)),
+                        text(COLUMN_IS_NULLABLE),
+                        ::rusqlite::types::Value::Null,
+                    ]);
+                }
+            }
         }
-        _ => return Err(Failure::table_not_found(relation)),
-    };
+    }
     Ok(LocalTable {
         name: relation.local_name(),
-        columns: columns
-            .into_iter()
+        columns: reported
+            .columns()
+            .iter()
             .map(|name| LocalColumn {
-                name: name.to_string(),
-                declared: data::engine_type(if name == "ordinal_position" {
+                name: (*name).to_string(),
+                declared: data::engine_type(if *name == ORDINAL_POSITION_COLUMN {
                     "int"
                 } else {
                     "string"
@@ -3564,17 +3620,96 @@ fn reporting_table(
     })
 }
 
-/// How many columns `information_schema.schemata` reports.
-const SCHEMATA_COLUMNS: usize = 2;
+/// ONE relation the `information_schema` schema holds.
+///
+/// Source: every SQL engine's `information_schema` reports the catalog through the same
+/// relations, and these are the ones a read here resolves — the schemas the catalog holds, the
+/// relations in them, which of those are views, and the columns each one declares. A name
+/// outside this set is a relation this schema does not hold, which is the catalog's own
+/// not-found refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReportingTable {
+    /// `information_schema.columns`.
+    Columns,
+    /// `information_schema.schemata`.
+    Schemata,
+    /// `information_schema.tables`.
+    Tables,
+    /// `information_schema.views`.
+    Views,
+}
 
-/// How many columns `information_schema.tables` reports.
-const TABLES_COLUMNS: usize = 4;
+impl ReportingTable {
+    /// Every relation this schema holds, in the order a listing of them reports them: by
+    /// name, which is the order the engine's own catalogue lists a schema's relations in.
+    const ALL: [Self; 4] = [Self::Columns, Self::Schemata, Self::Tables, Self::Views];
 
-/// How many columns `information_schema.views` reports.
-const VIEWS_COLUMNS: usize = 4;
+    /// The relation `table` names, or `None` for a name this schema holds nothing under.
+    ///
+    /// The name is matched folded, which is how the resolution that reached here already
+    /// folded it.
+    fn named(table: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|reporting| reporting.table_name() == table.to_ascii_lowercase())
+    }
 
-/// How many columns `information_schema.columns` reports.
-const COLUMNS_COLUMNS: usize = 8;
+    /// The name this relation is read under.
+    fn table_name(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Schemata => "schemata",
+            Self::Tables => "tables",
+            Self::Views => "views",
+        }
+    }
+
+    /// The columns this relation reports, in the order it reports them.
+    fn columns(self) -> &'static [&'static str] {
+        match self {
+            Self::Columns => &[
+                "table_catalog",
+                "table_schema",
+                "table_name",
+                "column_name",
+                ORDINAL_POSITION_COLUMN,
+                "data_type",
+                "is_nullable",
+                "comment",
+            ],
+            Self::Schemata => &["catalog_name", "schema_name"],
+            Self::Tables => &["table_catalog", "table_schema", "table_name", "table_type"],
+            Self::Views => &[
+                "table_catalog",
+                "table_schema",
+                "table_name",
+                "view_definition",
+            ],
+        }
+    }
+}
+
+/// The one column of a reporting table that carries a NUMBER rather than a name.
+const ORDINAL_POSITION_COLUMN: &str = "ordinal_position";
+
+/// One column's POSITION in the relation that declares it, as `ordinal_position` reports it:
+/// counted from one.
+fn ordinal(position: usize) -> ::rusqlite::types::Value {
+    ::rusqlite::types::Value::Integer(
+        i64::try_from(position.saturating_add(1)).unwrap_or(i64::MAX),
+    )
+}
+
+/// What `information_schema.columns` reports as the type of one of this schema's OWN columns:
+/// the type a query reports for its values, which for every column here is either the
+/// unbounded character type or the whole number a position is counted in.
+fn reported_column_type(column: &str) -> &'static str {
+    if column == ORDINAL_POSITION_COLUMN {
+        "integer"
+    } else {
+        "varchar"
+    }
+}
 
 /// How `information_schema.tables` classifies a view.
 const RELATION_TYPE_VIEW: &str = "VIEW";

@@ -25,15 +25,14 @@
 //! fixed-point type is left out: a cast to `DECIMAL` is already read, and refused, by the
 //! exact-decimal reading.
 
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 use ::sqlparser::ast::{
     CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
     FunctionArguments, Ident, ObjectName, ObjectNamePart, Value as SqlValue,
 };
-use std::ops::ControlFlow;
 
-use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::catalog_sql::statement::{self as parse, parse_statements};
 
 /// The name the engine function is registered and called under.
 ///
@@ -51,7 +50,7 @@ const CAST_ARGUMENT_ARGUMENTS: i32 = 2;
 
 /// What Athena's message for a cast it cannot perform opens with: the class of a value that
 /// is not a value of the type the cast names.
-const INVALID_CAST_ARGUMENT: &str = "INVALID_CAST_ARGUMENT";
+pub(super) const INVALID_CAST_ARGUMENT: &str = "INVALID_CAST_ARGUMENT";
 
 /// The types a cast is CHECKED against here, each under the name Athena's own refusal names
 /// it by, with the whole numbers it holds where it holds whole numbers.
@@ -177,13 +176,13 @@ pub(super) fn register_strict_casts(connection: &::rusqlite::Connection) -> ::ru
     connection.create_scalar_function(
         CAST_ARGUMENT_FUNCTION,
         CAST_ARGUMENT_ARGUMENTS,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        super::READING_FLAGS,
         |context| checked_argument(context, Unreadable::Refuse),
     )?;
     connection.create_scalar_function(
         CAST_ARGUMENT_OR_NULL_FUNCTION,
         CAST_ARGUMENT_ARGUMENTS,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        super::READING_FLAGS,
         |context| checked_argument(context, Unreadable::Null),
     )
 }
@@ -297,44 +296,42 @@ pub(super) fn checked(sql: &str) -> Option<String> {
         return None;
     }
     let mut statement = statements.remove(0);
-    let mut rewritten = false;
-    let _ = ::sqlparser::ast::visit_expressions_mut(&mut statement, |expression: &mut Expr| {
-        if judged(expression) {
-            rewritten = true;
-        }
-        ControlFlow::<()>::Continue(())
-    });
+    // Walked through the one walk over a statement's expressions in this crate.
+    let rewritten =
+        parse::replace_expressions(&mut statement, &mut |expression| judged(expression));
     rewritten.then(|| statement.to_string())
 }
 
-/// Put the check inside `expression` where it is a cast to a type checked here, and say
-/// whether it was put there.
+/// The CAST `expression` is with the check inside it, where it is a cast to a type checked
+/// here — and `None` for every other expression, which is left exactly as it was written.
 ///
 /// A cast whose argument is ALREADY the check — one this walk has just rewritten, which the
 /// walk reaches again on its way into the tree — is left alone, so the call is never nested.
-fn judged(expression: &mut Expr) -> bool {
+fn judged(expression: &Expr) -> Option<Expr> {
     let Expr::Cast {
         kind,
         expr,
         data_type,
-        ..
+        format,
     } = expression
     else {
-        return false;
+        return None;
     };
     // `TRY_CAST` and `SAFE_CAST` are the forms that answer NULL rather than failing, which
     // is what they are FOR: a value they cannot read is not a failure of the statement.
     if !matches!(kind, CastKind::Cast | CastKind::DoubleColon) {
-        return false;
+        return None;
     }
-    let Some(target) = Target::of(data_type) else {
-        return false;
-    };
+    let target = Target::of(data_type)?;
     if is_the_check(expr) {
-        return false;
+        return None;
     }
-    **expr = check_of(target, expr.as_ref().clone());
-    true
+    Some(Expr::Cast {
+        kind: kind.clone(),
+        expr: Box::new(check_of(target, expr.as_ref().clone())),
+        data_type: data_type.clone(),
+        format: format.clone(),
+    })
 }
 
 /// Whether `expression` is already a call of the check, in either of its two forms.

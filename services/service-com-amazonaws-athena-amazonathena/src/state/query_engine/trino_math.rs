@@ -5,7 +5,9 @@
 //!
 //! Athena's SQL is Trino's, whose mathematical functions chapter carries `ceil`/`ceiling`,
 //! `floor`, `truncate`, `power`/`pow`, `sqrt`, `cbrt`, `mod`, `ln`, `log2`, `log10`, `log`,
-//! `exp`, `sign`, `degrees`, `radians`, `pi`, `e` and the trigonometric readings. The engine
+//! `exp`, `sign`, `degrees`, `radians`, `pi`, `e`, the trigonometric readings, and the
+//! non-finite values of the approximate type (`nan`, `infinity`) with the readings that ask
+//! about one (`is_nan`, `is_finite`, `is_infinite`). The engine
 //! under [`super`] (SQLite) is linked without its own mathematical functions, so a call of any
 //! of those names resolved as no function at all and a statement AWS answers — the plainest
 //! arithmetic over a numeric column — was refused as naming a function that does not exist.
@@ -31,6 +33,50 @@ pub(super) const DIVISION_BY_ZERO: &str = "DIVISION_BY_ZERO";
 
 /// The sentence that class carries, which is Trino's own wording for it.
 pub(super) const DIVISION_BY_ZERO_MESSAGE: &str = "Division by zero";
+
+/// `nan()`: "Returns the constant representing not-a-number."
+pub(super) const NOT_A_NUMBER_READING: &str = "nan";
+
+/// `infinity()`: "Returns the constant representing positive infinity."
+pub(super) const INFINITY_READING: &str = "infinity";
+
+/// `is_nan(x)`: "Determine if x is not-a-number."
+pub(super) const IS_NOT_A_NUMBER_READING: &str = "is_nan";
+
+/// `is_finite(x)`: "Determine if x is finite."
+pub(super) const IS_FINITE_READING: &str = "is_finite";
+
+/// `is_infinite(x)`: "Determine if x is infinite."
+pub(super) const IS_INFINITE_READING: &str = "is_infinite";
+
+/// How a NOT-A-NUMBER is rendered, and carried, by this service.
+///
+/// Source: the value a result set reports for one, which is the text the Java platform Athena's
+/// engine runs on writes a `Double.NaN` as. The engine under [`super`] holds no such double at
+/// all — it stores one as NULL — so a not-a-number is carried as this text, which its own
+/// numeric reading of a value reads back as that double ([`number`]).
+pub(super) const NOT_A_NUMBER_VALUE: &str = "NaN";
+
+/// How a POSITIVE infinity is rendered, from the same source as [`NOT_A_NUMBER_VALUE`].
+pub(super) const INFINITY_VALUE: &str = "Infinity";
+
+/// How a NEGATIVE infinity is rendered, from the same source as [`NOT_A_NUMBER_VALUE`].
+pub(super) const NEGATIVE_INFINITY_VALUE: &str = "-Infinity";
+
+/// The text a non-finite double is rendered as, and `None` for a value that is finite — which
+/// is rendered as the digits it has.
+pub(super) fn non_finite_text(value: f64) -> Option<&'static str> {
+    if value.is_nan() {
+        return Some(NOT_A_NUMBER_VALUE);
+    }
+    if value == f64::INFINITY {
+        return Some(INFINITY_VALUE);
+    }
+    if value == f64::NEG_INFINITY {
+        return Some(NEGATIVE_INFINITY_VALUE);
+    }
+    None
+}
 
 /// Register every math reading of this module on `connection`, so a statement that calls one
 /// is planned and run by the engine like any other call.
@@ -109,7 +155,32 @@ pub(super) fn register_trino_math(connection: &::rusqlite::Connection) -> ::rusq
     connection.create_scalar_function("pi", 0, flags, |_| {
         Ok(Value::Real(::std::f64::consts::PI))
     })?;
-    connection.create_scalar_function("e", 0, flags, |_| Ok(Value::Real(::std::f64::consts::E)))
+    connection.create_scalar_function("e", 0, flags, |_| Ok(Value::Real(::std::f64::consts::E)))?;
+    // The NON-FINITE values of the approximate type, which the same chapter gives as readings of
+    // no arguments: "nan() → double" and "infinity() → double". A negative infinity is written
+    // as the negation of the positive one, which the engine computes itself.
+    connection.create_scalar_function(NOT_A_NUMBER_READING, 0, flags, |_| {
+        Ok(Value::Text(NOT_A_NUMBER_VALUE.to_string()))
+    })?;
+    connection.create_scalar_function(INFINITY_READING, 0, flags, |_| {
+        Ok(Value::Real(f64::INFINITY))
+    })?;
+    // The three readings that ASK about a value of that type: "is_nan(x) → boolean",
+    // "is_finite(x) → boolean" and "is_infinite(x) → boolean". The engine holds a boolean as
+    // the whole number it answers a comparison with.
+    for (named, asked) in [
+        (IS_NOT_A_NUMBER_READING, f64::is_nan as fn(f64) -> bool),
+        (IS_FINITE_READING, f64::is_finite),
+        (IS_INFINITE_READING, f64::is_infinite),
+    ] {
+        connection.create_scalar_function(named, 1, flags, move |context| {
+            match number(context, 0)? {
+                None => Ok(Value::Null),
+                Some(value) => Ok(Value::Integer(i64::from(asked(value.as_double())))),
+            }
+        })?;
+    }
+    Ok(())
 }
 
 /// The signum of an approximate value, which is zero for a zero and `NaN` for a `NaN` — the
@@ -224,15 +295,18 @@ pub(super) fn number(context: &Context<'_>, index: usize) -> ::rusqlite::Result<
                 return Ok(Some(Number::Whole(value)));
             }
             text.parse::<f64>().map(Number::Approximate).map(Some).map_err(|_| {
-                refused(format!("{NOT_A_NUMBER}: Cannot read '{text}' as a number"))
+                refused(format!(
+                    "{INVALID_FUNCTION_ARGUMENT}: Cannot read '{text}' as a number"
+                ))
             })
         }
     }
 }
 
-/// What Athena's message for a value a numeric reading cannot read opens with: the class of a
-/// value that is no number at all.
-const NOT_A_NUMBER: &str = "INVALID_FUNCTION_ARGUMENT";
+/// What Athena's message for an ARGUMENT a reading is not defined over opens with: the class
+/// of a value that is no value the reading takes — a text that names no number, a subscript
+/// outside the collection it addresses.
+pub(super) const INVALID_FUNCTION_ARGUMENT: &str = "INVALID_FUNCTION_ARGUMENT";
 
 /// The engine's own refusal, carrying the sentence the execution reports.
 fn refused(message: String) -> ::rusqlite::Error {

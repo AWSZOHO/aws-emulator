@@ -32,6 +32,10 @@ mod exact_decimal;
 /// than by building the joined rows.
 mod join_cardinality;
 
+/// Where a SORT puts the rows whose sort key is NULL, which this engine and Athena put at
+/// opposite ends.
+mod null_ordering;
+
 /// The type a projected column has by the submitted statement's own signature for it,
 /// rather than by the values it produced.
 mod projection;
@@ -99,7 +103,30 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use ::rusqlite::functions::FunctionFlags;
+
 use crate::ops::types::{ColumnInfo, Datum, Row};
+
+/// The flags ONE reading of Athena's own SQL library is registered on a connection under.
+///
+/// `SQLITE_UTF8` is the text encoding every value this engine carries is read in.
+/// `SQLITE_DETERMINISTIC` says the reading answers the same value for the same arguments, which
+/// is what lets the engine evaluate one once rather than per row. `SQLITE_INNOCUOUS` says the
+/// reading computes over the values it is handed and reaches nothing else at all — no host
+/// file, no schema, no state of its own — which is what this engine requires of a function a
+/// stored VIEW's definition calls, because the schema here is NOT trusted
+/// (`SQLITE_DBCONFIG_TRUSTED_SCHEMA` is off, see [`Database::open`]). Without it the engine
+/// refuses such a view as an "unsafe use of" the function, so a view a client defines over
+/// Athena's own library could not be read at all.
+pub(super) const READING_FLAGS: FunctionFlags = FunctionFlags::SQLITE_UTF8
+    .union(FunctionFlags::SQLITE_DETERMINISTIC)
+    .union(FunctionFlags::SQLITE_INNOCUOUS);
+
+/// The same flags for a FOLD — an aggregate reading, which answers over the whole group of rows
+/// it is stepped across rather than over one row's values, and so is not declared deterministic
+/// ([`READING_FLAGS`]).
+pub(super) const FOLD_FLAGS: FunctionFlags = FunctionFlags::SQLITE_UTF8
+    .union(FunctionFlags::SQLITE_INNOCUOUS);
 
 /// The `StatementType` of a statement that queries or changes DATA: Athena classifies
 /// `SELECT`, `INSERT`, `UPDATE` and `DELETE` as DML. One of
@@ -155,6 +182,11 @@ const TYPE_VARBINARY: (&str, i32, i32) = ("varbinary", 1_073_741_824, 0);
 /// own name. A value of one is neither a number nor a text, so it declares no digits of its
 /// own and reports no precision, as the date/time types do ([`TYPE_DATE`]).
 const TYPE_ARRAY: (&str, i32, i32) = ("array", 0, 0);
+/// Athena's type name for a column whose values are a MAP of keys to values; see
+/// [`TYPE_ARRAY`].
+const TYPE_MAP: (&str, i32, i32) = ("map", 0, 0);
+/// Athena's type name for a column whose values are a ROW of named fields; see [`TYPE_ARRAY`].
+const TYPE_ROW: (&str, i32, i32) = ("row", 0, 0);
 /// The type name reported for a column the engine produced no typed value for — a
 /// projection of `NULL`, or a column of a result set with no rows at all, neither of
 /// which carries a type to report; see [`TYPE_INTEGER`].
@@ -375,8 +407,13 @@ impl Database {
         // directory. `max_page_count` on BOTH `main` and `temp`, because the pragma
         // applies to the schema it is issued against and every temporary object is on the
         // process heap. `hard_heap_limit` bounds the engine's allocator itself.
+        // `case_sensitive_like`: Athena's `LIKE` matches a pattern CHARACTER FOR CHARACTER,
+        // so `'ABC' LIKE 'abc%'` is false — while this engine's own default folds the ASCII
+        // letters before matching and would answer true, selecting rows the predicate does
+        // not match (see [`Database::open`]'s note on the order these are issued in).
         connection.execute_batch(&format!(
             "PRAGMA temp_store = MEMORY;
+             PRAGMA case_sensitive_like = ON;
              PRAGMA hard_heap_limit = {MAX_ENGINE_HEAP_BYTES};
              PRAGMA main.max_page_count = {MAX_DATABASE_PAGES};
              PRAGMA temp.max_page_count = {MAX_DATABASE_PAGES};"
@@ -503,6 +540,48 @@ impl Database {
             clock,
         })
     }
+}
+
+/// The Athena type name the SIGNATURE of the reading `named` fixes for its result, whatever it
+/// is applied to — `None` for a reading whose result type its argument decides, and for every
+/// other name.
+///
+/// The reading seam for the analysis that answers what TYPE an expression has
+/// (`super::catalog_sql::expression_types`): the signature is written down once, in the
+/// projection's own table of it, so the type a column of such a call REPORTS and the type a
+/// statement reads with `typeof` are one answer.
+#[must_use]
+pub fn signature_type_name(named: &str) -> Option<&'static str> {
+    projection::signature_type(named).map(|reported| reported.named().0)
+}
+
+/// The columns the query `sql` PROJECTS, each with the type its own expression gives it: the
+/// columns a VIEW over that query holds.
+///
+/// A column whose type the query's own signature does not fix carries the engine's own
+/// character declaration and reports no type of its own, which leaves it to the values the run
+/// produced — exactly as a column of a projection is typed.
+#[must_use]
+pub fn projected_columns(sql: &str) -> Vec<LocalColumn> {
+    let named = projection::projected_column_names(sql);
+    let types = projection::fixed_column_types(sql, &HashMap::new());
+    if named.is_empty() || named.len() != types.len() {
+        return Vec::new();
+    }
+    named
+        .into_iter()
+        .zip(types)
+        .map(|(name, column_type)| LocalColumn {
+            name,
+            // The engine holds every value of a view's column in the storage class the query
+            // produced it in, and declares nothing of its own for it; what the column REPORTS
+            // is the type the query's own signature gives it, and a column that signature types
+            // not at all reports none — which leaves it to the values, as every other column
+            // no signature types is left.
+            declared: TYPE_UNKNOWN.0,
+            reported: column_type.map(|reported| reported.named().0),
+        })
+        .collect()
 }
 
 /// A confined database, ready to run queries, or the engine's own message for why one
@@ -805,6 +884,15 @@ pub enum LocalObject {
         name: String,
         /// The SQL its rows come from, already naming the objects it reads.
         sql: String,
+        /// The columns that query PROJECTS, each with the Athena type its own expression gives
+        /// it ([`projected_columns`]).
+        ///
+        /// A view is defined in the engine as the query it is, and this engine declares no
+        /// type for a column of a view at all — it answers only the storage class of the values
+        /// the query produced — so a view over a date-valued expression reported its values as
+        /// the text they are carried as. What the view's columns ARE is the view's own
+        /// projection, which is read where the view is resolved.
+        columns: Vec<LocalColumn>,
     },
 }
 
@@ -956,6 +1044,11 @@ pub fn run_over(
     // so an answer outside it and a division by zero fail the query as Athena fails them.
     let arithmetic = checked_arithmetic::checked(sql, &source_types);
     let sql = arithmetic.as_deref().unwrap_or(sql);
+    // A SORT that states no null ordering carries the one Athena states for it, so the rows
+    // whose key is NULL come back where AWS puts them; a statement that sorts by nothing, or
+    // states an ordering for every key, is run exactly as submitted.
+    let ordered = null_ordering::ordered(sql);
+    let sql = ordered.as_deref().unwrap_or(sql);
     // A statement whose whole answer is the ROW COUNT of an equi-join is asked for as that
     // join's key groups, which is the same number from one pass over each side rather than
     // from the pairs themselves; a statement that is anything else is run as submitted.
@@ -1083,8 +1176,8 @@ fn materialised_rows(objects: &[LocalObject]) -> i64 {
 /// name folded to lower case — a column name resolves without regard to case.
 ///
 /// A name two of the objects declare DIFFERENTLY carries no type here: an expression over it
-/// names no one column, so nothing about its type follows from the declarations. A view
-/// contributes none: its columns are the ones of the tables it reads.
+/// names no one column, so nothing about its type follows from the declarations. A view's
+/// columns are the ones its own query projects.
 fn source_column_types(objects: &[LocalObject]) -> SourceColumnTypes {
     let mut types: SourceColumnTypes = HashMap::new();
     let declared = |columns: &[LocalColumn]| -> Vec<(String, Option<ColumnType>)> {
@@ -1106,7 +1199,9 @@ fn source_column_types(objects: &[LocalObject]) -> SourceColumnTypes {
         .flat_map(|object| match object {
             LocalObject::Table(table) => declared(&table.columns),
             LocalObject::Filtered { table, .. } => declared(&table.columns),
-            LocalObject::View { .. } => Vec::new(),
+            // A view's columns are the ones its own query projects, typed by that query's own
+            // signature for each of them.
+            LocalObject::View { columns, .. } => declared(columns),
         })
         .collect();
     for (name, column_type) in columns {
@@ -1182,10 +1277,42 @@ impl RunFailure {
             Self::Engine(rusqlite::Error::SqliteFailure(error, _)) if emulator_code(error) => {
                 FailureCause::Emulator
             }
-            Self::Engine(_) => FailureCause::Sql,
+            // A refusal one of this crate's own readings raised carries the CLASS it belongs
+            // to in front of its sentence, which is a published Athena class rather than a
+            // plain engine error of no narrower one ([`published_class`]).
+            Self::Engine(_) => published_class(&self.message()).unwrap_or(FailureCause::Sql),
             Self::Bound(_) => FailureCause::Emulator,
         }
     }
+}
+
+/// The failure CLASSES the readings of this crate refuse a statement with, and the
+/// `AthenaError$ErrorType` Athena publishes for each.
+///
+/// Each reading words its refusal the way Athena's own engine words that condition: the class
+/// in front of the sentence (`INVALID_CAST_ARGUMENT: Cannot cast …`). So a failure that carries
+/// one belongs to a published class, and the category and type it reports are that class's
+/// rather than the generic user-error ones every other engine failure carries.
+const REFUSAL_CLASSES: &[(&str, i32)] = &[
+    (
+        strict_casts::INVALID_CAST_ARGUMENT,
+        super::catalog_sql::ERROR_TYPE_EVALUATION,
+    ),
+    (
+        trino_math::INVALID_FUNCTION_ARGUMENT,
+        super::catalog_sql::ERROR_TYPE_FUNCTION_ARGUMENT,
+    ),
+];
+
+/// The published class `message` names, where it opens with one of [`REFUSAL_CLASSES`].
+fn published_class(message: &str) -> Option<FailureCause> {
+    REFUSAL_CLASSES
+        .iter()
+        .find(|(class, _)| message.starts_with(class))
+        .map(|(_, error_type)| FailureCause::Athena {
+            category: super::catalog_sql::ERROR_CATEGORY_USER,
+            error_type: Some(*error_type),
+        })
 }
 
 /// Define each object a statement reads in this database, so the statement that follows
@@ -1425,12 +1552,22 @@ fn execute_once(
     let fixed: Vec<Option<ColumnType>> = columns
         .iter()
         .enumerate()
-        .map(|(index, (_, declared))| {
+        .map(|(index, (name, declared))| {
             fixed_types
                 .get(index)
                 .copied()
                 .flatten()
                 .or(*declared)
+                // A column neither fixes a type for may still be a column one of the objects
+                // this run materialised DECLARES: a view's columns are typed by the view's own
+                // projection ([`projected_columns`]), which this engine declares nothing for,
+                // so the type that object declares for the name is what the column reports.
+                .or_else(|| {
+                    source_types
+                        .get(&name.to_ascii_lowercase())
+                        .copied()
+                        .flatten()
+                })
         })
         .collect();
     // The names the statement's own projection gives its columns, which the text of a
@@ -1631,8 +1768,13 @@ fn rendered(value: rusqlite::types::ValueRef<'_>, reported: Option<ColumnType>) 
             }
         }
         // `{:?}` keeps the fractional part of a whole double (`1.0`, not `1`), which is
-        // how an approximate-numeric value is told from an exact one.
-        ValueRef::Real(double) => Some(format!("{double:?}")),
+        // how an approximate-numeric value is told from an exact one. A NON-FINITE value
+        // carries the text Athena renders it as instead ([`trino_math::non_finite_text`]),
+        // which is no decimal number at all.
+        ValueRef::Real(double) => Some(
+            trino_math::non_finite_text(double)
+                .map_or_else(|| format!("{double:?}"), str::to_string),
+        ),
         ValueRef::Text(bytes) => {
             let text = String::from_utf8_lossy(bytes).into_owned();
             // A COLLECTION's value is carried as the document the stored object held it as,
@@ -1641,6 +1783,16 @@ fn rendered(value: rusqlite::types::ValueRef<'_>, reported: Option<ColumnType>) 
             // A document that does not read as one is reported as it stands.
             if reported == Some(ColumnType::Array) {
                 return Some(trino_collections::rendered_array(&text).unwrap_or(text));
+            }
+            // A MAP and a ROW are reported the same way, each as a value of its own type: the
+            // entries or the fields between braces, each one its name, an equals sign and its
+            // value (see [`trino_collections::rendered_map`],
+            // [`trino_collections::rendered_row`]).
+            if reported == Some(ColumnType::Map) {
+                return Some(trino_collections::rendered_map(&text).unwrap_or(text));
+            }
+            if reported == Some(ColumnType::Row) {
+                return Some(trino_collections::rendered_row(&text).unwrap_or(text));
             }
             Some(text)
         }
@@ -1688,6 +1840,10 @@ enum ColumnType {
     /// document the stored object held them as, and which a result set reports and renders as
     /// a value of that collection type (see [`trino_collections`]).
     Array,
+    /// A MAP of keys to values, carried and reported the same way [`Self::Array`] is.
+    Map,
+    /// A ROW of named fields, carried and reported the same way [`Self::Array`] is.
+    Row,
 }
 
 impl ColumnType {
@@ -1698,9 +1854,22 @@ impl ColumnType {
         let declared = declared.to_ascii_lowercase();
         // A COLLECTION is named first: what Athena reports for such a column is the
         // collection type's own name, whatever storage class the engine holds its document in
-        // (see [`LocalColumn::reported`]).
-        if declared == TYPE_ARRAY.0 {
-            return Some(Self::Array);
+        // (see [`LocalColumn::reported`]). The date/time types are named the same way and for
+        // the same reason — a value of one is carried as the calendar text it is written as —
+        // and each of these names is matched WHOLE, because it is the Athena type name a
+        // column REPORTS rather than an engine declaration read by its type family.
+        for (named, reported) in [
+            (TYPE_ARRAY.0, Self::Array),
+            (TYPE_MAP.0, Self::Map),
+            (TYPE_ROW.0, Self::Row),
+            (TYPE_DATE.0, Self::Date),
+            (TYPE_TIME.0, Self::Time),
+            (TYPE_TIMESTAMP.0, Self::Timestamp),
+            (TYPE_ZONED_TIMESTAMP.0, Self::ZonedTimestamp),
+        ] {
+            if declared == named {
+                return Some(reported);
+            }
         }
         // The declaration is matched the way SQLite's own type affinity reads it: by the
         // substring that names the type family.
@@ -1791,7 +1960,7 @@ impl ColumnType {
             Self::VarChar => 9,
             // A collection's values are carried as the document they were stored as, which
             // character data holds; no value this engine produced is ever OBSERVED as one.
-            Self::Array => 10,
+            Self::Array | Self::Map | Self::Row => 10,
         }
     }
 
@@ -1812,6 +1981,8 @@ impl ColumnType {
             Self::VarChar => TYPE_VARCHAR,
             Self::VarBinary => TYPE_VARBINARY,
             Self::Array => TYPE_ARRAY,
+            Self::Map => TYPE_MAP,
+            Self::Row => TYPE_ROW,
         }
     }
 }

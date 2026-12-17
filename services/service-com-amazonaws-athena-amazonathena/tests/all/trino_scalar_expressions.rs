@@ -14,7 +14,16 @@
 //!   precision, and a text that names no such value fails the execution;
 //! * arithmetic whose answer is outside its own type, and a division by zero, fail the
 //!   execution rather than answering a value;
-//! * the case mappings map every letter that has another case, not the ASCII ones alone.
+//! * the case mappings map every letter that has another case, not the ASCII ones alone;
+//! * the NON-FINITE values of the approximate type are values a query computes and reports, and
+//!   a not-a-number stands in no comparison with any value, itself included;
+//! * a pattern match compares its characters as they are, and a sort puts the rows whose key is
+//!   NULL last in either direction;
+//! * a COLLECTION written out — an array, a map, a row, an aggregate that builds one, a
+//!   subscript into one — is computed and read back as a value of its own type;
+//! * the session identifiers name the catalog and the schema the query runs in;
+//! * `information_schema` is self-describing;
+//! * a view's columns are the ones its own query projects.
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: the reading
 //! called, the type of the values it is given, where the value comes from (written out, or read
@@ -125,17 +134,25 @@ async fn s3_put(router: &MultiServiceRouter, path: &str, body: &str) {
 /// Run `sql` to a terminal state and answer the execution it settled as, with the id it was
 /// started under.
 async fn run(router: &MultiServiceRouter, case: &str, sql: &str) -> (String, Value) {
-    let started = athena_ok(
-        router,
-        case,
-        "StartQueryExecution",
-        &json!({
-            "QueryString": sql,
-            "QueryExecutionContext": { "Database": DATABASE },
-            "ResultConfiguration": { "OutputLocation": OUTPUT_LOCATION },
-        }),
-    )
-    .await;
+    run_in(router, case, sql, Some(DATABASE)).await
+}
+
+/// The same, in the database `database` names — or in NO query execution context at all, which
+/// is the submission that runs in the defaults Athena resolves against.
+async fn run_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    sql: &str,
+    database: Option<&str>,
+) -> (String, Value) {
+    let mut request = json!({
+        "QueryString": sql,
+        "ResultConfiguration": { "OutputLocation": OUTPUT_LOCATION },
+    });
+    if let Some(database) = database {
+        request["QueryExecutionContext"] = json!({ "Database": database });
+    }
+    let started = athena_ok(router, case, "StartQueryExecution", &request).await;
     let id = started["QueryExecutionId"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a query execution id, got {started}"))
@@ -175,7 +192,17 @@ struct Answer {
 
 /// Run `sql`, require it SUCCEEDED, and answer what it reported.
 async fn read_of(router: &MultiServiceRouter, case: &str, sql: &str) -> Answer {
-    let (id, execution) = run(router, case, sql).await;
+    read_in(router, case, sql, Some(DATABASE)).await
+}
+
+/// The same, in the database `database` names — or in no context at all; see [`run_in`].
+async fn read_in(
+    router: &MultiServiceRouter,
+    case: &str,
+    sql: &str,
+    database: Option<&str>,
+) -> Answer {
+    let (id, execution) = run_in(router, case, sql, database).await;
     assert_eq!(
         execution["Status"]["State"].as_str(),
         Some(QUERY_STATE_SUCCEEDED),
@@ -883,5 +910,616 @@ async fn the_case_mappings_map_every_letter_that_has_another_case() {
         vec![vec![Some("äéö".to_string()), Some("true".to_string())]],
         "case the mappings over a catalogued column: got {:?}",
         stored.rows
+    );
+}
+
+/// RULE: the NON-FINITE values of the approximate type are values a query computes and reports —
+/// each rendered as the text Athena reports it as — a not-a-number stands in no comparison with
+/// any value, itself included, and a quotient by zero over that type is one of those values
+/// rather than a failure.
+///
+/// The rows span the three non-finite values, both signs of an infinity, the readings that ask
+/// about one, every comparison operator, and a quotient by zero over the approximate type beside
+/// one over the exact types (which the suite above asserts still fails).
+#[tokio::test]
+async fn the_non_finite_values_of_the_approximate_type_are_computed_and_reported() {
+    let router = seeded().await;
+
+    let rows: Vec<Reading> = vec![
+        ("a not-a-number", "nan()", Some("NaN"), "double"),
+        ("a positive infinity", "infinity()", Some("Infinity"), "double"),
+        ("a negative infinity", "-infinity()", Some("-Infinity"), "double"),
+        (
+            "a quotient by zero over the approximate type",
+            "CAST(1 AS double) / 0",
+            Some("Infinity"),
+            "double",
+        ),
+        (
+            "the same quotient of a negative value",
+            "CAST(-1 AS double) / 0",
+            Some("-Infinity"),
+            "double",
+        ),
+        (
+            "a quotient of zero by zero over that type",
+            "CAST(0 AS double) / 0",
+            Some("NaN"),
+            "double",
+        ),
+        (
+            "whether a not-a-number is one",
+            "is_nan(nan())",
+            Some("true"),
+            "boolean",
+        ),
+        ("whether a number is one", "is_nan(1.0e0)", Some("false"), "boolean"),
+        (
+            "whether an infinity is finite",
+            "is_finite(infinity())",
+            Some("false"),
+            "boolean",
+        ),
+        (
+            "whether an infinity is infinite",
+            "is_infinite(infinity())",
+            Some("true"),
+            "boolean",
+        ),
+        (
+            "a not-a-number compared with itself",
+            "nan() = nan()",
+            Some("false"),
+            "boolean",
+        ),
+        (
+            "the same comparison the other way",
+            "nan() <> nan()",
+            Some("true"),
+            "boolean",
+        ),
+        (
+            "a not-a-number compared with a value",
+            "nan() < 1.0e0",
+            Some("false"),
+            "boolean",
+        ),
+        (
+            "a value compared with a not-a-number",
+            "1.0e0 >= nan()",
+            Some("false"),
+            "boolean",
+        ),
+        (
+            "two infinities of the same sign",
+            "infinity() = infinity()",
+            Some("true"),
+            "boolean",
+        ),
+        (
+            "an infinity against a value",
+            "infinity() > 1.0e0",
+            Some("true"),
+            "boolean",
+        ),
+        (
+            "two ordinary approximate values",
+            "1.5e0 < 2.5e0",
+            Some("true"),
+            "boolean",
+        ),
+    ];
+
+    each_reading(&router, &rows).await;
+}
+
+/// RULE: a pattern match compares its characters AS THEY ARE, so a letter in another case does
+/// not match it; and a sort puts the rows whose key is NULL LAST, whichever direction it sorts
+/// in.
+///
+/// The rows differ along the case of the value and of the pattern, the part of the value the
+/// pattern covers, and — for the sort — the direction and where the NULL stands in the input.
+#[tokio::test]
+async fn a_pattern_match_is_case_sensitive_and_a_sort_puts_its_nulls_last() {
+    let router = seeded().await;
+
+    let rows: Vec<Reading> = vec![
+        (
+            "a value in another case than the pattern",
+            "'ABC' LIKE 'abc%'",
+            Some("false"),
+            "boolean",
+        ),
+        (
+            "a value in the pattern's own case",
+            "'abc' LIKE 'abc%'",
+            Some("true"),
+            "boolean",
+        ),
+        (
+            "a value in mixed case",
+            "'AbC' LIKE 'abc%'",
+            Some("false"),
+            "boolean",
+        ),
+        (
+            "a pattern in upper case over an upper-case value",
+            "'ABC' LIKE 'ABC%'",
+            Some("true"),
+            "boolean",
+        ),
+        (
+            "a single-character wildcard, which matches the character as it stands",
+            "'aBc' LIKE 'a_c'",
+            Some("true"),
+            "boolean",
+        ),
+        (
+            "a pattern whose literal character differs in case",
+            "'aBc' LIKE 'a_C'",
+            Some("false"),
+            "boolean",
+        ),
+    ];
+
+    each_reading(&router, &rows).await;
+
+    // The same rule over a CATALOGUED column, so it holds for stored values too.
+    let stored = read_of(
+        &router,
+        "a match over a catalogued column",
+        &format!(
+            "SELECT name LIKE 'lamp%' AS own_case, name LIKE 'LAMP%' AS other_case \
+             FROM `{DATABASE}`.`{TABLE}` WHERE amount = 20"
+        ),
+    )
+    .await;
+    assert_eq!(
+        stored.rows,
+        vec![vec![Some("true".to_string()), Some("false".to_string())]],
+        "case a match over a catalogued column: got {:?}",
+        stored.rows
+    );
+
+    // (case, the sort, the values in the order they come back)
+    let sorted: Vec<(&str, &str, Vec<Option<&str>>)> = vec![
+        (
+            "an ascending sort over a nullable column",
+            "SELECT x FROM (VALUES 1, 2, NULL) AS t(x) ORDER BY x",
+            vec![Some("1"), Some("2"), None],
+        ),
+        (
+            "a descending sort, which defaults the same way",
+            "SELECT x FROM (VALUES 1, 2, NULL) AS t(x) ORDER BY x DESC",
+            vec![Some("2"), Some("1"), None],
+        ),
+        (
+            "a sort whose key states NULLS FIRST of its own",
+            "SELECT x FROM (VALUES 1, 2, NULL) AS t(x) ORDER BY x NULLS FIRST",
+            vec![None, Some("1"), Some("2")],
+        ),
+        (
+            "a sort over character data",
+            "SELECT x FROM (VALUES 'b', NULL, 'a') AS t(x) ORDER BY x",
+            vec![Some("a"), Some("b"), None],
+        ),
+    ];
+
+    for (case, sql, expected) in &sorted {
+        let answer = read_of(&router, case, sql).await;
+        let values: Vec<Option<String>> = answer
+            .rows
+            .iter()
+            .map(|row| row.first().cloned().flatten())
+            .collect();
+        let want: Vec<Option<String>> = expected
+            .iter()
+            .map(|value| value.map(str::to_string))
+            .collect();
+        assert_eq!(
+            values, want,
+            "case {case:?}: expected {want:?}, got {values:?}"
+        );
+    }
+}
+
+/// RULE: a COLLECTION a statement writes out — an array, a map, a row, and an aggregate that
+/// builds one — is computed and read back as a value of its own type, rendered the way Athena
+/// renders that type; a subscript answers the element it addresses and FAILS the query naming
+/// the one it cannot.
+///
+/// The rows span the kind of collection, how it is written (out, aggregated, cast to a named
+/// row type), the element types it holds, and a typed NULL of each of those types.
+#[tokio::test]
+async fn a_collection_written_out_is_read_back_as_a_value_of_its_own_type() {
+    let router = seeded().await;
+
+    let rows: Vec<Reading> = vec![
+        ("an array written out", "ARRAY[1, 2]", Some("[1, 2]"), "array"),
+        (
+            "an array of character data, one element of it NULL",
+            "ARRAY['a b', NULL]",
+            Some("[a b, null]"),
+            "array",
+        ),
+        (
+            "a map of one entry",
+            "MAP(ARRAY['k'], ARRAY['v'])",
+            Some("{k=v}"),
+            "map",
+        ),
+        (
+            "a map of several entries",
+            "MAP(ARRAY['a', 'b'], ARRAY[1, 2])",
+            Some("{a=1, b=2}"),
+            "map",
+        ),
+        (
+            "a row whose fields the statement does not name",
+            "ROW(7, 'x')",
+            Some("{field0=7, field1=x}"),
+            "row",
+        ),
+        (
+            "a row read as a type that names its fields",
+            "CAST(ROW(7, 'x') AS ROW(id integer, note varchar))",
+            Some("{id=7, note=x}"),
+            "row",
+        ),
+        (
+            "an element the array holds",
+            "ARRAY[10, 20, 30][3]",
+            Some("30"),
+            "integer",
+        ),
+        (
+            "the first element of one",
+            "ARRAY[10, 20, 30][1]",
+            Some("10"),
+            "integer",
+        ),
+        (
+            "the value a map holds under a key",
+            "MAP(ARRAY['k'], ARRAY['v'])['k']",
+            Some("v"),
+            "varchar",
+        ),
+        (
+            "the collection an aggregate builds, with its repeats collapsed",
+            "array_agg(DISTINCT x)",
+            Some("[1, 2]"),
+            "array",
+        ),
+        (
+            "the same collection sorted",
+            "array_sort(array_agg(DISTINCT x))",
+            Some("[1, 2]"),
+            "array",
+        ),
+        (
+            "an aggregate over every row, repeats and all",
+            "array_agg(x)",
+            Some("[1, 1, 2]"),
+            "array",
+        ),
+        (
+            "a typed NULL of a collection type",
+            "CAST(NULL AS array(integer))",
+            None,
+            "array",
+        ),
+        (
+            "a typed NULL of a map type",
+            "CAST(NULL AS map(varchar, integer))",
+            None,
+            "map",
+        ),
+        (
+            "a typed NULL of a row type",
+            "CAST(NULL AS row(id integer))",
+            None,
+            "row",
+        ),
+        (
+            "a typed NULL of an exact-numeric type",
+            "CAST(NULL AS decimal(4, 1))",
+            None,
+            "decimal",
+        ),
+        ("a typed NULL of a character type", "CAST(NULL AS varchar)", None, "varchar"),
+    ];
+
+    // The three aggregate rows fold the rows of an inline table rather than one value, so each
+    // one is read over that table; every other row is one projected expression.
+    for (case, projected, expected, reported) in &rows {
+        let sql = if projected.contains("array_agg") {
+            format!("SELECT {projected} AS answered FROM (VALUES 1, 1, 2) AS t(x)")
+        } else {
+            format!("SELECT {projected} AS answered")
+        };
+        let answer = read_of(&router, case, &sql).await;
+        assert_eq!(
+            answer.rows,
+            vec![vec![expected.map(str::to_string)]],
+            "case {case:?}: expected {expected:?} from {projected}, got {:?}",
+            answer.rows
+        );
+        assert_eq!(
+            answer.types,
+            vec![(*reported).to_string()],
+            "case {case:?}: expected the column to report {reported}, got {:?}",
+            answer.types
+        );
+    }
+
+    // A subscript the collection does not hold FAILS the query, naming what was addressed and
+    // carrying the class Athena publishes for an argument a reading is not defined over.
+    let refused: Vec<(&str, &str, &str)> = vec![
+        (
+            "a subscript past the end of the array",
+            "SELECT ARRAY[10, 20, 30][4] AS answered",
+            "Array subscript must be less than or equal to array length: 4 > 3",
+        ),
+        (
+            "a subscript before its first element",
+            "SELECT ARRAY[10, 20, 30][0] AS answered",
+            "SQL array indices start at 1",
+        ),
+        (
+            "a key the map does not hold",
+            "SELECT MAP(ARRAY['k'], ARRAY['v'])['z'] AS answered",
+            "Key not present in map: z",
+        ),
+    ];
+
+    for (case, sql, sentence) in &refused {
+        let (id, execution) = run(&router, case, sql).await;
+        assert_eq!(
+            execution["Status"]["State"].as_str(),
+            Some(QUERY_STATE_FAILED),
+            "case {case:?}: {sql} must fail the execution, got {execution}"
+        );
+        let reason = execution["Status"]["StateChangeReason"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            reason.contains(sentence),
+            "case {case:?}: expected the refusal to name {sentence:?}, got {reason:?}"
+        );
+        let error = execution["Status"]["AthenaError"].clone();
+        assert_eq!(
+            (
+                error["ErrorCategory"].as_i64(),
+                error["ErrorType"].as_i64(),
+            ),
+            (Some(USER_ERROR_CATEGORY), Some(FUNCTION_ARGUMENT_ERROR_TYPE)),
+            "case {case:?} ({id}): expected the user category and the argument type, got {error}"
+        );
+    }
+}
+
+/// The `AthenaError$ErrorCategory` of a failure the caller's own statement caused.
+const USER_ERROR_CATEGORY: i64 = 2;
+
+/// The `AthenaError$ErrorType` Athena publishes for a failure over an ARGUMENT a reading is not
+/// defined over, which is what a subscript outside its collection is.
+const FUNCTION_ARGUMENT_ERROR_TYPE: i64 = 1106;
+
+/// RULE: the session identifiers a statement reads name the catalog and the schema the query is
+/// running IN — the ones its context named, or the defaults Athena resolves against when it
+/// named none — each folded the way this grammar folds an unquoted name.
+#[tokio::test]
+async fn the_session_identifiers_name_the_catalog_and_schema_the_query_runs_in() {
+    let router = seeded().await;
+
+    // (case, the database the submission names, what the two identifiers must answer)
+    let cases: Vec<(&str, Option<&str>, &str, &str)> = vec![
+        (
+            "a submission with no context at all",
+            None,
+            "awsdatacatalog",
+            "default",
+        ),
+        (
+            "a submission naming the database its statements run in",
+            Some(DATABASE),
+            "awsdatacatalog",
+            DATABASE,
+        ),
+    ];
+
+    for (case, database, catalog, schema) in &cases {
+        let answer = read_in(
+            &router,
+            case,
+            "SELECT current_catalog AS cat, current_schema AS sch",
+            *database,
+        )
+        .await;
+        assert_eq!(
+            answer.rows,
+            vec![vec![
+                Some((*catalog).to_string()),
+                Some((*schema).to_string())
+            ]],
+            "case {case:?}: expected {catalog:?} and {schema:?}, got {:?}",
+            answer.rows
+        );
+        assert_eq!(
+            answer.types,
+            vec!["varchar".to_string(), "varchar".to_string()],
+            "case {case:?}: expected both columns to report character data, got {:?}",
+            answer.types
+        );
+    }
+}
+
+/// RULE: `information_schema` is SELF-DESCRIBING — it reports itself among the catalog's
+/// schemas, its own relations among the catalog's tables, and their columns among the catalog's
+/// columns — beside the databases and tables the catalog itself holds.
+#[tokio::test]
+async fn the_information_schema_reports_itself_beside_what_the_catalog_holds() {
+    let router = seeded().await;
+
+    // (case, the database the submission names, the statement, the rows it must answer)
+    let cases: Vec<(&str, Option<&str>, String, Vec<&str>)> = vec![
+        (
+            "the schema itself, among the catalog's schemas",
+            Some(DATABASE),
+            "SELECT schema_name FROM information_schema.schemata \
+             WHERE schema_name = 'information_schema'"
+                .to_string(),
+            vec!["information_schema"],
+        ),
+        (
+            "the database this suite registered, among them too",
+            Some(DATABASE),
+            format!(
+                "SELECT schema_name FROM information_schema.schemata \
+                 WHERE schema_name = '{DATABASE}'"
+            ),
+            vec![DATABASE],
+        ),
+        (
+            "its own relations, read through the schema itself",
+            Some("information_schema"),
+            "SELECT table_name FROM tables WHERE table_schema = 'information_schema' \
+             ORDER BY table_name"
+                .to_string(),
+            vec!["columns", "schemata", "tables", "views"],
+        ),
+        (
+            "the columns of one of those relations",
+            Some("information_schema"),
+            "SELECT column_name FROM columns WHERE table_schema = 'information_schema' \
+             AND table_name = 'schemata' ORDER BY ordinal_position"
+                .to_string(),
+            vec!["catalog_name", "schema_name"],
+        ),
+        (
+            "the table this suite registered, among the catalog's tables",
+            Some(DATABASE),
+            format!(
+                "SELECT table_name FROM information_schema.tables \
+                 WHERE table_schema = '{DATABASE}'"
+            ),
+            vec![TABLE],
+        ),
+    ];
+
+    for (case, database, sql, expected) in &cases {
+        let answer = read_in(&router, case, sql, *database).await;
+        let values: Vec<Option<String>> = answer
+            .rows
+            .iter()
+            .map(|row| row.first().cloned().flatten())
+            .collect();
+        let want: Vec<Option<String>> = expected
+            .iter()
+            .map(|value| Some((*value).to_string()))
+            .collect();
+        assert_eq!(
+            values, want,
+            "case {case:?}: expected {want:?}, got {values:?}"
+        );
+    }
+}
+
+/// One row of the view-read table: what the row is about, the read of the view, the type each
+/// of its columns must report, and the values it must answer.
+type ViewRead = (
+    &'static str,
+    String,
+    Vec<&'static str>,
+    Vec<Option<&'static str>>,
+);
+
+/// RULE: a VIEW's columns are the ones its own query projects, so a read of a view over a
+/// date-valued expression reports that column as a date and answers the type of the expression
+/// the view computes — not the text the engine carries the value as.
+#[tokio::test]
+async fn a_view_reports_the_columns_its_own_query_projects() {
+    let router = seeded().await;
+
+    for sql in [
+        format!(
+            "CREATE VIEW `{DATABASE}`.`dated` AS SELECT name AS label, \
+             from_iso8601_date('2026-12-08') AS dt, \
+             typeof(from_iso8601_date('2026-12-08')) AS ty FROM `{DATABASE}`.`{TABLE}`"
+        ),
+    ] {
+        let (_, execution) = run(&router, "the view", &sql).await;
+        assert_eq!(
+            execution["Status"]["State"].as_str(),
+            Some(QUERY_STATE_SUCCEEDED),
+            "case the view: {sql} must succeed, got {execution}"
+        );
+    }
+
+    // (case, the read of the view, the types its columns must report, the values it answers)
+    let reads: Vec<ViewRead> = vec![
+        (
+            "every column of the view",
+            format!("SELECT * FROM `{DATABASE}`.`dated` WHERE label = 'lamp'"),
+            vec!["varchar", "date", "varchar"],
+            vec![Some("lamp"), Some("2026-12-08"), Some("date")],
+        ),
+        (
+            "one column of it, projected by name",
+            format!("SELECT dt FROM `{DATABASE}`.`dated` WHERE label = 'lamp'"),
+            vec!["date"],
+            vec![Some("2026-12-08")],
+        ),
+        (
+            "the type of one of its columns, asked in the read itself",
+            format!("SELECT typeof(dt) AS ty FROM `{DATABASE}`.`dated` WHERE label = 'lamp'"),
+            vec!["varchar"],
+            vec![Some("date")],
+        ),
+    ];
+
+    for (case, sql, types, values) in &reads {
+        let answer = read_of(&router, case, sql).await;
+        let want: Vec<String> = types.iter().map(|named| (*named).to_string()).collect();
+        assert_eq!(
+            answer.types, want,
+            "case {case:?}: expected {want:?}, got {:?}",
+            answer.types
+        );
+        let expected: Vec<ResultRow> = vec![values
+            .iter()
+            .map(|value| value.map(str::to_string))
+            .collect()];
+        assert_eq!(
+            answer.rows, expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            answer.rows
+        );
+    }
+
+    // A view whose query projects a ZONED instant is refused: the Data Catalog holds a view's
+    // columns as Hive columns, and that type is one the engine defining the view cannot write
+    // down there — so the view is not defined at all.
+    let case = "a view whose query projects a zoned instant";
+    let (_, refused) = run(
+        &router,
+        case,
+        &format!(
+            "CREATE VIEW `{DATABASE}`.`zoned` AS SELECT current_timestamp AS ts \
+             FROM `{DATABASE}`.`{TABLE}`"
+        ),
+    )
+    .await;
+    assert_eq!(
+        refused["Status"]["State"].as_str(),
+        Some(QUERY_STATE_FAILED),
+        "case {case:?}: the view must not be defined, got {refused}"
+    );
+    let reason = refused["Status"]["StateChangeReason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains("Unsupported Hive type: timestamp(3) with time zone"),
+        "case {case:?}: expected the refusal to name the type, got {reason:?}"
     );
 }

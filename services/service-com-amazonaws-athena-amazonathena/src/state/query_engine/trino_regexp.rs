@@ -29,7 +29,7 @@
 //! for that class rather than quietly matching nothing.
 
 use ::regex::{Regex, RegexBuilder};
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 
 /// How large a program one caller-supplied pattern may compile into, and how large the cache
@@ -66,7 +66,7 @@ const WHOLE_MATCH: i64 = 0;
 pub(super) fn register_trino_regexp(
     connection: &::rusqlite::Connection,
 ) -> ::rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let flags = super::READING_FLAGS;
     // `regexp_like(string, pattern)`: "whether the regular expression pattern is found in
     // string" — found anywhere in it, not matched against the whole of it.
     connection.create_scalar_function("regexp_like", 2, flags, |context| {

@@ -965,6 +965,11 @@ pub(super) fn parse_as_written(sql: &str) -> Option<Vec<SqlStatement>> {
     // parsed exactly as submitted.
     let pinned = super::iceberg_time_travel::read(sql);
     let sql = pinned.as_ref().map_or(sql, |travel| travel.sql.as_str());
+    // A PARAMETERIZED COLLECTION TYPE is written where neither grammar reads a parenthesised
+    // element list, for the same reason and at the same seam: the element list is moved into
+    // the brackets they do read (see [`super::parameterized_types`]).
+    let bracketed = super::parameterized_types::angle_bracketed(sql);
+    let sql = bracketed.as_deref().unwrap_or(sql);
     let generic = GenericDialect {};
     let hive = HiveDialect {};
     Parser::new(&generic)
@@ -2484,6 +2489,32 @@ impl Visitor for Relations<'_> {
         self.relations.push(resolved);
         ControlFlow::Continue(())
     }
+}
+
+/// Replace every EXPRESSION of `statement` that `replaced` answers a replacement for, and
+/// whether any was replaced at all.
+///
+/// The ONE walk over a submitted statement's expressions in this crate. Every rewriting that
+/// names an expression in a production the engine HAS — the typed literals, the casts, the
+/// collection forms, the checked arithmetic, the session identifiers, the type analysis, the
+/// readings into a stored structure — hands its reading here rather than walking the parse
+/// itself, so the walk is written once; and because that walk is generic over the reading it is
+/// handed, a caller with a reading of its OWN type would compile a second copy of the whole
+/// traversal of every node of the tree. The reading arrives as a trait object for exactly that
+/// reason: one copy serves every caller.
+pub fn replace_expressions(
+    statement: &mut SqlStatement,
+    replaced: &mut dyn FnMut(&Expr) -> Option<Expr>,
+) -> bool {
+    let mut rewritten = false;
+    let _ = ::sqlparser::ast::visit_expressions_mut(statement, |expression: &mut Expr| {
+        if let Some(replacement) = replaced(expression) {
+            *expression = replacement;
+            rewritten = true;
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    rewritten
 }
 
 /// Rewrite every relation `local_names` names to the single name its rows are reachable

@@ -20,7 +20,6 @@
 //! an index into anything else, are left exactly as the statement wrote them.
 
 use ::std::collections::HashSet;
-use ::std::ops::ControlFlow;
 
 use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 use ::sqlparser::ast::{
@@ -70,11 +69,9 @@ pub fn resolve(statement: &mut SqlStatement, structures: &HashSet<String>) {
     if structures.is_empty() {
         return;
     }
-    let _ = ::sqlparser::ast::visit_expressions_mut(statement, |expression: &mut Expr| {
-        if let Some(read) = reading(expression, structures) {
-            *expression = read;
-        }
-        ControlFlow::<()>::Continue(())
+    // Walked through the one walk over a statement's expressions in this crate.
+    let _ = super::statement::replace_expressions(statement, &mut |expression| {
+        reading(expression, structures)
     });
 }
 

@@ -33,7 +33,7 @@
 //! walk down the document the engine's own cap on the size of a single value
 //! (`super::MAX_VALUE_BYTES`) bounds.
 
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 use ::serde_json::Value as Json;
 
@@ -47,7 +47,7 @@ const INVALID_JSON: &str = "INVALID_FUNCTION_ARGUMENT";
 /// Register every JSON reading of this module on `connection`, so a statement that calls one
 /// is planned and run by the engine like any other call.
 pub(super) fn register_trino_json(connection: &::rusqlite::Connection) -> ::rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let flags = super::READING_FLAGS;
     // `json_parse(string)`: "parses string as JSON" — the value is the document itself, and
     // text that is no document at all is refused rather than carried on.
     connection.create_scalar_function("json_parse", 1, flags, |context| {

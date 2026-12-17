@@ -92,9 +92,15 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     // [`super::ColumnType::Array`]).
     ("array_sort", ColumnType::Array),
     ("array_distinct", ColumnType::Array),
+    // `array_agg(x)` answers "an array created from the input x elements", so the fold's own
+    // result is the collection it built (see [`super::trino_aggregates`]).
+    ("array_agg", ColumnType::Array),
     ("slice", ColumnType::Array),
     ("map_keys", ColumnType::Array),
     ("map_values", ColumnType::Array),
+    // `map(array(K), array(V))` answers "a map created using the given key/value arrays", which
+    // is typed, and rendered, as the map it is (see [`super::ColumnType::Map`]).
+    ("map", ColumnType::Map),
     // The MATH readings whose signature fixes an approximate result whatever they are applied
     // to: Trino's own chapter gives `power`, `sqrt`, `cbrt`, `ln`, `log2`, `log10`, `log`,
     // `exp` and the trigonometric readings the `double` type. `ceil`, `floor`, `truncate`,
@@ -120,6 +126,14 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     ("radians", ColumnType::Double),
     ("pi", ColumnType::Double),
     ("e", ColumnType::Double),
+    // The NON-FINITE values of the approximate type, and the readings that ask about one:
+    // `nan() → double` and `infinity() → double` answer a double, and `is_nan(x)`,
+    // `is_finite(x)` and `is_infinite(x)` a truth value.
+    ("nan", ColumnType::Double),
+    ("infinity", ColumnType::Double),
+    ("is_nan", ColumnType::Boolean),
+    ("is_finite", ColumnType::Boolean),
+    ("is_infinite", ColumnType::Boolean),
     ("to_unixtime", ColumnType::Double),
     // The STRING readings whose signature fixes a type: a position and a code point are whole
     // numbers, `starts_with` and `ends_with` truth values, and the rest character data — except
@@ -160,6 +174,12 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     // month a calendar day. `date_add` and `date_trunc` are absent: each answers a value of its
     // argument's own type.
     ("now", ColumnType::ZonedTimestamp),
+    // The same three readings under the KEYWORD names Athena's own SQL writes them as, which
+    // is how a statement writes them where it calls nothing (`super::trino_syntax` names each
+    // as the call of the reading it stands for before the engine is handed the statement).
+    ("current_timestamp", ColumnType::ZonedTimestamp),
+    ("current_date", ColumnType::Date),
+    ("localtimestamp", ColumnType::Timestamp),
     ("__athena_current_date", ColumnType::Date),
     ("__athena_localtimestamp", ColumnType::Timestamp),
     ("at_timezone", ColumnType::ZonedTimestamp),
@@ -286,6 +306,34 @@ pub(super) fn projected_names(sql: &str) -> Vec<Option<String>> {
     names
 }
 
+/// The NAME each column the statement `sql` projects CARRIES, in projection order: the alias
+/// where the projection names one, the column's own name where it projects a reference, and the
+/// name its POSITION gives an expression the query does not alias ([`unnamed_column`]).
+///
+/// EMPTY under exactly the conditions [`projected_names`] is empty, and for the same reason:
+/// the projection's columns cannot be matched up with the result's one for one. A caller uses
+/// the answer only when it is as long as the result set is wide.
+pub(super) fn projected_column_names(sql: &str) -> Vec<String> {
+    let Some(items) = projected_items(sql) else {
+        return Vec::new();
+    };
+    let mut names = Vec::with_capacity(items.len());
+    for (position, item) in items.iter().enumerate() {
+        let named = match item {
+            SelectItem::ExprWithAlias { alias, .. } => alias.value.clone(),
+            SelectItem::UnnamedExpr(Expr::Identifier(ident)) => ident.value.clone(),
+            SelectItem::UnnamedExpr(Expr::CompoundIdentifier(parts)) => match parts.last() {
+                Some(last) => last.value.clone(),
+                None => return Vec::new(),
+            },
+            SelectItem::UnnamedExpr(..) => unnamed_column(position),
+            SelectItem::Wildcard(..) | SelectItem::QualifiedWildcard(..) => return Vec::new(),
+        };
+        names.push(named);
+    }
+    names
+}
+
 /// The items ONE query's select list projects, or `None` for text that is no single query of
 /// one select list — which is what leaves both readings above empty.
 ///
@@ -392,6 +440,17 @@ fn answers_a_truth_value(op: &BinaryOperator) -> bool {
 fn cast_type(data_type: &DataType) -> Option<ColumnType> {
     match data_type {
         DataType::Boolean | DataType::Bool => Some(ColumnType::Boolean),
+        // A cast to a DATE/TIME type is typed by the type it names, exactly as the reading that
+        // replaces such a cast is ([`temporal_casts`]): a statement the engine is handed carries
+        // that reading, and one read before the rewrite — a view's own query, whose columns are
+        // typed where the view is resolved — carries the cast itself.
+        DataType::Date => Some(ColumnType::Date),
+        DataType::Time(..) => Some(ColumnType::Time),
+        DataType::Timestamp(_, zone) => Some(match zone {
+            ::sqlparser::ast::TimezoneInfo::WithTimeZone
+            | ::sqlparser::ast::TimezoneInfo::Tz => ColumnType::ZonedTimestamp,
+            _ => ColumnType::Timestamp,
+        }),
         DataType::TinyInt(..) | DataType::Int8(..) => Some(ColumnType::TinyInt),
         DataType::SmallInt(..) | DataType::Int16 => Some(ColumnType::SmallInt),
         DataType::Int(..) | DataType::Integer(..) | DataType::Int32 => {
@@ -412,6 +471,18 @@ fn cast_type(data_type: &DataType) -> Option<ColumnType> {
         }
         _ => None,
     }
+}
+
+/// The type Athena's own signature fixes for the reading `named`, whatever it is applied to —
+/// `None` for a name whose result type its argument decides, and for every other name.
+///
+/// The one place [`FIXED_RESULT_FUNCTIONS`] is read by NAME rather than off a parsed call, for a
+/// reader that has the name already (`super::checked_arithmetic`).
+pub(super) fn signature_type(named: &str) -> Option<ColumnType> {
+    FIXED_RESULT_FUNCTIONS
+        .iter()
+        .find(|(fixed, _)| *fixed == named)
+        .map(|(_, column_type)| *column_type)
 }
 
 /// The fixed result type of `function`, if it is one of [`FIXED_RESULT_FUNCTIONS`] or the
@@ -442,10 +513,7 @@ fn fixed_result_type(function: &Function) -> Option<ColumnType> {
     {
         return Some(reported);
     }
-    FIXED_RESULT_FUNCTIONS
-        .iter()
-        .find(|(fixed, _)| *fixed == name.as_str())
-        .map(|(_, column_type)| *column_type)
+    signature_type(&name)
 }
 
 /// The type a call whose result type is its ARGUMENT's has, read off the declared type of the

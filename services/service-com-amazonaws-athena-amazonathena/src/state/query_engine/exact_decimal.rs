@@ -33,7 +33,7 @@
 //! for it rather than the type of the storage class the value came back in.
 
 use ::bigdecimal::{BigDecimal, RoundingMode};
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::ValueRef;
 use ::sqlparser::ast::{
     DataType, ExactNumberInfo, Expr, SelectItem, SetExpr, Statement as SqlStatement, UnaryOperator,
@@ -95,7 +95,7 @@ pub(super) fn register_exact_decimal(connection: &::rusqlite::Connection) -> ::r
     connection.create_scalar_function(
         EXACT_DECIMAL_FUNCTION,
         EXACT_DECIMAL_ARGUMENTS,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        super::READING_FLAGS,
         read_exactly,
     )
 }

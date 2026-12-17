@@ -24,8 +24,9 @@
 //! approximate one, and the values a fold holds are bounded ([`MAX_HELD_VALUES`]) so one
 //! statement cannot make this process keep more than a read of one table could.
 
-use ::rusqlite::functions::{Aggregate, Context, FunctionFlags};
+use ::rusqlite::functions::{Aggregate, Context};
 use ::rusqlite::types::{Value, ValueRef};
+use ::serde_json::Value as Json;
 use ::std::collections::HashSet;
 
 /// How many values ONE fold may hold while it runs: the distinct values
@@ -58,6 +59,9 @@ pub(super) const BOOL_OR: &str = "bool_or";
 /// `every(x)`: "This is an alias for `bool_and()`."
 pub(super) const EVERY: &str = "every";
 
+/// `array_agg(x)`: "Returns an array created from the input x elements."
+pub(super) const ARRAY_AGG: &str = "array_agg";
+
 /// `max_by(x, y)`: "Returns the value of x associated with the maximum value of y over all
 /// input values."
 pub(super) const MAX_BY: &str = "max_by";
@@ -76,9 +80,10 @@ pub(super) fn register_trino_aggregates(
     connection: &::rusqlite::Connection,
 ) -> ::rusqlite::Result<()> {
     // Deterministic is deliberately NOT declared: the engine reserves that flag for scalar
-    // functions, and a fold answers over the rows it was stepped with.
-    let flags = FunctionFlags::SQLITE_UTF8;
+    // functions, and a fold answers over the rows it was stepped with ([`super::FOLD_FLAGS`]).
+    let flags = super::FOLD_FLAGS;
     connection.create_aggregate_function(APPROX_DISTINCT, 1, flags, DistinctValues)?;
+    connection.create_aggregate_function(ARRAY_AGG, 1, flags, CollectedValues)?;
     connection.create_aggregate_function(APPROX_PERCENTILE, 2, flags, RankedValues)?;
     connection.create_aggregate_function(COUNT_IF, 1, flags, TruthCount)?;
     for (named, fold) in [
@@ -494,6 +499,48 @@ impl Aggregate<Option<AtExtreme>, Value> for ValueAtExtreme {
         held: Option<Option<AtExtreme>>,
     ) -> ::rusqlite::Result<Value> {
         Ok(held.flatten().map_or(Value::Null, |at| at.value))
+    }
+}
+
+/// `array_agg`: the values it was stepped with, as the collection they make up.
+///
+/// The elements are kept in the order the rows arrived, and a NULL is one of them: the reading
+/// is "an array created from the input x elements", not a selection among them. A repeated
+/// value is one element per row it arrived on — collapsing repeats is what the `DISTINCT`
+/// keyword of the call asks for, which the engine itself applies to the rows this fold is
+/// stepped with, so it holds for the whole fold and for each `GROUP BY` group alike.
+struct CollectedValues;
+
+impl Aggregate<Vec<Json>, Value> for CollectedValues {
+    fn init(&self, _: &mut Context<'_>) -> ::rusqlite::Result<Vec<Json>> {
+        Ok(Vec::new())
+    }
+
+    fn step(&self, context: &mut Context<'_>, held: &mut Vec<Json>) -> ::rusqlite::Result<()> {
+        if held.len() >= MAX_HELD_VALUES {
+            return Err(too_many_values(ARRAY_AGG));
+        }
+        held.push(super::trino_syntax::element_of(context.get_raw(0)));
+        Ok(())
+    }
+
+    /// The collection those values make up, as the document this engine carries one as (see
+    /// [`super::trino_collections`]), so a further collection reading addresses the same
+    /// values. A fold over no row at all answers NULL, as every aggregate whose result is
+    /// built from its inputs does.
+    fn finalize(&self, _: &mut Context<'_>, held: Option<Vec<Json>>) -> ::rusqlite::Result<Value> {
+        let Some(held) = held else {
+            return Ok(Value::Null);
+        };
+        let document = Json::Array(held).to_string();
+        if document.len() > usize::try_from(super::MAX_VALUE_BYTES).unwrap_or(usize::MAX) {
+            return Err(refused(format!(
+                "{ARRAY_AGG} would answer a value larger than the {} bytes this emulator holds \
+                 in one value",
+                super::MAX_VALUE_BYTES
+            )));
+        }
+        Ok(Value::Text(document))
     }
 }
 

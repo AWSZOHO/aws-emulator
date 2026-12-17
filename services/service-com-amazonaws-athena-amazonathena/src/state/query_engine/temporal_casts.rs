@@ -30,17 +30,16 @@
 //! carries none — which is why a cast renders `10:00:00.000` where the literal of the same
 //! instant renders the digits its own text was written with ([`super::typed_literals`]).
 
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 use ::sqlparser::ast::{
     CastKind, DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
     FunctionArguments, Ident, ObjectName, ObjectNamePart, TimezoneInfo, Value as SqlValue,
 };
-use std::ops::ControlFlow;
 
 use super::temporal_values::{self, Kind, DEFAULT_FRACTIONAL_DIGITS};
 use super::ColumnType;
-use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::catalog_sql::statement::{self as parse, parse_statements};
 
 /// The name the engine function that REFUSES an unreadable value is registered and called
 /// under.
@@ -67,7 +66,7 @@ const INVALID_CAST_ARGUMENT: &str = "INVALID_CAST_ARGUMENT";
 pub(super) fn register_temporal_casts(
     connection: &::rusqlite::Connection,
 ) -> ::rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let flags = super::READING_FLAGS;
     connection.create_scalar_function(
         TEMPORAL_CAST_FUNCTION,
         TEMPORAL_CAST_ARGUMENTS,
@@ -250,13 +249,9 @@ pub(super) fn as_readings(sql: &str) -> Option<String> {
         return None;
     }
     let mut statement = statements.remove(0);
-    let mut rewritten = false;
-    let _ = ::sqlparser::ast::visit_expressions_mut(&mut statement, |expression: &mut Expr| {
-        if let Some(reading) = reading_of(expression) {
-            *expression = reading;
-            rewritten = true;
-        }
-        ControlFlow::<()>::Continue(())
+    // Walked through the one walk over a statement's expressions in this crate.
+    let rewritten = parse::replace_expressions(&mut statement, &mut |expression| {
+        reading_of(expression)
     });
     rewritten.then(|| statement.to_string())
 }

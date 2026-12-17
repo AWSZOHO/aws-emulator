@@ -23,7 +23,7 @@
 //! zone database — the same line the typed literals beside it draw.
 
 use ::chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 
 /// `from_iso8601_timestamp(string)`: "Parses the ISO 8601 formatted date string, optionally
@@ -60,7 +60,7 @@ const INVALID_LITERAL: &str = "INVALID_LITERAL";
 pub(super) fn register_trino_datetime(
     connection: &::rusqlite::Connection,
 ) -> ::rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let flags = super::READING_FLAGS;
     connection.create_scalar_function(FROM_ISO8601_TIMESTAMP, 1, flags, |context| {
         read_iso8601(context, Read::Timestamp)
     })?;

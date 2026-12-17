@@ -36,17 +36,16 @@
 //! (`TIMESTAMP WITH TIME ZONE '…'`) are left alone, because the value's own text then states
 //! no zone for it to stand in.
 
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 use ::sqlparser::ast::{
-    DataType, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
-    FunctionArguments, TimezoneInfo, Value as SqlValue,
+    CastKind, DataType, ExactNumberInfo, Expr, Function, FunctionArg, FunctionArgExpr,
+    FunctionArgumentList, FunctionArguments, TimezoneInfo, Value as SqlValue,
 };
-use std::ops::ControlFlow;
 
 use super::temporal_values::Kind as Temporal;
 use super::ColumnType;
-use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::catalog_sql::statement::{self as parse, parse_statements};
 
 /// The name the engine function is registered and called under.
 ///
@@ -94,7 +93,7 @@ pub(super) fn register_typed_literals(
     connection.create_scalar_function(
         TEMPORAL_LITERAL_FUNCTION,
         TEMPORAL_LITERAL_ARGUMENTS,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        super::READING_FLAGS,
         temporal_value,
     )
 }
@@ -154,11 +153,15 @@ fn refused(message: String) -> ::rusqlite::Error {
 /// `sql` with every typed date/time literal read as the value it names, or `None` when it
 /// carries none — in which case the submitted text is what the engine runs.
 pub(super) fn as_values(sql: &str) -> Option<String> {
-    // Nothing to read where the text names neither type: the check is on the submitted text,
-    // so a statement carrying no such literal is not parsed again here. `TIMESTAMP` carries
-    // `TIME`, so the two words below cover all three type names.
+    // Nothing to read where the text names none of the types: the check is on the submitted
+    // text, so a statement carrying no such literal is not parsed again here. `TIMESTAMP`
+    // carries `TIME`, so the two date/time words below cover all three of those type names.
     let upper = sql.to_ascii_uppercase();
-    if !upper.contains("DATE") && !upper.contains("TIME") {
+    if !upper.contains("DATE")
+        && !upper.contains("TIME")
+        && !upper.contains("DECIMAL")
+        && !upper.contains("NUMERIC")
+    {
         return None;
     }
     // Parsed through the one reader this crate reads a submitted statement with, so the
@@ -168,14 +171,9 @@ pub(super) fn as_values(sql: &str) -> Option<String> {
         return None;
     }
     let mut statement = statements.remove(0);
-    let mut rewritten = false;
-    let _ = ::sqlparser::ast::visit_expressions_mut(&mut statement, |expression: &mut Expr| {
-        if let Some(reading) = reading_of(expression) {
-            *expression = reading;
-            rewritten = true;
-        }
-        ControlFlow::<()>::Continue(())
-    });
+    // Walked through the one walk over a statement's expressions in this crate.
+    let rewritten =
+        parse::replace_expressions(&mut statement, &mut |expression| reading_of(expression));
     rewritten.then(|| statement.to_string())
 }
 
@@ -194,7 +192,14 @@ fn reading_of(expression: &Expr) -> Option<Expr> {
         | SqlValue::UnicodeStringLiteral(text) => text,
         _ => return None,
     };
-    let target = target_of(&typed.data_type, text)?;
+    let target = match target_of(&typed.data_type, text) {
+        Some(target) => target,
+        // An EXACT-NUMERIC literal is written the same way (`DECIMAL '12.5'`), and names the
+        // value its digits name at the precision and scale THOSE DIGITS carry — which is the
+        // cast of its text to that type, the production this engine's own exact-numeric
+        // reading is written over ([`super::exact_decimal`]).
+        None => return exact_numeric_cast(&typed.data_type, text, &typed.value.value),
+    };
     // Built by PARSING the call, over the literal as it was written: the text reaches the
     // reading as the one string the statement carried, so nothing re-quotes it on the way.
     let call = format!(
@@ -207,6 +212,36 @@ fn reading_of(expression: &Expr) -> Option<Expr> {
         .ok()?
         .parse_expr()
         .ok()
+}
+
+/// The CAST an exact-numeric typed literal is, and `None` for a literal of any other type —
+/// which is left exactly as the statement wrote it.
+///
+/// Source: Trino's decimal-literal section, which gives `DECIMAL '12.5'` the type
+/// `decimal(3, 1)` — the precision is every significant digit the text carries and the scale
+/// the digits after its point — so a literal that declares neither takes both from its own
+/// digits, and one whose type declares them keeps what it declared.
+fn exact_numeric_cast(data_type: &DataType, text: &str, value: &SqlValue) -> Option<Expr> {
+    let declared = match data_type {
+        DataType::Decimal(info) | DataType::Numeric(info) | DataType::Dec(info) => info,
+        _ => return None,
+    };
+    let digits = |text: &str| text.chars().filter(char::is_ascii_digit).count();
+    let (whole, fraction) = text.trim().split_once('.').unwrap_or((text.trim(), ""));
+    let scale = i64::try_from(digits(fraction)).ok()?;
+    let precision = u64::try_from(digits(whole))
+        .ok()?
+        .saturating_add(u64::try_from(scale).ok()?);
+    let named = match declared {
+        ExactNumberInfo::None => ExactNumberInfo::PrecisionAndScale(precision.max(1), scale),
+        declared => *declared,
+    };
+    Some(Expr::Cast {
+        kind: CastKind::Cast,
+        expr: Box::new(Expr::Value(value.clone().with_empty_span())),
+        data_type: DataType::Decimal(named),
+        format: None,
+    })
 }
 
 /// The type a column one of these readings produced reports: the type the call names, read

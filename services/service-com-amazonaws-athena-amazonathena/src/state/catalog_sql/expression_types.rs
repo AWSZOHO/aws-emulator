@@ -63,7 +63,22 @@ impl ColumnTypes {
     /// A name already recorded under ANOTHER type carries no type after this: a reference to
     /// it names no one column, so the statement's own text decides nothing about its type.
     fn declare(&mut self, name: &str, data_type: &str) {
-        let reported = hive_types::reported_type(data_type);
+        self.record(name, hive_types::reported_type(data_type));
+    }
+
+    /// Record that the column `name` is REPORTED as the type `reported`.
+    ///
+    /// The seam for a column no catalog entry declares: a VIEW's columns are the ones its own
+    /// query projects, each with the type that query's own signature gives it
+    /// (`super::super::query_engine::projected_columns`), so a statement that reads one of them
+    /// reads a column of that type. A name two relations report differently carries none, as a
+    /// declared one does ([`Self::declare`]).
+    pub fn report(&mut self, name: &str, reported: &str) {
+        self.record(name, Some(reported.to_string()));
+    }
+
+    /// Record `reported` as the type of the column `name`; see [`Self::declare`].
+    fn record(&mut self, name: &str, reported: Option<String>) {
         self.held
             .entry(glue_state::fold_name(name))
             .and_modify(|held| {
@@ -88,12 +103,33 @@ impl ColumnTypes {
 /// spliced into the submitted text. A call this resolution cannot answer is left as it
 /// stands.
 pub fn resolve(statement: &mut SqlStatement, types: &ColumnTypes) {
-    let _ = ::sqlparser::ast::visit_expressions_mut(statement, |expression: &mut Expr| {
-        if let Some(named) = resolved_call(expression, types) {
-            *expression = Expr::Value(SqlValue::SingleQuotedString(named).with_empty_span());
-        }
-        ControlFlow::<()>::Continue(())
-    });
+    let _ = resolved_any(statement, types);
+}
+
+/// The same, answering whether anything was resolved at all.
+fn resolved_any(statement: &mut SqlStatement, types: &ColumnTypes) -> bool {
+    // Walked through the one walk over a statement's expressions in this crate.
+    super::statement::replace_expressions(statement, &mut |expression| {
+        resolved_call(expression, types)
+            .map(|named| Expr::Value(SqlValue::SingleQuotedString(named).with_empty_span()))
+    })
+}
+
+/// `sql` with every such call resolved, or `None` when the statement carries none this
+/// resolution can answer — in which case the submitted text is what runs.
+///
+/// The text seam, for a statement whose relations are never resolved against the catalog at
+/// all: one that names NO relation is handed straight to the engine, and the type of an
+/// expression its own text fixes — a literal, a cast, a reading whose signature fixes its
+/// result type — is an answer the engine cannot give either.
+#[must_use]
+pub fn resolved_text(sql: &str, types: &ColumnTypes) -> Option<String> {
+    let mut statements = super::statement::parse_statements(sql)?;
+    if statements.len() != 1 {
+        return None;
+    }
+    let mut statement = statements.remove(0);
+    resolved_any(&mut statement, types).then(|| statement.to_string())
 }
 
 /// The type name `expression` answers, when it is a `typeof` call this resolution can
@@ -138,6 +174,20 @@ fn type_of(expression: &Expr, types: &ColumnTypes) -> Option<String> {
         }
         // A conversion has the type it converts TO, which the statement wrote down.
         Expr::Cast { data_type, .. } => hive_types::reported_type(&data_type.to_string()),
+        // A CALL whose own signature fixes a result type has that type, whatever it is applied
+        // to: the one place that signature is written down is the projection's own reading of
+        // it (`super::super::query_engine::signature_type_name`), so the type a column of such
+        // a call reports and the type `typeof` answers for it are one answer.
+        Expr::Function(function) => {
+            let named = function
+                .name
+                .0
+                .last()?
+                .to_string()
+                .trim_matches('"')
+                .to_ascii_lowercase();
+            crate::state::query_engine::signature_type_name(&named).map(str::to_string)
+        }
         // A LITERAL has the type its own text names: a character literal the character type
         // of its own length, and a number written without a point one of the whole-number
         // types by the width it needs.

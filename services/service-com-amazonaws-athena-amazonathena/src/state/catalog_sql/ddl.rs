@@ -827,6 +827,16 @@ pub fn create_view(
     view: &ViewStatement,
     now: SystemTime,
 ) -> Result<StoredResultSet, Failure> {
+    // A view's columns are stored in the Data Catalog as HIVE columns, and the ZONED date/time
+    // type is one the engine that defines the view cannot write down there: Athena refuses to
+    // define a view whose query projects a column of it, in the words of its own
+    // not-supported class. Judged on the type the view's query gives each column it projects
+    // (see `crate::state::query_engine::projected_columns`), before anything is stored.
+    if let Some(named) = unsupported_view_column(&view.query) {
+        return Err(Failure::user(format!(
+            "{UNSUPPORTED_HIVE_TYPE}: {named}"
+        )));
+    }
     let columns = view_columns(store, catalog_id, view)?;
     let store_can_hold_another = store.can_store_table();
     let Some(database) = registered_in(store, catalog_id, region, &view.target.database, now)
@@ -930,6 +940,31 @@ fn view_columns(
 
 /// The type recorded for a view column whose type no source names.
 const UNKNOWN_COLUMN_TYPE: &str = "string";
+
+/// What Athena's message for a view column of a type its catalog cannot hold opens with: the
+/// class of a statement the engine will not perform at all, and the clause naming the type.
+///
+/// Source: the engine's own wording for that condition, which names the type it could not write
+/// down as a Hive column.
+const UNSUPPORTED_HIVE_TYPE: &str = "NOT_SUPPORTED: Unsupported Hive type";
+
+/// The type the ZONED date/time column of a view would be stored under, as the message above
+/// names it: Athena's zoned instant carries milliseconds, which is the precision its own type
+/// name states.
+const ZONED_TIMESTAMP_COLUMN: &str = "timestamp(3) with time zone";
+
+/// The type a column the view's query `query` projects has that the catalog cannot hold, and
+/// `None` when every column it projects is a column the catalog can.
+fn unsupported_view_column(query: &str) -> Option<&'static str> {
+    crate::state::query_engine::projected_columns(query)
+        .into_iter()
+        .find(|column| column.reported == Some(ZONED_TIMESTAMP_TYPE))
+        .map(|_| ZONED_TIMESTAMP_COLUMN)
+}
+
+/// The ZONED date/time type, under the name a result column of it reports
+/// (`crate::state::query_engine::ColumnType`).
+const ZONED_TIMESTAMP_TYPE: &str = "timestamp with time zone";
 
 /// The columns a stored catalog entry holds in its STORAGE DESCRIPTOR — the columns whose
 /// values the objects at the table's location carry, without the partition keys declared

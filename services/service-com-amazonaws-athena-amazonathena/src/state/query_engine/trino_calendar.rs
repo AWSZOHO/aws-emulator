@@ -38,7 +38,7 @@ use ::std::sync::Arc;
 use ::std::time::{SystemTime, UNIX_EPOCH};
 
 use ::chrono::{Datelike, Months, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 
 use super::temporal_values::{self, Kind, Moment, Zone, DEFAULT_FRACTIONAL_DIGITS};
@@ -110,7 +110,7 @@ pub(super) fn register_trino_calendar(
     connection: &::rusqlite::Connection,
     clock: &RunClock,
 ) -> ::rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let flags = super::READING_FLAGS;
     // The three readings of the CURRENT instant, each answering a value of the type Trino's own
     // chapter gives it: `now()` a zoned instant, `current_date` a calendar day and
     // `localtimestamp` an instant carrying no zone.
@@ -362,7 +362,10 @@ fn moved_by(at: NaiveDateTime, unit: Unit, count: i64) -> Option<NaiveDateTime> 
         return at.checked_add_signed(span.checked_mul(i32::try_from(count).ok()?)?);
     }
     let months = unit.months()?.checked_mul(count)?;
-    let moved = u32::try_from(months.abs()).ok()?;
+    // `checked_abs`, not `abs`: the smallest 64-bit count has no positive counterpart, so a
+    // statement that names it is a count this calendar cannot move by rather than one that
+    // takes the reading off its own stack.
+    let moved = u32::try_from(months.checked_abs()?).ok()?;
     if months < 0 {
         return at.checked_sub_months(Months::new(moved));
     }
@@ -685,6 +688,33 @@ mod tests {
             "year('yesterday')",
             "date_diff('day', 'yesterday', '2024-01-01')",
             "at_timezone('2024-01-01 00:00:00', 'Mars/Olympus')",
+        ] {
+            let got: Result<Option<String>, _> =
+                connection.query_row(&format!("SELECT CAST({expression} AS TEXT)"), [], |row| {
+                    row.get(0)
+                });
+            assert!(
+                got.is_err(),
+                "case {expression:?}: the call must be refused, got {got:?}"
+            );
+        }
+    }
+
+    /// RULE: a COUNT of units the calendar cannot move a value by is refused in the words of its
+    /// class, whatever the count is — including the extremes of the whole-number type it is
+    /// written at, which have no counterpart on the other side of zero.
+    #[test]
+    fn a_count_the_calendar_cannot_move_a_value_by_is_refused() {
+        let connection = engine();
+
+        // The units the calendar counts in MONTHS and the ones it counts in a fixed span are
+        // moved by different readings, so the extremes are driven through both.
+        for expression in [
+            "date_add('month', -9223372036854775808, '2024-01-01')",
+            "date_add('month', 9223372036854775807, '2024-01-01')",
+            "date_add('year', -9223372036854775808, '2024-01-01')",
+            "date_add('day', -9223372036854775808, '2024-01-01')",
+            "date_add('second', 9223372036854775807, '2024-01-01')",
         ] {
             let got: Result<Option<String>, _> =
                 connection.query_row(&format!("SELECT CAST({expression} AS TEXT)"), [], |row| {

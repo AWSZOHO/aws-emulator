@@ -31,18 +31,20 @@
 //! read their ROWS from one have been expanded ([`as_documents`]), so `UNNEST(ARRAY[…])` still
 //! names its own rows.
 
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 use ::serde_json::Value as Json;
 use ::sqlparser::ast::{
-    DateTimeField, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentList,
-    FunctionArguments, Ident, ObjectName, ObjectNamePart, UnaryOperator, Value as SqlValue,
+    AccessExpr, DataType, DateTimeField, Expr, Function, FunctionArg, FunctionArgExpr,
+    FunctionArgumentList, FunctionArguments, Ident, ObjectName, ObjectNamePart, Subscript,
+    UnaryOperator, Value as SqlValue,
 };
-use std::ops::ControlFlow;
 
 use super::trino_calendar::{AT_TIMEZONE, CURRENT_DATE, LOCALTIMESTAMP, NOW};
+use super::trino_collections;
 use super::ColumnType;
-use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::catalog_sql::hive_types;
+use crate::state::catalog_sql::statement::{self as parse, parse_statements};
 
 /// The name the engine function that builds an ARRAY from the elements written out is
 /// registered and called under.
@@ -50,6 +52,14 @@ use crate::state::catalog_sql::statement::parse_statements;
 /// It carries the prefix every name this crate puts in a statement of its own carries (see
 /// `super::table_functions`), so it is no name of Athena's own SQL.
 pub(super) const ARRAY_FUNCTION: &str = "__athena_array";
+
+/// How Athena's own SQL writes a ROW: the keyword in front of the fields, which this reader
+/// hands on as a call of that name and as the type name of a row type.
+const ROW_CONSTRUCTOR: &str = "row";
+
+/// Athena's own name for the collection type whose values are KEYS against VALUES, which is
+/// also how a cast to it names it.
+const MAP_TYPE: &str = "map";
 
 /// The reading the `position(x IN y)` form names: Trino's own chapter words that form as
 /// "returns the position of the first occurrence of x in y", which is `strpos(y, x)`.
@@ -69,7 +79,7 @@ pub(super) fn register_trino_syntax(
     connection.create_scalar_function(
         ARRAY_FUNCTION,
         -1,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        super::READING_FLAGS,
         elements_of,
     )
 }
@@ -83,20 +93,30 @@ pub(super) fn register_trino_syntax(
 fn elements_of(context: &Context<'_>) -> ::rusqlite::Result<Value> {
     let mut elements = Vec::with_capacity(context.len());
     for index in 0..context.len() {
-        elements.push(match context.get_raw(index) {
-            ValueRef::Null => Json::Null,
-            ValueRef::Integer(number) => Json::from(number),
-            ValueRef::Real(number) => Json::from(number),
-            ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
-                let text = String::from_utf8_lossy(bytes).into_owned();
-                match ::serde_json::from_str::<Json>(&text) {
-                    Ok(held @ (Json::Array(..) | Json::Object(..))) => held,
-                    _ => Json::String(text),
-                }
-            }
-        });
+        elements.push(element_of(context.get_raw(index)));
     }
     Ok(Value::Text(Json::Array(elements).to_string()))
+}
+
+/// One engine value as the ELEMENT it is inside a collection: the document value of the same
+/// type, so the collection holds the value that was given.
+///
+/// An element the engine holds as text that READS as a document of its own is carried as that
+/// document, which is what makes an array of arrays, and of the arrays another reading answered,
+/// one document the collection readings then address ([`super::trino_collections`]).
+pub(super) fn element_of(value: ValueRef<'_>) -> Json {
+    match value {
+        ValueRef::Null => Json::Null,
+        ValueRef::Integer(number) => Json::from(number),
+        ValueRef::Real(number) => Json::from(number),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            match ::serde_json::from_str::<Json>(&text) {
+                Ok(held @ (Json::Array(..) | Json::Object(..))) => held,
+                _ => Json::String(text),
+            }
+        }
+    }
 }
 
 /// The type a column one of the calls this rewriting writes produced reports, where the call
@@ -109,7 +129,43 @@ pub(super) fn projected_type(function: &Function) -> Option<ColumnType> {
         .to_string()
         .trim_matches('"')
         .to_ascii_lowercase();
-    (named == ARRAY_FUNCTION).then_some(ColumnType::Array)
+    if named == ARRAY_FUNCTION {
+        return Some(ColumnType::Array);
+    }
+    // A ROW the statement wrote out, and one whose fields a cast named, are each reported and
+    // rendered as a value of the row type (see [`trino_collections::rendered_row`]).
+    if named == trino_collections::ROW_FUNCTION || named == trino_collections::ROW_FIELDS_FUNCTION
+    {
+        return Some(ColumnType::Row);
+    }
+    // A CAST to a collection type reports the type the cast named, which the call carries as
+    // its first argument.
+    if named == trino_collections::TYPED_COLLECTION_FUNCTION {
+        return collection_cast_type(function);
+    }
+    None
+}
+
+/// The type a CAST to a collection type reports: the one its call names.
+fn collection_cast_type(function: &Function) -> Option<ColumnType> {
+    let FunctionArguments::List(FunctionArgumentList { args, .. }) = &function.args else {
+        return None;
+    };
+    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(named)), ..] = &args[..] else {
+        return None;
+    };
+    let Expr::Value(value) = named else {
+        return None;
+    };
+    let SqlValue::SingleQuotedString(named) = &value.value else {
+        return None;
+    };
+    match named.as_str() {
+        hive_types::ARRAY_TYPE => Some(ColumnType::Array),
+        MAP_TYPE => Some(ColumnType::Map),
+        ROW_CONSTRUCTOR => Some(ColumnType::Row),
+        _ => None,
+    }
 }
 
 /// `sql` with the current instant, a time span, a zone conversion and a position each named
@@ -126,25 +182,29 @@ pub(super) fn as_calls(sql: &str) -> Option<String> {
         return None;
     }
     let mut statement = statements.remove(0);
-    let mut rewritten = false;
-    let _ = ::sqlparser::ast::visit_expressions_mut(&mut statement, |expression: &mut Expr| {
-        if let Some(call) = call_for(expression) {
-            *expression = call;
-            rewritten = true;
-        }
-        ControlFlow::<()>::Continue(())
-    });
+    // Walked through the one walk over a statement's expressions in this crate.
+    let rewritten =
+        parse::replace_expressions(&mut statement, &mut |expression| call_for(expression));
     rewritten.then(|| statement.to_string())
 }
 
-/// `sql` with every array written out named as the document this engine carries a collection
-/// as, or `None` when the statement writes none out.
+/// `sql` with every COLLECTION the statement writes out named as the document this engine
+/// carries one as, and every reading INTO one named as the call that answers it — or `None`
+/// when the statement writes and reads none.
+///
+/// Four forms, all of them written rather than called: an ARRAY written out, a SUBSCRIPT of one
+/// (or of a map), a ROW written out, and a CAST to a row type whose fields carry names.
 ///
 /// This pass runs AFTER the table functions are expanded, so an array a statement reads its
 /// ROWS from is still the array that expansion names rows for
 /// ([`super::table_functions`]).
 pub(super) fn as_documents(sql: &str) -> Option<String> {
-    if !sql.to_ascii_uppercase().contains("ARRAY") {
+    let written = sql.to_ascii_uppercase();
+    if !written.contains("ARRAY")
+        && !written.contains("ROW")
+        && !written.contains("MAP")
+        && !sql.contains('[')
+    {
         return None;
     }
     let mut statements = parse_statements(sql)?;
@@ -152,15 +212,159 @@ pub(super) fn as_documents(sql: &str) -> Option<String> {
         return None;
     }
     let mut statement = statements.remove(0);
-    let mut rewritten = false;
-    let _ = ::sqlparser::ast::visit_expressions_mut(&mut statement, |expression: &mut Expr| {
-        if let Expr::Array(array) = expression {
-            *expression = call(ARRAY_FUNCTION, array.elem.clone());
-            rewritten = true;
-        }
-        ControlFlow::<()>::Continue(())
+    // Walked through the one walk over a statement's expressions in this crate.
+    let rewritten = parse::replace_expressions(&mut statement, &mut |expression| {
+        collection_call(expression)
     });
     rewritten.then(|| statement.to_string())
+}
+
+/// The call that names a COLLECTION `expression` writes out, or a reading into one, where the
+/// engine has a production for neither — and `None` for every other expression.
+fn collection_call(expression: &Expr) -> Option<Expr> {
+    match expression {
+        // `ARRAY[…]`: the elements written out, as the document a collection is carried as.
+        Expr::Array(array) => Some(call(ARRAY_FUNCTION, array.elem.clone())),
+        // `x[n]` and `m[k]`: the element at a position, or the value under a key — which the
+        // engine reads as no production at all. A chain of them (`x[1][2]`) is applied in the
+        // order it was written, so each step addresses what the one before it answered.
+        Expr::CompoundFieldAccess { root, access_chain } => {
+            let mut addressed = root.as_ref().clone();
+            for access in access_chain {
+                let AccessExpr::Subscript(Subscript::Index { index }) = access else {
+                    return None;
+                };
+                addressed = call(
+                    trino_collections::SUBSCRIPT_FUNCTION,
+                    vec![addressed, index.clone()],
+                );
+            }
+            Some(addressed)
+        }
+        // `ROW(…)` and the bare tuple `(a, b)` it may also be written as: the fields written
+        // out, each under the name its own position gives it.
+        Expr::Function(function) if is_row_constructor(function) => {
+            Some(row_call(&row_arguments(function)?, &[]))
+        }
+        Expr::Tuple(fields) if fields.len() > 1 => Some(row_call(fields, &[])),
+        // `CAST(x AS ROW(f t, …))`: the row's fields take the names the type declares, which
+        // is all such a cast does to the values. A cast to any other COLLECTION type names the
+        // type the column reports and leaves the value as it stands: a value of a collection
+        // type is already carried as the document that collection is.
+        Expr::Cast {
+            expr, data_type, ..
+        } => {
+            if let Some(named) = declared_fields(data_type) {
+                // A row written out in the cast itself is built with those names, so the
+                // values are named once rather than named and then renamed.
+                return Some(match expr.as_ref() {
+                    Expr::Function(function) if is_row_constructor(function) => {
+                        row_call(&row_arguments(function)?, &named)
+                    }
+                    Expr::Tuple(fields) if fields.len() == named.len() => {
+                        row_call(fields, &named)
+                    }
+                    held => call(
+                        trino_collections::ROW_FIELDS_FUNCTION,
+                        std::iter::once(held.clone())
+                            .chain(named.iter().map(|named| text(named)))
+                            .collect(),
+                    ),
+                });
+            }
+            let named = collection_type_name(data_type)?;
+            Some(call(
+                trino_collections::TYPED_COLLECTION_FUNCTION,
+                vec![text(named), expr.as_ref().clone()],
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Athena's own name for the COLLECTION type `data_type` names, and `None` for every other
+/// type — which is a cast the engine performs itself.
+///
+/// The reader under this crate has no production for a PARAMETERIZED collection type at all
+/// (`super::super::catalog_sql::parameterized_types` is what makes the statement readable), and
+/// neither has the engine: a cast to one is answered by naming the type the column reports,
+/// which is the collection's own name.
+fn collection_type_name(data_type: &DataType) -> Option<&'static str> {
+    match data_type {
+        DataType::Array(..) => Some(hive_types::ARRAY_TYPE),
+        DataType::Map(..) => Some(MAP_TYPE),
+        DataType::Custom(name, _) => match folded(name)?.as_str() {
+            hive_types::ARRAY_TYPE => Some(hive_types::ARRAY_TYPE),
+            MAP_TYPE => Some(MAP_TYPE),
+            ROW_CONSTRUCTOR => Some(ROW_CONSTRUCTOR),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `function` is the ROW constructor rather than a call of a reading.
+fn is_row_constructor(function: &Function) -> bool {
+    folded(&function.name).is_some_and(|named| named == ROW_CONSTRUCTOR)
+}
+
+/// The fields `function` writes out, where it is the row constructor.
+fn row_arguments(function: &Function) -> Option<Vec<Expr>> {
+    let FunctionArguments::List(FunctionArgumentList { args, .. }) = &function.args else {
+        return None;
+    };
+    args.iter()
+        .map(|argument| match argument {
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(expression)) => Some(expression.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The call that builds the row `fields`, under `named` where the type declares a name for each
+/// field and under each field's own position where it does not.
+fn row_call(fields: &[Expr], named: &[String]) -> Expr {
+    let mut arguments = Vec::with_capacity(fields.len().saturating_mul(2));
+    for (position, field) in fields.iter().enumerate() {
+        let declared = named.get(position).cloned().unwrap_or_else(|| {
+            format!(
+                "{}{position}",
+                trino_collections::ANONYMOUS_FIELD_PREFIX
+            )
+        });
+        arguments.push(text(&declared));
+        arguments.push(field.clone());
+    }
+    call(trino_collections::ROW_FUNCTION, arguments)
+}
+
+/// The FIELD NAMES a row type declares, in order, and `None` for every other type.
+///
+/// The reader under this crate has no production for a row type at all: it reads the field list
+/// as a flat list of WORDS, so a field is read back off it as a NAME followed by the TYPE of
+/// that field — and a list whose every second word names no type is no field list this reading
+/// can pair up, so the cast is left exactly as the statement wrote it.
+fn declared_fields(data_type: &DataType) -> Option<Vec<String>> {
+    let DataType::Custom(name, modifiers) = data_type else {
+        return None;
+    };
+    if folded(name)? != ROW_CONSTRUCTOR || modifiers.is_empty() || modifiers.len() % 2 != 0 {
+        return None;
+    }
+    if !modifiers
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .all(|declared| hive_types::names_a_type(declared))
+    {
+        return None;
+    }
+    Some(modifiers.iter().step_by(2).cloned().collect())
+}
+
+/// One name as the character literal a call carries it as.
+fn text(named: &str) -> Expr {
+    Expr::Value(SqlValue::SingleQuotedString(named.to_string()).with_empty_span())
 }
 
 /// The call that names `expression` where the engine has a production for it, and `None` for

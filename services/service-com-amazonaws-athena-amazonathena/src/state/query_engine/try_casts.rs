@@ -25,11 +25,10 @@
 //! none, which is exactly what the `TRY_CAST` form asks for.
 
 use ::sqlparser::ast::{CastKind, Expr};
-use std::ops::ControlFlow;
 
 use super::strict_casts::{self, CAST_ARGUMENT_OR_NULL_FUNCTION};
 use super::temporal_casts::{self, Unreadable};
-use crate::state::catalog_sql::statement::parse_statements;
+use crate::state::catalog_sql::statement::{self as parse, parse_statements};
 
 /// `sql` with every `TRY_CAST` named where the engine has a production for it, or `None` when
 /// the statement carries none — in which case the submitted text is what the engine runs.
@@ -47,13 +46,9 @@ pub(super) fn as_casts(sql: &str) -> Option<String> {
         return None;
     }
     let mut statement = statements.remove(0);
-    let mut rewritten = false;
-    let _ = ::sqlparser::ast::visit_expressions_mut(&mut statement, |expression: &mut Expr| {
-        if let Some(named) = named_in_the_engines_grammar(expression) {
-            *expression = named;
-            rewritten = true;
-        }
-        ControlFlow::<()>::Continue(())
+    // Walked through the one walk over a statement's expressions in this crate.
+    let rewritten = parse::replace_expressions(&mut statement, &mut |expression| {
+        named_in_the_engines_grammar(expression)
     });
     rewritten.then(|| statement.to_string())
 }

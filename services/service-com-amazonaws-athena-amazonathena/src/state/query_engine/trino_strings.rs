@@ -27,7 +27,7 @@
 //! writes rather than the length of a value it was given, so that number is refused past the
 //! same cap before anything is built ([`super::MAX_VALUE_CHARACTERS`]).
 
-use ::rusqlite::functions::{Context, FunctionFlags};
+use ::rusqlite::functions::Context;
 use ::rusqlite::types::{Value, ValueRef};
 
 use super::MAX_VALUE_CHARACTERS;
@@ -50,7 +50,7 @@ const INVALID_ARGUMENT: &str = "INVALID_FUNCTION_ARGUMENT";
 pub(super) fn register_trino_strings(
     connection: &::rusqlite::Connection,
 ) -> ::rusqlite::Result<()> {
-    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    let flags = super::READING_FLAGS;
     // `lower(string)`/`upper(string)`: "converts string to lowercase"/"to uppercase", under the
     // full case mapping of the Unicode standard rather than over the ASCII letters alone.
     connection.create_scalar_function("lower", 1, flags, |context| {
