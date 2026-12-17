@@ -23,6 +23,8 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # Hex codec for the opaque `ListEvents` pagination cursor.
 hex = { workspace = true }
+# Digest for the scope a `SearchEvents` pagination cursor is bound to.
+sha2 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

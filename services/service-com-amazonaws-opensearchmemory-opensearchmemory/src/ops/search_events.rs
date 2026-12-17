@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchEvents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchEvents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchEvents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Ranks a space's stored event chunks by how well they answer the request's `query`,
+//! within the one actor — and the sessions — the request names. The query language, the
+//! chunks it runs over and the cursor a page is resumed from all live in
+//! [`crate::state::search`].
 //!
 //! ## Shape of an operation
 //!
@@ -121,6 +117,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::search;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -156,6 +153,13 @@ impl From<SearchEventsErrorModeled> for SearchEventsError {
     fn from(modeled: SearchEventsErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
+}
+
+/// Lift a refusal the query language answers into this operation's error channel: every
+/// one of them is the `ValidationException` the operation models, carrying the `reason` and
+/// the `fieldList` a client reads.
+fn refused(refusal: ValidationException) -> SearchEventsError {
+    SearchEventsErrorModeled::ValidationException(refusal).into()
 }
 
 /// The `SearchEvents` operation.
@@ -194,18 +198,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchEvents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchEventsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchEvents"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(SearchEventsErrorModeled::InternalServerException(
+                crate::state::store_unreachable("SearchEvents"),
+            )
+            .into());
+        };
+
+        // "The maximum number of events to return, from 1 to 100. The default is 20."
+        let page_size = usize::try_from(
+            input
+                .max_results
+                .unwrap_or(crate::state::DEFAULT_LIST_EVENTS_PAGE_SIZE)
+                .clamp(crate::state::MIN_PAGE_SIZE, crate::state::MAX_PAGE_SIZE),
+        )
+        .unwrap_or(1);
+
+        // The whole query is validated BEFORE anything is read, so a query the service
+        // does not accept is refused rather than evaluated — "The service validates it".
+        let now = ::std::time::SystemTime::now();
+        search::check_query_body_size(&input.query, input.sort.as_ref()).map_err(refused)?;
+        let query = search::parse_query(&input.query, now).map_err(refused)?;
+        let sort = search::parse_sort(input.sort.as_ref()).map_err(refused)?;
+
+        let scope = search::search_scope(
+            &input.space_id,
+            &input.actor_id,
+            input.session_ids.as_deref(),
+            &input.query,
+            input.sort.as_ref(),
+        );
+        let offset = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => match search::decode_offset_token(&scope, token) {
+                Some(offset) => offset,
+                None => {
+                    return Err(SearchEventsErrorModeled::ValidationException(
+                        crate::state::invalid_field(
+                            "nextToken",
+                            "nextToken is not a token this service issued for this search.",
+                            "invalidNextToken",
+                        ),
+                    )
+                    .into())
+                }
+            },
+        };
+        // "You can page through only a limited number of results. A request past that
+        // limit fails with ValidationException (reason invalidNextToken), and the message
+        // gives the limit."
+        if offset.saturating_add(page_size) > search::MAX_RESULT_WINDOW {
+            return Err(SearchEventsErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "nextToken",
+                    format!(
+                        "You can page through at most {} search results. Narrow the search \
+                         with actorId, sessionIds or the query.",
+                        search::MAX_RESULT_WINDOW
+                    ),
+                    "invalidNextToken",
+                ),
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        store.settle_due(now);
+
+        let Some(space) = store
+            .spaces
+            .get(&input.space_id)
+            .filter(|space| space.serves_events())
+        else {
+            return Err(SearchEventsErrorModeled::ResourceNotFoundException(
+                crate::state::space_not_found(&input.space_id),
+            )
+            .into());
+        };
+
+        // "the service ... limits the search to the actor in actorId and the sessions in
+        // sessionIds", combined by AND. An event stored without a session never matches a
+        // session filter, and this store gives every event one, so the filter is a plain
+        // membership test.
+        let mut hits: Vec<search::Hit> = space
+            .events
+            .values()
+            .filter(|event| event.actor_id == input.actor_id)
+            .filter(|event| {
+                input
+                    .session_ids
+                    .as_ref()
+                    .is_none_or(|sessions| sessions.contains(&event.session_id))
+            })
+            .flat_map(search::event_chunks)
+            .filter_map(|chunk| {
+                query
+                    .score(&chunk)
+                    .map(|score| search::Hit { chunk, score })
+            })
+            .collect();
+        search::rank(&mut hits, &sort);
+
+        let page: Vec<&search::Hit> = hits.iter().skip(offset).take(page_size).collect();
+        // "If the results are larger than 5 MiB, the request fails with
+        // ValidationException (reason queryBodyTooLarge). Lower maxResults."
+        let bytes: usize = page.iter().map(|hit| hit.chunk.response_bytes()).sum();
+        if bytes > search::MAX_RESULT_BYTES {
+            return Err(SearchEventsErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "maxResults",
+                    format!(
+                        "The results are {bytes} bytes, which is more than the {} bytes a \
+                         response carries. Lower maxResults.",
+                        search::MAX_RESULT_BYTES
+                    ),
+                    "queryBodyTooLarge",
+                ),
+            )
+            .into());
+        }
+
+        let events: Vec<EventSearchSummary> = page
+            .iter()
+            .map(|hit| hit.chunk.summary(hit.score))
+            .collect();
+        // A cursor is issued only when a matching chunk is left after this page, so an
+        // exhausted search never hands one out.
+        let next_token = (hits.len() > offset.saturating_add(page_size))
+            .then(|| search::encode_offset_token(&scope, offset + page_size));
+
+        Ok(SearchEventsOutput { events, next_token })
     }
 }
