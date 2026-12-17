@@ -229,23 +229,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The parameter this create is idempotent ON is decided before any
-        // resource the request names is resolved (above): a request stating no value
-        // that member could carry — the member left out, or a value its own
-        // constraints exclude — is refused for the parameter, from the request alone
-        // ([`crate::service::idempotency_token`]).
-        if !crate::service::idempotency_token::states_a_client_token(input.client_token.as_deref())
-        {
-            return Err(CreateEventSourceErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(
-                        crate::service::idempotency_token::CLIENT_TOKEN_REQUIRED.to_string(),
-                    ),
-                },
-            )
-            .into());
-        }
-
         // The key a webhook configuration names has to be one KMS holds: the
         // member's own constraints cannot say whether a key EXISTS, and the
         // secret of an EventSource whose key is not there could encrypt nothing.

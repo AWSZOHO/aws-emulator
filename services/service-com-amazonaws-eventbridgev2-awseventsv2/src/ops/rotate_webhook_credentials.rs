@@ -211,20 +211,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The parameter this rotation is idempotent ON is decided before the EventSource it
-        // names is resolved: a request that states no value for it is refused for the
-        // parameter, from the request alone ([`crate::service::idempotency_token`]).
-        if !crate::service::idempotency_token::states_a_client_token(input.client_token.as_deref())
-        {
-            return Err(RotateWebhookCredentialsErrorModeled::InvalidInputException(
-                InvalidInputException {
-                    message: Some(
-                        crate::service::idempotency_token::CLIENT_TOKEN_REQUIRED.to_string(),
-                    ),
-                },
-            )
-            .into());
-        }
         let Some(store) = crate::state::service_state(&*self.engine) else {
             return Err(RotateWebhookCredentialsErrorModeled::InternalException(
                 InternalException {

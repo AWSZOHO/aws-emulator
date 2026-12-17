@@ -905,7 +905,8 @@ async fn every_wrapped_operation_reports_the_auth_schemes_of_the_operation_it_fr
 /// name grammar and the storage configuration, so neither the answer nor the mint is keyed
 /// to one request shape — and the bus it reports is the bus the store holds. What the same
 /// row stating that member with nothing in it is answered is
-/// `crate::an_idempotency_token_is_required`'s rule, driven across every call that takes it.
+/// `crate::a_call_omitting_the_idempotency_token_is_served`'s rule, driven across every call
+/// that takes it.
 #[tokio::test]
 async fn a_bus_create_is_served_when_it_states_the_idempotency_token() {
     let wire = Wire::new();

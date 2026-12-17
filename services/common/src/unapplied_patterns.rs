@@ -116,7 +116,9 @@ use aws_smithy_schema_server::constraints::{
 };
 use smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol};
 
-use crate::validation::{quoted_echo, submitted_leaves, SubmittedEcho, MAX_VIOLATIONS};
+use crate::validation::{
+    quoted_echo, read_input, submitted_leaves, ReadInput, SubmittedEcho, MAX_VIOLATIONS,
+};
 
 /// The step budget ONE match of one caller value may spend.
 ///
@@ -858,7 +860,13 @@ pub fn unapplied_violations<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<Violation> {
-    unapplied_violations_under::<Op>(protocol, req, &[])
+    unapplied_violations_read(
+        read_input::<Op::Input>,
+        protocol,
+        req,
+        Op::INPUT_SCHEMA,
+        &[],
+    )
 }
 
 /// [`unapplied_violations`], reaching the members of the structures a body carries BELOW the
@@ -878,7 +886,31 @@ pub fn unapplied_violations_under<Op: Operation>(
     req: &RtRequest,
     nested: NestedBodyShapes,
 ) -> Vec<Violation> {
-    let mut unapplied = unapplied_in(Op::INPUT_SCHEMA);
+    unapplied_violations_read(
+        read_input::<Op::Input>,
+        protocol,
+        req,
+        Op::INPUT_SCHEMA,
+        nested,
+    )
+}
+
+/// [`unapplied_violations_under`] with the READ handed over as `read`, so nothing in this
+/// body is about the input type.
+///
+/// The reason is [`crate::validation::read_input`]'s: a body generic in the operation is one
+/// copy PER OPERATION of every service that reaches it, and the one integration-test binary
+/// of this workspace links every service crate at once, unoptimised. The read is the only
+/// thing about the input type, so it travels as the function pointer that is already per
+/// type and this walk is one body however many operations reach it.
+fn unapplied_violations_read(
+    read: ReadInput,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    schema: &'static Schema,
+    nested: NestedBodyShapes,
+) -> Vec<Violation> {
+    let mut unapplied = unapplied_in(schema);
     for (at, shape) in nested {
         unapplied.extend(positions_under(
             Some(at),
@@ -889,13 +921,17 @@ pub fn unapplied_violations_under<Op: Operation>(
     if unapplied.is_empty() {
         return Vec::new();
     }
-    let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, schema) else {
         return Vec::new();
     };
-    let Ok(input) = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) else {
+    let built = read(&mut *deserializer);
+    // The deserializer borrows the request and the input it built does not, so it is dropped
+    // here and the walk below holds the input alone.
+    drop(deserializer);
+    let Ok(input) = built else {
         return Vec::new();
     };
-    unseen(&input, Op::INPUT_SCHEMA, &unapplied)
+    unseen(&*input, schema, &unapplied)
 }
 
 /// [`unapplied_violations`] for a service whose validator MATCHES a member's modelled

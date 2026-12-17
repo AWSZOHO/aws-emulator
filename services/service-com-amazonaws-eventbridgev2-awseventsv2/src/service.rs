@@ -51,8 +51,8 @@
 /// reads it.
 pub mod management_events;
 
-/// The idempotency token every create of this service is SERVED only with
-/// ([`idempotency_token`]): the model leaves the member optional, and the service requires it.
+/// The idempotency token every create of this service MAY carry ([`idempotency_token`]): the
+/// model leaves the member optional, and the value a request does state decides replay.
 pub mod idempotency_token;
 mod request_input;
 mod unapplied_patterns;

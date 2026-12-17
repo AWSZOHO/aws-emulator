@@ -207,9 +207,16 @@ use smithy_server_runtime::{DeserializableStruct, Operation, ServerHttpProtocol}
 /// expands at the call site instead, leaving the chain at the entry point, the read and the
 /// walk. [`violations_in`] is the same expansion as a function, for the one caller outside
 /// this module.
+///
+/// It expands to the walk ITSELF ([`refusing_or_unreadable_read`]), with the read handed over
+/// as the one function pointer that is per input TYPE ([`read_input`]), rather than to a
+/// generic wrapper that would do the same handing over: a wrapper generic in the input type
+/// is one more body per input type of every service, which is the same cost in the same
+/// binary, counted per operation rather than per entry point.
 macro_rules! walked {
     ($operation:ty, $protocol:expr, $req:expr, $echoes:expr $(,)?) => {
-        refusing_or_unreadable::<<$operation as Operation>::Input>(
+        refusing_or_unreadable_read(
+            read_input::<<$operation as Operation>::Input>,
             $protocol,
             $req,
             <$operation as Operation>::INPUT_SCHEMA,
@@ -706,7 +713,8 @@ pub fn refusing_violations_with_declared_echoes_rendering_up_to_or_unreadable<O:
     max_positions: usize,
     max_render: usize,
 ) -> Result<Vec<(Violation, SubmittedEcho)>, SerdeError> {
-    let refusing = refusing_or_unreadable::<O::Input>(
+    let refusing = refusing_or_unreadable_read(
+        read_input::<O::Input>,
         protocol,
         req,
         O::INPUT_SCHEMA,
@@ -1238,34 +1246,11 @@ fn violations_of_input<T: DeserializableStruct + SerializableStruct + 'static>(
     // A body the CODEC could not read at all states no violation of any member, so a caller
     // reading violations alone is handed the empty list it would have been handed before
     // this walk could report that failure separately.
-    refusing_or_unreadable::<T>(protocol, req, schema, echoes).unwrap_or_default()
-}
-
-/// [`violations_of_input`], with the failure the request's own CODEC answered with — for a
-/// body it could not build the input from at all — handed back instead of dropped.
-///
-/// The same one walk, the same deserializer and the same `constraints::validate`: only a
-/// failure NEITHER of them can state as a violation travels differently. A member sent as
-/// another type, or a document the codec's grammar cannot hold, leaves no built input to
-/// validate and names no member to report, so the violation list of such a request is EMPTY
-/// — and a caller that reads an empty list as "nothing refuses this request" hands it to the
-/// layers behind it, where it fails the same read again and is answered by the framework's
-/// own renderer, in an envelope the service never chose and with no layer of the service
-/// aware the request was answered. `Err` is that failure, so the caller can answer it where
-/// it was found.
-///
-/// An absent `@required` member and a refusal the PROTOCOL made while reading the request
-/// are NOT this: both are violations, and both stay in the list above. A failure of the
-/// protocol rather than of the codec — a body the transport could not hand over as bytes —
-/// has no violation form either and keeps this walk's own treatment, an empty list, since
-/// nothing about one is a statement about a value the caller sent.
-fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct + 'static>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-    schema: &Schema,
-    echoes: Echoes,
-) -> Result<Refusing, SerdeError> {
-    refusing_or_unreadable_read(read_input::<T>, protocol, req, schema, echoes)
+    //
+    // Reached the way [`walked!`] reaches it: the walk itself, with the read handed over as
+    // the one function pointer that is per input type, so this body is the ONLY one of this
+    // walk compiled per input type.
+    refusing_or_unreadable_read(read_input::<T>, protocol, req, schema, echoes).unwrap_or_default()
 }
 
 /// The READ of one request's body, as the walks of this crate hand it over: a function
@@ -1308,8 +1293,25 @@ pub(crate) fn violations_of_built_input(input: &dyn SerializableStruct, schema: 
     refusing_of_built_input(input, schema, Echoes::Submitted).violations
 }
 
-/// [`refusing_or_unreadable`] with the read handed over as `read`, so nothing in this body is
-/// about the input type ([`read_input`] says why).
+/// The walk itself, with the read handed over as `read`, so nothing in this body is
+/// about the input type ([`read_input`] says why). Every caller supplies that read at its own
+/// call site, for the reason [`walked!`] states, so no wrapper generic in the input type sits
+/// between an entry point and this walk.
+///
+/// `Err` is the failure the request's own CODEC answered with, for a body it could not build
+/// the input from at all — handed back rather than dropped. A member sent as another type, or
+/// a document the codec's grammar cannot hold, leaves no built input to validate and names no
+/// member to report, so the violation list of such a request is EMPTY, and a caller that reads
+/// an empty list as "nothing refuses this request" hands it to the layers behind it, where it
+/// fails the same read again and is answered by the framework's own renderer, in an envelope
+/// the service never chose. [`violations_of_input`] is this walk with that failure dropped,
+/// for a caller reading violations alone.
+///
+/// An absent `@required` member and a refusal the PROTOCOL made while reading the request are
+/// NOT that failure: both are violations, and both stay in the `Ok` list. A failure of the
+/// protocol rather than of the codec — a body the transport could not hand over as bytes — has
+/// no violation form either and is answered with an empty list, since nothing about one is a
+/// statement about a value the caller sent.
 fn refusing_or_unreadable_read(
     read: ReadInput,
     protocol: &dyn ServerHttpProtocol,
@@ -1337,7 +1339,7 @@ fn refusing_or_unreadable_read(
 /// The reader the request's own protocol builds an input with, or — where the protocol
 /// REFUSED the request while reading it — the refusal that is this walk's whole answer.
 ///
-/// Split out of [`refusing_or_unreadable`] for the reason that body's tail is: nothing here
+/// Split out of [`refusing_or_unreadable_read`] for the reason that body's tail is: nothing here
 /// is about the input TYPE, so it is compiled once for every operation of every service
 /// instead of once per type.
 fn prepared_input_reader<'d>(
@@ -1378,7 +1380,7 @@ fn prepared_input_reader<'d>(
 /// an absent `@required` member is reported as, and otherwise the codec's own failure handed
 /// back to the caller that asked for it.
 ///
-/// Split out of [`refusing_or_unreadable`] with the walk below for the one reason that body
+/// Split out of [`refusing_or_unreadable_read`] with the walk below for the one reason that body
 /// is: neither half is about the input TYPE, so each is compiled once for every operation of
 /// every service instead of once per type.
 fn refusing_of_unread(unread: SerdeError) -> Result<Refusing, SerdeError> {
@@ -1408,7 +1410,7 @@ fn refusing_of_unread(unread: SerdeError) -> Result<Refusing, SerdeError> {
 
 /// [`violations_of_input`] and the built input's own LEAVES, from one read.
 ///
-/// Split the way [`refusing_or_unreadable`] is split, and for the same reason: only the READ
+/// Split the way [`refusing_or_unreadable_read`] is split, and for the same reason: only the READ
 /// is about the input TYPE, so this body is the whole of what a second read would have
 /// monomorphised again, and everything it reaches is compiled once for every operation of
 /// every service.
