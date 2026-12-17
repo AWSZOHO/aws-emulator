@@ -1124,10 +1124,7 @@ impl CrashReporter {
                 },
                 &mut new_batch_id,
             );
-            let now = epoch_seconds_now();
-            for batch in &batches {
-                let _ = outbox.enqueue(batch, now);
-            }
+            let _ = outbox.enqueue(&batches, epoch_seconds_now());
         });
     }
 }
@@ -1874,7 +1871,8 @@ impl WorkerState {
 
     /// One flush cycle: refresh config, re-apply the collection decision,
     /// move aggregates into the outbox as NDJSON batches, then drain due
-    /// batches. `Ok(None)` when the deadline had already passed; `Err` when
+    /// batches. The aggregates are cleared only once the outbox has stored
+    /// them, so a failed write keeps them for the next flush. `Ok(None)` when the deadline had already passed; `Err` when
     /// the worker must stop (the caller purges on a server denial).
     fn flush(
         &mut self,
@@ -1903,7 +1901,6 @@ impl WorkerState {
             self.refresh_config(now)?
         };
 
-        let metrics = std::mem::take(&mut self.metrics);
         let sequence = self.reporter.flush_sequence.fetch_add(1, Ordering::Relaxed) + 1;
         let elapsed = self.session_start.elapsed();
         let throughput = if elapsed.as_secs() > 0 {
@@ -1918,7 +1915,7 @@ impl WorkerState {
         let batches = build_batches(
             &BatchPayload {
                 context: &context,
-                metrics: &metrics,
+                metrics: &self.metrics,
                 flush_sequence: sequence,
                 is_final,
                 session_duration_ms: duration_millis(elapsed),
@@ -1931,8 +1928,8 @@ impl WorkerState {
             },
             &mut new_batch_id,
         );
-        for batch in &batches {
-            let _ = self.outbox.enqueue(batch, now);
+        if self.outbox.enqueue(&batches, now).is_ok() {
+            self.metrics.clear();
         }
 
         self.drain(&config, deadline);

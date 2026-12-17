@@ -30,24 +30,42 @@ use std::path::{Path, PathBuf};
 fn check_test_layout(manifest_dir: &Path) {
     let tests_dir = manifest_dir.join("tests");
 
-    // Re-run when a file is added to or removed from either directory (that moves the
-    // directory's mtime) and when `all.rs` itself is edited (which does not). Both are
-    // needed: the first catches a new suite, the second catches a DELETED `mod` line,
-    // and watching only the directories would let the orphan rule go quietly stale.
-    println!("cargo::rerun-if-changed={}", tests_dir.display());
-    println!(
-        "cargo::rerun-if-changed={}",
-        tests_dir.join("all.rs").display()
-    );
-    println!(
-        "cargo::rerun-if-changed={}",
-        tests_dir.join("all").display()
-    );
+    for path in test_layout_watch_paths(&tests_dir) {
+        println!("cargo::rerun-if-changed={}", path.display());
+    }
 
     for violation in service_test_layout_violations(&tests_dir) {
         let lines: Vec<&str> = violation.iter().map(String::as_str).collect();
         emit_layout_error(&lines);
     }
+}
+
+/// The paths whose changes must re-run the test-layout check of a service crate.
+///
+/// `tests/` is always watched, so a file added to or removed from it re-runs the
+/// check. `tests/all.rs` and `tests/all/` are watched as well, so an edit to
+/// `all.rs` (such as a deleted `mod` line) and a suite added under `all/` re-run it
+/// too; without them the orphan rule could go quietly stale.
+///
+/// Those two are watched only when they exist. Cargo treats a watched path that does
+/// not exist as changed on every build, so watching an absent `tests/all.rs` would
+/// re-run this build script, and recompile the crate and everything that depends on
+/// it, on every build of a crate that uses the automod layout. Nothing is lost by the
+/// condition: creating either path changes `tests/`, which is watched.
+///
+/// `tests/` itself stays unconditional, because nothing above it is watched and a
+/// crate that later gains a `tests/` must still be checked.
+///
+/// Args:
+///     tests_dir: The crate's `tests/` directory.
+fn test_layout_watch_paths(tests_dir: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![tests_dir.to_path_buf()];
+    for candidate in [tests_dir.join("all.rs"), tests_dir.join("all")] {
+        if candidate.exists() {
+            paths.push(candidate);
+        }
+    }
+    paths
 }
 
 /// Every violation of a service crate's test layout under `tests_dir`, each as the
@@ -2067,6 +2085,47 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&grouped);
+    }
+
+    #[test]
+    fn the_layout_check_watches_only_the_test_paths_that_exist() {
+        // REGRESSION: a watched path that does not exist is "changed" on every build,
+        // so an automod crate (no tests/all.rs) re-ran its build script and was
+        // recompiled, with every crate depending on it, on every build.
+        let automod = crate_with_tests("watch-automod", &["all/main.rs", "all/one.rs"]);
+        let tests = automod.join("tests");
+        assert_eq!(
+            test_layout_watch_paths(&tests),
+            vec![tests.clone(), tests.join("all")],
+            "an automod crate must not watch the tests/all.rs it does not have"
+        );
+
+        let hand = crate_with_tests("watch-hand", &["all.rs", "all/one.rs"]);
+        let tests = hand.join("tests");
+        assert_eq!(
+            test_layout_watch_paths(&tests),
+            vec![tests.clone(), tests.join("all.rs"), tests.join("all")],
+            "a hand-declared crate keeps the all.rs watch that catches a deleted mod line"
+        );
+
+        let flat = crate_with_tests("watch-flat", &["one.rs"]);
+        let tests = flat.join("tests");
+        assert_eq!(
+            test_layout_watch_paths(&tests),
+            vec![tests.clone()],
+            "with neither all.rs nor all/, only tests/ is watched"
+        );
+
+        let missing = std::env::temp_dir().join(format!("mfbs-watch-none-{}", std::process::id()));
+        assert_eq!(
+            test_layout_watch_paths(&missing),
+            vec![missing.clone()],
+            "tests/ is watched even when absent, so a crate that gains one is checked"
+        );
+
+        for root in [automod, hand, flat] {
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]

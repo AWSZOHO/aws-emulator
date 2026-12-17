@@ -605,6 +605,42 @@ fn outbox_survives_process_restart_and_drains_later() {
 }
 
 #[test]
+fn a_refused_outbox_write_keeps_its_records_for_the_next_flush() {
+    let server = TestServer::start(&default_config_json());
+    let dir = tempfile::tempdir().unwrap();
+    opt_in(dir.path());
+    let client = client_for(&server.base_url, dir.path());
+    assert!(client.flush_blocking(WAIT));
+
+    let outbox = rusqlite::Connection::open(dir.path().join(OUTBOX_FILE)).unwrap();
+    outbox
+        .execute_batch(
+            "CREATE TRIGGER refuse_writes BEFORE INSERT ON outbox
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    record_sample_op(&client, "UnstoredOperation", Outcome::Success);
+    assert!(client.flush_blocking(WAIT));
+    let sent = |server: &TestServer| {
+        server
+            .ingest_bodies()
+            .into_iter()
+            .filter(|body| body.contains("UnstoredOperation"))
+            .count()
+    };
+    assert_eq!(sent(&server), 0, "a refused outbox write sends nothing");
+
+    outbox.execute_batch("DROP TRIGGER refuse_writes").unwrap();
+    assert!(client.flush_blocking(WAIT));
+    client.shutdown(WAIT);
+    assert_eq!(
+        sent(&server),
+        1,
+        "the records the refused write held are sent by the next flush"
+    );
+}
+
+#[test]
 fn throttled_batch_is_retried_with_the_same_dedup_id() {
     let server = TestServer::start(&default_config_json());
     server

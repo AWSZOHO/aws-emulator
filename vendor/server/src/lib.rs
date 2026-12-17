@@ -3026,7 +3026,9 @@ mod tests {
         for (k, v) in pairs {
             headers.insert(
                 http::header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
-                v.parse().unwrap(),
+                // `from_bytes` accepts the opaque (non-ASCII) bytes a real request can
+                // carry; `str::parse` would reject them.
+                http::HeaderValue::from_bytes(v.as_bytes()).unwrap(),
             );
         }
         headers

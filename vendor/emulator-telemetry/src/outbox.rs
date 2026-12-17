@@ -293,24 +293,37 @@ impl Outbox {
         Ok(())
     }
 
-    /// Enqueue a built batch for delivery, then enforce the age and size
-    /// bounds.
+    /// Enqueue the batches of one flush for delivery and enforce the age and
+    /// size bounds, atomically: on `Err` none of them is stored, so the caller
+    /// still holds every record they carry and can enqueue them again.
     pub fn enqueue(
         &self,
-        batch: &BuiltBatch,
+        batches: &[BuiltBatch],
         now_epoch_seconds: u64,
     ) -> Result<(), rusqlite::Error> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO outbox
-                 (batch_id, body, created_at, next_attempt_at, attempts)
-             VALUES (?1, ?2, ?3, ?3, 0)",
-            params![
-                batch.batch_id.as_str(),
-                batch.body,
-                epoch_i64(now_epoch_seconds)
-            ],
-        )?;
-        self.enforce_bounds(now_epoch_seconds)
+        self.conn.execute_batch("BEGIN")?;
+        let result = (|| {
+            for batch in batches {
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO outbox
+                         (batch_id, body, created_at, next_attempt_at, attempts)
+                     VALUES (?1, ?2, ?3, ?3, 0)",
+                    params![
+                        batch.batch_id.as_str(),
+                        batch.body,
+                        epoch_i64(now_epoch_seconds)
+                    ],
+                )?;
+            }
+            self.enforce_bounds(now_epoch_seconds)
+        })();
+        match result {
+            Ok(()) => self.conn.execute_batch("COMMIT"),
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
     }
 
     /// Batches whose next attempt is due, oldest first.
@@ -536,7 +549,7 @@ mod tests {
 
         let started = std::time::Instant::now();
         let result = Outbox::open_for_crash(dir.path())
-            .and_then(|crash| crash.enqueue(&batch(&fixture_id(999), "session"), 1000));
+            .and_then(|crash| crash.enqueue(&[batch(&fixture_id(999), "session")], 1000));
         let elapsed = started.elapsed();
 
         assert!(
@@ -662,10 +675,10 @@ mod tests {
     fn enqueued_batches_survive_reopen_and_ack_deletes() {
         let (dir, outbox) = open_temp();
         outbox
-            .enqueue(&batch(&fixture_id(1), "line1\nline2"), 1000)
+            .enqueue(&[batch(&fixture_id(1), "line1\nline2")], 1000)
             .unwrap();
         outbox
-            .enqueue(&batch(&fixture_id(2), "line1"), 1001)
+            .enqueue(&[batch(&fixture_id(2), "line1")], 1001)
             .unwrap();
         drop(outbox);
 
@@ -680,9 +693,26 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_enqueue_stores_none_of_its_batches() {
+        let (_dir, outbox) = open_temp();
+        outbox
+            .conn
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse_second BEFORE INSERT ON outbox
+                 WHEN NEW.batch_id = '{}'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+                fixture_id(2)
+            ))
+            .unwrap();
+        let batches = [batch(&fixture_id(1), "x"), batch(&fixture_id(2), "y")];
+        assert!(outbox.enqueue(&batches, 1000).is_err());
+        assert_eq!(outbox.pending_count().unwrap(), 0);
+    }
+
+    #[test]
     fn failures_back_off_and_keep_the_batch_id() {
         let (_dir, outbox) = open_temp();
-        outbox.enqueue(&batch(&fixture_id(1), "x"), 1000).unwrap();
+        outbox.enqueue(&[batch(&fixture_id(1), "x")], 1000).unwrap();
         let id = BatchId::new(fixture_id(1)).unwrap();
         outbox
             .record_failure(&id, 1000, backoff_delay(&id, 0))
@@ -717,7 +747,7 @@ mod tests {
         let (_dir, outbox) = open_temp();
         let created = 1_000_000;
         outbox
-            .enqueue(&batch(&fixture_id(10), "x"), created)
+            .enqueue(&[batch(&fixture_id(10), "x")], created)
             .unwrap();
         let just_before_expiry = created + OUTBOX_MAX_AGE.as_secs() - 1;
         outbox.enforce_bounds(just_before_expiry).unwrap();
@@ -733,7 +763,7 @@ mod tests {
         let (_dir, outbox) = open_temp();
         for i in 0..(OUTBOX_MAX_BATCHES + 10) {
             outbox
-                .enqueue(&batch(&fixture_id(i as u64), "x"), 1000 + i as u64)
+                .enqueue(&[batch(&fixture_id(i as u64), "x")], 1000 + i as u64)
                 .unwrap();
         }
         assert_eq!(outbox.pending_count().unwrap(), OUTBOX_MAX_BATCHES as u64);
@@ -752,7 +782,7 @@ mod tests {
     fn split_replaces_the_original_atomically() {
         let (_dir, outbox) = open_temp();
         outbox
-            .enqueue(&batch(&fixture_id(100), "s\nm1\nm2"), 1000)
+            .enqueue(&[batch(&fixture_id(100), "s\nm1\nm2")], 1000)
             .unwrap();
         let halves = [
             batch(&fixture_id(101), "s\nm1"),
