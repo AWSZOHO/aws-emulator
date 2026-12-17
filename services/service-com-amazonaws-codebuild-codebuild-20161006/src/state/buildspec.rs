@@ -106,21 +106,23 @@ const COMMAND_PHASES: [(&str, &str); 4] = [
 ];
 
 /// The command phases that run BEFORE the build phase, as the `BuildPhaseType` each is
-/// reported by: the ones whose failure under `on-failure: ABORT` ENDS the build.
+/// reported by: the ones whose failure ends the build when the buildspec declares no
+/// `on-failure` for them.
 ///
-/// `on-failure: ABORT` "aborts the build", and what a build has left to do depends on where
-/// it is: `install` and `pre_build` only PREPARE it, so a build that failed to install what
-/// it needs or to get ready has nothing left to run and nothing it produced, and CodeBuild
-/// stops there. Once the build phase has run, the commands have produced whatever they
-/// produced, and the work CodeBuild does after that phase still happens: `post_build` runs
-/// after a failing build phase — which is what the build environment's documented
-/// `CODEBUILD_BUILD_SUCCEEDING` ("whether the current build is succeeding") is there for a
-/// command of that phase to read — and the build's own artifact upload packages what the
-/// commands wrote.
+/// `on-failure: ABORT` "aborts the build" wherever it is declared, so a phase that DECLARES
+/// it ends the build at that phase whichever one it is ([`DeclaredPhase::ends_the_build`]).
+/// What a phase that declares NOTHING does depends on where it is: `install` and `pre_build`
+/// only PREPARE the build, so a build that failed to install what it needs or to get ready
+/// has nothing left to run and nothing it produced, and CodeBuild stops there. Once the build
+/// phase has run, the commands have produced whatever they produced, and the work CodeBuild
+/// does after that phase still happens: `post_build` runs after a failing build phase — which
+/// is what the build environment's documented `CODEBUILD_BUILD_SUCCEEDING` ("whether the
+/// current build is succeeding") is there for a command of that phase to read — and the
+/// build's own artifact upload packages what the commands wrote.
 const PREPARING_PHASES: [&str; 2] = ["INSTALL", "PRE_BUILD"];
 
-/// Whether a FAILING phase reported as `phase_type` ends the build under `on-failure:
-/// ABORT` ([`PREPARING_PHASES`]).
+/// Whether a FAILING phase reported as `phase_type` ends the build when its buildspec
+/// declares no `on-failure` for it ([`PREPARING_PHASES`]).
 fn failure_ends_the_build(phase_type: &str) -> bool {
     PREPARING_PHASES.contains(&phase_type)
 }
@@ -200,6 +202,30 @@ const ENV_KEY: &str = "env";
 const VARIABLES_KEY: &str = "variables";
 /// See [`ENV_KEY`]: "the variables whose values you want to export".
 const EXPORTED_VARIABLES_KEY: &str = "exported-variables";
+/// See [`ENV_KEY`]: the `shell` "the commands in the buildspec file" are run with.
+const SHELL_KEY: &str = "shell";
+
+/// The `env/shell` value that selects bash, the one shell a Linux build image provides
+/// beside the default `/bin/sh` (the buildspec reference's supported shells for Linux are
+/// `bash` and `/bin/sh`).
+const BASH_SHELL: &str = "bash";
+
+/// The variable bash publishes its own version in, which is how a command tells the shell it
+/// is running under: set for a build whose buildspec selected that shell, to the version the
+/// build image ships ([`super::build_image::bash_version`]), and unset for a build that runs
+/// under the default shell, where there is no bash to publish one.
+const BASH_VERSION_VARIABLE: &str = "BASH_VERSION";
+
+/// The prefix of the variable CodeBuild publishes a SECONDARY source's directory in:
+/// `CODEBUILD_SRC_DIR_<sourceIdentifier>`, "the directory path that CodeBuild uses for the
+/// secondary source" — one per secondary source the build was given, holding the directory
+/// that source was unpacked into.
+const SECONDARY_SOURCE_DIRECTORY_PREFIX: &str = "CODEBUILD_SRC_DIR_";
+
+/// The variable CodeBuild publishes the PRIMARY source's directory in: "CODEBUILD_SRC_DIR —
+/// the directory path that CodeBuild uses for the build", which is the directory the build's
+/// commands run in and the one a relative path of the buildspec is resolved against.
+const SOURCE_DIRECTORY_VARIABLE: &str = "CODEBUILD_SRC_DIR";
 
 /// The buildspec's `phases` key, and the members of a phase this reading uses.
 const PHASES_KEY: &str = "phases";
@@ -240,9 +266,11 @@ const FILE_FORMAT_KEY: &str = "file-format";
 const CACHE_KEY: &str = "cache";
 /// See [`CACHE_KEY`].
 const PATHS_KEY: &str = "paths";
-/// The `on-failure` value that lets the build go on to the next phase; the other,
-/// `ABORT`, is the default and ends the build.
+/// The `on-failure` values a phase declares: `ABORT` ends the build at that phase, and
+/// `CONTINUE` goes on to the next one.
 const ON_FAILURE_CONTINUE: &str = "CONTINUE";
+/// See [`ON_FAILURE_CONTINUE`].
+const ON_FAILURE_ABORT: &str = "ABORT";
 /// The value a buildspec's boolean members are declared ON with, beside YAML's own `true`
 /// — `discard-paths: yes`, as the buildspec reference writes it.
 const YES: &str = "yes";
@@ -281,6 +309,9 @@ pub struct Buildspec {
     /// The `reports` sections the buildspec declares, by the report group each one names —
     /// which is what makes a build mint a report run per group ([`super::build_reports`]).
     pub reports: BTreeMap<String, ReportDeclaration>,
+    /// The `env/shell` the phases' commands are run with — `None` for a buildspec that
+    /// selects none, whose commands run under the build environment's default shell.
+    pub shell: Option<String>,
 }
 
 /// One phase of a buildspec: the `BuildPhaseType` it is reported as, the command lines
@@ -295,9 +326,11 @@ pub struct DeclaredPhase {
     /// "the commands in a finally block are run even if a command in the commands block
     /// fails".
     pub finally: Vec<String>,
-    /// Whether a failing command ends the build — `on-failure: ABORT`, the default,
-    /// against `CONTINUE`, which goes on to the next phase.
-    pub abort_on_failure: bool,
+    /// Whether a failing command of this phase ENDS the build, so the phases after it never
+    /// ran: what the phase's own `on-failure` declared — `ABORT` ends it and `CONTINUE` goes
+    /// on — and, for a phase that declares neither, where in the sequence the phase sits
+    /// ([`PREPARING_PHASES`]).
+    pub ends_the_build: bool,
 }
 
 /// What one of a build's artifact destinations is made of, as the buildspec declares it:
@@ -393,6 +426,10 @@ pub fn read_buildspec(buildspec: &str) -> Result<Buildspec, UnreadableBuildspec>
         {
             read.exported_variables = exported.iter().filter_map(scalar_string).collect();
         }
+        read.shell = mapping_get(env, SHELL_KEY)
+            .and_then(scalar_string)
+            .map(|shell| shell.trim().to_string())
+            .filter(|shell| !shell.is_empty());
     }
     // Every one of the four phases is read, whether or not the document declares it: the
     // build RUNS all four ([`COMMAND_PHASES`]), and a phase the buildspec says nothing
@@ -407,10 +444,17 @@ pub fn read_buildspec(buildspec: &str) -> Result<Buildspec, UnreadableBuildspec>
             .and_then(::yaml_rust2::Yaml::as_vec)
             .map(|listed| listed.iter().filter_map(scalar_string).collect())
             .unwrap_or_default();
-        let abort_on_failure = phase
+        // What a failure of this phase does to the phases after it: the directive the
+        // buildspec declared, and — for a phase that declares none — the default for a phase
+        // in that position ([`PREPARING_PHASES`]).
+        let declared_on_failure = phase
             .and_then(|phase| mapping_get(phase, ON_FAILURE_KEY))
-            .and_then(scalar_string)
-            .is_none_or(|on_failure| !on_failure.eq_ignore_ascii_case(ON_FAILURE_CONTINUE));
+            .and_then(scalar_string);
+        let ends_the_build = match declared_on_failure {
+            Some(on_failure) if on_failure.eq_ignore_ascii_case(ON_FAILURE_ABORT) => true,
+            Some(on_failure) if on_failure.eq_ignore_ascii_case(ON_FAILURE_CONTINUE) => false,
+            _ => failure_ends_the_build(phase_type),
+        };
         if key == INSTALL_PHASE_KEY {
             if let Some(runtimes) = phase
                 .and_then(|phase| mapping_get(phase, RUNTIME_VERSIONS_KEY))
@@ -432,7 +476,7 @@ pub fn read_buildspec(buildspec: &str) -> Result<Buildspec, UnreadableBuildspec>
                 .and_then(::yaml_rust2::Yaml::as_vec)
                 .map(|listed| listed.iter().filter_map(scalar_string).collect())
                 .unwrap_or_default(),
-            abort_on_failure,
+            ends_the_build,
         });
     }
     Ok(read)
@@ -715,6 +759,93 @@ impl BuildClock {
     }
 }
 
+/// The buildspec file a build reads when its project names none: "the source code must
+/// contain a buildspec file in its root directory" (`StartBuild$buildspecOverride`), which
+/// is `buildspec.yml` (the buildspec reference's default name).
+const DEFAULT_BUILDSPEC_FILE: &str = "buildspec.yml";
+
+/// The specification a build RUNS, resolved from what its source declares and what its
+/// source tree holds — or the context the phase that prepares the build reports instead.
+///
+/// `declared` is `ProjectSource$buildspec` with `StartBuild`'s `buildspecOverride` already
+/// applied, and it is documented to be "either an inline buildspec definition [or] the path
+/// to an alternate buildspec file relative to the value of the built-in CODEBUILD_SRC_DIR
+/// environment variable"; a project that declares neither reads the buildspec file at the
+/// ROOT of its primary source ([`DEFAULT_BUILDSPEC_FILE`]). So the resolution is:
+///
+/// * a declared value that IS a buildspec document is the specification itself, read inline;
+/// * a declared value written as one line names a FILE of the source tree, read from
+///   `files` — the tree the build's own source was unpacked into, where every path is
+///   relative to the source root;
+/// * a build that declares nothing reads the buildspec file at the source root.
+///
+/// A declared document that could not be READ keeps the reading's own diagnostic
+/// ([`unreadable_context`]): it is a specification that is there and is not readable, which
+/// is a different answer from there being none. A path the tree holds no file at, and a
+/// source tree with no buildspec file in it, are the condition CodeBuild classifies as the
+/// buildspec file being absent ([`NO_YAML_FILE_MESSAGE`]).
+fn resolved_buildspec(
+    declared: Option<&str>,
+    files: &[(String, String)],
+) -> Result<Buildspec, PhaseContext> {
+    let Some(declared) = declared else {
+        // Nothing was declared, so the specification is the one the source tree carries at
+        // its root — and a tree that carries none leaves the build no specification at all.
+        return match source_file(files, DEFAULT_BUILDSPEC_FILE) {
+            Some(contents) => {
+                read_buildspec(contents).map_err(|unreadable| unreadable_context(&unreadable))
+            }
+            None => Err(yaml_file_error_context(NO_YAML_FILE_MESSAGE)),
+        };
+    };
+    match read_buildspec(declared) {
+        Ok(read) => Ok(read),
+        Err(unreadable) => {
+            // A value written as ONE line is a path rather than a document: no buildspec is a
+            // single line, and a path is what the member takes beside an inline definition.
+            if !declared.contains(['\n', '\r']) {
+                return match source_file(files, declared) {
+                    Some(contents) => read_buildspec(contents)
+                        .map_err(|unreadable| unreadable_context(&unreadable)),
+                    None => Err(yaml_file_error_context(NO_YAML_FILE_MESSAGE)),
+                };
+            }
+            Err(unreadable_context(&unreadable))
+        }
+    }
+}
+
+/// Whether `read` selects BASH as the shell its phase commands are run with: the
+/// buildspec's `env/shell` naming that shell, whatever case it writes it in.
+fn selects_bash(read: &Buildspec) -> bool {
+    read.shell
+        .as_deref()
+        .is_some_and(|shell| shell.eq_ignore_ascii_case(BASH_SHELL))
+}
+
+/// What the source tree `files` holds at `path`, or `None` when it holds nothing there.///
+/// The tree's keys are the paths the source archive was unpacked under, which are relative
+/// to the source root the buildspec's own paths are relative to, so a path is compared with
+/// the one leading `./` and `/` a caller may write it with folded away — `./tools/spec.yml`,
+/// `tools/spec.yml` and `/tools/spec.yml` name the same file of the tree.
+fn source_file<'a>(files: &'a [(String, String)], path: &str) -> Option<&'a str> {
+    let wanted = source_path(path);
+    if wanted.is_empty() {
+        return None;
+    }
+    files
+        .iter()
+        .find(|(held, _)| source_path(held) == wanted)
+        .map(|(_, contents)| contents.as_str())
+}
+
+/// One path of the source tree as it is compared ([`source_file`]).
+fn source_path(path: &str) -> &str {
+    path.trim()
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+}
+
 /// Run `build`'s buildspec over the environment `seed` describes and answer what its
 /// commands did.
 ///
@@ -745,18 +876,13 @@ pub fn run_commands(
         empty_contexts(),
     ));
 
-    let buildspec = build
+    let declared = build
         .source
         .as_ref()
         .and_then(|source| source.buildspec.as_deref())
         .map(str::trim)
         .filter(|buildspec| !buildspec.is_empty());
-    let read = match buildspec {
-        None => Err(yaml_file_error_context(NO_YAML_FILE_MESSAGE)),
-        Some(buildspec) => {
-            read_buildspec(buildspec).map_err(|unreadable| unreadable_context(&unreadable))
-        }
-    };
+    let read = resolved_buildspec(declared, &seed.files);
     // Whatever the specification says, a build whose own SOURCE could not be obtained has
     // nothing to run: that is the work of the same phase, and it is reported first.
     let read = match seed.source_failure {
@@ -827,10 +953,12 @@ pub fn run_commands(
 
     let mut shell = BuildShell::new(
         session_variables(build, &read, start_millis, &seed.resolved_variables),
-        super::BuildPrograms::new(installed, tools),
+        super::BuildPrograms::new(installed, tools, effective_image(build)),
         // The build runs INSIDE its effective environment's image, so what that image
         // presents is in the environment's filesystem before the first command runs.
         &image_files(effective_image(build)),
+        // The shell the buildspec selected is the one its commands are performed by.
+        selects_bash(&read),
     );
     for (path, contents) in &seed.files {
         // A file the environment could not hold is one the commands will not find: the
@@ -881,12 +1009,11 @@ pub fn run_commands(
             phase_contexts(reported),
         ));
         // A phase whose failure ENDS the build is the last phase that ran, so the build
-        // reports none of the ones after it; `on-failure: CONTINUE` goes on to the next
-        // phase, however many phases have already failed, and a failure from the build
-        // phase on stops neither the phases after it nor the build's own upload
-        // ([`PREPARING_PHASES`]).
-        if phase_failed && declared.abort_on_failure && failure_ends_the_build(declared.phase_type)
-        {
+        // reports none of the ones after it: `on-failure: ABORT` ends it at the phase that
+        // declared it, `CONTINUE` goes on to the next phase however many phases have already
+        // failed, and a phase that declared neither ends the build only where it PREPARES it
+        // ([`DeclaredPhase::ends_the_build`]).
+        if phase_failed && declared.ends_the_build {
             aborted = true;
             break;
         }
@@ -936,6 +1063,11 @@ pub fn run_commands(
 /// its own finishing work still ran, which is the phase it does report before the terminal
 /// marker.
 ///
+/// That finishing work is the LAST thing CodeBuild does for a build it took on, whatever
+/// ended it: a build whose specification could not be read ran no command at all and is still
+/// finalized, so `FINALIZING` stands between the phase that ended the build and the terminal
+/// marker for every build that reaches here.
+///
 /// The finishing phases are stamped where the build's clock stands
 /// ([`CommandRun::ended_millis`]): they come after every phase that ran, so the windows the
 /// build reports stay in order and none of them overlaps.
@@ -944,7 +1076,6 @@ pub fn finish_build(run: CommandRun, upload: Option<PhaseContext>) -> BuildRun {
         mut failed,
         mut phases,
         reached_output,
-        aborted,
         exported_variables,
         ended_millis,
         ..
@@ -964,17 +1095,16 @@ pub fn finish_build(run: CommandRun, upload: Option<PhaseContext>) -> BuildRun {
             phase_contexts(upload),
         ));
     }
-    // The build's own finishing work runs for every build that got as far as running its
-    // commands — the one it aborted at among them.
-    if reached_output || aborted {
-        phases.push(finished_phase(
-            PHASE_FINALIZING,
-            BUILD_STATUS_SUCCEEDED,
-            ended_millis,
-            ended_millis,
-            empty_contexts(),
-        ));
-    }
+    // The build's own finishing work is the last thing CodeBuild does for a build it took on,
+    // however that build ended — the one a phase failure aborted and the one whose
+    // specification it could not even read among them.
+    phases.push(finished_phase(
+        PHASE_FINALIZING,
+        BUILD_STATUS_SUCCEEDED,
+        ended_millis,
+        ended_millis,
+        empty_contexts(),
+    ));
     phases.push(open_phase(PHASE_COMPLETED, ended_millis));
     BuildRun {
         status: if failed {
@@ -1144,6 +1274,40 @@ fn session_variables(
             variables.insert(name.to_string(), value);
         }
     }
+    // The SHELL the phases' commands run under publishes its own version, so a build whose
+    // buildspec selected bash sees the version of it the build image ships and one that runs
+    // under the default shell sees none ([`BASH_VERSION_VARIABLE`]).
+    if selects_bash(read) {
+        if let Some(version) = super::build_image::bash_version(image) {
+            variables.insert(BASH_VERSION_VARIABLE.to_string(), version.to_string());
+        }
+    }
+    // WHERE the build's commands run, which is the directory its source was unpacked into:
+    // "CODEBUILD_SRC_DIR — the directory path that CodeBuild uses for the build", which is
+    // what a buildspec resolves a relative path against ([`super::build_shell`]).
+    variables.insert(
+        SOURCE_DIRECTORY_VARIABLE.to_string(),
+        super::build_shell::SOURCE_DIRECTORY.to_string(),
+    );
+    // Each SECONDARY source the build was given is unpacked into the directory its own
+    // identifier names, and CodeBuild publishes that directory to the build's commands:
+    // `CODEBUILD_SRC_DIR_<sourceIdentifier>` is "the directory path that CodeBuild uses for
+    // the secondary source", which is how a buildspec reaches a file of a source that is not
+    // the primary one ([`super::build_run`] is what unpacks them there).
+    for source in build.secondary_sources.iter().flatten() {
+        let Some(identifier) = source
+            .source_identifier
+            .as_deref()
+            .map(str::trim)
+            .filter(|identifier| !identifier.is_empty())
+        else {
+            continue;
+        };
+        variables.insert(
+            format!("{SECONDARY_SOURCE_DIRECTORY_PREFIX}{identifier}"),
+            format!("{}/{identifier}", super::build_shell::SOURCE_DIRECTORY),
+        );
+    }
     for (name, value) in &read.variables {
         variables.insert(name.clone(), value.clone());
     }
@@ -1192,10 +1356,141 @@ fn exported_variables(
 #[cfg(test)]
 mod tests {
     use super::{
-        finish_build, run_commands, BuildSeed, BUILD_STATUS_FAILED, BUILD_STATUS_SUCCEEDED,
-        PHASE_STATUS_TIMED_OUT,
+        finish_build, resolved_buildspec, run_commands, BuildSeed, BUILD_STATUS_FAILED,
+        BUILD_STATUS_SUCCEEDED, PHASE_STATUS_TIMED_OUT,
     };
     use crate::ops::types::{Build, BuildPhase, ProjectSource};
+
+    /// RULE: the specification a build runs is resolved from what its source DECLARES and
+    /// what its source TREE holds — a declared document is read inline, a declared path names
+    /// a file of the tree, a build that declares nothing reads the buildspec file at the
+    /// source root, and a specification that is nowhere to be found is the condition
+    /// CodeBuild classifies as the YAML file being absent.
+    ///
+    /// The rows differ along what the rule generalises over: whether anything is declared,
+    /// whether what is declared is a document or a path, how the path is spelled, where in the
+    /// tree the file lies, whether the tree holds it at all, and whether a declared document
+    /// could be read.
+    #[test]
+    fn a_buildspec_is_resolved_from_what_the_source_declares_and_holds() {
+        /// The phases the resolved specification declares a command for, as
+        /// `(phase_type, command)` — what tells one resolved document from another.
+        fn commands(resolved: &super::Buildspec) -> Vec<(&'static str, String)> {
+            resolved
+                .phases
+                .iter()
+                .flat_map(|phase| {
+                    phase
+                        .commands
+                        .iter()
+                        .map(|command| (phase.phase_type, command.clone()))
+                })
+                .collect()
+        }
+        /// A buildspec document whose build phase runs `command`.
+        fn document(command: &str) -> String {
+            format!("version: 0.2\nphases:\n  build:\n    commands:\n      - {command}\n")
+        }
+
+        let tree: Vec<(String, String)> = vec![
+            ("buildspec.yml".to_string(), document("echo root")),
+            ("tools/buildspec.yml".to_string(), document("echo tools")),
+            ("sub/data.txt".to_string(), "data".to_string()),
+        ];
+        /// One row: the case, what the source declares, and either the command the resolved
+        /// specification runs or the `(statusCode, message)` the phase reports instead.
+        type Row = (
+            &'static str,
+            Option<String>,
+            Result<&'static str, (Option<&'static str>, &'static str)>,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "nothing declared reads the buildspec file at the source root",
+                None,
+                Ok("echo root"),
+            ),
+            (
+                "an inline document is the specification itself",
+                Some(document("echo inline")),
+                Ok("echo inline"),
+            ),
+            (
+                "a declared path names a file of the tree",
+                Some("tools/buildspec.yml".to_string()),
+                Ok("echo tools"),
+            ),
+            (
+                "the same path written with a leading ./",
+                Some("./tools/buildspec.yml".to_string()),
+                Ok("echo tools"),
+            ),
+            (
+                "the same path written from the root",
+                Some("/tools/buildspec.yml".to_string()),
+                Ok("echo tools"),
+            ),
+            (
+                "the root file named as a path",
+                Some("buildspec.yml".to_string()),
+                Ok("echo root"),
+            ),
+            (
+                "a path the tree holds no file at",
+                Some("ci/spec.yml".to_string()),
+                Err((Some(super::YAML_FILE_ERROR), super::NO_YAML_FILE_MESSAGE)),
+            ),
+            (
+                "a path naming a file of the tree that is no buildspec",
+                Some("sub/data.txt".to_string()),
+                Err((
+                    Some(super::YAML_FILE_ERROR),
+                    super::UNREADABLE_YAML_MESSAGE,
+                )),
+            ),
+            (
+                "a declared document the reading refuses keeps the reading's own diagnostic",
+                Some("version: 0.2\n\tphases: [oops".to_string()),
+                Err((None, "found character that cannot start any token at line 0")),
+            ),
+        ];
+        for (case, declared, expected) in rows {
+            let resolved = resolved_buildspec(declared.as_deref(), &tree);
+            match (&resolved, expected) {
+                (Ok(read), Ok(command)) => {
+                    assert_eq!(
+                        commands(read),
+                        vec![("BUILD", command.to_string())],
+                        "case {case:?}: expected the specification running {command:?}, got \
+                         {read:?}"
+                    );
+                }
+                (Err(context), Err((status_code, message))) => {
+                    assert_eq!(
+                        (context.status_code.as_deref(), context.message.as_deref()),
+                        (status_code, Some(message)),
+                        "case {case:?}: unexpected phase context, got {context:?}"
+                    );
+                }
+                (answered, expected) => panic!(
+                    "case {case:?}: expected {expected:?}, got {answered:?}"
+                ),
+            }
+        }
+        // A tree with NO buildspec file in it leaves a build that declares nothing with no
+        // specification at all, whatever else the tree holds.
+        let bare = vec![("sub/data.txt".to_string(), "data".to_string())];
+        let resolved = resolved_buildspec(None, &bare);
+        assert_eq!(
+            resolved
+                .as_ref()
+                .err()
+                .and_then(|context| context.message.clone()),
+            Some(super::NO_YAML_FILE_MESSAGE.to_string()),
+            "case \"a tree with no buildspec file\": expected the absent-file context, got \
+             {resolved:?}"
+        );
+    }
 
     /// The instants the store would hand a run: the build was submitted here, and it left the
     /// queue (and so began executing) a settle span later.

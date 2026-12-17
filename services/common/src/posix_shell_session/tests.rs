@@ -365,8 +365,8 @@ fn only_the_catalog_is_performed() {
     }
     assert_eq!(
         BUILT_IN_COMMANDS.len(),
-        16,
-        "case the catalog: expected the sixteen session-local utilities, got \
+        17,
+        "case the catalog: expected the seventeen session-local utilities, got \
          {BUILT_IN_COMMANDS:?}"
     );
 }
@@ -2254,6 +2254,295 @@ fn a_redirection_of_standard_error_opens_the_file_it_names() {
 /// caller holding storage of its own hands its program.
 fn working_tree_session() -> ShellSession {
     session().with_file_utilities()
+}
+
+/// [`working_tree_session`] whose shell is BASH, which is what a caller whose environment
+/// really runs that shell hands its program ([`ShellSession::as_bash`]).
+fn bash_session() -> ShellSession {
+    working_tree_session().as_bash()
+}
+
+/// RULE: a session whose own tree is ROOTED at a directory is IN that directory: a path its
+/// program names without one is a path of that directory, `pwd` writes the absolute directory,
+/// `cd` moves between the directories of the tree and stays in force for the commands after
+/// it, and the tree still keys a file by the path RELATIVE to the root.
+///
+/// The rows differ along what the rule generalises over: how the path is spelled (relative,
+/// `./`, absolute under the root, through `..`), whether a `cd` has moved the session, and the
+/// paths that name nothing to change to.
+#[test]
+fn a_rooted_working_tree_is_a_directory_the_program_is_in() {
+    let statuses = Statuses::default();
+    const ROOT: &str = "/codebuild/output/src/src";
+    let rooted = || working_tree_session().rooted_at(ROOT);
+
+    // The program starts in the root, and what it writes is keyed relative to it.
+    let mut held = rooted();
+    assert_eq!(
+        held.run("echo built > dist/app.txt"),
+        statuses.success,
+        "case \"a write from the root\": expected it to be performed"
+    );
+    assert_eq!(
+        held.tree_files(),
+        vec![("dist/app.txt", "built\n")],
+        "case \"a write from the root\": expected the key to be relative to the root, got {:?}",
+        held.tree_files()
+    );
+    // (case, the line, the status it answers)
+    let rows: &[(&str, &str, i32)] = &[
+        ("the file read back by its relative path", "cat dist/app.txt", statuses.success),
+        ("the same file through ./", "cat ./dist/app.txt", statuses.success),
+        (
+            "the same file by its absolute path under the root",
+            "cat /codebuild/output/src/src/dist/app.txt",
+            statuses.success,
+        ),
+        ("the directory above it", "test -d dist", statuses.success),
+        ("a path nothing wrote", "cat missing.txt", statuses.failure),
+    ];
+    for (case, line, status) in rows {
+        let answered = held.run(line);
+        assert_eq!(
+            answered, *status,
+            "case {case:?}: expected status {status}, got {answered}"
+        );
+    }
+    // `pwd` writes the directory it is in, `cd` changes which one that is, and the change
+    // stays in force for the commands after it.
+    assert_eq!(
+        held.run("pwd"),
+        statuses.success,
+        "case \"the directory it is in\": expected pwd to be performed"
+    );
+    assert_eq!(
+        held.output().last().map(String::as_str),
+        Some(ROOT),
+        "case \"the directory it is in\": expected the root, got {:?}",
+        held.output()
+    );
+    assert_eq!(
+        held.run("cd dist"),
+        statuses.success,
+        "case \"a directory the tree holds\": expected cd to be performed"
+    );
+    for (case, line, status) in [
+        ("a file of the directory it moved to", "cat app.txt", statuses.success),
+        ("the file it wrote from there", "echo more > next.txt", statuses.success),
+        ("a path of the directory above it", "cat ../dist/app.txt", statuses.success),
+        ("a directory the tree does not hold", "cd nowhere", statuses.failure),
+        ("a path the tree holds a FILE at", "cd app.txt", statuses.failure),
+    ] {
+        let answered = held.run(line);
+        assert_eq!(
+            answered, status,
+            "case {case:?}: expected status {status}, got {answered}"
+        );
+    }
+    assert_eq!(
+        held.run("pwd"),
+        statuses.success,
+        "case \"the directory after the change\": expected pwd to be performed"
+    );
+    assert_eq!(
+        held.output().last().map(String::as_str),
+        Some("/codebuild/output/src/src/dist"),
+        "case \"the directory after the change\": expected the directory cd moved to, got {:?}",
+        held.output()
+    );
+    assert_eq!(
+        held.tree_files(),
+        vec![("dist/app.txt", "built\n"), ("dist/next.txt", "more\n")],
+        "case \"what the run produced\": expected keys relative to the root, got {:?}",
+        held.tree_files()
+    );
+    // A session whose own tree carries no root is in no directory at all, so neither command
+    // is one it performs.
+    let mut unrooted = working_tree_session();
+    for line in ["pwd", "cd dist"] {
+        let answered = unrooted.run(line);
+        assert_eq!(
+            answered, statuses.could_not_run,
+            "case {line:?}: expected an unrooted tree to perform no directory command, got \
+             {answered}"
+        );
+    }
+}
+
+/// RULE: `command -v NAME` writes what the name RESOLVES to and answers success when this
+/// session would run it, and answers the status a shell gives a command it could not run for a
+/// name nothing provides — while `command NAME ARG…` RUNS the name rather than describing it.
+///
+/// The rows differ along what the rule generalises over: which catalog provides the name (a
+/// built-in, a text filter, a utility over the tree, a program of the tree itself), which
+/// option asks for the description, and the names nothing provides.
+#[test]
+fn command_resolves_the_name_a_session_would_run() {
+    let statuses = Statuses::default();
+    // (case, the line, the status, the lines it wrote)
+    let rows: &[(&str, &str, i32, &[&str])] = &[
+        ("a built-in of the session", "command -v echo", statuses.success, &["echo"]),
+        ("a text filter", "command -v wc", statuses.success, &["wc"]),
+        (
+            "a utility over the session's tree",
+            "command -v printf",
+            statuses.success,
+            &["printf"],
+        ),
+        ("the shell itself", "command -v sh", statuses.success, &["sh"]),
+        (
+            "the other option that describes a name",
+            "command -V echo",
+            statuses.success,
+            &["echo"],
+        ),
+        (
+            "the option that asks for the default path",
+            "command -p -v echo",
+            statuses.success,
+            &["echo"],
+        ),
+        (
+            "a name nothing of this session provides",
+            "command -v nothing-of-this-session",
+            statuses.could_not_run,
+            &[],
+        ),
+        (
+            "a path the tree holds nothing at",
+            "command -v ./nothing-of-this-tree",
+            statuses.could_not_run,
+            &[],
+        ),
+        ("an invocation naming nothing", "command -v", statuses.could_not_run, &[]),
+        // Without an option the utility RUNS the command it names.
+        ("the command it names is run", "command echo kept", statuses.success, &["kept"]),
+        (
+            "a command it names that nothing provides",
+            "command nothing-of-this-session",
+            statuses.could_not_run,
+            &[],
+        ),
+        // The utility may name ITSELF, which is read again rather than performed inside
+        // itself: the invocation after the last occurrence is the one performed.
+        ("the utility naming itself", "command command echo kept", statuses.success, &["kept"]),
+        (
+            "the utility naming itself before a description",
+            "command command -v echo",
+            statuses.success,
+            &["echo"],
+        ),
+        (
+            "the utility naming only itself",
+            "command command command",
+            statuses.could_not_run,
+            &[],
+        ),
+    ];
+    for (case, line, status, written) in rows {
+        let mut held = working_tree_session();
+        let answered = held.run(line);
+        assert_eq!(
+            answered, *status,
+            "case {case:?}: expected status {status}, got {answered}"
+        );
+        assert_eq!(
+            held.output(),
+            *written,
+            "case {case:?}: expected {written:?}, got {:?}",
+            held.output()
+        );
+    }
+    // A PROGRAM the tree holds resolves to the path the command search found it at, and a
+    // function the program defined resolves to its own name.
+    let mut held = working_tree_session();
+    held.run("export PATH=/usr/local/bin");
+    held.run("echo 'echo from the tree' > /usr/local/bin/staged");
+    assert_eq!(
+        held.run("command -v staged"),
+        statuses.success,
+        "case \"a program of the tree\": expected it to resolve"
+    );
+    assert_eq!(
+        held.output().last().map(String::as_str),
+        Some("/usr/local/bin/staged"),
+        "case \"a program of the tree\": expected the path it was found at, got {:?}",
+        held.output()
+    );
+}
+
+/// RULE: the bash extended test `[[ EXPRESSION ]]` answers the same questions the `test`
+/// utility answers — over this session's own tree and its own values — with its own grammar:
+/// `&&`, `||` and `!` combine the answers, its equality operators match the right word as a
+/// PATTERN, and an expression whose question this session does not read is a command that did
+/// not run rather than a false answer.
+///
+/// The rows differ along what the rule generalises over: which operator the test carries
+/// (string, pattern, numeric, file), how the operators are combined, and whether the question
+/// is one this session reads at all.
+#[test]
+fn an_extended_test_answers_the_question_it_carries() {
+    let statuses = Statuses::default();
+    // (case, the line, the status it answers)
+    let rows: &[(&str, &str, i32)] = &[
+        ("two words that are equal", "[[ a == a ]]", statuses.success),
+        ("two words that are not", "[[ a == b ]]", statuses.failure),
+        ("the single-equals spelling", "[[ a = a ]]", statuses.success),
+        ("the inequality spelling", "[[ a != b ]]", statuses.success),
+        ("the right word read as a pattern", "[[ abc == a* ]]", statuses.success),
+        ("a pattern that matches nothing", "[[ abc == b* ]]", statuses.failure),
+        ("a negated test", "[[ ! a == b ]]", statuses.success),
+        ("two tests combined with and", "[[ a == a && b == b ]]", statuses.success),
+        ("an and whose right half fails", "[[ a == a && b == c ]]", statuses.failure),
+        ("two tests combined with or", "[[ a == b || b == b ]]", statuses.success),
+        ("a grouped expression", "[[ ( a == b || b == b ) ]]", statuses.success),
+        ("an empty string", "[[ -z \"\" ]]", statuses.success),
+        ("a non-empty string", "[[ -n word ]]", statuses.success),
+        ("two integers compared", "[[ 3 -gt 2 ]]", statuses.success),
+        ("integers that compare the other way", "[[ 2 -gt 3 ]]", statuses.failure),
+        ("a file the tree does not hold", "[[ -f staged.txt ]]", statuses.failure),
+        // A predicate about an attribute this environment's files do not carry is a question
+        // this session does not read, so the command did not run.
+        ("a predicate this session does not read", "[[ -x staged.txt ]]", statuses.could_not_run),
+    ];
+    for (case, line, status) in rows {
+        let mut held = bash_session();
+        let answered = held.run(line);
+        assert_eq!(
+            answered, *status,
+            "case {case:?}: expected status {status}, got {answered}"
+        );
+        // The POSIX shell has no such operator: the same line there names a command that
+        // shell does not have, whatever the question would have answered.
+        let mut posix = working_tree_session();
+        let under_sh = posix.run(line);
+        assert_eq!(
+            under_sh, statuses.could_not_run,
+            "case {case:?}: expected the POSIX shell to perform no extended test, got \
+             {under_sh}"
+        );
+    }
+    // The words are EXPANDED as the shell expands them, and a file the tree HOLDS answers the
+    // file questions.
+    let mut held = bash_session();
+    held.run("export WORD=matched");
+    held.run("echo built > staged.txt");
+    for (case, line, expected) in [
+        ("a word from the session's variables", "[[ $WORD == matched ]]", statuses.success),
+        ("a file the tree holds", "[[ -f staged.txt ]]", statuses.success),
+        ("a file with something in it", "[[ -s staged.txt ]]", statuses.success),
+        (
+            "the test as a condition of a command list",
+            "[[ $WORD == matched ]] && echo yes",
+            statuses.success,
+        ),
+    ] {
+        let answered = held.run(line);
+        assert_eq!(
+            answered, expected,
+            "case {case:?}: expected status {expected}, got {answered}"
+        );
+    }
 }
 
 /// RULE: a session working over its own WORKING tree performs the file utilities over

@@ -19,6 +19,14 @@ Issue-Commit: ba4bfcbb4d5f6e55c973c195e2c243d4cc4bafdd
 
 # CodeBuild build runtime diverges on 8 causes — buildspec files in the source tree are never read, failed builds skip FINALIZING, on-failure ABORT ignored, shell: bash ignored, the build image has no toolchain, a reports: build hangs IN_PROGRESS, and 2 StartBuild validations diverge
 
+> _RESOLUTION: causes 1, 2, 3, 4, 5, 7 and 8 are fixed, and the nine recorded checks that
+> turn on them pass. Cause 6 — a build that never leaves `IN_PROGRESS` on the ASSEMBLED
+> emulator, which is also what the third `bucketOwnerAccess` check's final wait trips on — is
+> NOT fixed: it is split out into
+> `issues/things-that-do-not-work/20261217T090000Z-codebuild-some-builds-never-leave-in-progress-on-the-assembled-emulator.md`,
+> which carries the three trace ids it still owns and what has already been established about
+> it. This report is filed as resolved for the seven causes above only._
+
 > _Note: this issue was identified against the code base at commit `ba4bfcbb4d5f6e55c973c195e2c243d4cc4bafdd`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

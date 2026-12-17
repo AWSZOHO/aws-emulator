@@ -308,6 +308,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The variables the build's environment would be given have to BE an environment:
+        // the merge below keeps one value per name, so a list naming one variable twice
+        // states two values for one variable and CodeBuild starts no build for it (the rule
+        // in `crate::state::environment_variables_violation`). Refused here, before any
+        // state of this project is touched, so a refused request spends neither a build
+        // number nor an id on a build AWS never created.
+        if let Some(message) = input
+            .environment_variables_override
+            .as_deref()
+            .and_then(crate::state::environment_variables_violation)
+        {
+            return Err(StartBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A build UPLOADS its output artifacts to the destinations it is started with, so
         // an artifacts override has to describe a destination a build could upload to:
         // artifacts bound for a bucket must name one (the rule in

@@ -1268,17 +1268,6 @@ async fn environment_variable_overrides_are_merged_by_name_and_bounded() {
                 {"name": "ANOTHER", "value": "three", "type": "PLAINTEXT"},
             ]),
         ),
-        (
-            "a repeated name in the override list resolves to the last one",
-            json!([
-                {"name": "REPLACE", "value": "first", "type": "PLAINTEXT"},
-                {"name": "REPLACE", "value": "last", "type": "PLAINTEXT"},
-            ]),
-            json!([
-                {"name": "KEEP", "value": "project", "type": "PLAINTEXT"},
-                {"name": "REPLACE", "value": "last", "type": "PLAINTEXT"},
-            ]),
-        ),
     ];
 
     for (case, overrides, expected) in cases {

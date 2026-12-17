@@ -219,10 +219,59 @@ pub struct RecordedRun {
     pub reports: Vec<super::ReportRun>,
 }
 
+/// How many SECONDARY sources one build fetches: the most a build may be given, which is the
+/// model's own bound on the list that carries them
+/// (`smithy_query(query="shape",shape="ProjectSources")`: `@length(max: 12)`, on
+/// `secondarySources` and on `StartBuild`'s `secondarySourcesOverride` alike).
+///
+/// Applied HERE as well as at the front door because this is where the sources are fetched:
+/// each one is an archive of its own, so what a build's input comes to is this count times
+/// what one archive may contribute ([`MAX_SOURCE_TREE_BYTES`]), and the product is what has to
+/// be bounded.
+const MAX_SECONDARY_SOURCES: usize = 12;
+
+/// How many bytes ONE build's sources may contribute to its working tree, across the primary
+/// source and every secondary one.
+///
+/// CHOSEN, not an AWS limit: the archives are caller-supplied and are held in this process
+/// until the build's commands have run, so what all of them come to is bounded here as well as
+/// per archive (`super::build_source`). A source reached once this much is already seeded is
+/// not unpacked at all, so the sources cannot be multiplied into the tree one at a time. Far
+/// above any real source tree, and the working tree the files are then seeded into has bounds
+/// of its own (`::service_common::posix_shell_session::Bounds`).
+const MAX_SOURCE_TREE_BYTES: usize = 16 * 1024 * 1024;
+
+/// What the files seeded into a build's working tree come to so far, as one of them accounts
+/// for its path and its contents — what [`MAX_SOURCE_TREE_BYTES`] bounds.
+fn seeded_bytes(files: &[(String, String)]) -> usize {
+    files
+        .iter()
+        .map(|(path, contents)| path.len().saturating_add(contents.len()))
+        .sum()
+}
+
+/// Whether `identifier` is one CodeBuild accepts as a source identifier, and so one a source
+/// DIRECTORY of the build's tree is named by: "the identifier can only contain alphanumeric
+/// characters and underscores, and must be less than 128 characters in length"
+/// (`smithy_query(query="shape",shape="ProjectSource")`, `sourceIdentifier`).
+///
+/// It is the identifier that names the directory a secondary source is unpacked into, so a
+/// value outside that set names no directory at all — nothing of such a source is unpacked,
+/// and no value of it can reach a path of the tree.
+fn is_source_identifier(identifier: &str) -> bool {
+    !identifier.is_empty()
+        && identifier.len() < MAX_SOURCE_IDENTIFIER_LENGTH
+        && identifier
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
+
+/// The length a source identifier must be under; see [`is_source_identifier`].
+const MAX_SOURCE_IDENTIFIER_LENGTH: usize = 128;
+
 /// What the provisioning phase reports for a build whose command session could not be
 /// started at all: the environment it was to run in was not provisioned, so no command of it
-/// ran and nothing is claimed about any.
-///
+/// ran and nothing is claimed about any.///
 /// AWS publishes no sentence for it — a real build environment is a container CodeBuild
 /// starts — so it states the condition in this service's own terms.
 const SESSION_NOT_STARTED_MESSAGE: &str =
@@ -469,6 +518,70 @@ async fn perform<Eng: Send + Sync + 'static>(
             build_source::SourceDownload::Unpacked(files) => seed.files.extend(files),
             build_source::SourceDownload::Refused(context) => {
                 seed.source_failure = Some(context);
+            }
+        }
+    }
+    // Each SECONDARY source the build runs with, at its own pinned version: a build may be
+    // given several sources, and each one is unpacked into the directory its own
+    // `sourceIdentifier` names rather than over the primary source's files — which is what
+    // `CODEBUILD_SRC_DIR_<identifier>` names for the build's commands
+    // ([`super::session_variables`]).
+    //
+    // How many are fetched and how much they may contribute are bounded here
+    // ([`MAX_SECONDARY_SOURCES`], [`MAX_SOURCE_TREE_BYTES`]): the sources are a
+    // caller-supplied list and each one is an archive of its own, so what the build's input
+    // comes to is the PRODUCT of the two and is capped as one.
+    for source in claimed
+        .build
+        .secondary_sources
+        .iter()
+        .flatten()
+        .take(MAX_SECONDARY_SOURCES)
+    {
+        let Some(identifier) = source
+            .source_identifier
+            .as_deref()
+            .map(str::trim)
+            .filter(|identifier| is_source_identifier(identifier))
+        else {
+            // A source whose identifier is not one CodeBuild accepts names no directory of
+            // the build's tree, so nothing of it is unpacked anywhere.
+            ::tracing::debug!(
+                identifier = ?source.source_identifier,
+                build = %claimed.id,
+                "a build's secondary source carries no identifier a source directory is named by"
+            );
+            continue;
+        };
+        if seeded_bytes(&seed.files) >= MAX_SOURCE_TREE_BYTES {
+            ::tracing::debug!(
+                build = %claimed.id,
+                "a build's sources came to more than its working tree is given, so the rest are \
+                 not unpacked"
+            );
+            break;
+        }
+        let version = claimed
+            .build
+            .secondary_source_versions
+            .iter()
+            .flatten()
+            .find(|pinned| pinned.source_identifier.trim() == identifier)
+            .map(|pinned| pinned.source_version.clone());
+        match build_source::download(callback, region, source, version.as_deref()).await {
+            build_source::SourceDownload::NotAnObject => {}
+            build_source::SourceDownload::Unpacked(files) => {
+                seed.files.extend(
+                    files
+                        .into_iter()
+                        .map(|(path, contents)| (format!("{identifier}/{path}"), contents)),
+                );
+            }
+            // A source the build was to run on and could not obtain is the same failure of
+            // the same phase, whichever of its sources it was: the FIRST one is what that
+            // phase reports.
+            build_source::SourceDownload::Refused(context) => {
+                seed.source_failure = seed.source_failure.or(Some(context));
             }
         }
     }

@@ -223,7 +223,10 @@ async fn each_command_answers_the_status_the_shell_answers_for_it() {
         ("a container runtime this environment has none for", "podman build .", 127),
         ("a CLI command this environment performs nothing of", "aws s3 ls", 127),
         ("a coreutil it has none for", "ls -la", 127),
-        ("a working-tree command it has none for", "cd /codebuild/output", 127),
+        // The build's commands ARE in a directory of their own, so `cd` is a command this
+        // environment performs: what it answers for a directory the build's tree does not
+        // hold is that utility's own failure rather than a command that could not be run.
+        ("a directory the build's tree does not hold", "cd /codebuild/output", 1),
         ("a command whose name an unset parameter expands to", "$MISSING_TOOL --version", 127),
     ];
 

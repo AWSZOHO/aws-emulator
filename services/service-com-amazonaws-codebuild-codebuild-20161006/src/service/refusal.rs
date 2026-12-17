@@ -149,6 +149,12 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
         ViolationKind::EnumValue(_) if is_artifact_namespace(violation) => {
             Some(INVALID_ARTIFACT_NAMESPACE_MESSAGE.to_string())
         }
+        // The ACCESS an artifact destination grants the bucket's owner, outside its enum:
+        // CodeBuild states its own artifacts sentence, which names the member and the values
+        // it takes and nothing of the request.
+        ViolationKind::EnumValue(_) if is_bucket_owner_access(violation) => {
+            Some(INVALID_BUCKET_OWNER_ACCESS_MESSAGE.to_string())
+        }
         // An input list of resource identifiers the request left EMPTY, or omitted
         // altogether: both are a request that names nothing to act on, which CodeBuild
         // states in one sentence naming the KIND of identifier the list holds. A value a
@@ -634,6 +640,19 @@ const FILTER_STATUS_PATH: &str = "filter.status";
 /// model states no message for the error.
 const INVALID_ARTIFACT_NAMESPACE_MESSAGE: &str = "Invalid type provided: Artifact namespace type";
 
+/// What CodeBuild states as the reason a build's artifacts were given an access for the
+/// bucket's owner that `BucketOwnerAccess` does not define, carried by the modelled
+/// `InvalidInputException`.
+///
+/// The sentence is FIXED: it names the member and the values that member takes, and quotes
+/// neither the rejected value nor the member PATH it arrived on, so it is the same wherever
+/// an artifact destination is configured or overridden — the primary destination and each
+/// secondary one alike. Recorded behaviour — the model states no message for the error — and
+/// the values it names are the enumerated type's own
+/// (`smithy_query(query="shape",shape="BucketOwnerAccess")`: NONE, READ_ONLY, FULL).
+const INVALID_BUCKET_OWNER_ACCESS_MESSAGE: &str =
+    "Invalid artifacts: BucketOwnerAccess must be NONE, READ_ONLY, or FULL";
+
 /// The validation path of the input member that names the criterion a listing is sorted BY.
 ///
 /// Every operation of this service that takes one names it `sortBy` — the project, fleet,
@@ -723,6 +742,16 @@ fn is_build_status(violation: &Violation) -> bool {
 /// the one a build overrides it with, and each secondary destination beside them.
 fn is_artifact_namespace(violation: &Violation) -> bool {
     is_value_of(violation, crate::ops::types::ARTIFACT_NAMESPACE_VALUES)
+}
+
+/// `true` when `violation` is a value outside the model's `BucketOwnerAccess` value set — the
+/// access an artifact destination grants the owner of the bucket it writes to.
+///
+/// Keyed to the enumerated TYPE for the reason [`is_sort_order`] is, so every member the
+/// model types with it is refused alike: the destination a project is created or updated
+/// with, the one a build overrides it with, and each secondary destination beside them.
+fn is_bucket_owner_access(violation: &Violation) -> bool {
+    is_value_of(violation, crate::ops::types::BUCKET_OWNER_ACCESS_VALUES)
 }
 
 /// `true` when `violation` is a value outside the enumerated type whose value set is

@@ -19,6 +19,9 @@
 //!   distribution it is on. That is the os-release format, the same one the ECR emulator's
 //!   image scanner READS out of an image's layers; what is written here is one
 //!   distribution's own file, so the two share the format and nothing else.
+//! * the image carries the bash release its distribution ships ([`Distribution::bash`]),
+//!   which is what a buildspec that asks for that shell runs its commands under, and what
+//!   `BASH_VERSION` holds there ([`super::buildspec`] sets it for such a build).
 //!
 //! Those two are the whole of what this module adds to a build's environment: the shell that
 //! runs the commands is [`super::build_shell`]'s, and the image's files are seeded into its
@@ -63,6 +66,10 @@ pub struct Distribution {
     pub version_id: &'static str,
     /// `PRETTY_NAME`: the name and version together, as the release presents them.
     pub pretty_name: &'static str,
+    /// The version of bash this release ships, as bash itself writes it in `BASH_VERSION`
+    /// (`<version>(<patch level>)-release`) — which is what a build whose buildspec selects
+    /// that shell reads there.
+    pub bash: &'static str,
 }
 
 impl Distribution {
@@ -88,6 +95,7 @@ const AMAZON_LINUX_2023: Distribution = Distribution {
     id_like: "fedora",
     version_id: "2023",
     pretty_name: "Amazon Linux 2023",
+    bash: "5.2.15(1)-release",
 };
 
 /// Amazon Linux 2, which the `amazonlinux2-*` build images are built on.
@@ -97,6 +105,7 @@ const AMAZON_LINUX_2: Distribution = Distribution {
     id_like: "centos rhel fedora",
     version_id: "2",
     pretty_name: "Amazon Linux 2",
+    bash: "4.2.46(2)-release",
 };
 
 /// Ubuntu 22.04 LTS, which the later `standard` build images are built on.
@@ -106,6 +115,7 @@ const UBUNTU_22_04: Distribution = Distribution {
     id_like: "debian",
     version_id: "22.04",
     pretty_name: "Ubuntu 22.04 LTS",
+    bash: "5.1.16(1)-release",
 };
 
 /// Ubuntu 20.04 LTS, which the earlier `standard` build images are built on.
@@ -115,6 +125,7 @@ const UBUNTU_20_04: Distribution = Distribution {
     id_like: "debian",
     version_id: "20.04",
     pretty_name: "Ubuntu 20.04 LTS",
+    bash: "5.0.17(1)-release",
 };
 
 /// The images CodeBuild manages itself, each with the distribution it is built on. See this
@@ -140,6 +151,17 @@ pub fn distribution_of(image: &str) -> Option<Distribution> {
         .iter()
         .find(|(curated, _)| *curated == image)
         .map(|(_, distribution)| *distribution)
+}
+
+/// The bash release `image` ships, or `None` for an image this environment knows no
+/// filesystem of — and so no shell of either.
+///
+/// It is the DISTRIBUTION's own bash ([`Distribution::bash`]): the managed images carry the
+/// shell their base distribution ships, and a build that asks for that shell runs its
+/// commands under it.
+#[must_use]
+pub fn bash_version(image: &str) -> Option<&'static str> {
+    distribution_of(image).map(|distribution| distribution.bash)
 }
 
 /// The files `image` presents in the build environment's filesystem, as `(path, contents)`

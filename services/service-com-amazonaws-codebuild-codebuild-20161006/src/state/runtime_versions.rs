@@ -342,6 +342,17 @@ impl EnvironmentPrograms for InstalledRuntimes {
             output: vec![program.reported.to_string()],
         })
     }
+
+    /// Whether an installed runtime carries a program called `name`: the catalog's own
+    /// entries, so a program is provided exactly in the build that installed the runtime
+    /// carrying it.
+    ///
+    /// A name this answers for is one the build's commands RESOLVE, whether or not this
+    /// environment performs the invocation they write — running a program WITH the runtime is
+    /// what it does not do, which the command that did not run says for itself.
+    fn provides(&self, name: &str) -> bool {
+        self.programs.contains_key(name)
+    }
 }
 
 /// Why the build environment could not install what a buildspec's `runtime-versions`

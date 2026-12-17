@@ -758,17 +758,6 @@ async fn environment_variable_overrides_are_merged_by_name_for_a_batch_build() {
                 {"name": "ANOTHER", "value": "three", "type": "PLAINTEXT"},
             ]),
         ),
-        (
-            "a repeated name in the override list resolves to the last one",
-            json!([
-                {"name": "REPLACE", "value": "first", "type": "PLAINTEXT"},
-                {"name": "REPLACE", "value": "last", "type": "PLAINTEXT"},
-            ]),
-            json!([
-                {"name": "KEEP", "value": "project", "type": "PLAINTEXT"},
-                {"name": "REPLACE", "value": "last", "type": "PLAINTEXT"},
-            ]),
-        ),
     ];
 
     for (case, overrides, expected) in cases {
@@ -792,6 +781,31 @@ async fn environment_variable_overrides_are_merged_by_name_for_a_batch_build() {
             "case {case:?}: BatchGetBuildBatches must report the merged list, got {fetched}"
         );
     }
+
+    // An override list that names one variable TWICE states two values for one variable, so
+    // there is no environment to merge at all: CodeBuild refuses the request rather than
+    // keeping one of them — the same rule `StartBuild` applies to the same member.
+    let (status, answer) = call(
+        &router,
+        "StartBuildBatch",
+        json!({
+            "projectName": "batch-env-proj",
+            "environmentVariablesOverride": [
+                {"name": "REPLACE", "value": "first", "type": "PLAINTEXT"},
+                {"name": "REPLACE", "value": "last", "type": "PLAINTEXT"},
+            ],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "a duplicated override name: expected 400, got {status} with {answer}"
+    );
+    assert_eq!(
+        answer["message"].as_str().unwrap_or_default(),
+        "EnvironmentVariable name cannot be duplicated",
+        "a duplicated override name: unexpected refusal wording, got {answer}"
+    );
 }
 
 /// RULE: a `StartBuildBatch` idempotency token in force resolves to the batch build the

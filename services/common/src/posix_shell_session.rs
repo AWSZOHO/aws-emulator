@@ -378,6 +378,15 @@ pub struct ShellSession {
     /// runs in ([`Self::with_file_utilities`]), which is what makes the file utilities
     /// ([`VOLUME_COMMANDS`]) commands this session performs over that tree.
     working_tree: bool,
+    /// Set for a session whose shell is BASH rather than the POSIX shell
+    /// ([`Self::as_bash`]), which is what decides the bash-only FORMS it performs — the
+    /// extended test `[[ EXPRESSION ]]` ([`Self::extended_test_answer`]).
+    bash: bool,
+    /// The DIRECTORY a session whose tree is its own is rooted at ([`Self::rooted_at`]): the
+    /// absolute path of the tree's own root, which is where the program starts and what the
+    /// paths it names are resolved against ([`Self::at`]) — `None` for a tree whose keys are
+    /// the paths a program named and nothing else.
+    tree_root: Option<String>,
     /// How many bytes that tree comes to, kept as it is written.
     tree_bytes: usize,
     /// Set when a write to the file a redirection named did not happen, which is what makes
@@ -720,6 +729,8 @@ impl ShellSession {
             nested_programs: 0,
             files: BTreeMap::new(),
             working_tree: false,
+            bash: false,
+            tree_root: None,
             tree_bytes: 0,
             redirect_failed: false,
             said_why: false,
@@ -814,6 +825,41 @@ impl ShellSession {
     #[must_use]
     pub fn with_file_utilities(mut self) -> Self {
         self.working_tree = true;
+        self
+    }
+
+    /// This session with BASH as the shell performing its program, rather than the POSIX
+    /// shell every session is by default.    ///
+    /// What a caller declares with this is that the environment really runs that shell — a
+    /// build whose specification selected it — and what it changes is the FORMS the session
+    /// performs: the extended test `[[ EXPRESSION ]]` is bash's own, so a program using one
+    /// under the POSIX shell names a command that shell has none of, exactly as it does on a
+    /// host ([`Self::extended_test_answer`]).
+    #[must_use]
+    pub fn as_bash(mut self) -> Self {
+        self.bash = true;
+        self
+    }
+
+    /// This session's OWN tree rooted at `path`, which is the DIRECTORY its program starts in.
+    ///
+    /// What a caller declares with this is that the storage its environment has is reached
+    /// under one absolute path — a build container's source directory, whose path the
+    /// environment publishes to the program — so the program is IN that directory: the paths
+    /// it names are resolved against the directory it is in, `cd` changes which that is and
+    /// `pwd` writes it, exactly as they do for a session given a machine's tree. The tree
+    /// itself still keys a file by the path RELATIVE to the root ([`Self::at`]), which is the
+    /// path the program's own commands name it by and the one its owner takes back out
+    /// ([`Self::tree_files`]).
+    ///
+    /// Only a session whose tree is its OWN ([`Self::with_file_utilities`]) takes one: a
+    /// machine's tree is rooted at its own root already.
+    #[must_use]
+    pub fn rooted_at(mut self, path: &str) -> Self {
+        if let Some(resolved) = super::posix_shell_volume::resolved_path(path) {
+            self.tree_root = Some(resolved.clone());
+            self.working_directory = resolved;
+        }
         self
     }
 
@@ -1439,6 +1485,27 @@ impl ShellSession {
             ::brush_parser::ast::Command::Function(definition) if self.works_over_a_tree() => {
                 self.define_function(definition)
             }
+            // The bash EXTENDED TEST — `[[ EXPRESSION ]]` — whose answer is a status: the same
+            // question the `test` utility answers, asked in the form bash's grammar reads
+            // ([`Self::extended_test_answer`]). Performed only by a session whose shell IS
+            // bash ([`Self::as_bash`]) and that has a tree of its own, since `[[` is no
+            // operator of the POSIX shell and a session with no tree performs no compound
+            // form at all.
+            ::brush_parser::ast::Command::ExtendedTest(test, redirections)
+                if self.bash && self.works_over_a_tree() && redirections.is_none() =>
+            {
+                let answer = self.extended_test_answer(&test.expr, 0);
+                match answer {
+                    Some(true) => self.config.statuses.success,
+                    Some(false) => self.config.statuses.failure,
+                    // A question this session does not read is a command that did not run,
+                    // and it SAYS so rather than answering false for a test nothing decided.
+                    None => self.not_performed(
+                        &format!("{EXTENDED_TEST_FORM}: {COMMAND_FORM_NOT_PERFORMED}"),
+                        &Redirections::default(),
+                    ),
+                }
+            }
             _ => self.not_performed(COMMAND_FORM_NOT_PERFORMED, &Redirections::default()),
         }
     }
@@ -1756,6 +1823,60 @@ impl ShellSession {
             }
         }
         self.config.statuses.success
+    }
+
+    /// What the bash EXTENDED TEST `expression` answers — `[[ EXPRESSION ]]` — or `None` for
+    /// an expression this session does not read, which is a command that did not run.
+    ///
+    /// The questions are the ones the `test` utility answers, with that utility's own
+    /// operators ([`Self::test_answer`]), so one reading answers both spellings over this
+    /// session's own tree and its own values. What the extended form adds is its own grammar:
+    /// the words are EXPANDED as the shell expands them, `&&`, `||` and `!` combine the
+    /// answers — each evaluated only as far as the answer needs, the way the shell's own
+    /// operators are — and its equality operators compare the left word against the right one
+    /// as a PATTERN ("the word is considered a pattern and matched"), which is the same
+    /// comparison a `case` clause makes ([`case_pattern_matches`]).
+    ///
+    /// `depth` is how deep inside the expression this call is, bounded by the nesting one
+    /// command may carry ([`Bounds::nesting`]): the walk descends once per combining operator,
+    /// so an expression nested past that bound is one this session does not read rather than
+    /// one it descends into without bound.
+    fn extended_test_answer(
+        &mut self,
+        expression: &::brush_parser::ast::ExtendedTestExpr,
+        depth: usize,
+    ) -> Option<bool> {
+        use ::brush_parser::ast::ExtendedTestExpr as Expression;
+        if depth >= self.config.bounds.nesting {
+            return None;
+        }
+        match expression {
+            Expression::And(left, right) => {
+                Some(self.extended_test_answer(left, depth + 1)? && self.extended_test_answer(right, depth + 1)?)
+            }
+            Expression::Or(left, right) => {
+                Some(self.extended_test_answer(left, depth + 1)? || self.extended_test_answer(right, depth + 1)?)
+            }
+            Expression::Not(inner) => Some(!self.extended_test_answer(inner, depth + 1)?),
+            Expression::Parenthesized(inner) => self.extended_test_answer(inner, depth + 1),
+            Expression::UnaryTest(predicate, word) => {
+                let operator = unary_test_operator(predicate)?;
+                let word = self.expand_word(&word.value)?;
+                self.test_answer(&[operator.to_string(), word])
+            }
+            Expression::BinaryTest(predicate, left, right) => {
+                let left = self.expand_word(&left.value)?;
+                let right = self.expand_word(&right.value)?;
+                match binary_test_operator(predicate)? {
+                    BinaryTest::Pattern { negated } => {
+                        Some(case_pattern_matches(&right, &left)? != negated)
+                    }
+                    BinaryTest::Value(operator) => {
+                        self.test_answer(&[left, operator.to_string(), right])
+                    }
+                }
+            }
+        }
     }
 
     /// Perform a list of and-or lists — the body of a compound command — and answer the
@@ -2968,9 +3089,12 @@ impl ShellSession {
                 }
                 return self.run_awk(arguments, redirections);
             }
-            // The commands about the DIRECTORY the session is in, which only a session
-            // working over a machine's tree provides ([`MACHINE_TREE_COMMANDS`]).
-            if self.volume.is_some() && MACHINE_TREE_COMMANDS.contains(&name) {
+            // The commands about the DIRECTORY the session is in, which only a session that
+            // IS in one provides: a machine's tree ([`MACHINE_TREE_COMMANDS`]), and an own
+            // tree the caller rooted at a directory ([`Self::rooted_at`]).
+            if (self.volume.is_some() || self.tree_root.is_some())
+                && MACHINE_TREE_COMMANDS.contains(&name)
+            {
                 return match name {
                     CHANGE_DIRECTORY => self.run_change_directory(arguments, redirections),
                     _ => self.run_print_directory(redirections),
@@ -3052,9 +3176,131 @@ impl ShellSession {
             RETURN_COMMAND => self.run_return(arguments, redirections),
             SEQUENCE_COMMAND => self.run_sequence(arguments, redirections),
             EXPRESSION_COMMAND => self.run_expression(arguments, redirections),
+            COMMAND_COMMAND => self.run_command_builtin(arguments, redirections),
             REPEAT_COMMAND => self.run_repeat(arguments, redirections),
             _ => self.config.statuses.could_not_run,
         }
+    }
+
+    /// Perform `command`: resolve a command NAME, or run one without the function of that
+    /// name ([`COMMAND_COMMAND`]).
+    ///
+    /// `-v` and `-V` DESCRIBE the name — "write a string … that indicates the pathname or
+    /// command that will be used by the shell" — which is what a program asking whether the
+    /// environment has a command at all reads, and the status says whether it does: success
+    /// for a name this session would run, and the status a shell gives a command it could not
+    /// run for one nothing provides. Every other invocation RUNS the name with the words after
+    /// it, searching the catalogs and the tree rather than the functions this program defined
+    /// ("the command_name … shall be … as if … the function had not been defined").
+    ///
+    /// The name it RUNS may be this utility again (`command command …`), so the invocation is
+    /// resolved ITERATIVELY: every leading occurrence of this utility's own name is stripped
+    /// here, with its options, before the command is dispatched once. One invocation therefore
+    /// costs one dispatch whatever the program wrote, and no depth of this utility recurses.
+    fn run_command_builtin(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        let mut arguments: Vec<String> = arguments.to_vec();
+        let mut describe = false;
+        let name = loop {
+            let mut words = arguments.into_iter();
+            let mut named = None;
+            for word in words.by_ref() {
+                if COMMAND_DESCRIBE_OPTIONS.contains(&word.as_str()) {
+                    describe = true;
+                    continue;
+                }
+                // The default-path option changes nothing about what this session searches,
+                // and `--` ends the utility's own options ([`OPTIONS_END`]).
+                if word == COMMAND_DEFAULT_PATH_OPTION {
+                    continue;
+                }
+                if word == OPTIONS_END {
+                    named = words.next();
+                    break;
+                }
+                named = Some(word);
+                break;
+            }
+            let Some(named) = named else {
+                // An invocation naming no command at all: nothing to resolve and nothing to
+                // run, which is the utility's own usage failure.
+                return self.config.statuses.could_not_run;
+            };
+            arguments = words.collect();
+            // `command command …` names THIS utility, whose own invocation is the words after
+            // it: it is read again here rather than performed inside itself.
+            if named != COMMAND_COMMAND {
+                break named;
+            }
+        };
+        let operands: Vec<String> = arguments;
+        if !describe {
+            // A FUNCTION of that name is deliberately passed over: that is what this utility
+            // is for, so the name is resolved against the catalogs and the tree alone.
+            return self.run_named_command(&name, &operands, redirections);
+        }
+        let Some(resolved) = self.resolved_command(&name) else {
+            return self.config.statuses.could_not_run;
+        };
+        if self.write_stdout(&format!("{resolved}\n"), redirections) {
+            self.config.statuses.success
+        } else {
+            self.config.statuses.failure
+        }
+    }
+
+    /// What the command `name` resolves to in this session — what `command -v` writes — or
+    /// `None` when nothing of this session or its environment provides it.
+    ///
+    /// A utility this session performs itself and a program its environment provides are not
+    /// files of a tree, so what is written for them is the NAME the command is invoked by,
+    /// which is what a shell writes for a utility it performs itself; a program the TREE holds
+    /// is written as the PATH the command search found it at ([`Self::searched_program_path`]),
+    /// which is what a shell writes for one.
+    fn resolved_command(&self, name: &str) -> Option<String> {
+        if name.is_empty() {
+            return None;
+        }
+        // A name carrying a slash names a file directly rather than being searched for.
+        if name.contains('/') {
+            return self
+                .works_over_a_tree()
+                .then(|| self.tree_holds_file(&self.at(name)).then(|| name.to_string()))
+                .flatten();
+        }
+        let performed = self.functions.contains_key(name)
+            || BUILT_IN_COMMANDS.contains(&name)
+            || TEXT_FILTER_COMMANDS.contains(&name)
+            || name == AWK_COMMAND
+            || (self.volume.is_some() && MACHINE_TREE_COMMANDS.contains(&name))
+            || (self.tree_root.is_some() && MACHINE_TREE_COMMANDS.contains(&name))
+            || (self.works_over_a_tree() && VOLUME_COMMANDS.contains(&name));
+        if performed {
+            return Some(name.to_string());
+        }
+        if self
+            .programs
+            .as_ref()
+            .is_some_and(|programs| programs.provides(name))
+        {
+            return Some(name.to_string());
+        }
+        self.searched_program_path(name)
+    }
+
+    /// Run the command `name` with `operands`, searching this session's catalogs and its tree
+    /// but NOT the functions this program defined — what `command NAME` performs.
+    fn run_named_command(
+        &mut self,
+        name: &str,
+        operands: &[String],
+        redirections: &Redirections,
+    ) -> i32 {
+        if self.functions.contains_key(name) {
+            // The one case [`Self::run_built_in`] would answer differently: the function is
+            // passed over, so what runs is whatever the catalogs and the tree provide.
+            return self.run_environment_program(name, operands, redirections);
+        }
+        self.run_built_in(name, operands, redirections)
     }
 
     /// How deeply one program is running inside another right now: the substitutions being

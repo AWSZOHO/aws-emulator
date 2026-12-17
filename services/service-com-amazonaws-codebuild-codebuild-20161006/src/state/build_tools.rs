@@ -143,8 +143,8 @@ fn answered(status: i32, output: Vec<String>) -> ProgramOutcome {
     ProgramOutcome { status, output }
 }
 
-/// The programs ONE build's environment provides: the runtimes its buildspec installed, and
-/// the tools the managed image carries.
+/// The programs ONE build's environment provides: the runtimes its buildspec installed, the
+/// tools the managed image carries, and the rest of that image's own toolchain.
 ///
 /// The TOOLS are asked first, so a build that installed a runtime whose program shares a name
 /// with one of them is still answered by the tool the image carries.
@@ -155,13 +155,21 @@ pub struct BuildPrograms {
     /// The tools the build environment carries, and `None` for an environment with no runtime
     /// to drive their calls on.
     tools: Option<BuildTools>,
+    /// The IMAGE the build runs in, whose own toolchain is on the commands' `PATH`
+    /// ([`super::image_tools`]).
+    image: String,
 }
 
 impl BuildPrograms {
-    /// The environment of a build that installed `installed` and was given `tools`.
+    /// The environment of a build that installed `installed`, was given `tools` and runs in
+    /// `image`.
     #[must_use]
-    pub fn new(installed: super::InstalledRuntimes, tools: Option<BuildTools>) -> Self {
-        Self { installed, tools }
+    pub fn new(installed: super::InstalledRuntimes, tools: Option<BuildTools>, image: &str) -> Self {
+        Self {
+            installed,
+            tools,
+            image: image.to_string(),
+        }
     }
 }
 
@@ -187,7 +195,26 @@ impl EnvironmentPrograms for BuildPrograms {
                 return Some(outcome);
             }
         }
+        if let Some(outcome) = super::image_tools::performed(&self.image, name, arguments) {
+            return Some(outcome);
+        }
         self.installed.run(name, arguments, files)
+    }
+
+    /// Every program this environment HAS: the tools whose calls it performs, the programs
+    /// the installed runtimes carry, and the rest of the toolchain the image ships
+    /// ([`super::image_tools`]).
+    ///
+    /// A name this answers for is one the build's commands RESOLVE — `command -v` finds it —
+    /// whether or not this environment performs the invocation they then write: a program the
+    /// image has and this emulator does not run is a command that did not run rather than one
+    /// the environment never had.
+    fn provides(&self, name: &str) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(|tools| tools.provides(name))
+            || self.installed.provides(name)
+            || super::image_tools::carries(&self.image, name)
     }
 }
 
@@ -324,6 +351,18 @@ impl BuildTools {
             docker_daemon::DOCKER_DAEMON_PROGRAM => docker_daemon::performed(self, arguments),
             _ => None,
         }
+    }
+
+    /// Whether these tools are the environment's program for `name`: the two CLIs the managed
+    /// images carry and the daemon one of them drives, whatever invocation of them a command
+    /// writes.
+    fn provides(&self, name: &str) -> bool {
+        matches!(
+            name,
+            aws_cli::AWS_CLI_PROGRAM
+                | docker_cli::DOCKER_PROGRAM
+                | docker_daemon::DOCKER_DAEMON_PROGRAM
+        )
     }
 
     /// The state this build's commands share, recovering a guard a panicking command left

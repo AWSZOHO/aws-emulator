@@ -71,6 +71,9 @@ mod build_concurrency;
 mod build_events;
 /// The IMAGE a build runs in: the variable naming it and the filesystem it presents.
 mod build_image;
+/// The TOOLCHAIN a managed build image carries: the programs a build's commands find because
+/// the image provides them.
+mod image_tools;
 /// WHERE one build's output went: the log group and stream it reports.
 mod build_logs;
 /// The CloudWatch metrics a build that ENDED publishes about itself.
@@ -99,6 +102,9 @@ mod build_source;
 pub mod build_tools;
 /// The phases a buildspec declares, and what running them answered.
 mod buildspec;
+/// The environment variables a START overrides a project's with, and the rule such a list
+/// has to satisfy.
+mod environment_overrides;
 /// The SHAPE of the identifiers the operations that take one as a plain string accept.
 mod identifiers;
 /// What a project identifier names: a project NAME, or an ARN whose fields are read
@@ -144,6 +150,7 @@ pub use build_secrets::*;
 pub use build_source::*;
 pub use build_tools::{BuildPrograms, BuildTools};
 pub use buildspec::*;
+pub use environment_overrides::*;
 pub use identifiers::*;
 pub use project_reference::*;
 pub use report_export::*;

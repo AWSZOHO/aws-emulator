@@ -40,7 +40,27 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     SEQUENCE_COMMAND,
     EXPRESSION_COMMAND,
     REPEAT_COMMAND,
+    COMMAND_COMMAND,
 ];
+
+/// The built-in that RESOLVES a command name, and runs one without the function of that name:
+/// "command [-p] command_name [argument…]" runs the utility rather than a function, and
+/// `command -v command_name` "write[s] a string … that indicates the pathname or command that
+/// will be used by the shell" — which is how a program asks whether the environment it is
+/// running in HAS a command at all, and answers non-zero when it has none
+/// ([`ShellSession::run_command_builtin`]).
+pub(super) const COMMAND_COMMAND: &str = "command";
+
+/// The options of [`COMMAND_COMMAND`] that ask it to DESCRIBE the command rather than run it:
+/// `-v` writes the pathname or name the shell would use, and `-V` "write[s] a string … that
+/// indicates how the name given in the command_name operand will be interpreted by the shell"
+/// — both are answered by writing what the name resolves to.
+pub(super) const COMMAND_DESCRIBE_OPTIONS: [&str; 2] = ["-v", "-V"];
+
+/// The option of [`COMMAND_COMMAND`] that asks for the shell's DEFAULT path to be searched
+/// instead of the published one: this session's command search is its catalogs and its own
+/// tree either way, so the option changes nothing about what resolves.
+pub(super) const COMMAND_DEFAULT_PATH_OPTION: &str = "-p";
 
 /// The utility that writes a string OVER AND OVER — "yes — output a string repeatedly until
 /// killed" (GNU coreutils, `yes`) — which is how a program generates a pattern of a stated size
@@ -1345,6 +1365,68 @@ pub(super) const SYNTAX_ERROR: &str = "syntax error";
 /// How a diagnostic names a COMPOUND command this session performs no form of — the control
 /// flow a shell grammar admits beyond the forms [`ShellSession::run_compound`] performs.
 pub(super) const COMPOUND_FORM: &str = "this compound command";
+
+/// How a diagnostic names a bash EXTENDED TEST whose question this session does not read
+/// ([`ShellSession::extended_test_answer`]).
+pub(super) const EXTENDED_TEST_FORM: &str = "this test expression";
+
+/// What ONE binary operator of a bash extended test compares.
+pub(super) enum BinaryTest {
+    /// The equality operators, whose right word "is considered a pattern and matched" against
+    /// the left one — `negated` for the inequality spelling.
+    Pattern {
+        /// See [`BinaryTest::Pattern`].
+        negated: bool,
+    },
+    /// Every other operator, which asks the same question of two VALUES the `test` utility's
+    /// operator of that spelling does ([`value_test_answer`]).
+    Value(&'static str),
+}
+
+/// The `test` operator the UNARY predicate `predicate` of a bash extended test asks with, or
+/// `None` for a predicate whose question this session does not read.
+///
+/// The predicates read are the ones the `test` utility answers over this session's tree and
+/// its values ([`ShellSession::test_answer`]): a path the tree holds, a regular file, a
+/// directory, a file with something in it, and whether a string is empty or not. A predicate
+/// about an attribute this environment's files do not carry — a mode, an owner, a
+/// descriptor — is one no session here can answer, so the test carrying it did not run.
+pub(super) fn unary_test_operator(
+    predicate: &::brush_parser::ast::UnaryPredicate,
+) -> Option<&'static str> {
+    use ::brush_parser::ast::UnaryPredicate as Predicate;
+    match predicate {
+        Predicate::FileExists => Some("-e"),
+        Predicate::FileExistsAndIsRegularFile => Some("-f"),
+        Predicate::FileExistsAndIsDir => Some("-d"),
+        Predicate::FileExistsAndIsNotZeroLength => Some("-s"),
+        Predicate::StringHasNonZeroLength => Some("-n"),
+        Predicate::StringHasZeroLength => Some("-z"),
+        _ => None,
+    }
+}
+
+/// What the BINARY predicate `predicate` of a bash extended test compares, or `None` for a
+/// predicate this session does not read ([`unary_test_operator`] states the same rule for the
+/// unary ones).
+pub(super) fn binary_test_operator(
+    predicate: &::brush_parser::ast::BinaryPredicate,
+) -> Option<BinaryTest> {
+    use ::brush_parser::ast::BinaryPredicate as Predicate;
+    match predicate {
+        Predicate::StringExactlyMatchesPattern => Some(BinaryTest::Pattern { negated: false }),
+        Predicate::StringDoesNotExactlyMatchPattern => {
+            Some(BinaryTest::Pattern { negated: true })
+        }
+        Predicate::ArithmeticEqualTo => Some(BinaryTest::Value("-eq")),
+        Predicate::ArithmeticNotEqualTo => Some(BinaryTest::Value("-ne")),
+        Predicate::ArithmeticLessThan => Some(BinaryTest::Value("-lt")),
+        Predicate::ArithmeticLessThanOrEqualTo => Some(BinaryTest::Value("-le")),
+        Predicate::ArithmeticGreaterThan => Some(BinaryTest::Value("-gt")),
+        Predicate::ArithmeticGreaterThanOrEqualTo => Some(BinaryTest::Value("-ge")),
+        _ => None,
+    }
+}
 
 /// Whether the shell PATTERN `pattern` matches `value`, as a `case` clause compares them — and
 /// `None` for a pattern this comparison does not READ, which is a command that did not run.

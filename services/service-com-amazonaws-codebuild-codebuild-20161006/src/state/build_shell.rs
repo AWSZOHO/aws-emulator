@@ -68,8 +68,19 @@ pub const MAX_LOG_LINE_BYTES: usize = 16 * 1024;
 /// agent's other lines are ([`super::build_run`] delivers those too).
 const RUNNING_COMMAND: &str = "Running command ";
 
-/// How many seconds of `sleep` ONE build's commands may state they took, in total.
+/// WHERE a build's input source is unpacked and its commands run: the primary source
+/// directory of the build environment, which CodeBuild publishes to the build's commands as
+/// `CODEBUILD_SRC_DIR` ("the directory path that CodeBuild uses for the build … for example,
+/// `/tmp/src123456789/src`").
 ///
+/// The path itself is THIS EMULATOR's: CodeBuild's own carries a per-build number, and nothing
+/// a build observes follows from which number it is. What follows from this is only that the
+/// directory is ABSOLUTE and that it is the one the build's commands are in: a path a command
+/// names without a directory is a path of this directory, `pwd` writes it, and `cd` moves
+/// between its subdirectories ([`::service_common::posix_shell_session::ShellSession::rooted_at`]).
+pub(super) const SOURCE_DIRECTORY: &str = "/codebuild/output/src/src";
+
+/// How many seconds of `sleep` ONE build's commands may state they took, in total.///
 /// A build runs no longer than the longest execution timeout it may be given:
 /// `Build$timeoutInMinutes` is "How long, in minutes, from 5 to 2160 (36 hours), for
 /// CodeBuild to wait before timing out this build if it does not get marked as completed",
@@ -99,35 +110,46 @@ pub(super) struct BuildShell {
 impl BuildShell {
     /// A session holding `variables`, with `programs`' programs, `image_files` already in
     /// its tree and the build's whole command budget left.
+    ///
+    /// `bash` is whether the build's specification selected THAT shell for its commands, which
+    /// is what decides the bash-only forms the session performs
+    /// (`::service_common::posix_shell_session::ShellSession::as_bash`).
     pub(super) fn new(
         variables: BTreeMap<String, String>,
         programs: super::BuildPrograms,
         image_files: &[(String, String)],
+        bash: bool,
     ) -> Self {
-        let mut shell = Self {
-            session: ::service_common::posix_shell_session::ShellSession::with_programs(
-                variables,
-                // The shared statuses and bounds, and the lines its commands write kept for
-                // the build's log: see this module's header.
-                ::service_common::posix_shell_session::SessionConfig {
-                    output: Some(::service_common::posix_shell_session::OutputLimits {
-                        lines: MAX_LOG_LINES,
-                        line_bytes: MAX_LOG_LINE_BYTES,
-                    }),
-                    // A build REPORTS how long each of its phases took, so the time its
-                    // commands state they took is time this session may state
-                    // ([`MAX_SLEEP_SECONDS`]).
-                    bounds: ::service_common::posix_shell_session::Bounds {
-                        sleep_seconds: MAX_SLEEP_SECONDS,
-                        ..::service_common::posix_shell_session::Bounds::default()
-                    },
-                    ..::service_common::posix_shell_session::SessionConfig::default()
+        let session = ::service_common::posix_shell_session::ShellSession::with_programs(
+            variables,
+            // The shared statuses and bounds, and the lines its commands write kept for
+            // the build's log: see this module's header.
+            ::service_common::posix_shell_session::SessionConfig {
+                output: Some(::service_common::posix_shell_session::OutputLimits {
+                    lines: MAX_LOG_LINES,
+                    line_bytes: MAX_LOG_LINE_BYTES,
+                }),
+                // A build REPORTS how long each of its phases took, so the time its
+                // commands state they took is time this session may state
+                // ([`MAX_SLEEP_SECONDS`]).
+                bounds: ::service_common::posix_shell_session::Bounds {
+                    sleep_seconds: MAX_SLEEP_SECONDS,
+                    ..::service_common::posix_shell_session::Bounds::default()
                 },
-                Box::new(programs),
-            )
-            // The build environment has a working directory of its own, so the file
-            // utilities are commands this session performs over it.
-            .with_file_utilities(),
+                ..::service_common::posix_shell_session::SessionConfig::default()
+            },
+            Box::new(programs),
+        )
+        // The build environment has a working directory of its own, so the file
+        // utilities are commands this session performs over it — and that directory is the
+        // build's own SOURCE directory, which its commands are in ([`SOURCE_DIRECTORY`]).
+        .with_file_utilities()
+        .rooted_at(SOURCE_DIRECTORY);
+        // The SHELL the build's specification selected: a build that asked for bash has its
+        // commands performed by bash, which performs that shell's own forms.
+        let session = if bash { session.as_bash() } else { session };
+        let mut shell = Self {
+            session,
             image_paths: Vec::new(),
             log: Vec::new(),
             kept_output: 0,

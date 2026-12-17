@@ -267,10 +267,11 @@ impl ShellSession {
     /// behavior is implementation-defined and no further action shall be taken"; `cd -`
     /// changes back to the directory before this one and writes it, as a shell does.
     ///
-    /// A session whose tree is its own performs none of this: such a tree keys a file by the
-    /// path a program named and holds no directory to be in.
+    /// A session whose tree is its own performs none of this, UNLESS its caller rooted that
+    /// tree at a directory ([`ShellSession::rooted_at`]): the program is then in a directory of
+    /// that tree and this changes which one.
     pub(super) fn run_change_directory(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
-        if self.volume.is_none() {
+        if self.volume.is_none() && self.tree_root.is_none() {
             return self.config.statuses.could_not_run;
         }
         let operand = change_directory_operand(arguments);
@@ -297,14 +298,18 @@ impl ShellSession {
             },
         };
         let target = self.at(&named);
-        if self.tree_holds_file(&target) {
+        if self.tree_holds_file(&named) {
             let _ = self.write_stderr(&change_directory_not_a_directory(&named), redirections);
             return self.config.statuses.failure;
         }
-        if !self.tree_holds_directory(&target) {
+        if !self.tree_holds_directory(&named) {
             let _ = self.write_stderr(&change_directory_not_found(&named), redirections);
             return self.config.statuses.failure;
         }
+        // Where the session now IS, which is an absolute path whichever tree it works over:
+        // the key [`ShellSession::at`] answers for an own tree is relative to that tree's root,
+        // so the directory itself is that root and the key together.
+        let target = self.directory_of(&target);
         let left = ::std::mem::replace(&mut self.working_directory, target.clone());
         let _ = self.set_variable(PREVIOUS_DIRECTORY_VARIABLE.to_string(), left);
         let _ = self.set_variable(WORKING_DIRECTORY_VARIABLE.to_string(), target.clone());
@@ -317,7 +322,7 @@ impl ShellSession {
     /// Perform `pwd`: write the directory this session is in — "write the absolute pathname of
     /// the current working directory".
     pub(super) fn run_print_directory(&mut self, redirections: &Redirections) -> i32 {
-        if self.volume.is_none() {
+        if self.volume.is_none() && self.tree_root.is_none() {
             return self.config.statuses.could_not_run;
         }
         let written = format!("{}\n", self.working_directory);

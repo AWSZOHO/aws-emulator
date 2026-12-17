@@ -285,6 +285,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The variables each build of this batch would be given have to BE an environment:
+        // the merge keeps one value per name, so a list naming one variable twice states two
+        // values for one variable and CodeBuild starts nothing for it (the rule in
+        // `crate::state::environment_variables_violation`, shared with `StartBuild`, which
+        // documents the same override).
+        if let Some(message) = input
+            .environment_variables_override
+            .as_deref()
+            .and_then(crate::state::environment_variables_violation)
+        {
+            return Err(invalid_input(message.to_string()));
+        }
+
         // Refused BEFORE the state lock is taken, for the same reason the environment
         // variable ceiling above is: a batch configuration the request carries is the
         // caller's alone and needs nothing out of the store to be judged. The window

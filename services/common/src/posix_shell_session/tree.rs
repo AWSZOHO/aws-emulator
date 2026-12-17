@@ -17,9 +17,34 @@ impl ShellSession {
     /// directory is resolved against this session's working directory, which is what `cd`
     /// changes ([`Self::run_change_directory`]), and `./name` and `name` are the same file.
     ///
-    /// A session whose tree is its OWN keys a file by the path the program named and has no
-    /// working directory to resolve one against, so the path is left exactly as written.
+    /// A session whose tree is its OWN keys a file by the path the program named, so the path
+    /// is left exactly as written — unless the caller gave that tree a ROOT
+    /// ([`Self::rooted_at`]), which is a directory the program is IN: the path is then resolved
+    /// against the working directory the way a machine's is, and the KEY is what that resolves
+    /// to taken relative to the root, so the tree still keys a file by the path the program's
+    /// own commands name it by. A path that resolves OUTSIDE the root keeps the absolute form
+    /// it resolved to, because it is no file of that tree.
     pub(super) fn at(&self, path: &str) -> String {
+        if let (None, Some(root)) = (self.volume.as_ref(), self.tree_root.as_ref()) {
+            let named = path.trim();
+            let absolute = if named.starts_with('/') {
+                named.to_string()
+            } else {
+                format!(
+                    "{}/{named}",
+                    self.working_directory.trim_end_matches('/')
+                )
+            };
+            let resolved = crate::posix_shell_volume::resolved_path(&absolute)
+                .unwrap_or(absolute);
+            let under = format!("{}/", root.trim_end_matches('/'));
+            return match resolved.strip_prefix(&under) {
+                Some(relative) => relative.to_string(),
+                // The root ITSELF is the tree's own root, which is the empty path.
+                None if resolved == root.trim_end_matches('/') => String::new(),
+                None => resolved,
+            };
+        }
         if self.volume.is_none() {
             return path.to_string();
         }
@@ -43,7 +68,7 @@ impl ShellSession {
     pub(super) fn read_path(&self, path: &str) -> Option<String> {
         match &self.volume {
             Some(volume) => volume.read(&self.at(path)),
-            None => self.files.get(&file_path(path)?).cloned(),
+            None => self.files.get(&file_path(&self.at(path))?).cloned(),
         }
     }
 
@@ -55,7 +80,7 @@ impl ShellSession {
     pub(super) fn read_path_bytes(&self, path: &str) -> Option<Vec<u8>> {
         match &self.volume {
             Some(volume) => volume.read_bytes(&self.at(path)),
-            None => Some(self.files.get(&file_path(path)?)?.clone().into_bytes()),
+            None => Some(self.files.get(&file_path(&self.at(path))?)?.clone().into_bytes()),
         }
     }
 
@@ -147,7 +172,7 @@ impl ShellSession {
         if let Some(volume) = self.volume.as_mut() {
             return volume.write(&resolved, text, append);
         }
-        let Some(path) = file_path(path) else {
+        let Some(path) = file_path(&resolved) else {
             return false;
         };
         let mut whole = if append {
@@ -222,19 +247,44 @@ impl ShellSession {
     pub(super) fn tree_holds_file(&self, path: &str) -> bool {
         match &self.volume {
             Some(volume) => volume.is_file(&self.at(path)),
-            None => file_path(path).is_some_and(|path| self.files.contains_key(&path)),
+            None => file_path(&self.at(path)).is_some_and(|path| self.files.contains_key(&path)),
         }
     }
 
-    /// Whether `path` is a DIRECTORY of the tree this session works over.
+    /// The absolute DIRECTORY the tree key `key` names — what a session that is IN a directory
+    /// reports as the one it is in ([`Self::run_print_directory`]).
     ///
+    /// A machine's tree is keyed by absolute paths already, so the key is the directory; an own
+    /// tree the caller ROOTED is keyed relative to that root ([`Self::at`]), so the directory
+    /// is the root and the key together.
+    pub(super) fn directory_of(&self, key: &str) -> String {
+        let root = match (self.volume.as_ref(), self.tree_root.as_ref()) {
+            (None, Some(root)) => root.trim_end_matches('/'),
+            _ => return key.to_string(),
+        };
+        if key.is_empty() {
+            return if root.is_empty() {
+                crate::posix_shell_volume::ROOT.to_string()
+            } else {
+                root.to_string()
+            };
+        }
+        if key.starts_with('/') {
+            // A path that resolved outside the root is no file of this tree, and its key is
+            // the absolute path it resolved to.
+            return key.to_string();
+        }
+        format!("{root}/{key}")
+    }
+
+    /// Whether `path` is a DIRECTORY of the tree this session works over.    ///
     /// A session's own tree keys a file by its whole path and holds no directory entry, so a
     /// directory of it is a path some file lies under — which is also as long as it exists
     /// for: removing the last file under it leaves no directory behind.
     pub(super) fn tree_holds_directory(&self, path: &str) -> bool {
         match &self.volume {
             Some(volume) => volume.is_directory(&self.at(path)),
-            None => file_path(path).is_some_and(|path| {
+            None => file_path(&self.at(path)).is_some_and(|path| {
                 let under = format!("{path}/");
                 !self.files.contains_key(&path)
                     && self.files.keys().any(|held| held.starts_with(&under))
@@ -309,7 +359,7 @@ impl ShellSession {
         if let Some(volume) = self.volume.as_mut() {
             return volume.remove_file(&resolved);
         }
-        let Some(path) = file_path(path) else {
+        let Some(path) = file_path(&resolved) else {
             return false;
         };
         match self.files.remove(&path) {
