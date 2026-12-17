@@ -56,12 +56,6 @@ const ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/validated
 const BODY_REJECTION_CODE: &str = "InvalidArgumentException";
 const INVALID_REQUEST_BODY: &str = service_common::front_door::INVALID_REQUEST_BODY;
 
-/// The locator this endpoint names every error shape under in `x-amzn-errortype`: the
-/// separator, the locator root of the service stack, and the namespace that declares this
-/// service's shapes (`src/service/error_type_locator.rs`).
-const ERROR_SHAPE_LOCATOR: &str =
-    ":http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/";
-
 /// Upper bound of the modelled `@length` on `MessagePayload`
 /// (`smithy_query(query="operation",operation="SendAlexaOfferToMaster")`: len 1..10000).
 const MESSAGE_PAYLOAD_MAX: usize = 10_000;
@@ -118,8 +112,8 @@ impl Answered {
     }
 
     /// The error shape the answer names, as the header `restJson1` resolves one from carries
-    /// it, or as the body's own discriminator does — the bare name a client RESOLVES, asserted
-    /// first to be named in this endpoint's own qualified FORM.
+    /// it, or as the body's own discriminator does — the bare shape name, asserted first to be
+    /// the WHOLE value the answer carried (`src/service/error_type_header.rs` owns that form).
     fn code(&self) -> Option<String> {
         let named = self.errortype.clone().or_else(|| {
             self.body
@@ -129,9 +123,8 @@ impl Answered {
         })?;
         let resolved = service_common::error_type_locator::header_shape_named(&named);
         assert_eq!(
-            named,
-            format!("{resolved}{ERROR_SHAPE_LOCATOR}"),
-            "an error shape must be named in this endpoint's qualified form, got {named:?}"
+            named, resolved,
+            "an error shape must be named by its bare name alone, got {named:?}"
         );
         Some(resolved.to_string())
     }

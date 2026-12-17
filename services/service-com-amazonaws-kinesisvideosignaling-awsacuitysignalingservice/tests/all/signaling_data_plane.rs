@@ -114,25 +114,18 @@ async fn call_with(
     (status, parsed)
 }
 
-/// The locator this endpoint names every error shape under in `x-amzn-errortype`: the
-/// separator, the locator root of the service stack, and the namespace that declares this
-/// service's shapes (`src/service/error_type_locator.rs`).
-const ERROR_SHAPE_LOCATOR: &str =
-    ":http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/";
-
-/// The modelled error shape a failure answered with: the bare name a client RESOLVES from
-/// what the answer named, having first asserted that the answer named it in this endpoint's
-/// own qualified FORM — so the rows below keep comparing shapes while the form itself is
-/// pinned on every refusal this suite drives.
+/// The modelled error shape a failure answered with: the bare shape name `restJson1` names a
+/// shape by in `x-amzn-errortype`, asserted to be the WHOLE value the answer carried
+/// (`src/service/error_type_header.rs` owns that form) — so the rows below keep comparing
+/// shapes while the form itself is pinned on every refusal this suite drives.
 fn error_code(body: &serde_json::Value) -> String {
     let Some(named) = body.get("__type").and_then(serde_json::Value::as_str) else {
         return format!("no __type in {body}");
     };
     let resolved = service_common::error_type_locator::header_shape_named(named);
     assert_eq!(
-        named,
-        format!("{resolved}{ERROR_SHAPE_LOCATOR}"),
-        "an error shape must be named in this endpoint's qualified form, got {named:?}"
+        named, resolved,
+        "an error shape must be named by its bare name alone, got {named:?}"
     );
     resolved.to_string()
 }

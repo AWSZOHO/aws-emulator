@@ -29,9 +29,8 @@
 //! serialization all run as they do in production.
 //!
 //! WHICH shape each layer names is this suite's; the FORM the header writes that shape in —
-//! the name, then the locator of the namespace declaring this service's shapes — is
-//! `error_type_header_form`'s, so a row here asserts the shape a client RESOLVES from the
-//! header and the two suites do not pin one fact twice.
+//! the shape's bare name alone — is `error_type_header_form`'s, so a row here asserts the shape
+//! a client RESOLVES from the header and the two suites do not pin one fact twice.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -81,12 +80,6 @@ const NOT_FOUND_SHAPE: &str = "ResourceNotFoundException";
 /// The discriminator member that must NEVER appear in this endpoint's error bodies.
 const SHAPE_DISCRIMINATOR: &str = "__type";
 
-/// The locator this endpoint names every error shape under in `x-amzn-errortype`: the
-/// separator, the locator root of the service stack, and the namespace that declares this
-/// service's shapes (`src/service/error_type_locator.rs`).
-const ERROR_SHAPE_LOCATOR: &str =
-    ":http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/";
-
 /// Upper bound of the modelled `@length` on `ClientId` and on `Username`
 /// (`smithy_query(query="shape", shape="ClientId,Username")`: len 1..256).
 const CLIENT_ID_MAX: usize = 256;
@@ -130,16 +123,16 @@ struct Answered {
 }
 
 impl Answered {
-    /// The shape a client RESOLVES from what the header named, asserted first to be named in
-    /// this endpoint's own qualified FORM (`error_type_header_form` owns that rule; a row here
-    /// pins the whole value so neither half can drift alone).
+    /// The shape a client RESOLVES from what the header named, asserted first to be the WHOLE
+    /// value the header carried — the bare shape name `restJson1` names a shape by
+    /// (`error_type_header_form` owns that rule; a row here pins the whole value so neither
+    /// half can drift alone).
     fn shape(&self) -> Option<String> {
         let named = self.error_type.as_deref()?;
         let resolved = service_common::error_type_locator::header_shape_named(named);
         assert_eq!(
-            named,
-            format!("{resolved}{ERROR_SHAPE_LOCATOR}"),
-            "an error shape must be named in this endpoint's qualified form, got {named:?}"
+            named, resolved,
+            "an error shape must be named by its bare name alone, got {named:?}"
         );
         Some(resolved.to_string())
     }

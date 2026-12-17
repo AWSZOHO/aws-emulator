@@ -6,11 +6,9 @@
 //! The rule these pin, over a TABLE of failures rather than one recorded request:
 //!
 //! > Every failure this endpoint answers names its error shape in `x-amzn-errortype` as the
-//! > shape's name, the separator, and the locator of the namespace that declares this
-//! > service's shapes — the qualified form this endpoint's wire carries, where the framework's
-//! > renderers write the bare name — whichever layer answered and whichever shape it named,
-//! > while a success names no shape at all. The shape a client resolves is unchanged: it is
-//! > the text before the separator.
+//! > shape's BARE name — the value `restJson1` defines for that header, with no namespace
+//! > before it and no locator suffix after it — whichever layer answered and whichever shape it
+//! > named, while a success names no shape at all.
 //!
 //! The rows differ along what the rule generalises over: the error CLASS (a body outside a
 //! modelled `@length`, a value outside an enumerated type's value set, an ARN the service
@@ -38,17 +36,16 @@ use smithy_server_runtime::MultiServiceRouter;
 const GET_ICE_SERVER_CONFIG: &str = "/v1/get-ice-server-config";
 const SEND_ALEXA_OFFER_TO_MASTER: &str = "/v1/send-alexa-offer-to-master";
 
-/// The locator this endpoint appends to a shape name: the separator, the locator root every
-/// shape locator of this service stack hangs under, and the namespace that declares this
-/// service's shapes — the namespace of its own Smithy shape id,
-/// `com.amazonaws.kinesisvideosignaling#AWSAcuitySignalingService`
-/// (`smithy_query(query="service_info")`). Spelled out here rather than read off the
-/// implementation, so this suite pins the wire form itself.
-const LOCATOR: &str = ":http://internal.amazon.com/coral/com.amazonaws.kinesisvideosignaling/";
+/// What a header value may NOT carry beside the shape's name: a namespace separator, a path
+/// separator, or the separator a locator would hang off. `restJson1` names the shape by its
+/// bare name, so a value carrying any of these is not a name a client generated from this model
+/// can resolve against it. Spelled out here rather than read off the implementation, so this
+/// suite pins the wire form itself.
+const NOT_IN_A_BARE_NAME: [char; 3] = [':', '/', '#'];
 
 /// The channel the rows address, registered the way the Kinesis Video control plane's
 /// `CreateSignalingChannel` registers one.
-const ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/qualified/1700000000";
+const ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/named/1700000000";
 
 /// A well-formed channel ARN this registry holds nothing under.
 const ABSENT_ARN: &str = "arn:aws:kinesisvideo:us-east-1:123456789012:channel/absent/1700000001";
@@ -142,31 +139,26 @@ fn offer_body(arn: &str, sender: &str, payload: &str) -> String {
     .to_string()
 }
 
-/// The shape `answer` names, asserted to be named in this endpoint's qualified form whatever
-/// the shape is: a bare name, then this service's locator, and nothing else.
+/// The shape `answer` names, asserted to be named in the form `restJson1` defines whatever the
+/// shape is: the bare shape name, and nothing else.
 ///
 /// Returned rather than compared here, so a row that knows which shape it expects asserts
 /// that too and a row whose shape the layer answering chooses still pins the form.
-fn qualified_shape(case: &str, answer: &Answered) -> String {
+fn named_shape(case: &str, answer: &Answered) -> String {
     let header = answer
         .error_type
         .clone()
         .unwrap_or_else(|| panic!("case {case:?}: a failure must name its error shape, got {answer:?}"));
     assert!(
-        header.ends_with(LOCATOR),
-        "case {case:?}: expected x-amzn-errortype to end with {LOCATOR:?}, got {answer:?}"
-    );
-    let shape = header[..header.len() - LOCATOR.len()].to_string();
-    assert!(
-        !shape.is_empty() && !shape.contains([':', '/', '#']),
-        "case {case:?}: expected the locator to follow a bare shape name, got {header:?}"
+        !header.is_empty() && !header.contains(NOT_IN_A_BARE_NAME),
+        "case {case:?}: expected x-amzn-errortype to carry the bare shape name, got {header:?}"
     );
     assert_eq!(
         service_common::error_type_locator::header_shape_named(&header),
-        shape,
-        "case {case:?}: a client resolving the shape from {header:?} must reach {shape:?}"
+        header,
+        "case {case:?}: the shape a client resolves from {header:?} must be the whole value"
     );
-    shape
+    header
 }
 
 /// One failure row: the request, and the status and shape the endpoint owes it.
@@ -180,10 +172,10 @@ struct Row {
 }
 
 /// RULE: every failure of this endpoint — whichever class, whichever layer answers it and
-/// whichever shape that layer names — carries the shape qualified by this service's locator,
+/// whichever shape that layer names — names that shape by its bare name in `x-amzn-errortype`,
 /// and the status and the sentence the layer chose are untouched by that.
 #[tokio::test]
-async fn every_failure_names_its_shape_with_this_endpoints_locator() {
+async fn every_failure_names_its_shape_by_its_bare_name() {
     let (engine, router) = emulator();
     seed(&engine, ARN);
 
@@ -288,7 +280,7 @@ async fn every_failure_names_its_shape_with_this_endpoints_locator() {
             "case {:?}: expected HTTP {}, got {:?}",
             row.case, row.status, answered
         );
-        let named = qualified_shape(row.case, &answered);
+        let named = named_shape(row.case, &answered);
         assert_eq!(
             named, row.shape,
             "case {:?}: expected the header to name {:?}, got {:?}",
@@ -298,8 +290,8 @@ async fn every_failure_names_its_shape_with_this_endpoints_locator() {
 }
 
 /// RULE, the half NO operation answers: a request this endpoint claims but no modelled
-/// operation names is answered by the definition's own renderer, and it carries the same
-/// qualified form — whatever shape that renderer names, since no handler chose it.
+/// operation names is answered by the definition's own renderer, and it carries the same bare
+/// form — whatever shape that renderer names, since no handler chose it.
 #[tokio::test]
 async fn a_failure_no_operation_answered_names_its_shape_the_same_way() {
     let (engine, router) = emulator();
@@ -318,7 +310,7 @@ async fn a_failure_no_operation_answered_names_its_shape_the_same_way() {
             answered.status >= 400,
             "case {case:?}: expected a failure, got {answered:?}"
         );
-        let named = qualified_shape(case, &answered);
+        let named = named_shape(case, &answered);
         assert!(
             !named.is_empty(),
             "case {case:?}: expected the header to name a shape, got {answered:?}"
