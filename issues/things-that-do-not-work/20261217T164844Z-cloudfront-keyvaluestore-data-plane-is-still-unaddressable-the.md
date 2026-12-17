@@ -1,0 +1,64 @@
+Issue-Severity: CRITICAL
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudfront-keyvaluestore.delete-key-etag-supersedes-the-prior-version-stale-write-rejected cloudfront-keyvaluestore.delete-key-key-of-1025-chars-rejected cloudfront-keyvaluestore.delete-key-over-quota-key-is-a-no-op-unlike-put-key cloudfront-keyvaluestore.delete-key-removes-only-the-named-key cloudfront-keyvaluestore.delete-key-reports-remaining-count-and-size cloudfront-keyvaluestore.list-keys-full-page-of-fifty-then-remainder cloudfront-keyvaluestore.list-keys-items-agree-with-get-key cloudfront-keyvaluestore.update-keys-delete-key-of-1025-chars-rejected cloudfront-keyvaluestore.update-keys-item-count-is-the-net-of-new-keys-and-real-deletes cloudfront-keyvaluestore.update-keys-put-key-of-1024-and-1025-chars-rejected cloudfront-keyvaluestore.update-keys-returned-etag-chains-next-write cloudfront-keyvaluestore.update-keys-superseded-etag-batch-rejected
+Issue-Shape-Id: com.amazonaws.cloudfrontkeyvaluestore#CloudFrontKeyValueStore
+Issue-Key: cloudfront-keyvaluestore.delete-key-etag-supersedes-the-prior-version-stale-write-rejected|run#3|EgressRefused|start = kvs.describe_key_value_store(KvsARN=arn)["ETag"]
+Issue-Key: cloudfront-keyvaluestore.delete-key-key-of-1025-chars-rejected|run#3|EgressRefused|IfMatch=kvs.describe_key_value_store(KvsARN=arn)["ETag"])
+Issue-Key: cloudfront-keyvaluestore.delete-key-over-quota-key-is-a-no-op-unlike-put-key|run#5|EgressRefused|start = kvs.describe_key_value_store(KvsARN=arn)["ETag"]
+Issue-Key: cloudfront-keyvaluestore.delete-key-removes-only-the-named-key|run#4|EgressRefused|start = kvs.describe_key_value_store(KvsARN=arn)
+Issue-Key: cloudfront-keyvaluestore.delete-key-reports-remaining-count-and-size|run#4|EgressRefused|empty = kvs.describe_key_value_store(KvsARN=arn)
+Issue-Key: cloudfront-keyvaluestore.list-keys-full-page-of-fifty-then-remainder|run#6|EgressRefused|start = kvs.describe_key_value_store(KvsARN=arn)
+Issue-Key: cloudfront-keyvaluestore.list-keys-items-agree-with-get-key|run#3|EgressRefused|etag = kvs.describe_key_value_store(KvsARN=arn)["ETag"]
+Issue-Key: cloudfront-keyvaluestore.update-keys-delete-key-of-1025-chars-rejected|run#3|EgressRefused|KvsARN=arn, IfMatch=kvs.describe_key_value_store(KvsARN=arn)["ETag"],
+Issue-Key: cloudfront-keyvaluestore.update-keys-item-count-is-the-net-of-new-keys-and-real-deletes|run#3|EgressRefused|etag = kvs.describe_key_value_store(KvsARN=arn)["ETag"]
+Issue-Key: cloudfront-keyvaluestore.update-keys-put-key-of-1024-and-1025-chars-rejected|run#3|EgressRefused|etag0 = kvs.describe_key_value_store(KvsARN=arn)["ETag"]
+Issue-Key: cloudfront-keyvaluestore.update-keys-returned-etag-chains-next-write|run#4|EgressRefused|first = kvs.describe_key_value_store(KvsARN=arn)["ETag"]
+Issue-Key: cloudfront-keyvaluestore.update-keys-superseded-etag-batch-rejected|run#4|EgressRefused|first = kvs.describe_key_value_store(KvsARN=arn)
+Issue-Finder-Service: com.amazonaws.cloudfrontkeyvaluestore#CloudFrontKeyValueStore
+Issue-Trace-Services: com.amazonaws.cloudfrontkeyvaluestore#CloudFrontKeyValueStore
+Issue-Commit: d46682dab242f98eddde7ec051be6f9466c66675
+
+# cloudfront-keyvaluestore data plane is STILL unaddressable: the account-id-prefixed host every SDK derives from KvsARN is served by nothing, so 12 more KVS checks abort before any request is sent
+
+> _Note: this issue was identified against the code base at commit `d46682dab242f98eddde7ec051be6f9466c66675`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeKeyValueStore
+
+## Description
+REOPENS 20261202T063641Z-cloudfront-keyvaluestore-the-data-plane-host-a-client-derives-resolves-nowhere.md: its fix left the call refused. (The same cause is also claimed fixed by 20261204T185625Z-cloudfront-2-net-new-causes-the-keyvaluestore-data--r2.md, and the open issue 20261116T223611Z-cloudfront-keyvaluestore-data-plane-is-unaddressable-the-sdk.md describes it but carries NONE of the 12 check ids listed here, so those 12 checks are unowned.)
+
+ONE root cause, grounded in 12 failing cloudfront-keyvaluestore behavioral checks (Cause 1 of 1). Each of the 12 reaches the CloudFront CONTROL plane successfully — CreateKeyValueStore returns KeyValueStore.ARN and the DescribeKeyValueStore(Name=...) poll reaches Status READY — and then dies on its FIRST cloudfront-keyvaluestore DATA-plane call, before any HTTP request leaves the client, because the host the SDK resolves for that call is not an address the emulator offers.
+
+AWS: Smithy, services/service-com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore (com.amazonaws.cloudfrontkeyvaluestore#CloudFrontKeyValueStore, sdkId "CloudFront KeyValueStore", restJson1). All six data-plane operations take KvsARN as their first path label — DescribeKeyValueStore GET /key-value-stores/{KvsARN}, GetKey GET and PutKey PUT and DeleteKey DELETE /key-value-stores/{KvsARN}/keys/{Key}, ListKeys GET and UpdateKeys POST /key-value-stores/{KvsARN}/keys — and the service shape carries smithy.rules#endpointRuleSet / smithy.rules#endpointBdd (parameters KvsARN, Region, UseFIPS, Endpoint) which parses KvsARN with aws.parseArn and resolves the request URL to "{url#scheme}://{parsedArn#accountId}.{url#authority}{url#path}" when an Endpoint override is configured (and "https://{parsedArn#accountId}.cloudfront-kvs.global.api.aws" otherwise), with authSchemes [{name: sigv4a, signingName: cloudfront-keyvaluestore, signingRegionSet: ["*"]}]. So every AWS SDK/botocore client addresses the data plane at a VIRTUAL HOST made by prefixing the account id taken from the request's KvsARN to the endpoint authority; real AWS answers on that account-prefixed host. The account id is a value taken from the request's ARN and the authority is whatever endpoint the client is pointed at — neither is a fixed string.
+
+Emulator: the control plane hands back a store ARN of the form arn:aws:cloudfront::<accountId>:key-value-store/<id> and the store goes READY, but the emulator serves no address at <accountId>.<endpoint-authority> and never announces one, so the derived host resolves nowhere. The harness's egress layer refuses it identically for all 12 checks: "CapabilityNotOffered: the target serves no address for 000000000000.127.0.0.1" / simparity.egress.EgressRefused: "egress refused: '000000000000.127.0.0.1' is not the endpoint under test (127.0.0.1); an emulator run may reach only the emulator. If the host came from a URL the emulator returned, the emulator announces an address other than the endpoint it is reached on" (egress.py resolve -> refuse). Here '000000000000' is the account id the emulator itself embedded in the ARN it returned and '127.0.0.1' is this run's endpoint authority — both are per-run environment values, not the requirement; the requirement is that the host the modeled ruleset derives from the returned KvsARN reaches the emulator. No HTTP status, no x-amzn-errortype and no body is produced at all.
+
+Why: no AWS client can talk to this data plane. DescribeKeyValueStore, GetKey, PutKey, DeleteKey, ListKeys and UpdateKeys are all unreachable, so the ETag that every conditional write (PutKey/DeleteKey/UpdateKeys IfMatch) requires can never be obtained and the whole KVS workflow is impossible. The client sees an endpoint/name-resolution failure instead of any modeled error, so retry and error-classification paths built around ValidationException, ServiceQuotaExceededException, ResourceNotFoundException, AccessDeniedException and ConflictException never engage. Concretely, these 12 checks leave unverified: DeleteKey's ETag chaining and superseded/stale-ETag precondition rejection; DeleteKey rejecting a Key of 1025 characters (Key @length max 1024) while an over-quota key DELETE is a no-op unlike PutKey; DeleteKey removing only the named key and reporting the remaining ItemCount/TotalSizeInBytes; ListKeys serving a full page of fifty then the remainder and its Items agreeing with GetKey; UpdateKeys rejecting a 1025-character key in Puts and in Deletes, computing ItemCount as the net of new keys and real deletes, returning an ETag that chains the next write, and rejecting a batch presented with a superseded ETag.
+
+Fix: the emulator's front-door host handling and served-address announcement for the cloudfrontkeyvaluestore crate — it must accept and route requests whose Host is the account-id-prefixed virtual host <accountId>.<endpoint-authority> (the shape of fix S3 virtual-hosted-style buckets need) and declare that address among the ones it serves; the CloudFront control plane's ARN construction (the account id it embeds in KeyValueStore.ARN) and the data-plane handlers' KvsARN resolution must agree with what the front door accepts, and the auth layer must accept the sigv4a scheme the ruleset selects once requests arrive. A previous fix to this cause did not hold: the call is refused again.
+
+Traces: the 12 check ids in trace_ids; each fails on its first data-plane call, whichever of the six operations that is.
+
+## Evidence
+Behavioral suite simparity-behavioral-aws-v1: Total 0/65 passed (0.0%); cloudfront-keyvaluestore 0/58 (0%), 58 failed. 46 of those are OWNED by 20261116T223611Z-cloudfront-keyvaluestore-data-plane-is-unaddressable-the-sdk.md and are skipped here; the 12 in trace_ids carry no owner.
+
+All 12 unowned failures carry the identical detail:
+  Error: CapabilityNotOffered: the target serves no address for 000000000000.127.0.0.1
+    File "egress.py", line 417, in resolve -> refuse(
+    File "egress.py", line 317, in refuse -> raise EgressRefused(
+    simparity.egress.EgressRefused: egress refused: '000000000000.127.0.0.1' is not the endpoint under test (127.0.0.1); an emulator run may reach only the emulator. If the host came from a URL the emulator returned, the emulator announces an address other than the endpoint it is reached on
+
+The emulator IS serving: in every one of the 12 the preceding control-plane work succeeds — cf.create_key_value_store(Name=<unique>) returns KeyValueStore.ARN, and the cf.describe_key_value_store(Name=...) poll asserts its way to Status == 'READY' (e.g. delete-key-etag-supersedes-the-prior-version-stale-write-rejected's _new_store helper) — and the check only then dies on the first cloudfront-keyvaluestore client call (typically dp.describe_key_value_store(KvsARN=arn) taken to obtain the data-plane ETag).
+
+Expected (modeled): the request goes to {scheme}://{KvsARN account id}.{endpoint authority}{path} per smithy.rules#endpointRuleSet, signed sigv4a (signingName cloudfront-keyvaluestore, signingRegionSet ["*"]), and is answered — e.g. DescribeKeyValueStore 200 with KvsARN, Created, ItemCount and TotalSizeInBytes (0 and 0 for a fresh store) plus the required ETag response header; DeleteKey/PutKey/UpdateKeys 200 with the post-write ItemCount/TotalSizeInBytes and a rotated ETag; a 1025-character Key rejected with ValidationException (Key @length max 1024) and the message AWS words for that class, its fixed text exact and the member name/limit taken from the request.
+Actual: no request is emitted and nothing is answered; the account-prefixed host is not served. Host, port and account id above are per-run values and are not themselves the requirement.
+
+## Steps to Reproduce
+1. Point a botocore/AWS-SDK session at the emulator with an endpoint override (the run's endpoint authority) and the emulator's own credentials.
+2. Control plane (works): cf = client('cloudfront'); arn = cf.create_key_value_store(Name=<unique>)['KeyValueStore']['ARN']; poll cf.describe_key_value_store(Name=<name>) until KeyValueStore.Status == 'READY'.
+3. Data plane (fails): dp = client('cloudfront-keyvaluestore'); dp.describe_key_value_store(KvsARN=arn).
+4. Observe the SDK resolves the host, per the service's endpoint ruleset, to <accountId-from-arn>.<endpoint-authority> (e.g. 000000000000.127.0.0.1) and that the emulator serves no such address: EgressRefused / CapabilityNotOffered is raised before any HTTP request is delivered. Same for GetKey, PutKey, DeleteKey, ListKeys and UpdateKeys — all six take KvsARN and resolve the same host.
+5. Expected: the request reaches the emulator on the account-prefixed virtual host and DescribeKeyValueStore answers 200 with ItemCount 0, TotalSizeInBytes 0, KvsARN, Created and an ETag response header; the subsequent DeleteKey/ListKeys/UpdateKeys flows the 12 checks drive then run.
+6. Re-replay the 12 check ids in trace_ids to confirm the fix (they cover DeleteKey ETag chaining and stale/superseded-ETag rejection, 1025-character key rejection on DeleteKey and on UpdateKeys Puts/Deletes, DeleteKey counters, ListKeys full-page-then-remainder and Items/GetKey agreement, and UpdateKeys net ItemCount and returned-ETag chaining).
