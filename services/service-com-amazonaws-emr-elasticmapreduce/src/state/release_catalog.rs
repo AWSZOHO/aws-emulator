@@ -651,12 +651,16 @@ pub fn release_application_version(release_label: &str, name: &str) -> Option<&'
 /// The newest release of the generation is the one `DescribeReleaseLabel` reports first, the
 /// one a client reads off the top to pin the current Amazon Linux release, and the one a
 /// cluster of that generation runs when its launch names none
-/// ([`effective_os_release_label`]). Between the newest entries and the ones below them the
-/// table holds no label for the releases of one stretch of the generation's history, so the
-/// list is current at its head and SPARSE across that stretch; a release read out of the
-/// notes can be added anywhere, since the order served is derived rather than written.
+/// ([`effective_os_release_label`]). The table runs ACROSS the generation's history rather
+/// than holding one stretch of it: the generation publishes every few weeks, so the table
+/// carries a release of every quarter from the release the member's doc names up to the
+/// generation's current one, and a client that walks past the head reads the next-older
+/// release the generation published instead of one from a stretch the table skipped. A
+/// release read out of the notes can be added anywhere, since the order served is derived
+/// rather than written.
 pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
-    // The releases published since this table was last read, newest first.
+    // The generation's most recent releases, newest first — the stretch a client reads off
+    // the top of the answer to pin the current Amazon Linux release.
     "2.0.20260629.0",
     "2.0.20260615.0",
     "2.0.20260515.0",
@@ -669,10 +673,22 @@ pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
     "2.0.20251121.0",
     "2.0.20251027.1",
     "2.0.20250929.2",
+    // The releases of the stretch between the entries above and the ones below them: the
+    // generation went on publishing through that stretch, so a catalog that jumped it
+    // reported a release of an older stretch in every slot below its head. These are the
+    // releases of that stretch this emulator holds a label for — the generation published
+    // further ones between them, and each is one more entry here once a label for it is
+    // read out of the notes.
+    "2.0.20250818.2",
+    "2.0.20250808.1",
+    "2.0.20250721.2",
+    "2.0.20250414.0",
+    "2.0.20250116.0",
     "2.0.20241217.0",
     "2.0.20241113.0",
     "2.0.20241031.0",
     "2.0.20241011.0",
+    "2.0.20241001.0",
     "2.0.20240910.0",
     "2.0.20240816.0",
     "2.0.20240730.0",
@@ -733,15 +749,20 @@ pub(super) const AMAZON_LINUX_2_OS_RELEASES: &[&str] = &[
 /// label for, the newest of them the one an Amazon EMR 7.x release reports first and
 /// launches a cluster on.
 ///
-/// This table stops at a release the generation published some time ago, where the Amazon
-/// Linux 2 one above runs to its current release: the releases this generation published
-/// after the newest entry here are not among the labels this emulator has, so the list is
-/// known to be SHORT at the head rather than complete. Adding them is a matter of reading
-/// the generation's release notes — in any order, since the answer's order is derived
-/// ([`os_releases_for`]).
+/// This table is THIN across the stretch below its newest entries, where the Amazon Linux 2
+/// one above carries a release of every quarter: the generation published further releases
+/// between them that are not among the labels this emulator has, so a client walking the
+/// answer past its head reads the next-older release this emulator holds rather than every
+/// one the generation published. Adding the rest is a matter of reading the generation's
+/// release notes — in any order, since the answer's order is derived ([`os_releases_for`]).
 pub(super) const AMAZON_LINUX_2023_OS_RELEASES: &[&str] = &[
     // The generation's current release, the one served at the head of the list.
     "2023.12.20261117.0",
+    // Releases of the stretch below it — the generation kept publishing between its
+    // current release and the ones further down, and these are the ones this emulator
+    // holds a label for.
+    "2023.8.20251104.0",
+    "2023.7.20250603.0",
     "2023.6.20241121.0",
     "2023.6.20241010.0",
     "2023.5.20240916.0",

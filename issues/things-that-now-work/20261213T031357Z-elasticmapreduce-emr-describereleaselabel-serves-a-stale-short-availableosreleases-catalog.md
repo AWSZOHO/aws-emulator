@@ -47,6 +47,27 @@ Examples of the shift (expected = recorded AWS response, got = emulator):
 
 Offsets 0-11 compare equal, and ReleaseLabel / Applications compare equal, which localizes the defect to the catalog table backing AvailableOSReleases rather than to the serializer. The specific label strings above are this recording's values and are not themselves the requirement; the requirement is that the list be the current, gap-free, newest-first OS-release set of the published length for the requested release label.
 
+## Resolution
+
+The catalog no longer skips a stretch of a generation's history. The per-generation tables in
+`services/service-com-amazonaws-emr-elasticmapreduce/src/state/release_catalog.rs` jumped from the
+Amazon Linux 2 generation's 2025-09 release straight to its 2024-12 one, which is what shifted every
+slot below that stretch; the releases of that stretch are now in the table (and two releases of the
+Amazon Linux 2023 generation's own thin stretch with them), so the Amazon Linux 2 answer carries a
+release of every quarter from the release `OSRelease$Label`'s doc names up to the generation's
+current one, newest first, in the slot each release's own date gives it. The suite
+`tests/all/amazon_linux_catalog_stretches.rs` pins that: it fails on the pre-fix table because
+2025 Q1 and Q2 carried no release at all.
+
+What is NOT resolved, so a later reading of this record is not misled: the replayed step still
+diverges. Its first divergence moved from `$.AvailableOSReleases[12]` to `[15]` — every label this
+report's evidence names is now served — and the remaining slots are recorded Amazon Linux release
+labels this emulator holds no published label for (the rest of the 2025 stretch and a few of 2024).
+They are not derivable: the model does not enumerate the catalog, so each one is a release-note
+label that has to be read from a published source. The Amazon Linux 2023 table is likewise still
+thinner than the Amazon Linux 2 one across 2026. Both are catalog-data gaps, not defects in the
+handler, the ordering or the serializer, which derive the answer from these tables.
+
 ## Steps to Reproduce
 1. Boot the emulator from this checkout and replay the wire corpus (replay_wire_corpus).
 2. Replay fixture elasticmapreduce-release-label-and-instance-type-catalog, step task#2: an EMR DescribeReleaseLabel call for the fixture's release label.

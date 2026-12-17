@@ -43,16 +43,28 @@ struct Offered {
 /// release of the generation's early years and one of the releases it published most
 /// recently), the family the Amazon EMR release is labelled by (the
 /// `emr-<major>.<minor>.<patch>` series, a pre-GA label, the Spark family) and whether the
-/// revision a label ends in is the first one of its day.
+/// revision a label ends in is the first one of its day. Every STRETCH of each generation's
+/// history is covered, including the ones a reading of the notes had skipped.
 const OFFERED: &[Offered] = &[
     Offered { release: "emr-6.15.0", os_release: "2.0.20251121.0" },
     Offered { release: "emr-6.15.0", os_release: "2.0.20230320.0" },
     Offered { release: "emr-5.30.0", os_release: "2.0.20240306.2" },
     Offered { release: "emr-5.36.2", os_release: "2.0.20260515.0" },
+    // The stretch between the generation's most recent releases and the year before
+    // them, which the catalog used to jump.
+    Offered { release: "emr-6.15.0", os_release: "2.0.20251208.0" },
+    Offered { release: "emr-6.15.0", os_release: "2.0.20250818.2" },
+    Offered { release: "emr-5.36.2", os_release: "2.0.20250414.0" },
+    Offered { release: "emr-6.1.0", os_release: "2.0.20250116.0" },
+    Offered { release: "emr-5.30.0", os_release: "2.0.20241001.0" },
     // A pre-GA label names a release of the series, and so the same generation.
     Offered { release: "emr-6.0.0-beta", os_release: "2.0.20241217.0" },
     Offered { release: "emr-7.0.0", os_release: "2023.6.20241010.0" },
     Offered { release: "emr-7.9.0", os_release: "2023.5.20240722.0" },
+    // The other generation's own stretches, the newer ones of them likewise restored.
+    Offered { release: "emr-7.9.0", os_release: "2023.8.20251104.0" },
+    Offered { release: "emr-7.0.0", os_release: "2023.7.20250603.0" },
+    Offered { release: "emr-7.5.0", os_release: "2023.3.20240108.0" },
     // The Spark family is labelled with a prefix of its own and is built on the generation
     // its version falls in.
     Offered { release: "emr-spark-8.0.0", os_release: "2023.3.20240219.0" },
@@ -88,7 +100,11 @@ const RECENT_BUILD_DATE: u32 = 20251121;
 /// Releases of the generation whose answers must all lead with its current release, spanning
 /// the series' first release built on Amazon Linux 2, a release well inside the 6.x series
 /// and a pre-GA label.
-const AMAZON_LINUX_2_RELEASES: &[&str] = &["emr-5.30.0", "emr-6.15.0", "emr-6.0.0-beta"];
+///
+/// `pub(crate)` so the suite that asserts the catalog's coverage across that generation's
+/// history (`tests/all/amazon_linux_catalog_stretches.rs`) reads the SAME releases rather
+/// than keeping a copy of them.
+pub(crate) const AMAZON_LINUX_2_RELEASES: &[&str] = &["emr-5.30.0", "emr-6.15.0", "emr-6.0.0-beta"];
 
 /// THE RULE where a client reads it: the first entry is the Amazon Linux release the
 /// generation publishes now, so pinning the head of the answer pins a release the service
