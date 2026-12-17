@@ -35,7 +35,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The awsQuery form encoder and the XML element readers this crate writes ONCE
 // (`tests/all/query_wire.rs`): "Nothing new should write another one — call this module."
-use super::query_wire::{elements, form_encode, opt_element, outputs_of};
+use super::query_wire::{
+    elements, form_encode, members_of, opt_element, outputs_of, physical_ids_of,
+};
 
 /// How long a stack operation is given to reach its terminal status. GENEROUS: what is waited
 /// for is the CONDITION (the status the stack reports), polled until it holds, so the only
@@ -408,6 +410,210 @@ async fn a_replaced_resource_hands_its_dependent_the_identity_of_the_replacement
              {status} with {function}"
         );
     }
+}
+
+/// RULE: a stack update that states a create-only property of one resource differently replaces
+/// THAT resource alone, and the replacement is created with every reference its declaration
+/// carries resolved to the identity IN FORCE for the resource referenced — a sibling the update
+/// leaves untouched keeps the identity its own create minted — so the replacement is created
+/// against a resource its owning service already holds and the deployment converges.
+///
+/// Here the create-only property is the FUNCTION's `Name` (no CloudFront call renames a
+/// function) and the untouched sibling is the key value store it associates by `Fn::GetAtt`.
+#[tokio::test]
+async fn a_renamed_function_is_replaced_against_the_store_the_stack_already_holds() {
+    // The rows differ along what the update asks for beside the rename, and whether the function
+    // carries a published stage that holds the association too.
+    let rows: [(&str, bool, bool); 4] = [
+        ("the rename alone, on a published function", false, true),
+        ("the rename and the function's code, published", true, true),
+        ("the rename alone, on an unpublished function", false, false),
+        (
+            "the rename and the function's code, unpublished",
+            true,
+            false,
+        ),
+    ];
+
+    for (position, (case, change_code, publish)) in rows.into_iter().enumerate() {
+        let router = build_router();
+        let store = format!("store-the-rename-keeps-{position}");
+        let before = format!("function-before-the-rename-{position}");
+        let after = format!("function-after-the-rename-{position}");
+        let stack_name = format!("cloudfront-renamed-function-{position}");
+        let (status, created) = cloudformation(
+            &router,
+            "CreateStack",
+            &[
+                ("StackName", &stack_name),
+                (
+                    "TemplateBody",
+                    &function_and_store_template(&before, &store, FUNCTION_CODE, publish),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {created}"
+        );
+        let described = settled_stack(&router, &stack_name, case).await;
+        assert_eq!(
+            opt_element(&described, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the stack to reach CREATE_COMPLETE, got {described}"
+        );
+        let store_arn = outputs_of(&described)
+            .get("StoreArn")
+            .unwrap_or_else(|| panic!("case {case:?}: expected the output StoreArn, got {described}"))
+            .clone();
+        let replaced = stack_resources(&router, &stack_name)
+            .await
+            .get("Fn")
+            .unwrap_or_else(|| panic!("case {case:?}: expected the stack to report the function"))
+            .clone();
+
+        let (status, updated) = cloudformation(
+            &router,
+            "UpdateStack",
+            &[
+                ("StackName", &stack_name),
+                (
+                    "TemplateBody",
+                    &function_and_store_template(
+                        &after,
+                        &store,
+                        if change_code {
+                            UPDATED_FUNCTION_CODE
+                        } else {
+                            FUNCTION_CODE
+                        },
+                        publish,
+                    ),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with body {updated}"
+        );
+        let settled = settled_stack(&router, &stack_name, case).await;
+        assert_eq!(
+            opt_element(&settled, "StackStatus").as_deref(),
+            Some("UPDATE_COMPLETE"),
+            "case {case:?}: expected the renaming update to converge, got {settled} with the \
+             reasons {:?}",
+            event_reasons(&router, &stack_name).await
+        );
+
+        // The replacement carries the association the declaration states, naming the store the
+        // update left untouched...
+        let path = if publish {
+            format!("/2020-05-31/function/{after}/describe?Stage=LIVE")
+        } else {
+            format!("/2020-05-31/function/{after}/describe")
+        };
+        let (status, function) = cloudfront(&router, &path).await;
+        assert_eq!(
+            (
+                status,
+                elements(&function, "KeyValueStoreARN")
+                    .first()
+                    .map(String::as_str)
+            ),
+            (200, Some(store_arn.as_str())),
+            "case {case:?}: expected the replacement to associate the store the stack holds, got \
+             {status} with {function}"
+        );
+        // ...the stack publishes the replacement's own ARN...
+        assert_eq!(
+            outputs_of(&settled).get("FunctionRef").map(String::as_str),
+            elements(&function, "FunctionARN").first().map(String::as_str),
+            "case {case:?}: expected the stack to publish the replacement's ARN, got {settled} \
+             and {function}"
+        );
+        // ...under a new physical id, the identity CloudFront minted for the replacement...
+        let identity = stack_resources(&router, &stack_name)
+            .await
+            .get("Fn")
+            .unwrap_or_else(|| panic!("case {case:?}: expected the stack to report the function"))
+            .clone();
+        assert_ne!(
+            identity, replaced,
+            "case {case:?}: expected the rename to replace the function, got the identity it had"
+        );
+        assert_eq!(
+            Some(identity.as_str()),
+            elements(&function, "FunctionARN").first().map(String::as_str),
+            "case {case:?}: expected the reported identity to be the replacement's own ARN, got \
+             {function}"
+        );
+        // ...the function the rename replaced is retired, with one DELETE_COMPLETE event for the
+        // identity it had...
+        let retired = delete_complete_events(&router, &stack_name, "Fn").await;
+        assert_eq!(
+            retired,
+            vec![replaced.clone()],
+            "case {case:?}: expected exactly one DELETE_COMPLETE for the replaced function"
+        );
+        // ...and CloudFront answers the name it was created under with the sentence it words a
+        // function that does not exist with.
+        let (status, gone) =
+            cloudfront(&router, &format!("/2020-05-31/function/{before}/describe")).await;
+        assert_eq!(
+            (status, opt_element(&gone, "Code").as_deref()),
+            (404, Some("NoSuchFunctionExists")),
+            "case {case:?}: expected the replaced function to be gone, got {status} with {gone}"
+        );
+        assert_eq!(
+            opt_element(&gone, "Message").as_deref(),
+            Some(NO_SUCH_FUNCTION_EXISTS),
+            "case {case:?}: expected CloudFront's own sentence, got {gone}"
+        );
+    }
+}
+
+/// The sentence CloudFront words a function that does not exist with
+/// (`NoSuchFunctionExists`, HTTP 404), spelled out here so a wrong constant in the service
+/// crate cannot make the assertion above pass.
+const NO_SUCH_FUNCTION_EXISTS: &str = "The specified function does not exist.";
+
+/// The stack's resources as the logical-id -> physical-id map a client reads them as.
+async fn stack_resources(
+    router: &MultiServiceRouter,
+    stack_name: &str,
+) -> BTreeMap<String, String> {
+    let (status, described) =
+        cloudformation(router, "DescribeStackResources", &[("StackName", stack_name)]).await;
+    assert_eq!(
+        status, 200,
+        "expected HTTP 200 from DescribeStackResources, got {status} with body {described}"
+    );
+    physical_ids_of(&described)
+}
+
+/// The physical id of every `DELETE_COMPLETE` event the stack carries for `logical_id`, in
+/// document order — what a client reads to see which resource a replacement retired.
+async fn delete_complete_events(
+    router: &MultiServiceRouter,
+    stack_name: &str,
+    logical_id: &str,
+) -> Vec<String> {
+    let (status, events) =
+        cloudformation(router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
+    assert_eq!(
+        status, 200,
+        "expected HTTP 200 from DescribeStackEvents, got {status} with body {events}"
+    );
+    members_of(&events)
+        .into_iter()
+        .filter(|event| {
+            opt_element(event, "LogicalResourceId").as_deref() == Some(logical_id)
+                && opt_element(event, "ResourceStatus").as_deref() == Some("DELETE_COMPLETE")
+        })
+        .filter_map(|event| opt_element(event, "PhysicalResourceId"))
+        .collect()
 }
 
 /// One row of the table.
