@@ -306,6 +306,33 @@ impl ReadMessage {
     /// there is no client address to report.
     pub fn row(&self, delivery: &DeliveredMessage, source_arn: &str) -> Row {
         Row {
+            ingress_point_id: Some(delivery.ingress_point_id.clone()),
+            sender_hostname: delivery.helo.clone(),
+            envelope: Some(Envelope {
+                helo: delivery.helo.clone(),
+                from: Some(delivery.mail_from.clone()),
+                to: Some(delivery.recipients.clone()),
+            }),
+            source_arn: Some(source_arn.to_string()),
+            ..self.header_fields_row()
+        }
+    }
+
+    /// What the DOCUMENT alone says about this message, as the modelled `Row` reports it: the
+    /// header fields of `Row$Date`, `Row$To`, `Row$From`, `Row$Cc`, `Row$Subject`,
+    /// `Row$MessageId`, `Row$ReceivedHeaders`, `Row$InReplyTo`, `Row$ReplyTo`,
+    /// `Row$References`, `Row$XMailer`, `Row$XOriginalMailer` and `Row$XPriority`, and
+    /// `Row$HasAttachments`.
+    ///
+    /// Everything else a `Row` carries is about how the message REACHED the archive, which the
+    /// path that archived it states: a delivery to an ingress endpoint fills it from the
+    /// envelope the sender stated ([`Self::row`]), and a send through a configuration set that
+    /// archives from what the SES API accepted
+    /// ([`super::configuration_set_archiving::archive_sent_message`]) — so the document is read
+    /// into a `Row` ONCE and neither path can report the same message's header fields
+    /// differently.
+    pub fn header_fields_row(&self) -> Row {
+        Row {
             date: self.header(DATE_HEADER).map(str::to_string),
             to: self.header(TO_HEADER).map(str::to_string),
             from: self.header(FROM_HEADER).map(str::to_string),
@@ -320,14 +347,6 @@ impl ReadMessage {
             x_mailer: self.header(X_MAILER_HEADER).map(str::to_string),
             x_original_mailer: self.header(X_ORIGINAL_MAILER_HEADER).map(str::to_string),
             x_priority: self.header(X_PRIORITY_HEADER).map(str::to_string),
-            ingress_point_id: Some(delivery.ingress_point_id.clone()),
-            sender_hostname: delivery.helo.clone(),
-            envelope: Some(Envelope {
-                helo: delivery.helo.clone(),
-                from: Some(delivery.mail_from.clone()),
-                to: Some(delivery.recipients.clone()),
-            }),
-            source_arn: Some(source_arn.to_string()),
             ..Row::default()
         }
     }

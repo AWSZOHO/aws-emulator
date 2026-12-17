@@ -186,18 +186,16 @@ fn archive_message(
     if !archived_into.insert(archive_id.clone()) {
         return ArchiveActionOutcome::Archived(None);
     }
-    let archived_message_id = store.mint_archived_message_id(now_millis);
-    let record = ArchivedMessageRecord {
-        archived_message_id: archived_message_id.clone(),
-        archive_id: archive_id.clone(),
-        received_at_millis: now_millis,
-        metadata: read.row(delivery, source_arn),
-        content: Some(read.content()),
-    };
-    store
-        .archived_messages
-        .insert(archived_message_id.clone(), record);
-    evict_past_the_archive_bound(store, &archive_id);
+    // Stored through the ONE writer of the archived-message table, which the send path of a
+    // configuration set that archives writes through too
+    // ([`super::configuration_set_archiving::deposit`]).
+    let archived_message_id = super::configuration_set_archiving::deposit(
+        store,
+        &archive_id,
+        read.row(delivery, source_arn),
+        read.content(),
+        now_millis,
+    );
     ArchiveActionOutcome::Archived(Some(archived_message_id))
 }
 
@@ -215,39 +213,6 @@ fn resolve_target_archive(
             .find(|archive| archive.archive_arn == target || archive.archive_name == target)
     })?;
     (resolved.archive_state == ARCHIVE_STATE_ACTIVE).then(|| resolved.archive_id.clone())
-}
-
-/// Drop the oldest messages of `archive_id` while it holds more than
-/// [`MAX_ARCHIVED_MESSAGES_PER_ARCHIVE`].
-///
-/// The live window this store keeps per archive: the message that has just arrived is the one
-/// kept, and the oldest is the one dropped, so an archive a sender keeps delivering to holds
-/// the most recent mail rather than growing without limit.
-fn evict_past_the_archive_bound(
-    store: &mut ComAmazonawsMailmanagerMailmanagersvcState,
-    archive_id: &str,
-) {
-    let mut held: Vec<(i64, String)> = store
-        .archived_messages
-        .values()
-        .filter(|message| message.archive_id == archive_id)
-        .map(|message| {
-            (
-                message.received_at_millis,
-                message.archived_message_id.clone(),
-            )
-        })
-        .collect();
-    if held.len() <= MAX_ARCHIVED_MESSAGES_PER_ARCHIVE {
-        return;
-    }
-    // Oldest first, and two messages received in the same millisecond are ordered by their id,
-    // so the window drops one stable sequence of messages.
-    held.sort();
-    let over = held.len() - MAX_ARCHIVED_MESSAGES_PER_ARCHIVE;
-    for (_received_at, archived_message_id) in held.into_iter().take(over) {
-        store.archived_messages.remove(&archived_message_id);
-    }
 }
 
 /// Whether `rule` applies to `recipient`: every condition holds and no "unless condition"

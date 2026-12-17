@@ -215,9 +215,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // instead of holding one of its own.
             suppression_options: record.suppression_options.clone(),
             vdm_options: record.vdm_options.clone(),
-            // The MailManager archive a set sends to is a resource no implemented
-            // operation keeps, so no set holds one.
-            archiving_options: None,
+            // The Mail Manager archive the set deposits every message sent through it into,
+            // reported only where the set is bound to one — the same projection every write
+            // of the member goes through.
+            archiving_options: record.archiving_options(),
             message_security_options: record.message_security_options.clone(),
         })
     }

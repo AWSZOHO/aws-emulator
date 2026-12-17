@@ -67,6 +67,9 @@ mod identity_policy_rules;
 /// The S/MIME certificate an identity's association names, resolved against the service
 /// that holds it.
 mod identity_certificates;
+/// The Mail Manager archive a configuration set's archiving options name, resolved against
+/// the service that holds it, and the deposit a send through such a set makes into it.
+mod mail_manager_archiving;
 /// The account's VDM metric series, which a metric query reports and a metrics export
 /// writes into its file.
 mod metric_series;
@@ -130,6 +133,7 @@ pub use export_file::*;
 pub use export_job::*;
 pub use identity_policy_rules::*;
 pub use identity_certificates::*;
+pub use mail_manager_archiving::*;
 pub use metric_series::*;
 pub use minted_ids::*;
 pub use pricing::*;

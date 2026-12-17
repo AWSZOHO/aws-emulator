@@ -637,6 +637,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|set_name| store.configuration_sets.get(set_name))
             .map(|set| set.event_destinations.values().cloned().collect())
             .unwrap_or_default();
+        // The Mail Manager archive the set the message named deposits every message sent
+        // through it into, read under the same lock: a set bound to no archive holds none.
+        let archive_arn = published
+            .configuration_set_name
+            .as_deref()
+            .and_then(|set_name| store.configuration_sets.get(set_name))
+            .and_then(|set| set.archive_arn.clone());
         let publication = event_publication::notification::PublishedSend {
             account_id: crate::state::CallerScope::of(ctx.parts())
                 .account_id
@@ -677,6 +684,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     accepted_at: now,
                 },
             );
+            // And a message sent through a configuration set that names a Mail Manager
+            // archive is ARCHIVED into it: "when you send email using the configuration set,
+            // the message will be archived", so the accepted document is handed to the
+            // service that holds the archive, the same way it is handed to the receive path
+            // above and with nothing this call answers depending on it. A set bound to no
+            // archive deposits nothing.
+            if let Some(archive_arn) = archive_arn.as_deref() {
+                crate::state::archive_sent_message(
+                    &*self.engine,
+                    archive_arn,
+                    &crate::state::ArchivedSend {
+                        sender: &sender,
+                        recipients: &addressed,
+                        message: delivered,
+                        accepted_at: now,
+                    },
+                );
+            }
         }
 
         Ok(SendEmailOutput {

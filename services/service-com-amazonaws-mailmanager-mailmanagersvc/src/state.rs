@@ -12,6 +12,10 @@
 /// encrypt an archive's mail under — the question KMS, which owns keys, answers.
 pub mod archive_encryption_key;
 
+/// Mail an Amazon SES surface SENT through a configuration set that archives into one of this
+/// account's archives, and the one writer every archived copy is stored through.
+pub mod configuration_set_archiving;
+
 /// The SMTP socket an ingress endpoint receives mail on, and the address it publishes as its
 /// `ARecord`.
 pub mod ingress_plane;
@@ -1442,8 +1446,11 @@ pub struct ComAmazonawsMailmanagerMailmanagersvcState {
     /// archive search searches.
     ///
     /// Ordered and keyed exactly as [`Self::archive_searches`] is, and written by mail
-    /// ARRIVING in an archive: the rule set an ingress endpoint accepted a message through
-    /// archives it ([`rule_set_execution::deliver_message`]), and nothing else does. An
+    /// REACHING an archive, through the one writer both ways go through
+    /// ([`configuration_set_archiving::deposit`]): the rule set an ingress endpoint accepted a
+    /// message through archives it ([`rule_set_execution::deliver_message`]), and a send
+    /// through an SES configuration set that archives deposits it
+    /// ([`configuration_set_archiving::archive_sent_message`]). An
     /// archive nothing has been archived into holds none, which is a search that matches zero
     /// messages and not a failure. Bounded per archive by
     /// [`MAX_ARCHIVED_MESSAGES_PER_ARCHIVE`], and by the archives it belongs to: a message of

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateConfigurationSet
-//! Stores a configuration set under the name the request names, with the delivery,
+//! Stores a configuration set under the name the request names, with the archiving, delivery,
 //! reputation, sending, suppression, tracking, VDM and message-security options it
 //! carried, and the tags. This is the ONLY file to touch for this operation.
 //!
@@ -167,8 +167,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The Region the call executes in, which is the Region whose email identities
-        // prove ownership of a custom tracking domain this set may serve redirects from.
+        // The Region the call executes in: the Region whose email identities prove ownership
+        // of a custom tracking domain this set may serve redirects from, and the Region a Mail
+        // Manager archive this set archives into has to be in.
         let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // The engine is not the shared in-memory engine, so this service has no
@@ -184,20 +185,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(crate::state::configuration_set_name_invalid(
                 &name,
             )));
-        }
-
-        // A member that selects a resource no implemented operation of this emulator
-        // keeps: the archive `ArchiveArn` names lives in MailManager. A request that
-        // names one is answered as unwritten rather than accepted as if the member had
-        // not been sent.
-        if input
-            .archiving_options
-            .as_ref()
-            .is_some_and(|options| options.archive_arn.is_some())
-        {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "CreateConfigurationSet with ArchivingOptions.ArchiveArn",
-            ));
         }
 
         // Every enum-valued member carries one of its own modelled values; the value
@@ -254,6 +241,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.vdm_options =
                 Some(crate::state::configuration_set_vdm_options(options).map_err(bad_request)?);
         }
+        // `ArchivingOptions$ArchiveArn` names "the MailManager archive where the Amazon SES
+        // API v2 will archive sent emails", so the set is bound to the archive the ARN
+        // addresses and every send through it deposits there. The structure may state the
+        // member or not: one that states none binds no archive, exactly as every other option
+        // structure of this request that states nothing leaves the set holding nothing.
+        record.archive_arn = input
+            .archiving_options
+            .and_then(|options| options.archive_arn);
         record.message_security_options = input.message_security_options;
         record.tags = input
             .tags
@@ -290,6 +285,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(bad_request(crate::state::sending_pool_does_not_exist(
                     pool_name,
                 )));
+            }
+        }
+        // `ArchivingOptions$ArchiveArn` names a MAIL MANAGER archive, which is another
+        // service's resource: the ARN's own pattern says only that the value is shaped like
+        // one, so whether it names an archive this Region can deposit into is asked of the
+        // service that holds archives ([`crate::state::archive_destination_refusal`]) and the
+        // sentence is that one reading's, shared with every other write of the member. Read
+        // like the sending pool above — the archive is a PARAMETER of this request rather than
+        // the resource it addresses, so it is asked after the name this create would take is
+        // resolved and before the slice's own ceiling — and nothing is stored under this set's
+        // name when it refuses.
+        if let Some(archive_arn) = record.archive_arn.as_deref() {
+            if let Some(refusal) =
+                crate::state::archive_destination_refusal(&*self.engine, &region, archive_arn)
+            {
+                return Err(bad_request(refusal));
             }
         }
         // `TrackingOptions$CustomRedirectDomain` is the domain the set would serve its own

@@ -369,6 +369,12 @@ pub struct ConfigurationSetRecord {
     pub suppression_options: Option<crate::ops::types::SuppressionOptions>,
     /// `VdmOptions`, as supplied.
     pub vdm_options: Option<crate::ops::types::VdmOptions>,
+    /// `ArchivingOptions$ArchiveArn`: the Mail Manager archive every message sent through
+    /// this set is deposited into, as the write that bound it supplied the ARN — and which
+    /// that write resolved against the service that holds the archive
+    /// ([`crate::state::archive_destination_refusal`]). A set that archives nowhere holds
+    /// nothing here, and a send through it deposits nothing.
+    pub archive_arn: Option<String>,
     /// `MessageSecurityOptions`, as supplied.
     pub message_security_options: Option<crate::ops::types::MessageSecurityOptions>,
     /// Tags, in the order they were supplied.
@@ -421,6 +427,9 @@ impl ConfigurationSetRecord {
             sending_enabled: true,
             suppression_options: None,
             vdm_options: None,
+            // A set archives only where a caller names the archive it archives into, so a
+            // newly created set that named none deposits nowhere.
+            archive_arn: None,
             message_security_options: None,
             tags: Vec::new(),
             // A set publishes events only where a caller attaches a destination to
@@ -449,6 +458,20 @@ impl ConfigurationSetRecord {
         crate::ops::types::SendingOptions {
             sending_enabled: self.sending_enabled,
         }
+    }
+
+    /// The modelled `ArchivingOptions` view of this record, reported only where the set names
+    /// an archive at all: a set that archives nowhere carries no such structure, exactly as a
+    /// set that configures no suppression or VDM preferences carries none of those.
+    ///
+    /// One projection shared by every operation that reports a set's archiving options, so a
+    /// write and the read after it cannot disagree.
+    pub fn archiving_options(&self) -> Option<crate::ops::types::ArchivingOptions> {
+        self.archive_arn
+            .as_ref()
+            .map(|archive_arn| crate::ops::types::ArchivingOptions {
+                archive_arn: Some(archive_arn.clone()),
+            })
     }
 
     /// The modelled `TagList` view of this record's tags.

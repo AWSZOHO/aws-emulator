@@ -695,6 +695,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The counter is a view of the log these sends just extended, so settling
         // recomputes it from the log rather than keeping the tally above.
         store.settle(now);
+        // The Mail Manager archive the set this call named deposits every message sent
+        // through it into, read under the same lock: every entry of one call goes through the
+        // one configuration set, so the binding is read once rather than per message.
+        let archive_arn = input
+            .configuration_set_name
+            .as_deref()
+            .and_then(|set_name| store.configuration_sets.get(set_name))
+            .and_then(|set| set.archive_arn.clone());
         // RELEASE the lock before the events are published: each publication reaches the
         // service that owns the destination through this same emulator, and every message
         // it reports is already recorded.
@@ -720,6 +728,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     accepted_at: now,
                 },
             );
+            // And each of them is ARCHIVED where the set this call named binds a Mail Manager
+            // archive: a bulk send archives every message it accepted, exactly as a single
+            // send archives its own ([`crate::state::archive_sent_message`]).
+            if let Some(archive_arn) = archive_arn.as_deref() {
+                crate::state::archive_sent_message(
+                    &*self.engine,
+                    archive_arn,
+                    &crate::state::ArchivedSend {
+                        sender: &from,
+                        recipients,
+                        message,
+                        accepted_at: now,
+                    },
+                );
+            }
         }
 
         Ok(SendBulkEmailOutput {
