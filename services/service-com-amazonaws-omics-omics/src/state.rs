@@ -1418,7 +1418,7 @@ impl ReadSet {
     /// One rule for every place a file of this read set is addressed by a name this service
     /// DERIVES — its `s3Uri` inside the store's access point, and the key an export writes a
     /// file no import named to — so one such file has one name wherever it appears
-    /// ([`read_set_file_name`]).
+    /// ([`read_set_file_name`], reached through [`read_set_stored_file_name`]).
     pub fn addressed_as(&self) -> String {
         if self.name.is_empty() {
             self.id.clone()
@@ -1460,9 +1460,10 @@ pub struct ReadSetSource {
     /// from no object at all.
     ///
     /// Kept because the name a file was imported under is the name HealthOmics addresses
-    /// that file by wherever it writes it back out — the per-source key a read set export
-    /// job writes it to — and it is the only link from an exported object back to the
-    /// source file the import read.
+    /// that file by WHEREVER it appears ([`read_set_stored_file_name`]) — the last segment
+    /// of its `s3Uri` inside the sequence store's access point, and the per-source key a
+    /// read set export job writes it to — and it is the only link from a stored or exported
+    /// object back to the source file the import read.
     pub source_file_name: String,
 }
 

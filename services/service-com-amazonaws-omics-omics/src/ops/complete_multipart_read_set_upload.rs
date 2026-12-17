@@ -478,10 +478,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &bucket_alias,
                 &upload.sequence_store_id,
                 &read_set_id,
-                &upload.name,
-                &file.part_source,
-                &upload.source_file_type,
-                &file.content,
+                // The name this file is addressed by: an upload read no object for it, so
+                // the one this service derives from the read set, under the same rule every
+                // other read set file is named by.
+                &crate::state::read_set_stored_file_name(
+                    &file.source_file_name,
+                    &upload.name,
+                    &file.part_source,
+                    &upload.source_file_type,
+                    &file.content,
+                ),
             );
             match (upload.source_file_type == crate::state::FILE_TYPE_FASTQ)
                 .then(|| crate::state::fastq_counts(&sequence_data))

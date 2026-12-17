@@ -474,16 +474,11 @@ fn exported_object_key(read_set: &ReadSet, file: &ReadSetSource) -> String {
 /// the object it was imported from, and the name the store itself addresses it by for a
 /// file no import read.
 ///
-/// An imported file keeps the name it arrived under ([`imported_file_name`]) — that name is
-/// the only link from the exported object back to the source the import read, and a
-/// downstream pipeline reconstructs the original file names from it — while a file a direct
-/// upload formed was read from no object, so it is addressed by the name this service
-/// derives for it ([`read_set_file_name`]), the same name it carries inside the store.
+/// The one naming rule every read set file is addressed by ([`read_set_stored_file_name`]),
+/// so an exported object carries the very name the file carries inside the store.
 fn exported_file_name(read_set: &ReadSet, file: &ReadSetSource) -> String {
-    if !file.source_file_name.is_empty() {
-        return file.source_file_name.clone();
-    }
-    read_set_file_name(
+    read_set_stored_file_name(
+        &file.source_file_name,
         &read_set.addressed_as(),
         &file.part_source,
         &read_set.file_type,

@@ -539,14 +539,20 @@ fn imported_read_set(
     let addressed_as = source.name.clone().unwrap_or_else(|| read_set_id.to_string());
     let mut sources = ingested.sources;
     for file in sources.values_mut() {
-        file.s3_uri = read_set_file_s3_uri(
-            &job.bucket_alias,
-            &job.sequence_store_id,
-            read_set_id,
+        // The name this file is addressed by: the name of the object the import read it
+        // from, which is the name it keeps wherever this service addresses it.
+        let file_name = read_set_stored_file_name(
+            &file.source_file_name,
             &addressed_as,
             &file.part_source,
             &source.source_file_type,
             &file.content,
+        );
+        file.s3_uri = read_set_file_s3_uri(
+            &job.bucket_alias,
+            &job.sequence_store_id,
+            read_set_id,
+            &file_name,
         );
     }
     ReadSet {

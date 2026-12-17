@@ -297,31 +297,54 @@ pub fn sequence_store_access_point_arn(region: &str, sequence_store_id: &str) ->
 ///
 /// Every segment comes from the request and the state the read set was formed from — the
 /// alias assigned to the store, the account that holds the store, the store's id, the read
-/// set's id, the name the upload carried, which source file it is and the format's
-/// extension — so the address is the one place that read set's file lives and does not move
-/// between reads.
+/// set's id and the file's own name ([`read_set_stored_file_name`]) — so the address is the
+/// one place that read set's file lives and does not move between reads.
 pub fn read_set_file_s3_uri(
     bucket_alias: &str,
     sequence_store_id: &str,
     read_set_id: &str,
+    file_name: &str,
+) -> String {
+    let account_id = ::engine::emulator_account_id();
+    format!(
+        "s3://{bucket_alias}/{account_id}/{SEQUENCE_STORE_ARN_RESOURCE_PREFIX}{sequence_store_id}\
+         {READ_SET_ARN_INFIX}{read_set_id}/{file_name}"
+    )
+}
+
+/// The NAME one read set file is addressed by WHEREVER this service addresses it: the name
+/// of the object the file was ingested FROM, and the name this service derives for a file
+/// that was ingested from no object at all.
+///
+/// HealthOmics addresses a read set file by the name of the file it holds: a file an import
+/// read out of Amazon S3 keeps the base name of that object ([`imported_file_name`]) — both
+/// as the last segment of its `s3Uri` inside the sequence store's access point and as the
+/// last segment of the key a read set export job writes it back to — so the name the
+/// service reports is the link from the stored object back to the source file the import
+/// read. A file a direct upload formed was read from no object, so it is addressed by the
+/// name this service derives for it ([`read_set_file_name`]).
+///
+/// One rule, stated once, for every place a read set file is named, so one file carries one
+/// name wherever it appears.
+pub fn read_set_stored_file_name(
+    source_file_name: &str,
     read_set_name: &str,
     part_source: &str,
     file_type: &str,
     content: &[u8],
 ) -> String {
-    let account_id = ::engine::emulator_account_id();
-    let file = read_set_file_name(read_set_name, part_source, file_type, content);
-    format!(
-        "s3://{bucket_alias}/{account_id}/{SEQUENCE_STORE_ARN_RESOURCE_PREFIX}{sequence_store_id}\
-         {READ_SET_ARN_INFIX}{read_set_id}/{file}"
-    )
+    if !source_file_name.is_empty() {
+        return source_file_name.to_string();
+    }
+    read_set_file_name(read_set_name, part_source, file_type, content)
 }
 
-/// The NAME of the object one read set file is stored as: the name the read set is
-/// addressed under, which source file it is, and the format's extension.
+/// The NAME of the object one read set file is stored as when no object was ingested for it:
+/// the name the read set is addressed under, which source file it is, and the format's
+/// extension.
 ///
-/// The last segment of [`read_set_file_s3_uri`], stated once because the same file carries
-/// the same name wherever it is addressed — inside the store's own access point, and
+/// The derived half of [`read_set_stored_file_name`], stated once because the same file
+/// carries the same name wherever it is addressed — inside the store's own access point, and
 /// beneath the destination a read set export job writes it to.
 pub fn read_set_file_name(
     read_set_name: &str,
@@ -386,6 +409,130 @@ mod tests {
             .write_all(content)
             .expect("the gzip encoder takes the content");
         encoder.finish().expect("a complete gzip stream")
+    }
+
+    /// RULE: a read set file is addressed by the NAME of the file it holds — the base name
+    /// of the object it was ingested from, whatever the read set is called — and only a file
+    /// ingested from no object at all is addressed by the name this service derives from the
+    /// read set, which is also the last segment of the `s3Uri` that file is reported at.
+    ///
+    /// The rows differ along what the rule generalises over: whether an object was ingested
+    /// for the file at all, which `ReadSetPartSource` it is, how the imported name relates to
+    /// the read set's own name and to the format (a different extension, several extensions,
+    /// no extension, an upper-case name), the source format, whether the read set carries a
+    /// name, and whether the bytes are a gzip stream.
+    #[test]
+    fn a_read_set_file_is_named_by_the_object_it_was_ingested_from() {
+        /// One row: the case, the name the file was imported under, the name the read set is
+        /// addressed by, the file's part source, the format, the bytes, and the name the
+        /// file must be addressed by.
+        struct Row {
+            case: &'static str,
+            source_file_name: &'static str,
+            addressed_as: &'static str,
+            part_source: &'static str,
+            file_type: &'static str,
+            content: Vec<u8>,
+            name: &'static str,
+        }
+        let fastq = b"@r\nAC\n+\n!!\n".to_vec();
+        let rows = vec![
+            Row {
+                case: "an imported FASTQ whose object name is nothing like the read set's",
+                source_file_name: "flowcell9.fastq.gz",
+                addressed_as: "sim2real-probe-omics-fc9",
+                part_source: READ_SET_PART_SOURCE1,
+                file_type: FILE_TYPE_FASTQ,
+                content: gzipped(&fastq),
+                name: "flowcell9.fastq.gz",
+            },
+            Row {
+                case: "its second mate, under the name that mate was imported as",
+                source_file_name: "flowcell9_R2.fastq.gz",
+                addressed_as: "sim2real-probe-omics-fc9",
+                part_source: READ_SET_PART_SOURCE2,
+                file_type: FILE_TYPE_FASTQ,
+                content: gzipped(&fastq),
+                name: "flowcell9_R2.fastq.gz",
+            },
+            Row {
+                case: "an imported name carrying no extension",
+                source_file_name: "flowcell9",
+                addressed_as: "reads",
+                part_source: READ_SET_PART_SOURCE1,
+                file_type: FILE_TYPE_FASTQ,
+                content: fastq.clone(),
+                name: "flowcell9",
+            },
+            Row {
+                case: "an imported name whose extension is not the format's own spelling",
+                source_file_name: "run7.FASTQ",
+                addressed_as: "reads",
+                part_source: READ_SET_PART_SOURCE1,
+                file_type: FILE_TYPE_FASTQ,
+                content: fastq.clone(),
+                name: "run7.FASTQ",
+            },
+            Row {
+                case: "an imported aligned file, under the object's own name",
+                source_file_name: "run7.bam",
+                addressed_as: "3000000001",
+                part_source: READ_SET_PART_SOURCE1,
+                file_type: "BAM",
+                content: b"BAM\x01".to_vec(),
+                name: "run7.bam",
+            },
+            Row {
+                case: "a file no object was ingested for, named from the read set",
+                source_file_name: "",
+                addressed_as: "sample-a",
+                part_source: READ_SET_PART_SOURCE1,
+                file_type: FILE_TYPE_FASTQ,
+                content: fastq.clone(),
+                name: "sample-a_source1.fastq",
+            },
+            Row {
+                case: "that same file held as a gzip stream, whose extension says so",
+                source_file_name: "",
+                addressed_as: "sample-a",
+                part_source: READ_SET_PART_SOURCE2,
+                file_type: FILE_TYPE_FASTQ,
+                content: gzipped(&fastq),
+                name: "sample-a_source2.fastq.gz",
+            },
+            Row {
+                case: "a read set carrying no name, addressed by its own id",
+                source_file_name: "",
+                addressed_as: "3000000001",
+                part_source: READ_SET_PART_SOURCE1,
+                file_type: "CRAM",
+                content: b"CRAM".to_vec(),
+                name: "3000000001_source1.cram",
+            },
+        ];
+        for row in rows {
+            let actual = read_set_stored_file_name(
+                row.source_file_name,
+                row.addressed_as,
+                row.part_source,
+                row.file_type,
+                &row.content,
+            );
+            assert_eq!(
+                actual, row.name,
+                "case {:?}: expected the file to be named {:?}, got {actual:?}",
+                row.case, row.name
+            );
+            // The same name is the last segment of the address the file is reported at,
+            // under the store and read set that hold it.
+            let s3_uri = read_set_file_s3_uri("alias-s3alias", "1000000000", "3000000001", &actual);
+            assert!(
+                s3_uri.ends_with(&format!("/readSet/3000000001/{}", row.name)),
+                "case {:?}: expected the file's s3Uri to end in {:?}, got {s3_uri:?}",
+                row.case,
+                row.name
+            );
+        }
     }
 
     /// RULE, at each bound of the ceiling a caller gives it: the sequence data a staged file
