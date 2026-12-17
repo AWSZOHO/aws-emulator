@@ -177,28 +177,26 @@ pub const RESPONSE_QUALITY_DIFFERENCE_STEP: f64 = 5.0;
 /// server-side bound no matter how many creates a caller issues.
 pub const MAX_PROMPT_ROUTERS_PER_ACCOUNT: usize = 500;
 
-/// What this service answers as its `ValidationException` message for a `CreatePromptRouter`
+/// What this service answers as its `ConflictException` message for a `CreatePromptRouter`
 /// whose `promptRouterName` another router of this account and region already holds.
 ///
-/// A message BUILT FROM THE REQUEST: Amazon Bedrock reports that the resource could not be
-/// created because a prompt router of that NAME is already there, so the fixed text is
-/// `Failed to create the resource because the prompt router with name `, ` already exists.`
-/// and the one variable part is the name the request asked for. It names no id: the sentence
-/// reports the name the caller sent back to it, and nothing of the router holding it.
+/// A message BUILT FROM THE REQUEST AND THE STORE: Amazon Bedrock reports that a router of
+/// that NAME is already there and names the router HOLDING it, so the fixed text is
+/// `A router named `, ` already exists: ` and `.`, the first variable part is the name the
+/// request asked for and the second is the id of the router that holds it — read off that
+/// router's own ARN ([`prompt_router_id_of`]), so a caller is told which resource it collided
+/// with rather than only that it collided.
 ///
 /// The name "must be unique within your Amazon Web Services account in the current region"
 /// (`smithy_query(query="doc",shape="CreatePromptRouterRequest",member="promptRouterName")`),
-/// which is the rule this refusal reports. The refusal itself is the operation's
-/// `ValidationException` (HTTP 400): a name that is already taken is a value of the request
-/// the service cannot accept, which is what Amazon Bedrock was recorded answering for it —
-/// not the `ConflictException` the operation also models, which reports a conflicting change
-/// to a resource rather than an input this service refuses to read.
+/// which is the rule this refusal reports. A create that would duplicate a resource the
+/// account already holds is a CONFLICT with that resource rather than a value the service
+/// cannot read, so it is the operation's `ConflictException` (HTTP 400,
+/// `smithy_query(query="operation",operation="CreatePromptRouter")`) rather than its
+/// `ValidationException`.
 #[must_use]
-pub fn duplicate_prompt_router_message(prompt_router_name: &str) -> String {
-    format!(
-        "Failed to create the resource because the prompt router with name \
-         {prompt_router_name} already exists."
-    )
+pub fn duplicate_prompt_router_message(prompt_router_name: &str, held_by_id: &str) -> String {
+    format!("A router named {prompt_router_name} already exists: {held_by_id}.")
 }
 
 /// What this service answers as its `ValidationException` message for a delete addressing a

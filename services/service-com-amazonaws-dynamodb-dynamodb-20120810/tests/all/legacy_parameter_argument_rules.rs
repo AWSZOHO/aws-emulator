@@ -394,8 +394,8 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Expected": {"a": {"Exists": true}},
             }),
             // The clause is about the EXPECTATION the entry states — `Value` beside `Exists`
-            // — and `Expected` is the member this write states its condition through, so the
-            // clause is counted in the validation envelope, whichever write carried the map.
+            // — and a write that hands over a PAYLOAD counts such a clause in its validation
+            // envelope ([`crate::legacy_expected_shape_envelope`] owns that rule).
             "1 validation error detected: One or more parameter values were invalid: Value must \
              be provided when Exists is true for Attribute: a"
                 .to_string(),

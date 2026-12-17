@@ -363,8 +363,10 @@ const NEEDS_TWO: &str =
 /// The whole message a row earns for `clause`: inside the `<N> validation error(s) detected: `
 /// envelope on the three single-item WRITES, whose legacy condition arrives in `Expected` — the
 /// member a write states its condition through, exactly as its `ConditionExpression` is — and
-/// bare on the two table walks, whose legacy condition narrows a result
-/// ([`crate::legacy_expected_shape_envelope`] owns that rule).
+/// bare on the two table walks, whose legacy condition narrows a result. The member that
+/// COMBINES a map's entries follows the member that way; a clause about one ENTRY of the map
+/// stands on its own whichever operation carried it
+/// ([`crate::legacy_expected_shape_envelope`] owns that one).
 fn stated_by(operation: &str, clause: &str) -> String {
     match operation {
         "PutItem" | "UpdateItem" | "DeleteItem" => format!("{ENVELOPE}{clause}"),

@@ -825,8 +825,8 @@ async fn a_legacy_expected_entry_compares_the_value_it_carries() {
                    "Expected": {"text": entry}}),
         )
         .await;
-        // `Expected` is the member this write states its condition through, so the clause it
-        // earns is counted in the validation envelope
+        // `Expected` is the member this write states its condition through, and a write that
+        // hands over a PAYLOAD counts the clause its entry earns in the validation envelope
         // ([`crate::legacy_expected_shape_envelope`] owns that rule).
         let expected =
             format!("1 validation error detected: One or more parameter values were invalid: {clause}");

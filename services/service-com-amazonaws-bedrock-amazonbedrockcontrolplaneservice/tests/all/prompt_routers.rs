@@ -16,8 +16,8 @@
 //!    out of the stored record, for configurations differing in model count, description,
 //!    tags and routing criteria.
 //! 3. **A name is unique per account per region**, so the second create of a name in one
-//!    region is refused — with `ValidationException` stating that the resource could not be
-//!    created for that name — while the same name in another region is minted.
+//!    region is refused — with `ConflictException` naming the name and the router already
+//!    holding it — while the same name in another region is minted.
 //! 4. **A replayed `clientRequestToken` mints nothing new**, and two distinct tokens mint
 //!    two routers.
 //! 5. **`models` needs at least one entry**, which the model documents but declares no
@@ -482,7 +482,9 @@ async fn a_name_is_unique_per_region() {
             "case {name:?}: the first create must be admitted, got {} {:?}",
             first.status, first.body
         );
-        // The router the name now belongs to is read back out of the refusal below.
+        // The router the name now belongs to, which the refusal below names.
+        let held_by = first.text("promptRouterArn");
+        let held_by_id = held_by.rsplit('/').next().unwrap_or_default().to_string();
 
         let again = create_in_region(&emu, REGION, create_body(name, 5.0)).await;
         assert_eq!(
@@ -492,17 +494,14 @@ async fn a_name_is_unique_per_region() {
         );
         assert_eq!(
             again.error.as_deref(),
-            Some("ValidationException"),
-            "case {name:?}: a create for a name another router holds is refused as the input \
-             it is, got {:?}",
+            Some("ConflictException"),
+            "case {name:?}: a create for a name another router holds conflicts with that \
+             router, got {:?}",
             again.error
         );
-        // The refusal states the name the request asked for, which is the one part of it
-        // taken from the request.
-        let expected = format!(
-            "Failed to create the resource because the prompt router with name {name} already \
-             exists."
-        );
+        // The refusal states the name the request asked for and the id of the router that
+        // holds it, which are its two variable parts.
+        let expected = format!("A router named {name} already exists: {held_by_id}.");
         let stated = again
             .body
             .get("message")

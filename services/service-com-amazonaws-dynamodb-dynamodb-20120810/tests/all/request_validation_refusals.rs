@@ -1373,10 +1373,9 @@ async fn an_expected_entry_states_what_it_expects() {
     .await;
 
     // Each row: the case, the entry, and the clause the service states — `None` where
-    // the entry states a condition the service can decide. Every clause about this map is
-    // stated as its own sentence: the `<N> validation error(s) detected: ` envelope counts
-    // the request validator's findings about the members the model constrains, which an
-    // unreadable entry of this map is not.
+    // the entry states a condition the service can decide. The clause is counted in this
+    // write's `<N> validation error(s) detected: ` envelope, the form the writes that hand
+    // over a payload beside their `Expected` map state such a clause in.
     let rows: Vec<(&str, Value, Option<&str>)> = vec![
         (
             "an entry stating neither Value nor Exists",
@@ -1433,9 +1432,9 @@ async fn an_expected_entry_states_what_it_expects() {
         let stated = refusal(&router, case, "UpdateItem", request).await;
         assert_eq!(
             stated,
-            // `Expected` is the member this write states its condition through, so the clause
-            // is counted in its validation envelope
-            // ([`crate::legacy_expected_shape_envelope`] owns that rule).
+            // `Expected` is the member this write states its condition through, and the
+            // update hands over a payload beside it, so the clause is counted in its
+            // validation envelope ([`crate::legacy_expected_shape_envelope`] owns that rule).
             format!(
                 "1 validation error detected: One or more parameter values were invalid: {clause}"
             ),

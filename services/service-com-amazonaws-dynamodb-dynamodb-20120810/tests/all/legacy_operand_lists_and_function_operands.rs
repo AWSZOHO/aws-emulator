@@ -33,9 +33,9 @@
 //! walks), the comparison (`IN`, `BETWEEN`, `EQ`), the operand types (`S`, `N`, `B`, `SS`)
 //! and the list's length — and every row states the CLAUSE it must earn, which is one sentence
 //! whichever member the condition arrived in; the `<N> validation error(s) detected: ` envelope
-//! around it follows the MEMBER, carried by the `Expected` map a write states its condition
-//! through and by neither legacy filter of a read ([`crate::legacy_expected_shape_envelope`]
-//! owns that rule).
+//! around it follows the write that carried the map — the two that hand over a PAYLOAD count it,
+//! the single-item DELETE and both legacy filters of a READ state it as the sentence it is
+//! ([`crate::legacy_expected_shape_envelope`] owns that rule).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -47,8 +47,9 @@ use crate::table_items::create_active_table;
 /// a key condition on.
 const TABLE: &str = "LegacyOperandLists";
 
-/// The envelope a refusal about a member a write states its intent through carries — its two
-/// expression members, and the legacy `Expected` map beside them.
+/// The envelope a refusal about a member a write states its intent through carries: its two
+/// expression members, and the legacy `Expected` map on the two writes that hand over a
+/// payload beside it.
 const ENVELOPE: &str = "1 validation error detected: ";
 
 /// The message a conditional write's refusal carries, which is what a control row asserts

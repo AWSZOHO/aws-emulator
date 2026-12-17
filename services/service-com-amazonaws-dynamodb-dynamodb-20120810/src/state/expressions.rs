@@ -2939,20 +2939,6 @@ fn without_empty_echo(error: RequestError) -> RequestError {
     }
 }
 
-/// One clause taken back out of the validation envelope [`validation_message`] put it
-/// in: the inverse of that rendering, for a surface that states its clauses bare.
-fn without_envelope(error: RequestError) -> RequestError {
-    const ONE_CLAUSE: &str = "1 validation error detected: ";
-    match error {
-        RequestError::Validation(message) => RequestError::Validation(
-            message
-                .strip_prefix(ONE_CLAUSE)
-                .map_or(message.clone(), str::to_string),
-        ),
-        other => other,
-    }
-}
-
 /// One clause stated INSIDE the `<N> validation error(s) detected: ` envelope
 /// [`validation_message`] renders, for a surface whose refusals carry it.
 ///
@@ -2980,6 +2966,20 @@ fn already_enveloped(message: &str) -> bool {
                 && count.bytes().all(|byte| byte.is_ascii_digit())
                 && (rest.starts_with(" detected: ") || rest.starts_with("s detected: "))
         })
+}
+
+/// One clause taken back out of the validation envelope [`validation_message`] put it
+/// in: the inverse of that rendering, for a surface that states its clauses bare.
+fn without_envelope(error: RequestError) -> RequestError {
+    const ONE_CLAUSE: &str = "1 validation error detected: ";
+    match error {
+        RequestError::Validation(message) => RequestError::Validation(
+            message
+                .strip_prefix(ONE_CLAUSE)
+                .map_or(message.clone(), str::to_string),
+        ),
+        other => other,
+    }
 }
 
 /// The TOTAL members every collection inside `value` carries, summed — the stricter of

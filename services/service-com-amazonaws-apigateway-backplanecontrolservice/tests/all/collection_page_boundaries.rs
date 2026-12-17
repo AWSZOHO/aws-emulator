@@ -223,23 +223,23 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
 
     // Rows are `(query, the addresses the page reports, the cursor it reached)`.
     // They span the page sizes a limited read cuts the collection at, each filter the
-    // request may narrow it by, and a cursor the collection is resumed after.
+    // request may narrow it by, and a cursor the collection is resumed at.
     let rows: Vec<(&str, Vec<&str>, Option<&str>)> = vec![
         (
             "limit=1",
             vec!["API::::"],
-            // The last part the page reported, which is where the next page carries on after.
-            Some("API::::"),
+            // The first part the page did NOT report, which is where the next page resumes.
+            Some("METHOD::/pets:GET:"),
         ),
         (
             "limit=2",
             vec!["API::::", "METHOD::/pets:GET:"],
-            Some("METHOD::/pets:GET:"),
+            Some("MODEL:Pet:::"),
         ),
         (
             "limit=3",
             vec!["API::::", "METHOD::/pets:GET:", "MODEL:Pet:::"],
-            Some("MODEL:Pet:::"),
+            Some("RESOURCE::/owners::"),
         ),
         (
             "limit=4",
@@ -249,7 +249,7 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
                 "MODEL:Pet:::",
                 "RESOURCE::/owners::",
             ],
-            Some("RESOURCE::/owners::"),
+            Some("RESOURCE::/pets::"),
         ),
         (
             "limit=6",
@@ -263,15 +263,15 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
             None,
         ),
         // A page cut inside the collection at a cursor the collection itself reported, which
-        // the page carries on AFTER.
+        // the page resumes AT.
         (
             "limit=1&position=MODEL:Pet:::",
-            vec!["RESOURCE::/owners::"],
+            vec!["MODEL:Pet:::"],
             Some("RESOURCE::/owners::"),
         ),
         (
             "limit=2&position=METHOD::/pets:GET:",
-            vec!["MODEL:Pet:::", "RESOURCE::/owners::"],
+            vec!["METHOD::/pets:GET:", "MODEL:Pet:::"],
             Some("RESOURCE::/owners::"),
         ),
         // Narrowed first, then cut: a filtered listing reports the parts of the entities
@@ -281,7 +281,7 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
         (
             "path=/pets&limit=1",
             vec!["METHOD::/pets:GET:"],
-            Some("METHOD::/pets:GET:"),
+            Some("RESOURCE::/pets::"),
         ),
         (
             "path=/pets",
@@ -292,7 +292,7 @@ async fn a_limited_page_of_documentation_parts_holds_the_parts_its_filters_selec
         (
             "locationStatus=DOCUMENTED&limit=2",
             vec!["API::::", "METHOD::/pets:GET:"],
-            Some("METHOD::/pets:GET:"),
+            Some("MODEL:Pet:::"),
         ),
         // The UNDOCUMENTED listing is the API's entities that carry no documentation
         // content: the stored part whose content map is empty, and the entities of this API

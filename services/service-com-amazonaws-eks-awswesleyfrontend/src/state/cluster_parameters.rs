@@ -109,10 +109,11 @@ pub const MIN_LIST_MAX_RESULTS: i64 = 1;
 pub const MAX_LIST_MAX_RESULTS: i64 = 100;
 
 /// The sentence a `maxResults` outside its bounds is refused with: fixed text whose
-/// two numbers are the bounds the model declares for the member, ending in the full
-/// stop this API states it with.
+/// two numbers are the bounds the model declares for the member, and no closing full
+/// stop — the form this API was recorded stating the page-size bound in, on every
+/// listing that publishes the member.
 pub fn max_results_range_message() -> String {
-    format!("maxResults must be a number between {MIN_LIST_MAX_RESULTS} and {MAX_LIST_MAX_RESULTS}.")
+    format!("maxResults needs to be between {MIN_LIST_MAX_RESULTS} and {MAX_LIST_MAX_RESULTS}")
 }
 
 /// The sentence a value outside the control-plane log types is refused with: the
@@ -725,7 +726,7 @@ mod tests {
 
         assert_eq!(
             max_results_range_message(),
-            "maxResults must be a number between 1 and 100.",
+            "maxResults needs to be between 1 and 100",
             "the page-size sentence states the modelled bounds"
         );
 

@@ -42,8 +42,8 @@ use crate::table_items::create_active_table;
 /// The table every row addresses.
 const TABLE: &str = "LegacyExpectedShape";
 
-/// The clause every refusal of a parameter value opens with, which the envelope below is
-/// stated in front of.
+/// The clause every refusal of a parameter value opens with, which is the whole of the
+/// message: a legacy condition entry's refusal carries no count envelope in front of it.
 const INVALID: &str = "One or more parameter values were invalid";
 
 /// The envelope the two writes that hand over a PAYLOAD count such a clause in: `Expected` is

@@ -22,10 +22,12 @@
 //!   client of that document DIALS as given, so it is the address this emulator answers the
 //!   stage at — the endpoint the request reached, and the api's own `execute-api` host for a
 //!   client that resolves AWS's own hosts;
-//! * a 3.0 document's ONE Server Object states "a URL to the target host" of the API, whose
-//!   authority is that same address: the exported definition is what a client generator, a spec
-//!   importer, a contract test and a plain HTTP client dial the API at, so it has to name an
-//!   authority that serves the stage;
+//! * a 3.0 document's ONE Server Object states "a URL to the target host" of the API, and what
+//!   the recorded documents name there is the api's OWN published invoke host —
+//!   `{api-id}.execute-api.{region}.amazonaws.com`, "clients can invoke your API with the
+//!   default https://{api_id}.execute-api.{region}.amazonaws.com endpoint"
+//!   (`RestApi$disableExecuteApiEndpoint`) — whatever address the export request itself
+//!   reached;
 //! * a generated client SDK is bound to the whole invoke URL of the stage at the address the
 //!   request reached, which is the address that client dials.
 //!
@@ -152,6 +154,13 @@ impl Row {
         format!("{api}.execute-api.{}.amazonaws.com", self.region)
     }
 
+    /// The authority an exported 3.0 DEFINITION advertises: the api's own published invoke
+    /// host, whatever address the export request reached, which is what the recorded documents
+    /// name in a Server Object.
+    fn definition_authority(&self, api: &str) -> String {
+        self.execute_api_authority(api)
+    }
+
     /// The address this emulator SERVES the stage at for this row: the endpoint the client
     /// dialled — which a front end states for a request it re-addressed — and the api's own
     /// `execute-api` host for a client that resolves AWS's own hosts.
@@ -191,12 +200,12 @@ impl Row {
     }
 
     /// The URL a reader of the exported 3.0 document resolves once it fills the `{basePath}`
-    /// variable in: the authority this emulator serves the stage at and the stage, with nothing
-    /// in between.
+    /// variable in: the authority the api is published at and the stage, with nothing in
+    /// between.
     fn definition_invoke_url(&self, api: &str) -> String {
         format!(
             "{SCHEME}://{}{}",
-            self.serving_authority(api),
+            self.definition_authority(api),
             self.base_path()
         )
     }
@@ -412,7 +421,7 @@ async fn a_swagger_export_advertises_the_host_the_emulator_serves_the_stage_on()
 }
 
 #[tokio::test]
-async fn an_oas30_export_advertises_the_authority_the_emulator_serves_the_stage_on() {
+async fn an_oas30_export_advertises_the_authority_the_api_is_published_at() {
     for row in rows() {
         let gateway = Gateway::new();
         let api = deployed_api(&row, &gateway).await;
@@ -422,13 +431,13 @@ async fn an_oas30_export_advertises_the_authority_the_emulator_serves_the_stage_
         let url = server["url"].as_str().unwrap_or_default();
         // The `{basePath}` variable stands where the stage goes and carries the stage name as
         // its default, so the url a reader resolves is the stage's own invoke URL on the
-        // authority this emulator answers the stage on, with no path segment of this
-        // emulator's own ahead of the variable.
+        // authority the api is published at, with no path segment of this emulator's own ahead
+        // of the variable.
         assert_eq!(
             url,
-            format!("{SCHEME}://{}/{{basePath}}", row.serving_authority(&api)),
-            "case {:?}: expected the oas30 export to name the authority the stage is served \
-             at, got {document}",
+            format!("{SCHEME}://{}/{{basePath}}", row.definition_authority(&api)),
+            "case {:?}: expected the oas30 export to name the api's own published invoke host, \
+             got {document}",
             row.case
         );
         assert_eq!(
@@ -450,7 +459,6 @@ async fn an_oas30_export_advertises_the_authority_the_emulator_serves_the_stage_
             .split('/')
             .next()
             .unwrap_or_default();
-        assert_reachable_authority(&row, authority, "the oas30 export's server URL");
         // Nothing but the document's own base-path variable stands under the authority: a
         // reader that dials it and appends one base path addresses the API and no addressing
         // of this emulator's own.
@@ -476,7 +484,7 @@ async fn an_oas30_export_advertises_the_authority_the_emulator_serves_the_stage_
         assert_served(
             &row,
             &gateway,
-            &row.serving_authority(&api),
+            &row.definition_authority(&api),
             "the oas30 export",
             &row.base_path(),
         )
@@ -567,10 +575,9 @@ async fn an_exported_definition_advertises_an_authority_and_the_stage_in_every_s
                      exported definition, got {EMULATOR_PATH_NAMESPACE:?} in {document}"
                 );
                 let advertised = match dialect {
-                    // The 3.0 Server Object's url: the authority this emulator serves the
-                    // stage at and the document's own base-path variable, with nothing in
-                    // between.
-                    "oas30" => format!("https://{}/{{basePath}}", row.serving_authority(&api)),
+                    // The 3.0 Server Object's url: the authority the api is published at and
+                    // the document's own base-path variable, with nothing in between.
+                    "oas30" => format!("https://{}/{{basePath}}", row.definition_authority(&api)),
                     // The 2.0 `host`: the bare authority this emulator serves the stage at.
                     _ => row.serving_authority(&api),
                 };
@@ -585,15 +592,14 @@ async fn an_exported_definition_advertises_an_authority_and_the_stage_in_every_s
                 // members, so it is not asserted again here.
             }
         }
-        // The advertised address is served, and both dialects advertise it: the authority this
-        // emulator answers the stage at.
-        assert_served(
-            &row,
-            &gateway,
-            &row.serving_authority(&api),
-            "the exported definition",
-            &row.base_path(),
-        )
-        .await;
+        // Both advertised addresses are served: the authority the api is published at, which
+        // the 3.0 document names, and the one this emulator was reached at, which the 2.0
+        // document names.
+        for (artifact, authority) in [
+            ("the exported 3.0 definition", row.definition_authority(&api)),
+            ("the exported 2.0 definition", row.serving_authority(&api)),
+        ] {
+            assert_served(&row, &gateway, &authority, artifact, &row.base_path()).await;
+        }
     }
 }

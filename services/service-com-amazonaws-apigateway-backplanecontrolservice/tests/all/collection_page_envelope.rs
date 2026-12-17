@@ -12,10 +12,11 @@
 //!
 //! The rules these cases assert, each over a SET of inputs rather than one call:
 //!
-//! * a page reports the cursor the collection REACHED — the LAST element the page reported,
-//!   which is the identifier every other operation of that collection addresses that element
-//!   by — and the page that follows carries on after that element, so a walk hands back every
-//!   element exactly once;
+//! * a page reports the cursor the collection CARRIES ON at — for a collection addressed by an
+//!   identifier this service minted, the LAST element the page reported, so the page that
+//!   follows carries on AFTER it; for the documentation parts of an api, addressed by a LOCATION
+//!   the caller composes, the FIRST element the page did not report, so the page that follows
+//!   resumes AT it — and either way a walk hands back every element exactly once;
 //! * a page the collection holds nothing after reports no cursor, which is what ends a
 //!   walk, and no echoed page size either; a page it does hold something after echoes the
 //!   page size it was CUT to — the requested size held inside the published range — and
@@ -198,14 +199,14 @@ async fn page(gateway: &Gateway, listing: &Listing, query: &str, case: &str) -> 
     answer
 }
 
-/// The cursor that resumes `listing` after the element at `index`, read off a one-at-a-time
+/// The cursor that resumes `listing` at the element at `index`, read off a one-at-a-time
 /// walk of it.
 ///
-/// A page reports the cursor of its own last element, so the only way to hold the cursor of a
-/// position is to be handed it by the page that stopped there — which reads the same whether
+/// A page reports the cursor the collection carries on at, so the only way to hold the cursor of
+/// a position is to be handed it by the page that stopped there — which reads the same whether
 /// the collection is walked by an identifier this service minted or by the element's own
-/// address, so one helper serves both and a case states the position it resumes after rather
-/// than a value it spelled itself.
+/// address, so one helper serves both and a case states the position it resumes at rather than
+/// a value it spelled itself.
 async fn cursor_at(gateway: &Gateway, listing: &Listing, index: usize, case: &str) -> String {
     let mut reported = 0usize;
     let mut cursor: Option<String> = None;
@@ -277,25 +278,21 @@ async fn a_page_reports_the_cursor_the_collection_carries_on_at_and_echoes_the_s
                 );
                 let taken = items.len();
                 walked.extend(listing.cursors[walked.len()..walked.len() + taken].to_vec());
-                // A cursor is reported exactly while the collection CARRIES ON — it names
-                // the LAST element this page reported, and nothing once the walk reached the
-                // end, whether the collection is walked by an identifier this service minted
-                // or by the element's own address.
+                // A cursor is reported exactly while the collection CARRIES ON — it names the
+                // element the walk carries on AT, which for a collection addressed by a minted
+                // identifier is the LAST element this page reported and for the documentation
+                // parts is the FIRST element it did not — and nothing once the walk reached the
+                // end.
                 let carries_on = listing.cursors.get(walked.len());
+                let expected = match *collection {
+                    "GetDocumentationParts" => carries_on.cloned(),
+                    _ => carries_on.and(walked.last()).cloned(),
+                };
                 assert_eq!(
-                    reported.is_some(),
-                    carries_on.is_some(),
-                    "case {case}: round {round} reports a cursor exactly while the collection \
-                     carries on, got {reported:?}"
+                    reported, expected,
+                    "case {case}: round {round} reports the cursor the collection carries on \
+                     at, expected {expected:?}, got {reported:?}"
                 );
-                if let Some(reported) = reported.as_deref() {
-                    assert_eq!(
-                        Some(reported),
-                        walked.last().map(String::as_str),
-                        "case {case}: round {round} reports the cursor of its own last \
-                         element, got {reported:?}"
-                    );
-                }
                 // The echoed page size travels with that cursor: a page the collection
                 // carries on after states the size it was cut to, and the page that ends
                 // the collection echoes nothing.
@@ -363,18 +360,17 @@ async fn a_collection_that_holds_nothing_reports_the_empty_page_member() {
         );
 
         // A collection that HOLDS elements, walked to its last one, ends the walk there:
-        // the page after the second-to-last element reports the last element and no cursor at
-        // all.
+        // the page the collection carries on at the LAST element with reports that element
+        // alone and no cursor at all.
         let gateway = Gateway::new();
         let listing = stand_up(&gateway, collection, 3).await;
-        let case = format!("{collection}(position=<the cursor of the second-to-last element>)");
+        let case = format!("{collection}(position=<the cursor the last element is reached at>)");
         let last = cursor_at(&gateway, &listing, 2, &case).await;
         let answer = page(&gateway, &listing, &format!("position={last}&limit=2"), &case).await;
         assert_eq!(
             page_items(&answer.body, &case).len(),
             1,
-            "case {case}: the page after the second-to-last element holds the last one alone, \
-             got {:?}",
+            "case {case}: that page holds the last element alone, got {:?}",
             answer.body
         );
         assert!(
@@ -538,11 +534,9 @@ async fn documentation_parts_are_ordered_by_the_entity_each_documents_and_cursor
         );
         assert_eq!(
             reported.as_deref(),
-            expected
-                .get(walked.len())
-                .and(walked.last().map(String::as_str)),
-            "case {case}: the cursor a page reports is the location of the last part it \
-             reported, got {reported:?}"
+            expected.get(walked.len()).copied(),
+            "case {case}: the cursor a page reports is the location of the first part it did \
+             not report, got {reported:?}"
         );
         match reported {
             None => break,

@@ -4,12 +4,17 @@
 //! every member one can arrive in.
 //!
 //! The rule under test: the CLAUSE a legacy condition earns belongs to the condition and is one
-//! sentence wherever the condition arrived, while the
-//! `<N> validation error(s) detected: ` envelope around it follows the MEMBER the request states
-//! its intent through — the `Expected` map a single-item write guards its write with is such a
-//! member, exactly as that write's `ConditionExpression` is, so its clauses are counted in the
-//! envelope, and the legacy filters a read narrows its result with (`ScanFilter`, `QueryFilter`)
-//! are not, so theirs are stated bare.
+//! sentence wherever the condition arrived, and WHICH envelope it is reported in follows the
+//! MEMBER the request states its intent through and, on the single-item DELETE, what the clause
+//! is about. A clause about a VALUE the member carried — the documented nesting depth of a value
+//! compared against — is what the request VALIDATOR reports about the members a request states
+//! its intent through, so it is counted in the `<N> validation error(s) detected: ` envelope on
+//! every write that guards itself with the `Expected` map, exactly as that write's
+//! `ConditionExpression` is, and stated bare in the legacy filters a read narrows its result
+//! with (`ScanFilter`, `QueryFilter`). A clause about the SHAPE of an entry — the members it
+//! states its condition through, the comparison it names and the operands it names it over — is
+//! the write's own refusal of the parameter values that entry carried, and the DELETE was
+//! observed stating it bare.
 //!
 //! The rows span what the rule generalises over:
 //!
@@ -164,11 +169,10 @@ fn surfaces(entry: &Value) -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
-/// RULE: one legacy condition entry earns ONE clause whichever member carried it, and that
-/// clause is counted in the validation envelope exactly where the member is one the request
-/// states its intent through.
+/// RULE: one legacy condition entry earns ONE clause whichever member carried it, and the
+/// envelope around it follows the member and, on the delete, the clause's own subject.
 #[tokio::test]
-async fn one_clause_is_counted_on_the_writes_and_stated_bare_on_the_reads() {
+async fn one_clause_is_stated_in_the_envelope_its_subject_follows() {
     let router = seeded().await;
     let before = stored(&router).await;
 

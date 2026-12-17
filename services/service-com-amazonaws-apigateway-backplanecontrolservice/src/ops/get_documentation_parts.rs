@@ -5,10 +5,11 @@
 //! were CREATED for it, each with the `id` the service minted and its content map — in the
 //! order of the ADDRESSES of the entities they document, narrowed by the request's `type`,
 //! `name`, `path` and `locationStatus` filters and cut into a `position`/`limit` page,
-//! with `position` naming the location the collection carries on at and the applied
-//! `limit` echoed beside it. An API entity no part was ever created for is NOT reported by
-//! the default listing or by the `DOCUMENTED` one: those hold the records that exist, not
-//! the entities a caller could document.
+//! with `position` naming the location the collection carries on AT — the address of the
+//! first part this page did not report, which is where a request carrying it RESUMES — and
+//! the applied `limit` echoed beside it. An API entity no part was ever created for is NOT
+//! reported by the default listing or by the `DOCUMENTED` one: those hold the records that
+//! exist, not the entities a caller could document.
 //!
 //! `locationStatus=UNDOCUMENTED` asks the other question — which of the API's entities carry
 //! no documentation CONTENT — so it reports every entity of the API no part was written for
@@ -174,10 +175,11 @@ pub fn location_cursor(location: &DocumentationPartLocation) -> String {
 
 /// The point in the order a `position` cursor names: its segments read back out.
 ///
-/// Every text places — a cursor is read as the address it spells, and one that spells an
-/// address past the collection's last part is the end of the collection — so a cursor the
-/// collection has been walked past is served the page that holds nothing rather than
-/// refused, which is what ends a walk of it.
+/// Every text places — a cursor is read as the address it spells, and the page it names is
+/// the page of parts AT and after that address — so a cursor the collection holds no part at
+/// resolves to the parts after it rather than being refused, and one that spells an address
+/// past the collection's last part is served the page that holds nothing, which is what ends
+/// a walk of it.
 fn cursor_order(cursor: &str) -> LocationOrder {
     let mut segments = cursor.split(CURSOR_SEPARATOR);
     let mut segment = || segments.next().unwrap_or_default().to_string();
@@ -461,10 +463,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .iter()
             .map(|(order, _)| order.cursor())
             .collect();
-        // A cursor names the POSITION the page it came from REACHED — the address of the
-        // last part that page reported — so this page carries on after it, and the cursor of
-        // the collection's last element is the end of the collection and the page that holds
-        // nothing.
+        // A cursor names the POSITION the collection carries on AT — the address of the first
+        // part the page that handed it back did NOT report — so a request carrying one resumes
+        // at the part that address names, and the page that reaches the end of the collection
+        // reports no cursor at all.
         //
         // WHY this listing resolves its cursor by ORDER rather than against the sequence, which
         // is what every other `position`/`limit` collection of this service does
@@ -473,16 +475,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identifier, and that address is one the CALLER composes out of the location members
         // (`<type>:<name>:<path>:<method>:<statusCode>`). A caller may therefore name a point
         // the collection holds no part at — the entity it is about to document, one whose part
-        // it has just deleted — and the window past such a point is the page of parts after it,
-        // which is what a walk of the collection continues at; refusing it would make a cursor
-        // stop resolving because a part moved or was deleted between two pages of one walk
-        // (`crate::collection_page_envelope`, `crate::documentation_parts`, which pin that
+        // it has just deleted — and the window from such a point is the page of parts at and
+        // after it, which is what a walk of the collection continues at; refusing it would make
+        // a cursor stop resolving because a part moved or was deleted between two pages of one
+        // walk (`crate::collection_page_envelope`, `crate::documentation_parts`, which pin that
         // reading).
         let start = match input.position.as_deref() {
             None => 0,
             Some(cursor) => {
-                let resume_after = cursor_order(cursor);
-                ordered.partition_point(|(candidate, _)| *candidate <= resume_after)
+                let resume_at = cursor_order(cursor);
+                ordered.partition_point(|(candidate, _)| *candidate < resume_at)
             }
         };
         let page = crate::state::Page::cut(&cursors, start, input.limit);
@@ -492,6 +494,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .take(page.ids.len())
             .map(|(_, body)| body.clone())
             .collect();
+        let resumes_at = cursors.get(start.saturating_add(page.ids.len())).cloned();
+        let page = page.resuming_at(resumes_at);
         Ok(Paged::new(
             GetDocumentationPartsOutput {
                 items: page.reported_items(items),

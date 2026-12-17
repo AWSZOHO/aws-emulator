@@ -4661,8 +4661,8 @@ pub fn decode_page_token(token: &str) -> Option<String> {
 /// wording belongs to the API plane that serves the operation, and the Kubernetes
 /// access-entry APIs word their own
 /// ([`ACCESS_ENTRY_INVALID_NEXT_TOKEN_MESSAGE`]). Entirely fixed text, written as that
-/// plane states it: the definite article, no trailing full stop.
-pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The nextToken is not valid or expired";
+/// plane states it: the member alone, no definite article, and the full stop it ends in.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "nextToken is not valid or expired.";
 
 /// The sentence a listing of the Kubernetes ACCESS-ENTRY APIs refuses a `nextToken` it
 /// did not issue with.

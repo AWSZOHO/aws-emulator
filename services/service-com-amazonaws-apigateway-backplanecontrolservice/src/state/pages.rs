@@ -19,6 +19,12 @@
 //! client reading a cursor reads: the element the page ended at. A value naming no element of
 //! the sequence being walked names no position, so it is refused ([`INVALID_POSITION`]) rather
 //! than read as some insertion point in it.
+//!
+//! The ONE collection whose cursor reads otherwise is the documentation parts of an api, whose
+//! elements are addressed by a LOCATION the caller composes rather than by an identifier this
+//! service minted: its `position` names the point the NEXT page begins at and a request
+//! carrying one resumes AT it ([`Page::resuming_at`], and
+//! `crate::ops::get_documentation_parts`, whose header states that reading).
 
 use super::*;
 
@@ -63,6 +69,25 @@ impl Page {
             // the requested one lay outside of.
             applied_limit: limit.map(|_| size),
         }
+    }
+
+    /// This page with its reported `position` naming the FIRST element of the NEXT page rather
+    /// than the last of this one, for a collection whose cursor is a point a caller resumes AT.
+    ///
+    /// `next` is `ordered[end]` — absent exactly where [`Self::cut`] reports no cursor at all,
+    /// so which pages carry a cursor is unchanged and only the VALUE differs: the page that
+    /// ends the collection still reports none, and still echoes no page size
+    /// ([`Self::echoed_limit`]).
+    ///
+    /// The ONE collection of this service whose cursor reads that way is
+    /// `crate::ops::get_documentation_parts`, whose elements are addressed by a location the
+    /// CALLER composes rather than by an identifier this service minted; every collection
+    /// addressed by such an identifier reports the element the page REACHED, which is what the
+    /// module header above states.
+    #[must_use]
+    pub fn resuming_at(mut self, next: Option<String>) -> Self {
+        self.next_position = next;
+        self
     }
 
     /// The page size this answer echoes: the size the page was CUT to, for a page the
