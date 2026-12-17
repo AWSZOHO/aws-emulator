@@ -194,6 +194,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(refused(&reason)));
         }
 
+        // "For connections to private APIs, the parameters to use for invoking
+        // the API" (`InvocationConnectivityParameters`) and "if you specify a
+        // private OAuth endpoint, the parameters for EventBridge to use when
+        // authenticating against the endpoint"
+        // (`AuthParameters$ConnectivityParameters`): which authorization types may
+        // carry either of them is the SERVICE's rule rather than the shape's, so a
+        // connection naming them beside any other type is refused here rather than
+        // stored as one EventBridge cannot hold
+        // ([`crate::state::CONNECTIVITY_PARAMETERS_AUTHORIZATION_TYPE`]).
+        if let Some(reason) = crate::state::request_validation::connectivity_parameters_violation(
+            &input.authorization_type,
+            input.invocation_connectivity_parameters.is_some()
+                || input.auth_parameters.connectivity_parameters.is_some(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refused(reason)));
+        }
+
         // The endpoint a token is obtained from is an `HttpsEndpoint`, so a
         // value that is not one is refused rather than stored as an endpoint no
         // token request could be made to.

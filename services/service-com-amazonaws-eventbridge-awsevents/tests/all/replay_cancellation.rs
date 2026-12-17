@@ -561,7 +561,9 @@ async fn start_replay_refuses_a_window_whose_end_is_not_after_its_start() {
 }
 
 /// How a `StartReplay` whose `EventSourceArn` resolves to no archive is refused:
-/// the member and the archive the ARN named, and no replay behind it.
+/// the member and the archive the ARN named, and no replay behind it. A value
+/// naming no archive RESOURCE at all states that requirement instead, in the
+/// words every member documented as an archive's ARN states it in.
 #[tokio::test]
 async fn start_replay_refuses_an_event_source_that_resolves_to_no_archive() {
     let emulator = emulator();
@@ -592,12 +594,12 @@ async fn start_replay_refuses_an_event_source_that_resolves_to_no_archive() {
         (
             "an event bus ARN, which names no archive resource",
             bus_arn.clone(),
-            format!("{bus_arn:?} is not the ARN of an archive."),
+            "Must contain an archive ARN.".to_string(),
         ),
         (
             "a rule ARN, which names no archive resource either",
             arn("rule/some-rule"),
-            format!("{:?} is not the ARN of an archive.", arn("rule/some-rule")),
+            "Must contain an archive ARN.".to_string(),
         ),
     ];
 

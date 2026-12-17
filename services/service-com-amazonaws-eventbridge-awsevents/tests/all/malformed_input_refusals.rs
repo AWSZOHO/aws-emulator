@@ -435,13 +435,15 @@ async fn a_rule_listing_refuses_a_target_arn_that_is_no_arn() {
 }
 
 /// RULE 2, the one member whose form this service checks itself: a dead-letter
-/// destination's ARN states the ARN-format refusal for every value that is not an ARN —
-/// the empty one included, where the boundary would otherwise have stated its minimum.
+/// destination's ARN states the ARN-format refusal for every value that is not an ARN.
 ///
-/// The rows differ along the value (the empty value, text that is no ARN, an ARN of a
-/// service EventBridge writes no dead-letter event to, a queue ARN) and along the writer
-/// that carries it: an event bus's own configuration, through both operations that write
-/// one, and one target's.
+/// The rows differ along the value (text that is no ARN, an ARN of a service EventBridge
+/// writes no dead-letter event to, a queue ARN) and along the writer that carries it: an
+/// event bus's own configuration, through both operations that write one, and one target's.
+/// The EMPTY value is NOT one of them at a bus's own position: it states a configuration
+/// naming no queue, which that resource holds as the absence of the setting, and is served
+/// (`tests/all/event_bus_dead_letter_clearance.rs` is where that rule lives). Inside a
+/// target it is a value that is no ARN like any other, which the last call here asserts.
 #[tokio::test]
 async fn a_dead_letter_destination_that_is_no_arn_is_refused_in_one_sentence() {
     let router = emulator();
@@ -450,8 +452,7 @@ async fn a_dead_letter_destination_that_is_no_arn_is_refused_in_one_sentence() {
 
     // (case, the submitted Arn, the message, or None for a request that is accepted)
     let unsupported = format!("arn:aws:sns:{REGION}:{}:a-topic", engine::emulator_account_id());
-    let rows: [(&str, &str, Option<String>); 4] = [
-        ("the empty value", "", Some(arn_format_refusal(""))),
+    let rows: [(&str, &str, Option<String>); 3] = [
         (
             "text that is no ARN at all",
             "not-an-arn",

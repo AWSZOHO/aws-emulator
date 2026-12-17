@@ -78,6 +78,10 @@ mod arn_valued_members;
 /// wherever a handler writes it.
 mod dead_letter_destination;
 
+/// The one modelled requirement this service's front door declares and does not apply — the
+/// minimum on the ARN of an event BUS's own dead-letter configuration — and how a request
+/// whose only fault is that one is served.
+mod unenforced_dead_letter_minimum;
 /// Where this service reports a constraint one ELEMENT of a collection broke — at the member
 /// the collection sat at, over the element shape's whole set — and how that clause is built.
 mod collection_element_refusals;
@@ -341,11 +345,15 @@ where
                 .into_iter()
                 .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
                 .collect();
+            // The one requirement this service DECLARES and does not APPLY is dropped
+            // before anything is worded, so no refusal states it
+            // ([`unenforced_dead_letter_minimum`]).
+            let applied = unenforced_dead_letter_minimum::applied(&refused);
             if let Some(message) =
-                constraint_envelope(&refused, &|path| collections.get(path).cloned())
+                constraint_envelope(&applied, &|path| collections.get(path).cloned())
             {
                 return svc.definition().refusal_response(
-                    aws_smithy_schema_server::ProtocolError::Invalid(refused),
+                    aws_smithy_schema_server::ProtocolError::Invalid(applied),
                     Some(Refused {
                         code: VALIDATION_EXCEPTION.to_string(),
                         message,
@@ -353,10 +361,21 @@ where
                     req,
                 );
             }
+            // A request the walk would have refused for that one requirement alone is served
+            // with the member taken OUT of its body, which states the same configuration —
+            // one naming no queue — and leaves every other requirement, the handler and the
+            // modelled status to the framework's own sequence
+            // ([`unenforced_dead_letter_minimum`]).
+            let served = (applied.len() < refused.len())
+                .then(|| unenforced_dead_letter_minimum::without_the_empty_dead_letter_arn(req))
+                .flatten();
             // The answer is the operation's own, with the one member this
             // service's wire renames moved ([`WIRE_RENAMED_ERROR_SHAPES`]): every
             // other response, success or failure, is returned byte for byte.
-            let answered = self.operation.run(svc, req, ctx).await;
+            let answered = match served.as_ref() {
+                Some(served) => self.operation.run(svc, served, ctx).await,
+                None => self.operation.run(svc, req, ctx).await,
+            };
             ::service_common::error_detail_member::with_renamed_detail_member(
                 answered,
                 &WIRE_RENAMED_ERROR_SHAPES,

@@ -374,9 +374,12 @@ async fn an_update_carrying_one_thing_to_write_is_accepted() {
         (
             // The parameters for invoking a private API: written by this call,
             // and reported back by no read of this service, so this row asserts
-            // that it is an update and nothing more.
+            // that it is an update and nothing more. They are carried by the
+            // authorization type that obtains a token and by no other, which is
+            // why this row holds that type (the pairing itself lives in
+            // `tests/all/in_flight_writes_and_parameter_gates.rs`).
             "connectivity parameters alone",
-            "API_KEY",
+            "OAUTH_CLIENT_CREDENTIALS",
             json!({
                 "InvocationConnectivityParameters": {
                     "ResourceParameters": {

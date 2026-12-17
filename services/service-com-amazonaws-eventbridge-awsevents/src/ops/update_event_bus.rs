@@ -223,12 +223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A dead-letter destination is an Amazon SQS queue and nothing else, so an
         // ARN naming another service's resource is refused here rather than stored
         // as a destination EventBridge could never write an undeliverable event to.
-        // The same check `CreateEventBus` makes, so both writers of a bus's
-        // dead-letter configuration admit exactly the same destinations.
+        // A configuration naming NO queue is the absence of the setting rather than
+        // a bad destination, and is accepted: it leaves the bus holding none
+        // (`crate::state::request_validation::event_bus_dead_letter_violation`). The
+        // same check `CreateEventBus` makes, so both writers of a bus's dead-letter
+        // configuration admit exactly the same configurations.
         if let Some(reason) = input
             .dead_letter_config
             .as_ref()
-            .and_then(crate::state::request_validation::dead_letter_arn_violation)
+            .and_then(crate::state::request_validation::event_bus_dead_letter_violation)
         {
             return Err(crate::scaffolded::Scaffolded::validation(reason));
         }
@@ -328,8 +331,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             bus.kms_key_identifier = (!identifier.is_empty())
                 .then(|| crate::state::kms_key_identifier(&region, identifier));
         }
-        if input.dead_letter_config.is_some() {
-            bus.dead_letter_config = input.dead_letter_config;
+        // A configuration the request carries is written; one it does not carry
+        // changes nothing. The configuration naming NO queue is how a caller takes
+        // the bus's dead-letter queue away, so the bus stops holding one rather
+        // than holding a configuration that names nothing — the same reading the
+        // empty `KmsKeyIdentifier` above takes
+        // (`crate::state::request_validation::names_no_dead_letter_queue`).
+        if let Some(config) = input.dead_letter_config {
+            bus.dead_letter_config = (!crate::state::request_validation::names_no_dead_letter_queue(
+                &config,
+            ))
+            .then_some(config);
         }
         if input.log_config.is_some() {
             bus.log_config = input.log_config;

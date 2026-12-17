@@ -127,6 +127,68 @@ pub fn dead_letter_arn_violation(config: &DeadLetterConfig) -> Option<String> {
     }
 }
 
+/// Whether a submitted `DeadLetterConfig` names NO dead-letter queue.
+///
+/// The structure is "configuration details of the Amazon SQS queue for
+/// EventBridge to use as a dead-letter queue" and its `Arn` is the only thing in
+/// it, so a configuration carrying no ARN at all — or the EMPTY one, which names
+/// no resource of any service — states a configuration without a queue: the
+/// setting it configures is the absence of one.
+pub fn names_no_dead_letter_queue(config: &DeadLetterConfig) -> bool {
+    config.arn.as_deref().is_none_or(str::is_empty)
+}
+
+/// Why an EVENT BUS's `DeadLetterConfig` is not one EventBridge accepts, or
+/// `None` when it is.
+///
+/// A bus holds its dead-letter queue as a SETTING, and a write of that setting
+/// may clear it: a configuration that names no queue
+/// ([`names_no_dead_letter_queue`]) is accepted and leaves the bus holding none,
+/// exactly as the empty `KmsKeyIdentifier` leaves it holding no customer managed
+/// key. A configuration that does name one is held to everything
+/// [`dead_letter_arn_violation`] states, so a bus still never names a resource
+/// EventBridge could not write an undeliverable event to.
+///
+/// Both writers of a bus's configuration (`CreateEventBus`, `UpdateEventBus`)
+/// ask this, so they admit exactly the same configurations. A TARGET's own
+/// dead-letter configuration is not a setting of this kind — it is part of the
+/// target being written — and keeps [`dead_letter_arn_violation`]'s verdict on
+/// every value.
+pub fn event_bus_dead_letter_violation(config: &DeadLetterConfig) -> Option<String> {
+    (!names_no_dead_letter_queue(config))
+        .then(|| dead_letter_arn_violation(config))
+        .flatten()
+}
+
+/// Why a connection's connectivity parameters cannot be carried by a connection of
+/// `authorization_type`, or `None` when they can.
+///
+/// A connection carries them in two members, and both are about reaching a PRIVATE
+/// endpoint: `InvocationConnectivityParameters` is "for connections to private
+/// APIs, the parameters to use for invoking the API", and the `ConnectivityParameters`
+/// of the authorization parameters is "if you specify a private OAuth endpoint, the
+/// parameters for EventBridge to use when authenticating against the endpoint"
+/// (`smithy_query(query="doc", shape="CreateConnectionAuthRequestParameters",
+/// member="ConnectivityParameters")`). The model pairs neither with an authorization
+/// type — the shapes take them beside any value of `ConnectionAuthorizationType` — so
+/// the pairing is enforced by the SERVICE: EventBridge reaches a private endpoint only
+/// through the authorization type whose credentials are exchanged for a token at the
+/// connection's own endpoint ([`super::OAUTH_CLIENT_CREDENTIALS_AUTHORIZATION`]), so a
+/// write naming either member beside any other type is refused rather than stored as a
+/// connection EventBridge cannot hold.
+///
+/// `authorization_type` is the type the connection will HAVE once the call is
+/// applied — the one the request names, or the one the connection already holds —
+/// so both writers of the members ask the same question of the same pair.
+pub fn connectivity_parameters_violation(
+    authorization_type: &str,
+    names_connectivity_parameters: bool,
+) -> Option<&'static str> {
+    (names_connectivity_parameters
+        && authorization_type != super::OAUTH_CLIENT_CREDENTIALS_AUTHORIZATION)
+        .then_some(super::CONNECTIVITY_PARAMETERS_AUTHORIZATION_TYPE)
+}
+
 /// Why a `ScheduleExpression` is not one EventBridge accepts, or `None` when it
 /// is.
 ///

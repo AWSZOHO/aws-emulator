@@ -36,6 +36,7 @@
 //! KMS instead, by deleting the alias between two identical calls.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::SERVICE_PRINCIPAL;
@@ -130,6 +131,41 @@ async fn rpc(
 /// One EventBridge call.
 async fn events(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
     rpc(router, "events", "AWSEvents", operation, body).await
+}
+
+/// How long a call below waits for an archive to have no writer before it calls the
+/// wait itself the failure: generous, because what is asserted is the write being taken
+/// and not how fast this host gets there.
+const WRITABLE_BY: Duration = Duration::from_secs(60);
+
+/// One EventBridge call, re-issued until this service stops answering that the resource
+/// it names has a change in flight.
+///
+/// Re-keying an archive starts work on what the archive HOLDS, and EventBridge applies
+/// one change of an archive at a time, so a write that follows a re-key waits for the
+/// CONDITION — the archive having no writer — rather than for a span of the clock. Every
+/// other answer, success or failure, is handed back as it came.
+async fn events_once_writable(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let deadline = Instant::now() + WRITABLE_BY;
+    loop {
+        let (status, answered) = events(router, operation, body).await;
+        let held = status == 400
+            && answered["__type"]
+                .as_str()
+                .is_some_and(|code| code.ends_with("ConcurrentModificationException"));
+        if !held {
+            return (status, answered);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{operation} never found the resource writable, last answer {answered}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// One KMS call that must answer 200.
@@ -776,7 +812,7 @@ async fn an_empty_key_identifier_moves_a_resource_to_the_aws_owned_key() {
             // A later update that names another member leaves the cleared key cleared.
             let mut another = resource.request(Writer::Update, &name, None);
             another["Description"] = json!("after the clear");
-            let (status, answered) = events(
+            let (status, answered) = events_once_writable(
                 &router,
                 resource.operation(Writer::Update),
                 &another,

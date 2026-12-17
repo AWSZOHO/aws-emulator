@@ -171,6 +171,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // `EventSourceArn` is "the ARN of the archive from which the events are
+        // replayed": the member targets an `ArchiveArn`, whose modelled pattern
+        // admits any ARN of this service carrying a `/` in its resource
+        // (`smithy_query(query="shape", shape="ArchiveArn")`), so WHICH resource
+        // kind it addresses is this service's own check — an ARN naming anything
+        // but an archive selects no replay of any account and is refused as the
+        // parameter it is rather than answered with a listing
+        // ([`crate::state::must_be_an_archive_arn`]). Whether that archive still
+        // exists is not asked: this is a FILTER, and a filter that matches
+        // nothing is an empty page.
+        if input
+            .event_source_arn
+            .as_deref()
+            .is_some_and(|arn| crate::state::archive_name_in_arn(arn).is_none())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::must_be_an_archive_arn(EVENT_SOURCE_ARN),
+            ));
+        }
+
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => match crate::state::decode_page_token(token) {
@@ -247,3 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// values, and it names the three members a caller may choose between.
 const COMBINED_FILTER_REFUSAL: &str = "At most one filter is allowed for ListReplays. \
                                        Use either : State, EventSourceArn, or NamePrefix.";
+
+/// The member this listing filters a replay's event source by, as a refusal of
+/// it names it.
+const EVENT_SOURCE_ARN: &str = "EventSourceArn";

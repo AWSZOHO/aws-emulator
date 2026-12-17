@@ -1078,6 +1078,24 @@ pub const CONNECTION_STATE_DELETING: &str = "DELETING";
 /// token it needs before it can authorize anything.
 pub const CONNECTION_STATE_AUTHORIZING: &str = "AUTHORIZING";
 
+/// The `ConnectionState` values a connection is in while its authorization is
+/// already being TAKEN AWAY by a previous call.
+///
+/// The deauthorization itself, and the removal of the whole connection, which
+/// takes the authorization with it. A connection in one of them is already
+/// reaching the state a deauthorize asks for, so another deauthorize of it is a
+/// second writer of one change rather than a new one
+/// ([`ConnectionRecord::is_losing_its_authorization`]). The states EventBridge
+/// puts a connection in while it ESTABLISHES an authorization
+/// ([`CONNECTION_STATE_CREATING`], [`CONNECTION_STATE_AUTHORIZING`],
+/// [`CONNECTION_STATE_UPDATING`]) are not among them: a connection whose
+/// authorization is still being established is deauthorizable, and the
+/// deauthorization decides what it ends up holding.
+pub const CONNECTION_AUTHORIZATION_REMOVAL_STATES: [&str; 2] = [
+    CONNECTION_STATE_DEAUTHORIZING,
+    CONNECTION_STATE_DELETING,
+];
+
 /// The `ConnectionAuthorizationType` whose credentials are not the
 /// authorization: EventBridge exchanges them for a token at the connection's
 /// authorization endpoint ("OAUTH tokens are refreshed when a 401 or 407
@@ -1415,6 +1433,19 @@ impl ConnectionRecord {
         })
     }
 
+    /// Whether this connection's authorization is already being taken away by a
+    /// previous call: it sits in one of
+    /// [`CONNECTION_AUTHORIZATION_REMOVAL_STATES`] and the transition that call
+    /// owes it has not fallen due yet.
+    ///
+    /// EventBridge applies one such removal at a time, so this is what a
+    /// deauthorize asks before it starts another one
+    /// ([`connection_modified_concurrently`] is what it reports).
+    pub fn is_losing_its_authorization(&self) -> bool {
+        self.pending.is_some()
+            && CONNECTION_AUTHORIZATION_REMOVAL_STATES.contains(&self.state.as_str())
+    }
+
     /// The `ConnectionState` this connection has SETTLED on: the state its clock
     /// already owes it while a transition is pending, and its current state once
     /// it has settled — `None` when the transition the clock owes it REMOVES the
@@ -1604,6 +1635,14 @@ pub struct ArchiveRecord {
     pub state: String,
     pub state_reason: Option<String>,
     pub created: SystemTime,
+    /// When the change a previous call started stops being in flight, or `None`
+    /// when no change is being applied to this archive.
+    ///
+    /// A DUE INSTANT, like every other transition this service owes
+    /// ([`ARCHIVE_CHANGE_IN_FLIGHT`]): nothing waits for it, and
+    /// [`ComAmazonawsEventbridgeAwseventsState::settle_archives`] drops it once
+    /// the clock has made it due.
+    pub change_in_flight_until: Option<SystemTime>,
     /// What the archive captured, oldest first. A ring bounded by
     /// [`MAX_ARCHIVED_EVENTS`] and [`MAX_ARCHIVED_BYTES`] — see
     /// [`Self::capture`], the one place it grows.
@@ -1638,6 +1677,7 @@ impl ArchiveRecord {
             state: ARCHIVE_STATE_ENABLED.to_string(),
             state_reason: None,
             created,
+            change_in_flight_until: None,
             events: VecDeque::new(),
             captured_bytes: 0,
         }
@@ -1846,9 +1886,15 @@ pub fn archive_arn(region: &str, name: &str) -> String {
 /// The counterpart of [`archive_arn`], and the ONE place an `ArchiveArn` is read
 /// back: the name is the whole remainder after the `archive/` segment, so an ARN
 /// this service minted resolves to the archive it was minted for.
+///
+/// That remainder has to be a name an archive can CARRY ([`is_archive_name`]):
+/// `ArchiveArn`'s modelled pattern constrains neither the resource type nor the
+/// text after it, so an ARN whose `archive/` segment is outside `ArchiveName`'s
+/// grammar — 1600 characters of it, say — names no archive of any account and is
+/// no archive ARN, exactly as [`event_bus_name_in_arn`] reads an event bus's.
 pub fn archive_name_in_arn(arn: &str) -> Option<&str> {
     let (prefix, name) = arn.split_once(":archive/")?;
-    (prefix.starts_with("arn:") && !name.is_empty()).then_some(name)
+    (prefix.starts_with("arn:") && is_archive_name(name)).then_some(name)
 }
 
 /// `arn:aws:events:<region>:<account>:replay/<name>`.
@@ -3789,6 +3835,36 @@ pub fn connection_already_exists(name: &str) -> String {
     format!("A connection with name '{name}' already exists.")
 }
 
+/// What a write of a connection reports when the removal of its authorization is
+/// already being applied: the connection the request NAMED, quoted as this
+/// resource's refusals quote it, and that it was modified concurrently.
+///
+/// The clause carries no verb of its own, because the failing call is stated
+/// before it ([`connection_refusal`]), and no state name: what the caller has to
+/// act on is that another call holds the connection, not which transient it is
+/// passing through. [`ConnectionRecord::is_losing_its_authorization`] decides
+/// when it is stated.
+pub fn connection_modified_concurrently(name: &str) -> String {
+    format!("Connection '{name}' was modified concurrently.")
+}
+
+/// What a connection write states about `InvocationConnectivityParameters` sent
+/// for a connection whose authorization type cannot carry them.
+///
+/// The connectivity parameters are "the parameters to use for invoking the API"
+/// of a PRIVATE api (`CreateConnection$InvocationConnectivityParameters`), and
+/// EventBridge reaches such an endpoint only through a connection that obtains a
+/// token — so the pairing is a rule of the SERVICE rather than of the shape, and
+/// a write naming them beside any other authorization type is refused in this
+/// fixed sentence. It carries no value from the request: the verdict is on the
+/// PAIR, both halves of which the caller already holds. Written once, so
+/// `CreateConnection` and `UpdateConnection` refuse it in the same words; the
+/// failing call's own clause ([`connection_refusal`]) is stated before it.
+pub const CONNECTIVITY_PARAMETERS_AUTHORIZATION_TYPE: &str =
+    "Parameter ConnectivityParameters is not valid. Reason: Parameter \
+     'ConnectivityParameters' is only supported with 'OAUTH_CLIENT_CREDENTIALS' \
+     AuthorizationType.";
+
 /// What any operation on the connection resource reports for a name this store
 /// holds no connection for: the failing call and then the missing connection.
 ///
@@ -3821,6 +3897,13 @@ pub fn no_such_event_bus(bus_name: &str) -> String {
 pub fn no_such_archive(archive_name: &str) -> String {
     format!("Archive {archive_name} does not exist.")
 }
+
+/// The change EventBridge applies to what an archive HOLDS after the call that
+/// asked for it returns, and the single writer it holds while it is in flight.
+mod archive_change;
+pub use archive_change::{
+    archive_modified_concurrently, must_be_an_archive_arn, ARCHIVE_CHANGE_IN_FLIGHT,
+};
 
 /// What any reader reports for a name that names no replay: the missing REPLAY,
 /// built from the request. Written once, for the reason [`no_such_rule`] gives.
@@ -4004,8 +4087,8 @@ pub fn invalid_arn_violation(value: &str) -> String {
 /// — stated once there and reached from each member that holds one.
 mod arn_form;
 pub use arn_form::{
-    arn_form_violation, event_bus_arn_violation, is_event_bus_name, is_rule_name,
-    not_a_tagged_resource, MAX_EVENT_BUS_NAME_CHARS, MAX_RULE_NAME_CHARS,
+    arn_form_violation, event_bus_arn_violation, is_archive_name, is_event_bus_name, is_rule_name,
+    not_a_tagged_resource, MAX_ARCHIVE_NAME_CHARS, MAX_EVENT_BUS_NAME_CHARS, MAX_RULE_NAME_CHARS,
 };
 
 /// The Region a request names, held to the set of Regions that EXIST before the

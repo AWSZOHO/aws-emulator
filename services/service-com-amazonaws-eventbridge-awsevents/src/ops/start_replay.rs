@@ -275,18 +275,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // from", and an ARN that resolves to no archive this account holds
             // is a PARAMETER this call cannot be made with rather than a
             // resource that went missing: the refusal names the member and the
-            // archive the ARN named, so the caller fixes the request.
+            // archive the ARN named, so the caller fixes the request. A value
+            // naming no archive RESOURCE at all is the same defect every member
+            // documented as an archive's ARN answers, in the same words
+            // ([`crate::state::must_be_an_archive_arn`], which the replay listing
+            // states for its own filter).
             let named = crate::state::archive_name_in_arn(&input.event_source_arn);
             let Some(archive) = named.and_then(|name| store.archive(name)) else {
-                let reason = match named {
-                    Some(name) => crate::state::no_such_archive(name),
-                    None => format!(
-                        "{:?} is not the ARN of an archive.",
-                        input.event_source_arn
-                    ),
+                let Some(name) = named else {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::must_be_an_archive_arn("EventSourceArn"),
+                    ));
                 };
                 return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "Parameter EventSourceArn is not valid. Reason: {reason}"
+                    "Parameter EventSourceArn is not valid. Reason: {}",
+                    crate::state::no_such_archive(name)
                 )));
             };
             let archive_name = archive.name.clone();

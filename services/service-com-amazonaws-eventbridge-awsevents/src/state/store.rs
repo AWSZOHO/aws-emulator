@@ -408,15 +408,19 @@ impl ComAmazonawsEventbridgeAwseventsState {
     /// Materialise every archive change the clock has ALREADY made due at `now`,
     /// and answer how many archives one was applied to.
     ///
-    /// One change is owed by the clock alone: the expiry of a captured event past
-    /// the archive's `RetentionDays` ([`ArchiveRecord::expire_captured`]). It was
-    /// owed at the same instant even if nobody had called, which is why a
-    /// reporting operation may finish it. An archive's `ArchiveState` is NOT
-    /// clock-owed: a write settles it ([`ARCHIVE_STATE_ENABLED`]).
+    /// Two changes are owed by the clock alone: the expiry of a captured event
+    /// past the archive's `RetentionDays` ([`ArchiveRecord::expire_captured`]),
+    /// and the END of a change a previous call started on what the archive holds
+    /// ([`ArchiveRecord::settle_change`]). Both were owed at the same instant even
+    /// if nobody had called, which is why a reporting operation may finish them.
+    /// An archive's `ArchiveState` is NOT clock-owed: a write settles it
+    /// ([`ARCHIVE_STATE_ENABLED`]).
     pub fn settle_archives(&mut self, now: SystemTime) -> usize {
         let mut settled = 0usize;
         for archive in self.archives.values_mut() {
-            settled += usize::from(archive.expire_captured(now) > 0);
+            let expired = archive.expire_captured(now) > 0;
+            let finished = archive.settle_change(now);
+            settled += usize::from(expired || finished);
         }
         settled
     }

@@ -201,12 +201,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A dead-letter destination is an Amazon SQS queue and nothing else, so an
         // ARN naming another service's resource is refused here rather than stored
         // as a destination EventBridge could never write an undeliverable event to.
-        // The same check `UpdateEventBus` makes, so both writers of a bus's
-        // dead-letter configuration admit exactly the same destinations.
+        // A configuration naming NO queue is the absence of the setting rather than
+        // a bad destination, and is accepted: the bus holds none
+        // (`crate::state::request_validation::event_bus_dead_letter_violation`). The
+        // same check `UpdateEventBus` makes, so both writers of a bus's dead-letter
+        // configuration admit exactly the same configurations.
         if let Some(reason) = input
             .dead_letter_config
             .as_ref()
-            .and_then(crate::state::request_validation::dead_letter_arn_violation)
+            .and_then(crate::state::request_validation::event_bus_dead_letter_violation)
         {
             return Err(crate::scaffolded::Scaffolded::validation(reason));
         }
@@ -395,7 +398,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .filter(|identifier| !identifier.is_empty())
             .map(|identifier| crate::state::kms_key_identifier(&region, identifier));
-        bus.dead_letter_config = input.dead_letter_config;
+        // The dead-letter queue the bus holds: a configuration naming none leaves
+        // the bus holding none, exactly as the empty identifier above leaves it on
+        // the Amazon Web Services owned key
+        // (`crate::state::request_validation::names_no_dead_letter_queue`).
+        bus.dead_letter_config = input.dead_letter_config.filter(|config| {
+            !crate::state::request_validation::names_no_dead_letter_queue(config)
+        });
         bus.log_config = input.log_config;
         // The source this bus is matched with, which is what makes it a PARTNER
         // event bus: the match is stored on the bus, so every later read of the

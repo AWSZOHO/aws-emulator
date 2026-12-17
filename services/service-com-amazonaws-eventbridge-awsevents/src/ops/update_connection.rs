@@ -318,6 +318,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::scaffolded::Scaffolded::validation(refused(&reason)));
             }
 
+            // "For connections to private APIs, the parameters to use for
+            // invoking the API" (`InvocationConnectivityParameters`) and "if you
+            // specify a private OAuth endpoint, the parameters for EventBridge to
+            // use when authenticating against the endpoint"
+            // (`AuthParameters$ConnectivityParameters`): the pairing of either
+            // with the authorization type that obtains a token is the SERVICE's
+            // rule, asked here of the type the connection will HAVE once this
+            // update is applied — the same question `CreateConnection` asks of
+            // the type its request names
+            // (`crate::state::request_validation::connectivity_parameters_violation`).
+            if let Some(reason) = crate::state::request_validation::connectivity_parameters_violation(
+                &authorization_type,
+                input.invocation_connectivity_parameters.is_some()
+                    || input
+                        .auth_parameters
+                        .as_ref()
+                        .is_some_and(|parameters| parameters.connectivity_parameters.is_some()),
+            ) {
+                return Err(crate::scaffolded::Scaffolded::validation(refused(reason)));
+            }
+
             let Some(connection) = store.connection_mut(&input.name) else {
                 return Err(UpdateConnectionErrorModeled::InternalException(InternalException {
                     message: Some(crate::state::STORE_UNAVAILABLE.to_string()),

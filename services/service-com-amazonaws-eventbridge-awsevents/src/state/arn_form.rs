@@ -55,6 +55,20 @@ pub fn is_event_bus_name(name: &str) -> bool {
             .all(|character| is_name_character(character) || character == '/')
 }
 
+/// Longest name an ARCHIVE can carry, in characters.
+///
+/// `ArchiveName` is `@length 1..48` with `@pattern ^[\.\-_A-Za-z0-9]+$`
+/// (`smithy_query(query="shape", shape="ArchiveName")`), so no archive of any
+/// account has a name outside that grammar and an ARN whose `archive/` segment is
+/// outside it names no archive.
+pub const MAX_ARCHIVE_NAME_CHARS: usize = 48;
+
+/// Whether `name` is a name an archive can carry ([`MAX_ARCHIVE_NAME_CHARS`]).
+pub fn is_archive_name(name: &str) -> bool {
+    let length = name.chars().count();
+    (1..=MAX_ARCHIVE_NAME_CHARS).contains(&length) && name.chars().all(is_name_character)
+}
+
 /// Longest name a rule can carry, in characters.
 ///
 /// `RuleName` is `@length 1..64` with `@pattern ^[\.\-_A-Za-z0-9]+$`

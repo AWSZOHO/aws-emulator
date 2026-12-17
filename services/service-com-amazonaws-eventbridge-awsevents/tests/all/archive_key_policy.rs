@@ -34,6 +34,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::SERVICE_PRINCIPAL;
+use std::time::{Duration, Instant};
 
 use crate::target_dispatch::{emulator, events, rpc, Emulator, REGION};
 
@@ -169,6 +170,32 @@ fn denied_message(key_arn: &str) -> String {
          the key with ARN {key_arn}. Please ensure that {SERVICE_PRINCIPAL} has permissions to \
          access {ARCHIVE_KEY_ACTION}."
     )
+}
+
+/// How long a call below waits for an archive to have no writer before it calls the wait
+/// itself the failure: generous, because what is asserted is the configuration being
+/// accepted and not how fast this host gets there.
+const WRITABLE_BY: Duration = Duration::from_secs(60);
+
+/// One `UpdateArchive`, re-issued until this service stops answering that the archive has
+/// a change in flight. Every other answer, success or failure, is handed back as it came.
+async fn update_once_writable(emulator: &Emulator, case: &str, body: &Value) -> (u16, Value) {
+    let deadline = Instant::now() + WRITABLE_BY;
+    loop {
+        let (status, answered) = events(emulator, "UpdateArchive", body).await;
+        let held = status == 400
+            && answered["__type"]
+                .as_str()
+                .is_some_and(|code| code.ends_with("ConcurrentModificationException"));
+        if !held {
+            return (status, answered);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the archive never had a writer free, last answer {answered}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// What key a row configures its archive with.
@@ -581,9 +608,13 @@ async fn every_spelling_of_one_identifier_is_decided_by_that_key_s_policy() {
     for (spelling, identifier) in &spellings {
         let case = format!("{case}, accepted for {spelling}");
         let case = case.as_str();
-        let (status, answered) = events(
+        // Each accepted spelling re-keys the archive, which starts work on what the
+        // archive HOLDS, and EventBridge applies one change of an archive at a time —
+        // so the next spelling's identical call waits for the CONDITION, the archive
+        // having no writer, rather than for a span of the clock.
+        let (status, answered) = update_once_writable(
             &emulator,
-            "UpdateArchive",
+            case,
             &json!({ "ArchiveName": ARCHIVE, "KmsKeyIdentifier": identifier }),
         )
         .await;

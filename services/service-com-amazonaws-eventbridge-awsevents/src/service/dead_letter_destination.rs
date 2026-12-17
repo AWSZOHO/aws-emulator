@@ -9,8 +9,13 @@
 //! ([`crate::state::request_validation::dead_letter_arn_violation`]) — so a value that is
 //! not an ARN is refused with that check's sentence, the family's ARN-format statement
 //! echoing the submitted value, and not with the model's minimum-length clause. One
-//! defect, one refusal: a caller that submits the empty value for the member reads the
-//! same sentence as one that submits text that is no ARN, which the handler itself answers.
+//! defect, one refusal: a caller that submits a value that is no ARN reads the same
+//! sentence wherever the member sits, which the handler itself answers.
+//!
+//! The one position this does not reach is the EMPTY value of an event BUS's own
+//! configuration, which that resource holds as the absence of the setting rather than as a
+//! destination at all, so no refusal is worded for it
+//! ([`super::unenforced_dead_letter_minimum`] drops it before this module is asked).
 //!
 //! Which member that is, and why it is the only one, is [`super::arn_valued_members`]'s to
 //! state. The model's MAXIMUM is untouched: 1600 characters is a bound this API publishes
@@ -52,18 +57,21 @@ mod tests {
         }
     }
 
-    /// A value too short to be an ARN takes the ARN-format sentence wherever the member
-    /// sits in the request.
+    /// A value too short to be an ARN takes the ARN-format sentence at the position the
+    /// member's minimum is applied at: inside one target of a rule. (An event bus's own
+    /// configuration never reaches here with that violation —
+    /// [`super::super::unenforced_dead_letter_minimum`] drops it, because the empty value
+    /// is how a bus's setting is taken away.)
     #[test]
     fn a_dead_letter_arn_below_the_minimum_takes_the_arn_sentence() {
         let rows: [(&str, &str); 2] = [
             (
-                "the dead-letter destination of an event bus",
-                "deadLetterConfig.arn",
-            ),
-            (
                 "the dead-letter destination of one target",
                 "targets.1.member.deadLetterConfig.arn",
+            ),
+            (
+                "the dead-letter destination of a later target",
+                "targets.7.member.deadLetterConfig.arn",
             ),
         ];
         for (case, path) in rows {

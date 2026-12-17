@@ -24,12 +24,16 @@
 //!
 //! Of those, only the first is a member whose refusal this service states instead of the
 //! boundary's: it is the one the model leaves OPTIONAL and nests inside a configuration
-//! structure, and this API is recorded answering the ARN-format sentence for the empty
-//! value it carries while answering the counted length clause for the empty value of
+//! structure, and this API is recorded answering the ARN-format sentence for a value of it
+//! that is no ARN while answering the counted length clause for the empty value of
 //! `resourceARN` and of `targetArn`, which are required members of the request itself. So
 //! the rewording is keyed to that one position and every other member keeps the clauses
 //! the boundary found; a handler reading any of them still refuses text that is no ARN in
 //! the family's words ([`crate::state::arn_form`]).
+//!
+//! At the position an event BUS's own configuration sits at, the EMPTY value is not a
+//! refusal at all: it states a configuration naming no queue, which that resource holds as
+//! the absence of the setting ([`super::unenforced_dead_letter_minimum`]).
 
 /// Where a dead-letter destination's ARN sits in a request, as a violation path spells it:
 /// the member's own name under its structure's.
