@@ -2,24 +2,36 @@
 
 //! End-to-end tests for ONE rule about how this service REFUSES a client request.
 //!
-//! The rule under test: a client refusal of this service answers HTTP 400 — whatever status
-//! the modelled error shape's `@httpError` declares — states in `ErrorCode` the condition
-//! that was refused (the KIND of resource that was not found, or what made the request
-//! invalid), and words it in the FIXED sentence AWS states for that condition, which
-//! carries no part of the request: no ARN, no host, no name, no identifier the caller sent.
-//! Which modelled shape carries it is the condition's too — an ARN that resolves to no
-//! resource is a not-found condition wherever it is resolved — and the condition is a fact
-//! of the STORE, so the very same call succeeds once the state it needed is there.
+//! The rule under test: a client refusal of this service states in `ErrorCode` the condition
+//! that was refused (the KIND of resource that was not found, what made the request invalid,
+//! or which half of the gateway-to-server link the request contradicts), words it in the
+//! sentence AWS states for that condition — whose only variable part, where it has one, is
+//! read off the STORE, so nothing the caller sent comes back in it: no ARN, no host, no name,
+//! no identifier of the request — and answers it at the status that belongs to the condition:
+//! the modelled error shape's own `@httpError`, except for the two conditions this service
+//! states a status of its own for. Which modelled shape carries it is the condition's too — an
+//! ARN that resolves to no resource is a not-found condition wherever it is resolved — and
+//! the condition is a fact of the STORE, so the very same call succeeds once the state it
+//! needed is there.
+//!
+//! So the status column of the table below is not one value: the two conflict conditions are
+//! answered at the 409 `ConflictException` declares, while a missing resource and the
+//! metadata-sync property-mappings precondition are the two conditions answered at a status
+//! this service states rather than their shape's. `overridden_refusal_status_is_one_answer`
+//! spans that overriding, and `refusal_status_follows_the_modelled_shape` holds the two
+//! halves against each other.
 //!
 //! Every case drives a real `POST /` awsJson1_0 request through the `MultiServiceRouter`,
 //! reusing the harness of `gateway_lifecycle`, so what is asserted is the wire behaviour.
 //!
-//! The table below spans the class: every condition this service refuses a request for a
-//! resource it cannot resolve with — a missing gateway, a missing hypervisor, a hypervisor
-//! that carries no property mappings, a missing virtual machine, an ARN that identifies no
+//! The table below spans the class: every condition this service refuses a client request
+//! with — a missing gateway, a missing hypervisor, a hypervisor that carries no property
+//! mappings, a missing virtual machine, an ARN that identifies no
 //! resource of this endpoint at all, a request whose parameters
-//! the service will not act on, and a request only a gateway can carry out for a hypervisor
-//! no gateway serves — each asked for through the operations that reach it, and each with
+//! the service will not act on, a request only a gateway can carry out for a hypervisor
+//! no gateway serves, a gateway already associated with another server, and a gateway
+//! associated with no server — each asked for through the operations that reach it, each
+//! with the status, the shape and the sentence that condition is answered with, and each with
 //! ARNs that differ in how they came to name nothing and in the resource type they spell.
 //! The sibling `missing_resource_refusal_is_one_answer` suite spans the other axis, one
 //! condition across every operation that resolves it.
@@ -33,10 +45,12 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_backupgateway_backuponpremises_v20210101 as backup_gateway;
 
 use backup_gateway::state::{
-    GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE, GATEWAY_OUT_OF_DATE, GATEWAY_OUT_OF_DATE_MESSAGE,
-    HYPERVISOR_NOT_FOUND, HYPERVISOR_NOT_FOUND_MESSAGE, INVALID_PARAMETER,
-    INVALID_PARAMETER_MESSAGE, MAPPINGS_NOT_FOUND, MAPPINGS_NOT_FOUND_MESSAGE,
-    VIRTUAL_MACHINE_NOT_FOUND, VIRTUAL_MACHINE_NOT_FOUND_MESSAGE,
+    gateway_already_associated_message, GATEWAY_ALREADY_ASSOCIATED, GATEWAY_NOT_ASSOCIATED,
+    GATEWAY_NOT_ASSOCIATED_MESSAGE, GATEWAY_NOT_FOUND, GATEWAY_NOT_FOUND_MESSAGE,
+    GATEWAY_OUT_OF_DATE, GATEWAY_OUT_OF_DATE_MESSAGE, HYPERVISOR_NOT_FOUND,
+    HYPERVISOR_NOT_FOUND_MESSAGE, INVALID_PARAMETER, INVALID_PARAMETER_MESSAGE,
+    MAPPINGS_NOT_FOUND, MAPPINGS_NOT_FOUND_MESSAGE, VIRTUAL_MACHINE_NOT_FOUND,
+    VIRTUAL_MACHINE_NOT_FOUND_MESSAGE,
 };
 
 use crate::gateway_lifecycle::{
@@ -58,32 +72,50 @@ const INVALID_RESOURCE_ARN: &str = "InvalidResourceARN";
 const UNEXPECTED_TYPE_MESSAGE: &str = "The resource does not have the expected type.";
 
 /// One refusal reduced to the four parts this rule is about.
+///
+/// `message` is owned, because the sentence of a condition is not always fixed text: the
+/// conflict a stored link states names the server read off that link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Refusal {
     status: u16,
     /// The awsJson error discriminator, namespace stripped.
     shape: &'static str,
     error_code: &'static str,
-    message: &'static str,
+    message: String,
 }
 
-/// The modelled `ResourceNotFoundException`, as this service answers it.
-fn not_found(error_code: &'static str, message: &'static str) -> Refusal {
+/// The modelled `ResourceNotFoundException`, as this service answers it: at the 400 it
+/// states for a resource it holds no record of, not the 404 the shape declares
+/// (`overridden_refusal_status_is_one_answer`).
+fn not_found(error_code: &'static str, message: &str) -> Refusal {
     Refusal {
         status: 400,
         shape: "ResourceNotFoundException",
         error_code,
-        message,
+        message: message.to_string(),
     }
 }
 
-/// The common `ValidationException`, as this service answers it.
-fn invalid(error_code: &'static str, message: &'static str) -> Refusal {
+/// The common `ValidationException`, as this service answers it — at the 400 the shape's own
+/// `@httpError` declares (`smithy_query(query="shape",shape="ValidationException")`).
+fn invalid(error_code: &'static str, message: &str) -> Refusal {
     Refusal {
         status: 400,
         shape: "ValidationException",
         error_code,
-        message,
+        message: message.to_string(),
+    }
+}
+
+/// The modelled `ConflictException`, as this service answers it: at the 409 the shape's own
+/// `@httpError` declares (`smithy_query(query="shape",shape="ConflictException")`), because
+/// this service states no status of its own for either half of the gateway-to-server link.
+fn conflict(error_code: &'static str, message: &str) -> Refusal {
+    Refusal {
+        status: 409,
+        shape: "ConflictException",
+        error_code,
+        message: message.to_string(),
     }
 }
 
@@ -108,14 +140,16 @@ async fn assert_refused(
             expected.status,
             Some(expected.shape),
             Some(expected.error_code),
-            expected.message.to_string(),
+            expected.message.clone(),
         ),
         "case {case:?}: {operation} must be refused with {expected:?}, got {:?}",
         reply.body
     );
-    // The sentence is AWS's fixed text for the condition, so nothing the request carried
-    // may appear in it — an ARN, a host or a name is a request value, not part of the
-    // template.
+    // The sentence is AWS's text for the condition, so nothing the request carried may
+    // appear in it — an ARN, a host or a name is a request value, not part of the
+    // template. Where the sentence names a resource at all, it is read off the STORE (the
+    // server a gateway is already associated with), which is never the one the refused
+    // request spelled.
     let message = message_of(&reply);
     for value in request_values(body) {
         assert!(
@@ -150,9 +184,8 @@ fn put_mappings_body(arn: &str, role: &str) -> Value {
     })
 }
 
-/// RULE: every condition is answered with the status, the `ErrorCode` and the fixed
-/// sentence that belong to THAT condition, whichever operation and whichever ARN reached
-/// it.
+/// RULE: every condition is answered with the status, the `ErrorCode` and the sentence that
+/// belong to THAT condition, whichever operation and whichever ARN reached it.
 #[tokio::test]
 async fn every_refusal_states_its_own_condition() {
     let engine = build_engine();
@@ -164,10 +197,25 @@ async fn every_refusal_states_its_own_condition() {
     let unserved = import(&router, "hv-unserved", HOST).await;
     let role = role_arn("aws", "refusals");
 
+    // The other end of the same scene: a gateway this store holds a server link for, and a
+    // SECOND server a later association can name. The two conflict conditions are facts of
+    // that link — one request contradicts a link that exists, the other a link that does
+    // not — and the sentence of the first names the server read off the record, which is
+    // never the server the refused request carried.
+    let linked_gateway = create(&router, "gw-linked").await;
+    let held_server = import(&router, "hv-held", "198.51.100.92").await;
+    let other_server = import(&router, "hv-other", "198.51.100.93").await;
+    let linked = associate(&router, &linked_gateway, &held_server).await;
+    assert_eq!(
+        linked.status, 200,
+        "the association the conflict rows stand on must answer 200, got {} {:?}",
+        linked.status, linked.body
+    );
+
     // (case, operation, request body, the refusal it must take). The rows differ in the
-    // condition, in the operation that reaches it, and in how the ARN came to name nothing
-    // (never created, a resource type this service names for something else, another
-    // partition).
+    // condition, in the operation that reaches it, in the status the condition is answered
+    // at, and in how the ARN came to name nothing (never created, a resource type this
+    // service names for something else, another partition).
     let rows: Vec<(String, &str, Value, Refusal)> = vec![
         (
             "a gateway that was never created".to_string(),
@@ -253,6 +301,21 @@ async fn every_refusal_states_its_own_condition() {
             json!({ "ResourceArn": live_gateway.clone() }),
             invalid(INVALID_RESOURCE_ARN, UNEXPECTED_TYPE_MESSAGE),
         ),
+        (
+            "a disassociation of a gateway associated with no server".to_string(),
+            "DisassociateGatewayFromServer",
+            json!({ "GatewayArn": live_gateway.clone() }),
+            conflict(GATEWAY_NOT_ASSOCIATED, GATEWAY_NOT_ASSOCIATED_MESSAGE),
+        ),
+        (
+            "an association of a gateway already associated with another server".to_string(),
+            "AssociateGatewayToServer",
+            json!({ "GatewayArn": linked_gateway.clone(), "ServerArn": other_server.clone() }),
+            conflict(
+                GATEWAY_ALREADY_ASSOCIATED,
+                &gateway_already_associated_message(&held_server),
+            ),
+        ),
     ];
 
     for (case, operation, body, expected) in &rows {
@@ -269,7 +332,9 @@ async fn the_same_call_succeeds_once_the_state_it_needed_exists() {
     let router = build_router(&engine);
 
     // A gateway associated with a hypervisor whose host this service holds: the scene every
-    // refusal of the suite above was missing.
+    // refusal of the suite above was missing — and the association itself is the counterpart
+    // of the conflict a gateway already associated with another server is refused with, since
+    // this gateway carries no link yet.
     let hypervisor = import(&router, "hv-served", HOST).await;
     let gateway = create(&router, "gw-served").await;
     let associated = associate(&router, &gateway, &hypervisor).await;
@@ -317,7 +382,8 @@ async fn the_same_call_succeeds_once_the_state_it_needed_exists() {
         read.body
     );
 
-    // The disassociation the unresolvable gateway was refused for.
+    // The disassociation the unresolvable gateway, and the gateway associated with no
+    // server, were both refused for: here the gateway exists and the link does too.
     let cleared = call(
         &router,
         "DisassociateGatewayFromServer",

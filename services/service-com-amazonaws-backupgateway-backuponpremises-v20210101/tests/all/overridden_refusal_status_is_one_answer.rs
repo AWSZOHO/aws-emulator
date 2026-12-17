@@ -38,18 +38,19 @@ use crate::gateway_lifecycle::{build_engine, build_router, call, never_created_a
 use crate::gateway_server_association::{arn_of, import, message_of};
 
 /// The status this service answers both overridden conditions with, written out rather than
-/// read off the code under test.
-const ANSWERED_STATUS: u16 = 400;
+/// read off the code under test. `refusal_status_follows_the_modelled_shape` reads it from
+/// here, so the status this service states of its own is written down once.
+pub(crate) const ANSWERED_STATUS: u16 = 400;
 
 /// The status `ResourceNotFoundException`'s own `@httpError` declares
 /// (`smithy_query(query="shape",shape="ResourceNotFoundException")`: `httpError: 404`), which
 /// a missing-resource refusal of this service does NOT carry.
-const MODELLED_NOT_FOUND_STATUS: u16 = 404;
+pub(crate) const MODELLED_NOT_FOUND_STATUS: u16 = 404;
 
 /// The status `AccessDeniedException`'s own `@httpError` declares
 /// (`smithy_query(query="shape",shape="AccessDeniedException")`: `httpError: 403`), which the
 /// metadata-sync precondition refusal does NOT carry.
-const MODELLED_ACCESS_DENIED_STATUS: u16 = 403;
+pub(crate) const MODELLED_ACCESS_DENIED_STATUS: u16 = 403;
 
 /// Every kind of resource the one missing-resource constructor can name — all four arms of
 /// `MissingResource`, so the rule is checked over the whole enum and not over the arms some

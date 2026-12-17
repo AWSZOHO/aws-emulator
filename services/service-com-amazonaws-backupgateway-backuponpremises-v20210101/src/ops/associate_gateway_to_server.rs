@@ -81,18 +81,27 @@
 //!
 //! ## Errors
 //!
-//! * `ConflictException` (HTTP 409) — The operation cannot proceed because it is not
-//!   supported.
+//! * `ConflictException` (HTTP 409) — answered for a gateway already associated with a
+//!   DIFFERENT server, which has to be disassociated first, with `ErrorCode`
+//!   [`crate::state::GATEWAY_ALREADY_ASSOCIATED`] and the sentence
+//!   [`crate::state::gateway_already_associated_message`] states for the server read off the
+//!   stored link. Answered at the 409 the shape's own `@httpError` declares: this service
+//!   states no status of its own for the condition, as it does for the missing resource
+//!   below.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
 //!   a `GatewayArn` or a `ServerArn` whose region segment is not this endpoint's, or whose
 //!   resource type is not the kind that member names, with `ErrorCode`
 //!   [`crate::state::INVALID_RESOURCE_ARN`] — the two ends asked in the order the store
 //!   resolves them. An ARN of the right region and kind that names no record is the
 //!   missing resource below instead.
-//! * `ResourceNotFoundException` — `extra_errors` widens this operation with the shape the
+//! * `ResourceNotFoundException` (HTTP 400, not the 404 the shape declares) — `extra_errors`
+//!   widens this operation with the shape the
 //!   rest of this service answers an ARN it holds no record under with, as the comment on
 //!   the error enum below sets out; the model's own `errors` list for this operation
-//!   declares none.
+//!   declares none. Answered for either end the store resolves to no record, with `ErrorCode`
+//!   [`crate::state::GATEWAY_NOT_FOUND`] or [`crate::state::HYPERVISOR_NOT_FOUND`] — the
+//!   status and the sentence are the one answer [`crate::state::MissingResource`] states for
+//!   a resource this service holds no record of.
 
 #[allow(unused_imports)]
 use super::types::*;

@@ -65,10 +65,15 @@
 //!
 //! ## Errors
 //!
-//! * `ConflictException` (HTTP 409) — The operation cannot proceed because it is not
-//!   supported.
-//! * `ResourceNotFoundException` (HTTP 404) — A resource that is required for the action
-//!   wasn't found.
+//! * `ConflictException` (HTTP 409) — answered for a gateway that is associated with NO
+//!   server, so there is no server this operation names, with `ErrorCode`
+//!   [`crate::state::GATEWAY_NOT_ASSOCIATED`]. Answered at the 409 the shape's own
+//!   `@httpError` declares: this service states no status of its own for the condition, as
+//!   it does for the two below.
+//! * `ResourceNotFoundException` (HTTP 400, not the 404 the shape declares) — answered for a
+//!   `GatewayArn` this store holds no gateway under, with `ErrorCode`
+//!   [`crate::state::GATEWAY_NOT_FOUND`]; the status and the sentence are the one answer
+//!   [`crate::state::MissingResource`] states for a resource this service holds no record of.
 //! * `ValidationException` (HTTP 400) — the service-common validation refusal, answered for
 //!   a `GatewayArn` that identifies no gateway of this endpoint at all: one whose region
 //!   segment is not this endpoint's, or whose resource type is not a gateway. `ErrorCode`
