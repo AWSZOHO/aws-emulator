@@ -16,6 +16,9 @@
 //!   locale its target carries — and a request naming any one this control plane does not hold
 //!   is refused with the one sentence this service states for a resource that does not exist,
 //!   recording no execution;
+//! * a target addresses one locale of the version the alias it names points at, so a start is
+//!   served only when THAT version holds the locale — a locale another version of the same bot
+//!   holds does not resolve;
 //! * a start of a test set that cannot be used yet is refused as a resource in a conflicting
 //!   state;
 //! * a value outside the modelled enums, and a target naming no bot at all, are refused as
@@ -727,6 +730,184 @@ async fn a_refused_start_states_the_sentence_its_refusal_class_has() {
             before,
             "case {case:?}: a refused start must record no execution"
         );
+    }
+}
+
+/// One row of the table [`a_target_resolves_against_the_version_its_alias_points_at`] drives:
+/// the alias the target names and the locale it asks for, with `refused` saying whether the
+/// version that alias points at holds that locale.
+struct TargetCase<'a> {
+    case: &'a str,
+    bot_alias_id: &'a str,
+    locale_id: &'a str,
+    refused: bool,
+}
+
+/// A target's locale resolves against the version the ALIAS it names points at, not against the
+/// bot as a whole.
+///
+/// RULE: a test set execution's target addresses ONE locale of the version ONE alias of ONE bot
+/// points at, so a start is served only when THAT version holds the locale — a locale defined on
+/// another version of the same bot does not resolve — and a target that resolves to nothing is
+/// refused with the modelled `ValidationException` (HTTP 400) stating the three identifiers the
+/// REQUEST sent, recording no execution.
+#[tokio::test]
+async fn a_target_resolves_against_the_version_its_alias_points_at() {
+    let (router, engine) = emulator_with_runtime();
+    // The bot's working copy holds `LOCALE_ID`, and the numbered version is cut from that one
+    // locale alone — the only locale the version will ever hold, since a version is immutable.
+    let bot_id = built_bot(&router, "TargetVersionBot", &[("Greeting", "hello there")]).await;
+    let (status, version) = call(
+        &router,
+        "PUT",
+        &format!("/bots/{bot_id}/botversions"),
+        Some(json!({
+            "botVersionLocaleSpecification": {
+                LOCALE_ID: { "sourceBotVersion": DRAFT },
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup CreateBotVersion: expected 202, got {status} {version:?}"
+    );
+    let bot_version = text(&version, "botVersion");
+
+    // Two further locales, added to the WORKING COPY after that version was cut: locales the
+    // BOT has and the numbered version does not. Both are members of the locales this service
+    // supports (`state::SUPPORTED_LOCALES`), and neither is the locale the recorded case named.
+    let working_copy_only = ["es_US", "fr_FR"];
+    for locale_id in working_copy_only {
+        let (status, created) = call(
+            &router,
+            "PUT",
+            &locales_uri(&bot_id, DRAFT),
+            Some(locale_body(locale_id, 0.4, json!({}))),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "setup CreateBotLocale {locale_id}: expected 202, got {status} {created:?}"
+        );
+    }
+
+    // An alias of the same bot pointing at the NUMBERED version, beside the test alias every
+    // bot holds, which points at the working copy.
+    let (status, alias) = call(
+        &router,
+        "PUT",
+        &format!("/bots/{bot_id}/botaliases"),
+        Some(json!({ "botAliasName": "Published", "botVersion": bot_version })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup CreateBotAlias: expected 202, got {status} {alias:?}"
+    );
+    let published_alias_id = text(&alias, "botAliasId");
+
+    let test_set_id = seed_test_set(
+        &engine,
+        "TargetVersionSet",
+        state::TEST_SET_STATUS_READY,
+        "Conversation Id,Source,Input,Expected Output Intent\n\
+         c-1,User,hello there,Greeting\n",
+    );
+
+    // The rows cross the two aliases of this one bot with the locales each version holds: the
+    // SAME locale resolves under the alias of the working copy and resolves to nothing under the
+    // alias of the version cut before it existed.
+    let rows: Vec<TargetCase<'_>> = vec![
+        TargetCase {
+            case: "a locale only the working copy holds, under the alias of a numbered version",
+            bot_alias_id: &published_alias_id,
+            locale_id: working_copy_only[0],
+            refused: true,
+        },
+        TargetCase {
+            case: "another locale only the working copy holds, under that same alias",
+            bot_alias_id: &published_alias_id,
+            locale_id: working_copy_only[1],
+            refused: true,
+        },
+        TargetCase {
+            case: "the locale the numbered version was cut from",
+            bot_alias_id: &published_alias_id,
+            locale_id: LOCALE_ID,
+            refused: false,
+        },
+        TargetCase {
+            case: "a locale only the working copy holds, under the alias of the working copy",
+            bot_alias_id: state::TEST_BOT_ALIAS_ID,
+            locale_id: working_copy_only[0],
+            refused: false,
+        },
+        TargetCase {
+            case: "the locale both versions hold, under the alias of the working copy",
+            bot_alias_id: state::TEST_BOT_ALIAS_ID,
+            locale_id: LOCALE_ID,
+            refused: false,
+        },
+    ];
+
+    for TargetCase {
+        case,
+        bot_alias_id,
+        locale_id,
+        refused,
+    } in rows
+    {
+        let before = held_executions(&engine);
+        let body = start_body(&bot_id, bot_alias_id, locale_id, "NonStreaming");
+        let (status, answered) = call(&router, "POST", &start_uri(&test_set_id), Some(body)).await;
+        if refused {
+            assert_eq!(
+                (status, error_code(&answered), text(&answered, "message")),
+                (
+                    400,
+                    "ValidationException",
+                    format!(
+                        "Bot with botId={bot_id}, botAliasId={bot_alias_id}, and \
+                         locale={locale_id} was not found"
+                    )
+                ),
+                "case {case:?}: expected the target refusal naming what the request sent, got \
+                 {status} {answered:?}"
+            );
+            assert_eq!(
+                held_executions(&engine),
+                before,
+                "case {case:?}: a refused start must record no execution"
+            );
+        } else {
+            assert_eq!(
+                status, 202,
+                "case {case:?}: a target the alias's own version holds must be served, got \
+                 {status} {answered:?}"
+            );
+            let target = member(&answered, "target");
+            let served = member(&target, "botAliasTarget");
+            assert_eq!(
+                (
+                    text(&served, "botId"),
+                    text(&served, "botAliasId"),
+                    text(&served, "localeId")
+                ),
+                (
+                    bot_id.clone(),
+                    bot_alias_id.to_string(),
+                    locale_id.to_string()
+                ),
+                "case {case:?}: the served start must report the target it was given, got \
+                 {answered:?}"
+            );
+            assert_eq!(
+                held_executions(&engine),
+                before + 1,
+                "case {case:?}: a served start must record one execution"
+            );
+        }
     }
 }
 
