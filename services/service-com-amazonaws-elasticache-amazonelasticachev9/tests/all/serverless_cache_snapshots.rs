@@ -359,8 +359,9 @@ async fn every_stored_cache_can_be_snapshotted_and_the_snapshot_is_read_back() {
             "case {}: CreateServerlessCacheSnapshot must answer 200, got {} {}",
             case.case, created.status, created.body
         );
-        // A created snapshot is NOT ready: the span is never zero, so the call
-        // itself reports the transient status.
+        // A created snapshot is NOT ready to the call that took it: the response is
+        // built from the stored record before the change owed from that same call is
+        // materialised, so the call itself reports the transient status.
         assert_snapshot(case, &created, state::STATUS_CREATING, version);
 
         // Read straight back: the stored record is the one the create answered

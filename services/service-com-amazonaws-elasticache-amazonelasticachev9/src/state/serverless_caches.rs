@@ -1012,8 +1012,8 @@ pub struct ServerlessCacheSnapshotRecord {
     /// The instant the clock owes this snapshot's REMOVAL from the store, set by
     /// the `DeleteServerlessCacheSnapshot` that put it into [`STATUS_DELETING`].
     /// A deletion is not instant: the call answers with the snapshot reporting
-    /// `deleting`, so the record outlives the call by [`SNAPSHOT_TRANSITION`] and
-    /// is swept by
+    /// `deleting`, so the record outlives that call
+    /// ([`SNAPSHOT_CHANGE_DONE_IN_CALL`]) and is swept by
     /// [`ComAmazonawsElasticacheAmazonelasticachev9State::purge_deleted_serverless_cache_snapshots`] —
     /// the same posture [`SnapshotRecord::pending_removal`] holds for a cluster's
     /// snapshot. `None` for a snapshot nothing has deleted.
@@ -1045,9 +1045,14 @@ pub struct ServerlessCacheSnapshotRecord {
 impl ServerlessCacheSnapshotRecord {
     /// A snapshot of `cache` as it stands now.
     ///
-    /// A created snapshot is NOT ready: the call that took it answers
-    /// [`STATUS_CREATING`], and the clock owes it [`STATUS_AVAILABLE`] once
-    /// [`SNAPSHOT_TRANSITION`] — the span of that call — has passed.
+    /// A created snapshot is NOT ready to the call that took it: that call
+    /// answers [`STATUS_CREATING`], and [`STATUS_AVAILABLE`] is owed from that
+    /// same call ([`SNAPSHOT_CHANGE_DONE_IN_CALL`]) — the data set it holds was
+    /// captured out of the live cache here ([`captured_serverless_cache_data`])
+    /// and the source cache is not taken out of its own status while a snapshot
+    /// is taken of it (`ServerlessCache$Status` has no snapshotting value), so no
+    /// other resource is held up and nothing is left outstanding for a later
+    /// call to wait on.
     pub fn from_cache(cache: &ServerlessCacheRecord, new: NewServerlessCacheSnapshot) -> Self {
         Self {
             arn: serverless_cache_snapshot_arn(&cache.region, &new.name),
@@ -1060,7 +1065,7 @@ impl ServerlessCacheSnapshotRecord {
             snapshot_type: SERVERLESS_SNAPSHOT_TYPE_MANUAL.to_string(),
             status: STATUS_CREATING.to_string(),
             pending_status: Some(PendingTransition {
-                due: new.now + SNAPSHOT_TRANSITION,
+                due: new.now + SNAPSHOT_CHANGE_DONE_IN_CALL,
                 status: STATUS_AVAILABLE.to_string(),
             }),
             // Nothing is owed the removal of a snapshot just taken.
@@ -1085,6 +1090,12 @@ impl ServerlessCacheSnapshotRecord {
     /// fresh status and the members the copy request itself carries (KMS key,
     /// tags) differ — the same split [`SnapshotRecord::copy_to`] makes for the
     /// other kind of snapshot this service copies.
+    ///
+    /// The copy answers [`STATUS_CREATING`] to the call that makes it and is
+    /// owed [`STATUS_AVAILABLE`] from that same call
+    /// ([`SNAPSHOT_CHANGE_DONE_IN_CALL`]), for the reason
+    /// [`SnapshotRecord::copy_to`] gives: every byte it holds was taken from the
+    /// stored source record here, so nothing is left outstanding.
     pub fn copy_to(&self, new: ServerlessCacheSnapshotCopy) -> ServerlessCacheSnapshotRecord {
         ServerlessCacheSnapshotRecord {
             arn: serverless_cache_snapshot_arn(&new.region, &new.target_name),
@@ -1098,7 +1109,7 @@ impl ServerlessCacheSnapshotRecord {
             snapshot_type: SERVERLESS_SNAPSHOT_TYPE_MANUAL.to_string(),
             status: STATUS_CREATING.to_string(),
             pending_status: Some(PendingTransition {
-                due: new.now + SNAPSHOT_TRANSITION,
+                due: new.now + SNAPSHOT_CHANGE_DONE_IN_CALL,
                 status: STATUS_AVAILABLE.to_string(),
             }),
             // The copy is its own resource: whatever the source's deletion
@@ -1139,19 +1150,22 @@ impl ServerlessCacheSnapshotRecord {
     /// An export is work STARTED on the snapshot, so the call that accepts it
     /// leaves the snapshot in the in-progress status and answers with it — the
     /// same posture [`Self::begin_deletion`] holds for the other operation that
-    /// only begins something — and the clock owes the snapshot its settled
-    /// status back [`SNAPSHOT_TRANSITION`] later, since an exported snapshot is
-    /// still a snapshot once its data set has been written out.
+    /// only begins something — and its settled status is owed back from that
+    /// same call ([`SNAPSHOT_CHANGE_DONE_IN_CALL`]): the data set was written out
+    /// into the destination bucket inside the call that answered, an exported
+    /// snapshot is still a snapshot once its data set has been written, and no
+    /// other resource is held up — so nothing is left for a later call to wait
+    /// on.
     pub fn begin_export(&mut self, now: SystemTime) {
         self.status = SERVERLESS_SNAPSHOT_STATUS_EXPORTING.to_string();
         self.pending_status = Some(PendingTransition {
-            due: now + SNAPSHOT_TRANSITION,
+            due: now + SNAPSHOT_CHANGE_DONE_IN_CALL,
             status: STATUS_AVAILABLE.to_string(),
         });
     }
 
     /// Put this snapshot into [`STATUS_DELETING`] and let the clock owe its
-    /// removal [`SNAPSHOT_TRANSITION`] later.
+    /// removal from the call that asked for it.
     ///
     /// `DeleteServerlessCacheSnapshot` "deletes an existing serverless cache
     /// snapshot" and answers WITH "the snapshot to be deleted"
@@ -1160,12 +1174,15 @@ impl ServerlessCacheSnapshotRecord {
     /// removal is what the clock materialises
     /// ([`ComAmazonawsElasticacheAmazonelasticachev9State::purge_deleted_serverless_cache_snapshots`]) —
     /// the same way [`SnapshotRecord::begin_deletion`] leaves a cluster's
-    /// snapshot. Any status change that was still pending is dropped: a snapshot
-    /// on its way out is not owed `available` any more.
+    /// snapshot — owed from that call ([`SNAPSHOT_CHANGE_DONE_IN_CALL`]), since
+    /// a delete "deletes an existing serverless cache snapshot" and holds
+    /// nothing else up, so nothing is left for a later call to wait on. Any
+    /// status change that was still pending is dropped: a snapshot on its way
+    /// out is not owed `available` any more.
     pub fn begin_deletion(&mut self, now: SystemTime) {
         self.status = STATUS_DELETING.to_string();
         self.pending_status = None;
-        self.pending_removal = Some(now + SNAPSHOT_TRANSITION);
+        self.pending_removal = Some(now + SNAPSHOT_CHANGE_DONE_IN_CALL);
     }
 
     /// This record as the artifact set an export of it writes into a destination
