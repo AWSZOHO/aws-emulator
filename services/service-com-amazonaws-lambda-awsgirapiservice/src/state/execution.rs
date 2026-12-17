@@ -971,6 +971,23 @@ pub struct Invocation {
     /// the run never happens and the mount failure is what the calling operation answers
     /// ([`Unrunnable::FileSystemUnmountable`]).
     pub file_systems: Result<Vec<super::FileSystemMount>, super::MountDenied>,
+    /// Whether this invocation has NO credential of the function's execution role to run with:
+    /// this account's IAM held a role at the ARN the resolved configuration names and holds it
+    /// no longer, and no execution environment of this function holds a session of that role
+    /// ([`super::withdrawn_execution_role`]).
+    ///
+    /// The function runs AS that role and this service assumes it to run the function, so such
+    /// an invocation has no execution environment to build at all — running it with anything
+    /// else would be access AWS has withdrawn: nothing is run, and the calling operation answers
+    /// the refusal ([`Unrunnable::ExecutionRoleUnassumable`]). An environment that still holds
+    /// the role's own credential runs with THAT and has each of its calls refused by the service
+    /// serving it, so it is not stopped here.
+    ///
+    /// Read where the invocation is ASSEMBLED, like every other member here, so the role is
+    /// resolved at the instant of the invocation rather than at the write that named it — and
+    /// `false` for a phase that is not an invocation anything serves (the initialization a
+    /// snapshot is taken of), which calls no handler and makes no call as the role.
+    pub execution_role_withdrawn: bool,
     /// Whether this invocation's execution environment is RESTORED FROM A SNAPSHOT: the
     /// function applies SnapStart and the version executed is a published one
     /// ([`super::restores_from_a_snapshot`]).
@@ -1015,6 +1032,12 @@ pub enum Unrunnable {
     NoHandler,
     /// The bytes it holds are not a readable archive.
     PackageUnreadable(String),
+    /// The function's EXECUTION ROLE is one this service can no longer assume and no execution
+    /// environment of it holds a session of either — this account's IAM held a role at the ARN
+    /// the configuration names and holds it no longer
+    /// ([`super::withdrawn_execution_role`]) — so there was no credential to build an execution
+    /// environment for this invocation with at all.
+    ExecutionRoleUnassumable,
     /// The function's execution role may not MOUNT the Amazon EFS file system its
     /// `FileSystemConfigs` named, so the execution environment this invocation would have run
     /// in could not be built at all ([`super::file_system_mounts`]).
@@ -1139,6 +1162,15 @@ pub async fn run_invocation(
     let Some(handler) = invocation.handler.clone() else {
         return Err(Unrunnable::NoHandler);
     };
+    // ASSUMING the function's execution role is what this service does before it hands control
+    // to the runtime: the run happens as that role and its credentials are vended from it, so an
+    // invocation with no credential of that role to run with — a role the account's IAM held and
+    // holds no longer, and no session of it held for this function — has no execution
+    // environment to build. Nothing is run and the calling operation answers the refusal
+    // ([`super::withdrawn_execution_role`]).
+    if invocation.execution_role_withdrawn {
+        return Err(Unrunnable::ExecutionRoleUnassumable);
+    }
     // The file systems this invocation's environment MOUNTS, which is part of BUILDING that
     // environment: a function whose execution role may not mount the file system it configured
     // has no environment to run in at all, so nothing is run and the caller is answered the
@@ -3082,6 +3114,7 @@ mod tests {
             aws: None,
             logs: None,
             file_systems: Ok(Vec::new()),
+            execution_role_withdrawn: false,
             metrics: None,
             restored_from_a_snapshot: false,
             snapshot: None,

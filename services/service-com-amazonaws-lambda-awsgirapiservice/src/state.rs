@@ -318,6 +318,16 @@ pub use batch_item_failures::{
 pub mod event_source_authorization;
 pub use event_source_authorization::unreadable_event_source;
 
+/// Whether the EXECUTION ROLE of a function is still one this service can assume at the instant
+/// the function would run — a role this account's IAM HELD and holds no longer cannot be — lives
+/// in [`withdrawn_execution_role`], beside the reading of the same IAM store above. It is
+/// re-exported here for the same reason as [`capacity_provider`]: a handler names it as
+/// `crate::state::…`.
+pub mod withdrawn_execution_role;
+pub use withdrawn_execution_role::{
+    execution_role_vends_no_credential, execution_role_was_withdrawn,
+};
+
 /// An event source carries a resource-based policy of its OWN, held by the service that owns
 /// the source: reading it out of that service's store lives in
 /// [`event_source_resource_policy`], beside the decision above that it is half of.

@@ -298,6 +298,9 @@ fn initializing_invocation(run: &SnapshotRun, handler: &str, request_id: &str) -
         // one (`crate::state::live_answer`).
         live: None,
         file_systems: Ok(Vec::new()),
+        // Nothing is run AS the execution role here and no credential is vended to this phase,
+        // so there is no role to resolve for it.
+        execution_role_withdrawn: false,
         // The environment being initialized IS the one the snapshot is taken from, so it is
         // not itself restored from one.
         restored_from_a_snapshot: false,

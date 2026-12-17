@@ -33,7 +33,11 @@
 //! * It belongs to the EXECUTION ENVIRONMENT rather than to one invocation: Lambda's
 //!   credentials are held by the environment and refreshed, so one session is held per
 //!   function here and re-minted once the clock has brought it close enough to its expiry
-//!   that a run could outlast it ([`REFRESH_MARGIN`]). The one it replaces is given up in the
+//!   that a run could outlast it ([`REFRESH_MARGIN`]) — and re-minted as well once the role it
+//!   was minted for is not the role the account holds at that ARN any more, because "deleting a
+//!   role … will immediately invalidate any existing temporary credentials issued for that
+//!   role" and a role created again under the same name is another principal. The one it
+//!   replaces is given up in the
 //!   credential store, so a request presenting it no longer verifies, and in the token
 //!   service's registry, so it names no identity either; the record the mint left where a
 //!   principal is read from speaks for a credential nothing can present any more, and is
@@ -45,7 +49,11 @@
 //! there is no token service to mint a session with — no session is minted and the call is
 //! signed with the credential the framework hands this emulator's handlers, which is what
 //! every other in-process call between two emulated services presents. Refusing on a role
-//! this emulator knows nothing about would deny calls AWS permits.
+//! this emulator knows nothing about would deny calls AWS permits. A role this account's IAM
+//! HELD and holds no longer is the one case where nothing is minted and the framework's
+//! credential is NOT used either: the environment presents the credential it was already
+//! vended, which IAM invalidated with the role ([`holds_a_session`],
+//! `crate::state::withdrawn_execution_role`).
 //!
 //! The credential is held by host code: it is put on the request's `Authorization` and
 //! session-token headers ([`super::aws_api`]) and exported to the run in the three reserved
@@ -112,6 +120,15 @@ struct Held {
     identity: CallerIdentity,
     /// The instant the token service minted it to last until.
     expires_at: SystemTime,
+    /// The unique id the account's IAM held the role under when this session was minted
+    /// ([`ResolvedRole::id`]).
+    ///
+    /// A session speaks for THAT principal, and "deleting a role … will immediately invalidate
+    /// any existing temporary credentials issued for that role", so a role created again under
+    /// the same name — a new id behind the same ARN — is a different principal and this session
+    /// is not one of its. Held beside the credential so a run as the role IAM holds NOW is
+    /// never signed with a credential minted for the one it replaced.
+    role_id: String,
 }
 
 /// The sessions store in the SAME shared engine, or `None` where the engine carries none.
@@ -272,7 +289,7 @@ fn held_session<Eng: Send + Sync + 'static>(
     session_name: &str,
     now: SystemTime,
 ) -> Option<Held> {
-    let role = held_role(engine, role_arn)?;
+    let resolved = held_role(engine, role_arn);
     let sessions = sessions_state(engine)?;
     let key = (role_arn.to_string(), session_name.to_string());
     let mut sessions = sessions.lock();
@@ -290,11 +307,25 @@ fn held_session<Eng: Send + Sync + 'static>(
             forget(engine, store, &held.identity.access_key_id);
         }
     }
-    // A held session is used again only while it has a whole run's worth of life left.
+    // Nothing can be MINTED for a role this emulator's IAM holds no record of — and for a role
+    // it HELD and holds no longer, what the execution environment has is the credential it was
+    // already vended: "deleting a role … will immediately invalidate any existing temporary
+    // credentials issued for that role", so that credential still travels with the run and is
+    // refused by whichever service the run presents it to, which is what AWS does to the calls
+    // of a function whose role has been deleted. An environment holding none is one with no
+    // credential at all, and its invocation is refused before it is built
+    // ([`crate::state::withdrawn_execution_role`]).
+    let Some(role) = resolved else {
+        return sessions.held.get(&key).cloned();
+    };
+    // A held session is used again only while it has a whole run's worth of life left AND it
+    // was minted for the role the account holds at this ARN NOW: a role deleted and created
+    // again under the same name is another principal, whose runs are not signed with the
+    // credential the one it replaced was vended.
     let still_good = sessions
         .held
         .get(&key)
-        .filter(|held| held.expires_at > now + REFRESH_MARGIN);
+        .filter(|held| held.expires_at > now + REFRESH_MARGIN && held.role_id == role.id);
     if let Some(held) = still_good {
         return Some(held.clone());
     }
@@ -306,6 +337,31 @@ fn held_session<Eng: Send + Sync + 'static>(
         forget(engine, store, &replaced.identity.access_key_id);
     }
     Some(held)
+}
+
+/// Whether this emulator HOLDS a session of `role_arn` opened under `session_name` that is
+/// still within its own lifetime at `now` — the credential an execution environment of that
+/// function would present.
+///
+/// The question [`crate::state::withdrawn_execution_role`] puts before it refuses an invocation
+/// whose role is gone: an environment that holds the role's credential makes its calls WITH it
+/// (and has them refused), while one that holds none has nothing to run with at all. A pure
+/// read — it mints nothing and gives up nothing — so asking it changes no later caller's answer.
+#[must_use]
+pub fn holds_a_session<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    role_arn: &str,
+    session_name: &str,
+    now: SystemTime,
+) -> bool {
+    let Some(sessions) = sessions_state(engine) else {
+        return false;
+    };
+    let key = (role_arn.to_string(), session_name.to_string());
+    let held = sessions.lock();
+    held.held
+        .get(&key)
+        .is_some_and(|held| held.expires_at > now)
 }
 
 /// What the IAM store holds about one execution role, as a session of it is minted from.
@@ -400,6 +456,7 @@ fn mint<Eng: Send + Sync + 'static>(
             session_token: minted.credentials.session_token,
         },
         expires_at: minted.session.expires_at,
+        role_id: role.id.clone(),
     })
 }
 
@@ -435,6 +492,16 @@ mod tests {
     /// `iam:CreateRole` writes, planted here through IAM's OWN state type and key rule
     /// rather than through a second copy of it.
     fn held_role(engine: &::engine::InMemoryEngine, role_name: &str) -> String {
+        held_role_with_id(engine, role_name, &format!("AROA{}", role_name.to_uppercase()))
+    }
+
+    /// The same, under a stated unique id: what the account holds a role created again under
+    /// one name apart from the one it replaced.
+    fn held_role_with_id(
+        engine: &::engine::InMemoryEngine,
+        role_name: &str,
+        role_id: &str,
+    ) -> String {
         use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 
         let arn = format!(
@@ -444,7 +511,7 @@ mod tests {
         let role = ::service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Role {
             path: "/".to_string(),
             role_name: role_name.to_string(),
-            role_id: format!("AROA{}", role_name.to_uppercase()),
+            role_id: role_id.to_string(),
             arn: arn.clone(),
             create_date: ::aws_smithy_types::DateTime::from_secs(0),
             assume_role_policy_document: None,
@@ -515,5 +582,58 @@ mod tests {
             held, 1,
             "expected one held session for the one function, got {held}"
         );
+    }
+
+    /// RULE: a held session speaks for the PRINCIPAL it was minted for, so it is used again
+    /// only while the account still holds that very role at the ARN — a role taken away and
+    /// created again under the same name is another principal, whose runs are signed with a
+    /// session of its own.
+    ///
+    /// The rows differ along what the account holds at the ARN when the next call is made: the
+    /// same record, the same record under another unique id (deleted and created again), and
+    /// the record restored to the first id.
+    #[test]
+    fn a_held_session_is_not_used_again_for_a_role_created_again_under_the_same_name() {
+        let engine = ::engine::InMemoryEngine::new();
+        let store = CredentialStore::default();
+        let role_name = "lambda-session-recreated";
+        let first_id = "AROAFIRST00000000000";
+        let second_id = "AROASECOND0000000000";
+        let role_arn = held_role_with_id(&engine, role_name, first_id);
+        // Well inside the usable span of every session below, so nothing here turns on the
+        // clock: what is under test is WHICH principal the account holds.
+        let at = ::std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let identity = || {
+            execution_role_identity(&engine, &store, &role_arn, "probe", at)
+                .map(|held| held.access_key_id)
+        };
+        let first = identity().expect("a session is minted for a held role");
+        // (case, the unique id the account holds the role under now, whether the credential is
+        // the one already held)
+        let rows: [(&str, &str, bool); 3] = [
+            ("the same record", first_id, true),
+            ("deleted and created again under the same name", second_id, false),
+            ("restored to the record it was minted for", first_id, false),
+        ];
+        let mut previous = first.clone();
+        for (case, role_id, same) in rows {
+            held_role_with_id(&engine, role_name, role_id);
+            let later = identity().expect("a session is still minted");
+            assert_eq!(
+                later == previous,
+                same,
+                "case {case:?}: expected the held credential to be reused={same}, got {later:?} \
+                 against {previous:?}"
+            );
+            if !same {
+                let registry = sts_store::service_state(&engine)
+                    .expect("the engine carries a session registry");
+                assert!(
+                    registry.lock().session(&previous).is_none(),
+                    "case {case:?}: expected the replaced session {previous:?} to be forgotten"
+                );
+            }
+            previous = later;
+        }
     }
 }

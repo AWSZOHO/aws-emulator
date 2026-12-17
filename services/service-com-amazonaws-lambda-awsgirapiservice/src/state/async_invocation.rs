@@ -710,6 +710,10 @@ pub(crate) fn unrunnable_reason(why: &super::execution::Unrunnable, subject: &st
             "the deployment package of the version {subject} was addressed to could not be \
              read: {detail}"
         ),
+        super::execution::Unrunnable::ExecutionRoleUnassumable => format!(
+            "the role the function names can no longer be assumed by Lambda, because this \
+             account's IAM holds no role at that ARN any more, so {subject} was never executed"
+        ),
         super::execution::Unrunnable::FileSystemUnmountable { access_point_arn } => format!(
             "the function's execution role may not mount the Amazon EFS file system with \
              access point {access_point_arn}, so {subject} was never executed"

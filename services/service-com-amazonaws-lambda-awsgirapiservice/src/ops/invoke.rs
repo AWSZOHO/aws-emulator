@@ -50,6 +50,18 @@
 //! function's runtime, bounded and contained there; a package this emulator embeds no
 //! engine for is the modelled failure for it rather than a payload no function produced.
 //!
+//! Every run begins with Lambda ASSUMING the function's execution role — the role the run
+//! happens as, and the role the credentials the handler's own SDK signs with are vended from —
+//! so the role the resolved configuration names is resolved AT THE INSTANT OF THE INVOCATION:
+//! once this account's IAM holds no role at that ARN any more, nothing can be assumed from it,
+//! and the invocation is answered out of what credential is left rather than with this
+//! emulator's own. An execution environment already vended a session of the role keeps it — the
+//! handler runs and every call its SDK makes is refused by the service serving it, because that
+//! credential resolves to no principal — and an invocation with no such credential at all is
+//! refused with the AWS COMMON `AccessDeniedException` and runs nothing
+//! (`crate::state::withdrawn_execution_role`). Either way the work the handler would have done
+//! does not happen.
+//!
 //! An invocation of a PUBLISHED version of a function whose `SnapStart.ApplyOn` is
 //! `PublishedVersions` is served by RESTORING the snapshot taken of that version when it was
 //! published rather than by initializing the package again: the state the snapshotted
@@ -899,6 +911,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &function_name,
                         &record.vpc_network_interface_ids,
                     ),
+                    // Whether that seam has any credential of the role to sign with at all:
+                    // Lambda assumes the function's execution role to run it, so an event whose
+                    // function names a role this account's IAM held and holds no longer is
+                    // delivered to an execution environment that either presents the credential
+                    // it was already vended — and has every call it makes refused — or has none
+                    // and cannot be built (`crate::state::withdrawn_execution_role`). Read where
+                    // the delivery is assembled, which is the instant this invocation resolves
+                    // the role.
+                    execution_role_withdrawn: crate::state::execution_role_vends_no_credential(
+                        &*self.engine,
+                        &resolved_config.role,
+                        &function_name,
+                    ),
                     // The FILE SYSTEMS the run mounts: each Amazon EFS access point the
                     // function's `FileSystemConfigs` name, resolved to the access point's own
                     // root directory and the files behind it
@@ -1111,6 +1136,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &resolved_config.role,
                 &function_name,
                 &vpc_network_interface_ids,
+            ),
+            // Whether that seam has any credential of the role to sign with at all: Lambda
+            // assumes the function's execution role to run it and to vend the credentials the
+            // handler's own SDK uses, so an invocation whose function names a role this
+            // account's IAM held and holds no longer runs in an execution environment that
+            // either presents the credential it was already vended — and has every call it makes
+            // refused — or has none and cannot be built
+            // (`crate::state::withdrawn_execution_role`). Read HERE, where the invocation is
+            // assembled, so the role is resolved at the instant of the invocation rather than at
+            // the write that named it.
+            execution_role_withdrawn: crate::state::execution_role_vends_no_credential(
+                &*self.engine,
+                &resolved_config.role,
+                &function_name,
             ),
             // The FILE SYSTEMS the run mounts: each Amazon EFS access point the function's
             // `FileSystemConfigs` name, resolved to the access point's own root directory and
@@ -1461,6 +1500,21 @@ fn unrunnable(why: crate::state::Unrunnable) -> InvokeError {
                 r#type: None,
                 message: Some(format!("The deployment package could not be read: {why}")),
             })
+            .into()
+        }
+        // Lambda had no credential of the role the function names to run it with — this
+        // account's IAM held a role at that ARN and holds it no longer, and no execution
+        // environment of this function holds a session of it — so there was no execution
+        // environment to build and nothing of the function ran
+        // (`crate::state::withdrawn_execution_role`). The model declares no authorization error
+        // for this operation, so it is the AWS COMMON refusal: HTTP 403 with the error code
+        // `AccessDeniedException`, carrying the sentence this service words for a role it
+        // cannot assume — fixed text, because the condition is the function's own and the
+        // request names no part of it.
+        crate::state::Unrunnable::ExecutionRoleUnassumable => {
+            crate::scaffolded::AccessDeniedException::new(
+                crate::state::ROLE_NOT_ASSUMABLE_MESSAGE.to_string(),
+            )
             .into()
         }
         // "The Lambda function couldn't mount the configured file system due to a permission

@@ -923,6 +923,7 @@ mod tests {
             aws: None,
             logs: None,
             file_systems: Ok(Vec::new()),
+            execution_role_withdrawn: false,
             metrics: None,
             restored_from_a_snapshot: false,
             snapshot: None,

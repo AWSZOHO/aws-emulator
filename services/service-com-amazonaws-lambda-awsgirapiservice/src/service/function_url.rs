@@ -762,6 +762,16 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
                 &function_name,
                 &record.vpc_network_interface_ids,
             ),
+            // Whether that seam has any credential of the role to sign with at all: a request
+            // whose function names a role this account's IAM held and holds no longer runs in an
+            // execution environment that either presents the credential it was already vended —
+            // and has every call it makes refused — or has none and cannot be built
+            // (`crate::state::withdrawn_execution_role`).
+            execution_role_withdrawn: crate::state::execution_role_vends_no_credential(
+                &*self.engine,
+                &resolved_config.role,
+                &function_name,
+            ),
             // The FILE SYSTEMS the run mounts: each Amazon EFS access point the function's
             // `FileSystemConfigs` name, resolved to the access point's own root directory and
             // the files behind it (`crate::state::file_system_mounts`).
