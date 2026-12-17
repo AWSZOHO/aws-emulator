@@ -42,6 +42,7 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state;
 // a second one.
 use crate::disk_attachment::create_running_instance;
 use crate::instance_lifecycle::Emulator;
+use crate::minted_value_echo::assert_support_code_publishes_no_name;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN
 /// carries — and which a support code, naming the account the service holds the
@@ -163,11 +164,12 @@ async fn a_bucket_support_code_names_its_store_and_never_what_the_caller_chose()
             "case {case}: expected the support code to name the store behind this bucket, got \
              {code:?}"
         );
-        assert!(
-            !code.contains(row.name),
-            "case {case}: the name the caller chose belongs to the name member, not to the \
-             support code, got {code:?}"
-        );
+        // Stated through the shared helper, because the code's payload is a
+        // digest drawn per process: searching it for a name the digest's own
+        // alphabet spells answers whichever digest this run drew, so the absence
+        // is asserted the ways that hold for every digest
+        // (`minted_value_echo.rs`).
+        assert_support_code_publishes_no_name(case, &code, row.name);
         assert!(
             !code.contains(&id),
             "case {case}: the record's own id belongs to the arn and to nothing else, got \

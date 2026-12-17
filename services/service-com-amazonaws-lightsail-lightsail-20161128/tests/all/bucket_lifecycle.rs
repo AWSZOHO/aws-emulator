@@ -32,6 +32,7 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{
 };
 
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+use crate::minted_value_echo::assert_support_code_publishes_no_name;
 
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
@@ -376,11 +377,12 @@ async fn a_created_bucket_reports_the_request_and_the_members_the_service_assign
             "case {case}: the support code must name the store this bucket is served from, \
              got {support_code:?}"
         );
-        assert!(
-            !support_code.contains(row.name),
-            "case {case}: the bucket name the caller chose belongs to the name member, not to \
-             the support code, got {support_code:?}"
-        );
+        // And it publishes nothing of the name the caller chose. Stated through
+        // the shared helper, because the code's payload is a digest drawn per
+        // process: searching it for a name the digest's own alphabet spells
+        // answers whichever digest this run drew, so the absence is asserted the
+        // ways that hold for every digest (`minted_value_echo.rs`).
+        assert_support_code_publishes_no_name(case, support_code, row.name);
         assert_eq!(
             bucket["url"].as_str(),
             Some(announced_url(ENDPOINT_HOST, row.name).as_str()),
