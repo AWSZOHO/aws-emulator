@@ -4884,6 +4884,11 @@ pub mod graphql_handovers;
 /// connection and re-versioned whenever an update supplies new credentials.
 pub mod connection_secret;
 
+/// One call this service makes to another service's API AS ITS OWN SERVICE PRINCIPAL on
+/// behalf of one of its own resources: the credential it is signed with and the record that
+/// says whose call it is, which the service serving it reads.
+pub mod service_principal_call;
+
 mod invocation_attempts;
 pub use invocation_attempts::*;
 

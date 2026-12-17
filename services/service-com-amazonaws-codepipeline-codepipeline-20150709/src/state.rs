@@ -85,6 +85,9 @@ pub mod references;
 /// Whether the calling principal's own identity-based IAM policies allow the action a
 /// request asks for.
 pub mod identity_authorization;
+/// WHICH Amazon EventBridge rule started an execution, read off the credential the start
+/// call presents rather than off any member of the request.
+pub mod rule_start;
 /// The job records a worker polls for: a `Custom` action's job and a `ThirdParty`
 /// integration's, and how each is reported.
 mod job_records;
@@ -262,6 +265,12 @@ pub const TRIGGER_TYPE_START_PIPELINE_EXECUTION: &str = "StartPipelineExecution"
 /// webhook is started", and this is the trigger that run carries
 /// (`crate::service::webhook_trigger`).
 pub const TRIGGER_TYPE_WEBHOOK: &str = "Webhook";
+
+/// The `TriggerType` an execution an Amazon EventBridge rule started records, from the
+/// same enum: a rule whose target names a pipeline starts it with
+/// `codepipeline:StartPipelineExecution`, and this is the trigger such a run carries
+/// ([`rule_start`]).
+pub const TRIGGER_TYPE_CLOUD_WATCH_EVENT: &str = "CloudWatchEvent";
 
 /// The `JobStatus` value a job carries while a job worker holds it and may still
 /// report a result for it: `AcknowledgeJob`/`AcknowledgeThirdPartyJob` document

@@ -168,6 +168,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // locked, so the STS and IAM stores the resolution reads are never reached while
         // this service's own guard is held.
         let caller = crate::state::caller_identity_arn(&*self.engine, ctx);
+        // WHETHER this start is an Amazon EventBridge rule's own target invocation rather
+        // than a client's call, read off the credential it presents
+        // (`crate::state::rule_start`): such an execution is recorded as started by that
+        // rule and names it, which is what tells a client watching the pipeline that a
+        // matched event ran it.
+        let starting_rule = crate::state::rule_start::starting_rule_arn(&*self.engine, ctx);
         // An execution is started FOR a particular revision of each of its sources, so
         // the revisions its sources hold are resolved BEFORE the record is written — with
         // no lock held, because resolving one reads the service that owns the source. A
@@ -297,16 +303,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 status_summary: None,
                 start_time: now,
                 last_update_time: now,
-                trigger: ExecutionTrigger {
-                    trigger_type: Some(
-                        crate::state::TRIGGER_TYPE_START_PIPELINE_EXECUTION.to_string(),
-                    ),
-                    // `ExecutionTrigger$triggerDetail` is "detail related to the event
-                    // that started a pipeline execution … the user ARN for a
-                    // user-initiated start-pipeline-execution CLI command": this
-                    // execution was started by THIS call, so the detail is the ARN of the
-                    // principal that made it.
-                    trigger_detail: Some(caller),
+                trigger: match starting_rule {
+                    // An EventBridge rule's target invocation: the execution carries the
+                    // trigger type AWS records for one, naming the rule that started it.
+                    Some(rule_arn) => crate::state::rule_start::rule_trigger(rule_arn),
+                    None => ExecutionTrigger {
+                        trigger_type: Some(
+                            crate::state::TRIGGER_TYPE_START_PIPELINE_EXECUTION.to_string(),
+                        ),
+                        // `ExecutionTrigger$triggerDetail` is "detail related to the event
+                        // that started a pipeline execution … the user ARN for a
+                        // user-initiated start-pipeline-execution CLI command": this
+                        // execution was started by THIS call, so the detail is the ARN of
+                        // the principal that made it.
+                        trigger_detail: Some(caller),
+                    },
                 },
                 execution_mode,
                 execution_type: crate::state::EXECUTION_TYPE_STANDARD.to_string(),

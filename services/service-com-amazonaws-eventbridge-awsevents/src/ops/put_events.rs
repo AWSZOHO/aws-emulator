@@ -267,6 +267,15 @@ mod ops_item_target;
 #[path = "put_events/target_role_session.rs"]
 mod target_role_session;
 
+/// The CodePipeline half of the delivery pass: starting the pipeline a target names as the
+/// rule that matched the event, which is what makes the execution a rule-started one.
+///
+/// The `#[path]` is what points the child at `ops/put_events/`, for the reason the
+/// api-destination module above gives. Its items are reached through the module name rather
+/// than through a glob, for the reason the API Gateway module above gives.
+#[path = "put_events/pipeline_target.rs"]
+mod pipeline_target;
+
 /// The CloudWatch Logs half of the delivery pass: the log event a rule writes
 /// into the log group a target names, what the documents in force over that
 /// group admit of it, and the retries of a write that group would not take.

@@ -466,32 +466,14 @@ impl TargetKind {
             // counted against the workflow's EVENT trigger where Glue's own
             // readers read it.
             Self::Workflow => notify_workflow(stores.glue, region, arn),
+            // A pipeline target's execution is started AS THE RULE that matched the event,
+            // which is what makes CodePipeline record it as a rule-started execution rather
+            // than as a client's own start ([`pipeline_target`]).
             Self::Pipeline => {
-                // The pipeline is named by the resource segment of its ARN, which is
-                // what `StartPipelineExecution$name` takes.
-                let name = ::service_common::arn::parse(arn).map(|parsed| parsed.resource);
-                let Some(name) = name.filter(|name| !name.is_empty()) else {
-                    return Some(crate::state::InvocationOutcome::NotAttempted(
-                        "the target ARN names no pipeline".to_string(),
-                    ));
-                };
-                outcome(
-                    clients
-                        .codepipeline(callback, region)
-                        .start_pipeline_execution()
-                        .name(name)
-                        // `clientRequestToken` is "the system-generated unique ID used to
-                        // identify a unique execution request" and is an idempotency
-                        // token, so the delivery carries the one identifier of this
-                        // handover that is unique already — the event's id. One event
-                        // delivered twice is then one execution rather than two, which is
-                        // what makes the delivery idempotent (the state-machine target's
-                        // rule, in the member that service takes it in).
-                        .client_request_token(handover.event_id)
-                        .send()
-                        .await,
-                    CODEPIPELINE_SERVICE_NAME,
+                pipeline_target::start_pipeline_execution(
+                    callback, clients, stores, region, handover, arn,
                 )
+                .await
             }
             Self::BuildProject => {
                 // `StartBuild` addresses the project by NAME

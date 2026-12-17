@@ -42,9 +42,8 @@
 //!
 //! Nothing here may be called with this service's store guard held: every call awaits.
 
-use ::std::time::{Duration, SystemTime};
-
 use super::invocation::ConnectionSecret;
+use super::service_principal_call::ServicePrincipalCall;
 
 /// The prefix every secret this service owns is named under: this service's own id, the
 /// mark AWS reserves a service's secret namespace with, and the resource kind inside it.
@@ -128,9 +127,9 @@ pub async fn store_connection_secret<Eng: Send + Sync + 'static>(
     name: &str,
     document: &str,
 ) -> Result<String, String> {
-    let acting = ServicePrincipalCall::begin(engine, ctx, connection_arn)
+    let acting = ServicePrincipalCall::begin(engine, ctx.credential_store(), connection_arn)
         .ok_or_else(|| unactable_principal("created", connection_arn))?;
-    let secrets = acting.secrets_manager_client(ctx, region)?;
+    let secrets = secrets_manager_client(&acting, ctx, region)?;
     let created = secrets
         .create_secret()
         .name(name)
@@ -175,10 +174,9 @@ pub async fn rotate_connection_secret<Eng: Send + Sync + 'static>(
     secret_id: &str,
     document: &str,
 ) -> Result<(), String> {
-    let acting = ServicePrincipalCall::begin(engine, ctx, connection_arn)
+    let acting = ServicePrincipalCall::begin(engine, ctx.credential_store(), connection_arn)
         .ok_or_else(|| unactable_principal("rotated", connection_arn))?;
-    acting
-        .secrets_manager_client(ctx, region)?
+    secrets_manager_client(&acting, ctx, region)?
         .put_secret_value()
         .secret_id(secret_id)
         .client_request_token(fresh_version_token())
@@ -206,10 +204,9 @@ pub async fn release_connection_secret<Eng: Send + Sync + 'static>(
     connection_arn: &str,
     secret_id: &str,
 ) -> Result<(), String> {
-    let acting = ServicePrincipalCall::begin(engine, ctx, connection_arn)
+    let acting = ServicePrincipalCall::begin(engine, ctx.credential_store(), connection_arn)
         .ok_or_else(|| unactable_principal("deleted", connection_arn))?;
-    acting
-        .secrets_manager_client(ctx, region)?
+    secrets_manager_client(&acting, ctx, region)?
         .delete_secret()
         .secret_id(secret_id)
         .force_delete_without_recovery(true)
@@ -414,153 +411,49 @@ fn unactable_principal(what: &str, connection_arn: &str) -> String {
     )
 }
 
-/// How long a record of one in-flight call stays readable when nothing has dropped it.
+/// A Secrets Manager client over the in-process callback that signs with the credential of
+/// `acting` — the one call this service is making as its own service principal — so the
+/// service serving it resolves the record that call wrote
+/// ([`super::service_principal_call`]).
 ///
-/// The guard below is what ENDS a record; this is the floor that bounds one nothing
-/// dropped. It is far above the time an in-process call takes (there is no socket and no
-/// retry) and far below any human timescale, so a record can neither expire while the
-/// serving handler is still deciding the call nor accumulate.
-const IN_FLIGHT_RECORD_TTL: Duration = Duration::from_secs(60);
-
-/// One call this service is making as its own service principal: the credential it is
-/// signed with, and the record that says whose call it is.
-struct ServicePrincipalCall<'a, Eng: Send + Sync + 'static> {
-    engine: &'a Eng,
-    credentials: &'a ::emulator_server::CredentialStore,
-    /// The access key id of the credential minted for this one call.
-    access_key_id: String,
-    /// Its secret, which signs this one call and goes nowhere else.
-    secret: String,
-}
-
-/// Prints the access key id of the credential, never its secret.
-impl<Eng: Send + Sync + 'static> ::std::fmt::Debug for ServicePrincipalCall<'_, Eng> {
-    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        formatter
-            .debug_struct("ServicePrincipalCall")
-            .field("access_key_id", &self.access_key_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl<'a, Eng: Send + Sync + 'static> ServicePrincipalCall<'a, Eng> {
-    /// Begin a call made as this service's own service principal
-    /// ([`super::SERVICE_PRINCIPAL`]) on behalf of the connection `source_arn` names.
-    ///
-    /// `None` when the call cannot be made that way: an engine carrying no directory of
-    /// such calls, a resource ARN naming no account (no record could carry the account a
-    /// reader matches on), or a directory already holding as many in-flight calls as it
-    /// records.
-    fn begin(
-        engine: &'a Eng,
-        ctx: &'a ::smithy_server_runtime::OperationContext<'_>,
-        source_arn: &str,
-    ) -> Option<Self> {
-        let directory = in_flight_calls(engine)?;
-        let source_account = ::service_common::arn::parse(source_arn)
-            .map(|arn| arn.account.to_string())
-            .filter(|account| !account.is_empty())?;
-        let minted = ctx
-            .credential_store()
-            .create(&::emulator_server::aws_credentials::AWS_ACCESS_KEY);
-        let secret = minted
-            .secret(::emulator_server::aws_credentials::SECRET_ACCESS_KEY)
-            .map(str::to_string);
-        let Some(secret) = secret else {
-            let _ = ctx.credential_store().delete(&minted.id);
-            return None;
-        };
-        let now = SystemTime::now();
-        let recorded = directory.lock().remember(
-            minted.id.clone(),
-            ::service_common::service_principal_calls::ServicePrincipalCall {
-                principal: super::SERVICE_PRINCIPAL.to_string(),
-                source_arn: source_arn.to_string(),
-                source_account,
-                expires_at: now + IN_FLIGHT_RECORD_TTL,
-            },
-            now,
-        );
-        if !recorded {
-            let _ = ctx.credential_store().delete(&minted.id);
-            return None;
-        }
-        Some(Self {
-            engine,
-            credentials: ctx.credential_store(),
-            access_key_id: minted.id,
-            secret,
-        })
-    }
-
-    /// A Secrets Manager client over the in-process callback that signs with THIS call's
-    /// credential, so the service serving it resolves the record written above.
-    ///
-    /// The transport is the emulator's own, so everything a network client needs and this
-    /// one cannot have is disabled: retries, timeouts, stalled-stream protection and
-    /// identity caching each need a sleep implementation the callback transport is not
-    /// given, and there is nothing behind it to retry. The Region is the one the request
-    /// being served was signed for — a connection's secret lives where the connection
-    /// does — and it is read as a Region LABEL (`::service_common::arn::region_label`), so
-    /// caller-supplied text can never name an authority of its own.
-    fn secrets_manager_client(
-        &self,
-        ctx: &::smithy_server_runtime::OperationContext<'_>,
-        region: &str,
-    ) -> Result<::aws_sdk_secretsmanager::Client, String> {
-        let region = ::service_common::arn::region_label(region).ok_or_else(|| {
-            "the request names no Region this emulator can reach AWS Secrets Manager in"
-                .to_string()
-        })?;
-        let config = ::aws_sdk_secretsmanager::Config::builder()
-            .behavior_version(::aws_sdk_secretsmanager::config::BehaviorVersion::latest())
-            .region(::aws_sdk_secretsmanager::config::Region::new(
-                region.to_string(),
-            ))
-            .endpoint_url(format!("https://secretsmanager.{region}.amazonaws.com"))
-            .credentials_provider(::aws_sdk_secretsmanager::config::Credentials::new(
-                self.access_key_id.clone(),
-                self.secret.clone(),
-                None,
-                None,
-                "aws-emulator",
-            ))
-            .http_client(ctx.callback().http_client())
-            .retry_config(::aws_sdk_secretsmanager::config::retry::RetryConfig::disabled())
-            .timeout_config(::aws_sdk_secretsmanager::config::timeout::TimeoutConfig::disabled())
-            .identity_cache(::aws_sdk_secretsmanager::config::IdentityCache::no_cache())
-            .stalled_stream_protection(
-                ::aws_sdk_secretsmanager::config::StalledStreamProtectionConfig::disabled(),
-            )
-            .build();
-        Ok(::aws_sdk_secretsmanager::Client::from_conf(config))
-    }
-}
-
-/// Dropping the call forgets its record and DELETES its credential: an identity nothing
-/// holds can sign nothing, and a record nothing holds decides nothing.
-impl<Eng: Send + Sync + 'static> Drop for ServicePrincipalCall<'_, Eng> {
-    fn drop(&mut self) {
-        if let Some(directory) = in_flight_calls(self.engine) {
-            directory.lock().forget(&self.access_key_id);
-        }
-        let _ = self.credentials.delete(&self.access_key_id);
-    }
-}
-
-/// The shared directory of the calls a service is making as its own service principal, in
-/// the one shared engine: written here and read by the service serving the call.
-fn in_flight_calls<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-) -> Option<::engine::ServiceState<::service_common::service_principal_calls::ServicePrincipalCalls>>
-{
-    (engine as &dyn ::std::any::Any)
-        .downcast_ref::<::engine::InMemoryEngine>()
-        .map(
-            ::engine::InMemoryEngine::state::<
-                ::service_common::service_principal_calls::ServicePrincipalCalls,
-            >,
+/// The transport is the emulator's own, so everything a network client needs and this
+/// one cannot have is disabled: retries, timeouts, stalled-stream protection and
+/// identity caching each need a sleep implementation the callback transport is not
+/// given, and there is nothing behind it to retry. The Region is the one the request
+/// being served was signed for — a connection's secret lives where the connection
+/// does — and it is read as a Region LABEL (`::service_common::arn::region_label`), so
+/// caller-supplied text can never name an authority of its own.
+fn secrets_manager_client<Eng: Send + Sync + 'static>(
+    acting: &ServicePrincipalCall<'_, Eng>,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> Result<::aws_sdk_secretsmanager::Client, String> {
+    let region = ::service_common::arn::region_label(region).ok_or_else(|| {
+        "the request names no Region this emulator can reach AWS Secrets Manager in".to_string()
+    })?;
+    let (access_key_id, secret) = acting.signing_pair();
+    let config = ::aws_sdk_secretsmanager::Config::builder()
+        .behavior_version(::aws_sdk_secretsmanager::config::BehaviorVersion::latest())
+        .region(::aws_sdk_secretsmanager::config::Region::new(
+            region.to_string(),
+        ))
+        .endpoint_url(format!("https://secretsmanager.{region}.amazonaws.com"))
+        .credentials_provider(::aws_sdk_secretsmanager::config::Credentials::new(
+            access_key_id.to_string(),
+            secret.to_string(),
+            None,
+            None,
+            super::service_principal_call::CALL_PROVIDER_NAME,
+        ))
+        .http_client(ctx.callback().http_client())
+        .retry_config(::aws_sdk_secretsmanager::config::retry::RetryConfig::disabled())
+        .timeout_config(::aws_sdk_secretsmanager::config::timeout::TimeoutConfig::disabled())
+        .identity_cache(::aws_sdk_secretsmanager::config::IdentityCache::no_cache())
+        .stalled_stream_protection(
+            ::aws_sdk_secretsmanager::config::StalledStreamProtectionConfig::disabled(),
         )
+        .build();
+    Ok(::aws_sdk_secretsmanager::Client::from_conf(config))
 }
 
 #[cfg(test)]
