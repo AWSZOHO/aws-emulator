@@ -17,7 +17,10 @@
 //! chain is refused with the modelled `ResourceNotFoundException` (404) naming the resource
 //! that is gone. A session bound to no configuration at all has nothing to serve either way
 //! and is refused at once, and `StartConfigurationSession` keeps resolving the triple live,
-//! so a session started over a removed record is still refused.
+//! so a session started over a removed record is still refused — as is one over a triple
+//! whose levels all resolve but whose deployed configuration can no longer be read, which
+//! is refused naming the `Configuration` instead of being handed a token no poll of it
+//! could ever be served under.
 //!
 //! A poll served from a withdrawn binding carries the deadline it found rather than
 //! recording a later one, which is what makes the refusal arrive however often the client
@@ -108,10 +111,13 @@ enum AfterRemoval {
     /// `ResourceNotFoundException` naming this `ResourceType`, and the `Message` is that
     /// level's fixed "<ResourceType> not found" sentence.
     SessionRefused { resource_type: &'static str },
-    /// The triple still resolves, so the session is minted — and because it is bound to no
-    /// configuration at all, its first poll is refused with this `ResourceType` straight
-    /// away.
-    PollRefused { resource_type: &'static str },
+    /// The three levels of the triple all still resolve and a deployment of the profile
+    /// still stands there, but the configuration that deployment put in force can no longer
+    /// be READ: `StartConfigurationSession` is refused with the modelled
+    /// `ResourceNotFoundException` naming the `Configuration`, carrying the same sentence a
+    /// poll of that triple is refused with, and mints no token — a session over a
+    /// configuration no store holds has nothing any poll of it could ever be served.
+    ConfigurationRefused,
 }
 
 /// One removal, and the configuration the victim session was being served when it
@@ -147,9 +153,7 @@ const CASES: &[Case] = &[
             resource_type: "Configuration",
             referenced_by: None,
         },
-        after: AfterRemoval::PollRefused {
-            resource_type: "Configuration",
-        },
+        after: AfterRemoval::ConfigurationRefused,
     },
     Case {
         name: "the hosted configuration version is deleted after a poll",
@@ -163,9 +167,7 @@ const CASES: &[Case] = &[
             resource_type: "Configuration",
             referenced_by: None,
         },
-        after: AfterRemoval::PollRefused {
-            resource_type: "Configuration",
-        },
+        after: AfterRemoval::ConfigurationRefused,
     },
     Case {
         name: "the configuration profile is deleted after a poll",
@@ -356,6 +358,17 @@ async fn a_removal_leaves_a_bound_session_polling_until_the_refusal_falls_due() 
             token
         };
 
+        // WHICH hosted configuration version the standing deployment names, read off the
+        // control plane while it still holds it: the sentence a reader of a version the
+        // hosted store no longer holds is refused with names that version.
+        let deployed_version = hosted_version_numbers(&emulator, &victim)
+            .await
+            .into_iter()
+            .max()
+            .unwrap_or_else(|| {
+                panic!("case {name}: the victim's profile must hold the version it deployed")
+            });
+
         remove(&emulator, &victim, case.removed).await;
 
         // The row's session has been idle for twice the interval the service tells a client
@@ -464,7 +477,7 @@ async fn a_removal_leaves_a_bound_session_polling_until_the_refusal_falls_due() 
 
         // And a session started AFTER the removal is judged against the control plane as
         // it stands, which is where resolving the triple belongs.
-        assert_after_removal(&emulator, &victim, case).await;
+        assert_after_removal(&emulator, &victim, case, deployed_version).await;
     }
 }
 
@@ -738,11 +751,17 @@ async fn hosted_version_numbers(emulator: &Emulator, victim: &Hierarchy) -> Vec<
 }
 
 /// Start a fresh session over the victim's triple after the removal and assert the row's
-/// [`AfterRemoval`]: an unresolvable level is refused by `StartConfigurationSession`, and a
-/// session the triple still resolves for is minted bound to no configuration, which leaves
-/// its first poll nothing to serve at once.
-async fn assert_after_removal(emulator: &Emulator, victim: &Hierarchy, case: &Case) {
+/// [`AfterRemoval`]: an unresolvable level is refused by `StartConfigurationSession` naming
+/// that level, and a triple whose levels all resolve but whose deployed configuration can
+/// no longer be read is refused naming the `Configuration` — either way no token is minted.
+async fn assert_after_removal(
+    emulator: &Emulator,
+    victim: &Hierarchy,
+    case: &Case,
+    deployed_version: i64,
+) {
     let name = case.name;
+    let sessions_before = emulator.state().lock().sessions.len();
     let (application, environment, profile) = spelled(victim, case.by_id);
     let started = emulator
         .post_json(
@@ -754,66 +773,59 @@ async fn assert_after_removal(emulator: &Emulator, victim: &Hierarchy, case: &Ca
             ),
         )
         .await;
-    match case.after {
+    let (resource_type, message) = match case.after {
         AfterRemoval::SessionRefused { resource_type } => {
-            assert_eq!(
-                started.status,
-                404,
-                "case {name}: a session over the removed triple expected 404, got {} body {}",
-                started.status,
-                started.text()
-            );
-            assert_eq!(
-                started.error_code(),
-                "ResourceNotFoundException",
-                "case {name}: expected ResourceNotFoundException, got {}",
-                started.text()
-            );
-            assert_eq!(
-                started.json()["ResourceType"].as_str(),
-                Some(resource_type),
-                "case {name}: expected ResourceType {resource_type}, got {}",
-                started.text()
-            );
-            assert_eq!(
-                started.json()["Message"].as_str(),
-                Some(format!("{resource_type} not found").as_str()),
-                "case {name}: expected the level's fixed not-found sentence, got {}",
-                started.text()
-            );
+            (resource_type, format!("{resource_type} not found"))
         }
-        AfterRemoval::PollRefused { resource_type } => {
-            assert_eq!(
-                started.status,
-                201,
-                "case {name}: the triple still resolves, so the session expected 201, got {} \
-                 body {}",
-                started.status,
-                started.text()
-            );
-            let token = started.string("InitialConfigurationToken");
-            let poll = emulator.get_latest_configuration(&token).await;
-            assert_eq!(
-                poll.status,
-                404,
-                "case {name}: a session with nothing to serve expected 404, got {} body {}",
-                poll.status,
-                poll.text()
-            );
-            assert_eq!(
-                poll.error_code(),
-                "ResourceNotFoundException",
-                "case {name}: expected ResourceNotFoundException, got {}",
-                poll.text()
-            );
-            assert_eq!(
-                poll.json()["ResourceType"].as_str(),
-                Some(resource_type),
-                "case {name}: expected ResourceType {resource_type}, got {}",
-                poll.text()
-            );
-        }
-    }
+        // The sentence AppConfig words for a configuration version its hosted store does
+        // not hold, derived from the request's own spelling of the profile and from the
+        // version the standing deployment still names
+        // (`…appconfig…::state::configuration_version_not_hosted`, which a poll of such a
+        // triple is refused with too).
+        AfterRemoval::ConfigurationRefused => (
+            "Configuration",
+            format!(
+                "Configuration version '{deployed_version}' of configuration profile \
+                 '{profile}' is not held in the AppConfig hosted configuration store."
+            ),
+        ),
+    };
+    assert_eq!(
+        started.status,
+        404,
+        "case {name}: a session over a triple with no readable configuration expected 404, \
+         got {} body {}",
+        started.status,
+        started.text()
+    );
+    assert_eq!(
+        started.error_code(),
+        "ResourceNotFoundException",
+        "case {name}: expected ResourceNotFoundException, got {}",
+        started.text()
+    );
+    assert_eq!(
+        started.json()["ResourceType"].as_str(),
+        Some(resource_type),
+        "case {name}: expected ResourceType {resource_type}, got {}",
+        started.text()
+    );
+    assert_eq!(
+        started.json()["Message"].as_str(),
+        Some(message.as_str()),
+        "case {name}: expected the refusal's own sentence {message:?}, got {}",
+        started.text()
+    );
+    assert!(
+        started.json()["InitialConfigurationToken"].is_null(),
+        "case {name}: a refused session must mint no token, got {}",
+        started.text()
+    );
+    assert_eq!(
+        emulator.state().lock().sessions.len(),
+        sessions_before,
+        "case {name}: a refused session must persist nothing"
+    );
 }
 
 // =============================================================================

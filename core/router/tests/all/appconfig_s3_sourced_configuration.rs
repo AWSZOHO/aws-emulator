@@ -768,10 +768,11 @@ async fn deployments(router: &MultiServiceRouter, case: &str, hierarchy: &Hierar
         .unwrap_or_default()
 }
 
-/// What AppConfig's data plane serves ONE fresh client right now: a session of its own, then the
-/// configuration that session is handed, answered as it came back off the wire.
-async fn served(router: &MultiServiceRouter, case: &str, hierarchy: &Hierarchy) -> Answered {
-    let session = appconfigdata(
+/// What AppConfig's data plane answers a fresh client that ASKS for a session over the
+/// hierarchy, without judging that answer: the call `served` makes first, for a test about a
+/// triple whose deployed configuration the data plane cannot read.
+async fn session_attempt(router: &MultiServiceRouter, hierarchy: &Hierarchy) -> Answered {
+    appconfigdata(
         router,
         hierarchy.region,
         "POST",
@@ -782,7 +783,13 @@ async fn served(router: &MultiServiceRouter, case: &str, hierarchy: &Hierarchy) 
             "ConfigurationProfileIdentifier": hierarchy.profile,
         }),
     )
-    .await;
+    .await
+}
+
+/// What AppConfig's data plane serves ONE fresh client right now: a session of its own, then the
+/// configuration that session is handed, answered as it came back off the wire.
+async fn served(router: &MultiServiceRouter, case: &str, hierarchy: &Hierarchy) -> Answered {
+    let session = session_attempt(router, hierarchy).await;
     assert_eq!(
         session.status,
         201,
@@ -1010,9 +1017,10 @@ fn correlation_ids(message: &str) -> Option<(String, String)> {
 /// `BadRequestException` (HTTP 400, `smithy_query(query="operation", operation="StartDeployment")`)
 /// reporting the object store's own answer to that read, and the environment gains no deployment
 /// record; a version the store does hold is accepted and served. A location whose BUCKET the store
-/// does not hold is one that read says nothing about, so it is the reader of the configuration
-/// that reports the version it could not retrieve from that location — the refusal is confined to
-/// the answer the store gave.
+/// does not hold is one that read says nothing about, so it is the reader of the configuration —
+/// the session's own mint, which resolves what the triple has in force before it hands out a token
+/// — that reports the version it could not retrieve from that location, and the refusal is
+/// confined to the answer the store gave.
 #[tokio::test]
 async fn a_deployment_of_an_object_version_the_store_does_not_hold_is_refused() {
     let router = build_router();
@@ -1093,13 +1101,15 @@ async fn a_deployment_of_an_object_version_the_store_does_not_hold_is_refused() 
             }
             // The reader of the configuration reports what it could not retrieve, naming the
             // version and the location — and not the metadata read's refusal, which the object
-            // store never answered for a bucket it does not hold.
-            let read = served(&router, case, &hierarchy).await;
+            // store never answered for a bucket it does not hold. That reader is the session's
+            // own MINT: `StartConfigurationSession` resolves what the triple has in force
+            // before it hands out a token, so a configuration no store holds is answered there.
+            let read = session_attempt(&router, &hierarchy).await;
             assert_eq!(
                 read.status,
                 404,
-                "case {case:?}: a poll whose source holds no such version must be refused with \
-                 404, got {} with {}",
+                "case {case:?}: a session whose source holds no such version must be refused \
+                 with 404, got {} with {}",
                 read.status,
                 read.text()
             );

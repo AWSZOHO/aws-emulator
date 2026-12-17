@@ -222,7 +222,10 @@ pub struct Session {
     /// The configuration this session is BOUND to: the one the last resolution of its
     /// triple against the AppConfig control plane produced — recorded when the session
     /// was started and carried forward by every poll that resolves. `None` for a session
-    /// whose triple had nothing in force when it started.
+    /// whose triple had nothing in force at its own position in a rollout when it started,
+    /// which is the only session this service mints without a binding: a mint whose
+    /// resolution could not READ the configuration in force is refused instead
+    /// ([`resolve_deployed_triple`]).
     ///
     /// What a poll serves is what the control plane has in force at the instant of the
     /// poll; this is what it is served from once the triple can no longer be re-resolved,
@@ -1198,9 +1201,14 @@ pub struct SessionBinding {
     /// carry ([`Session::resolved`]): what its polls read, whatever the control plane
     /// later does to the names those records hold.
     pub resolved: ResolvedTriple,
-    /// The configuration the triple serves at this instant, as
-    /// [`Session::bound_configuration`] carries it — `None` when the profile has been
-    /// deployed into the environment but has nothing in force there.
+    /// The configuration the triple serves at this instant for the position the session
+    /// being started stands at, as [`Session::bound_configuration`] carries it.
+    ///
+    /// `None` has exactly ONE cause: the profile has been deployed into the environment and
+    /// the rollout of what is deployed has not reached this position yet, so nothing is in
+    /// force HERE — the one session a poll has nothing to serve for until the rollout
+    /// reaches it. A configuration that cannot be READ at all is not a binding to nothing
+    /// but a refusal of the whole resolution ([`resolve_deployed_triple`]).
     pub configuration: Option<Arc<ServedConfiguration>>,
 }
 
@@ -1226,17 +1234,29 @@ pub struct SessionBinding {
 /// configuration profile has no configuration IN SERVICE in that environment
 /// ([`AppConfigState::deployed_configuration_of`], which is every deployment of it that was
 /// rolled back or reverted having left none) has no configuration for a session to be over,
-/// and the deployment is the resource that is missing. Whether the configuration that
-/// deployment put in force is the one THIS session is served is a separate question,
-/// answered per poll by [`served_configuration`]: what makes a session possible is that the
-/// profile HAS a deployed configuration here.
+/// and the deployment is the resource that is missing.
+///
+/// Nor has a triple whose deployed configuration cannot be READ: what the triple has in
+/// force for this session's position is resolved here, through the very two steps a poll
+/// resolves it through ([`served_configuration`]), and a configuration in force that no
+/// store reachable here holds — a hosted version the profile no longer holds, an external
+/// source that holds no such version — is this call's answer, the `Configuration` refusal a
+/// poll of the same triple is given at the same instant. So no token is minted for a
+/// session whose every poll could only be refused.
+///
+/// A rollout that has not reached this session's position YET is the other answer, and a
+/// different one ([`NothingToServe`]): the deployment stands and the configuration it put in
+/// service is readable, so the session is minted bound to no configuration
+/// ([`SessionBinding::configuration`]) and is served once the rollout reaches it. WHICH
+/// version a later poll is served is in every case a question each poll asks again, because
+/// the control plane may put another one in force.
 ///
 /// [`AppConfigState::deployed_configuration_of`]: ::service_com_amazonaws_appconfig_amazonappconfig::state::Environment::deployed_configuration_of
 ///
 /// `target` is where the session being started stands in a gradual rollout
 /// ([`Session::rollout_bucket`]), which is what the configuration it is bound to is
 /// resolved for: a session a rollout under way has not reached yet is bound to the
-/// version that preceded it.
+/// version that preceded it, and to no configuration at all where no version preceded it.
 ///
 /// A one-directional, guard-free read of the AppConfig store: it takes that store's
 /// lock, holds no other while it does, and hands back owned values — so it is called
@@ -1287,10 +1307,18 @@ pub fn resolve_deployed_triple<Eng: Send + Sync + 'static>(
             configuration_profile_identifier,
         )));
     }
-    // What the triple has in force right now is what the session is bound to. A triple
-    // that has been deployed into but has nothing in force binds no configuration, and
-    // that is the one session a poll has nothing to serve for.
-    let pending = served_in(
+    // What the triple has in force right now is what the session is bound to, read through
+    // the same two steps a poll makes ([`served_configuration`]): what the control plane has
+    // in force for this session's position, and — for a profile whose configuration lives
+    // at an external source — the content that source holds for it. Each step can answer
+    // that there is nothing to serve, and the two answers are different questions
+    // ([`NothingToServe`]). A rollout that has not reached this session yet leaves it bound
+    // to no configuration: the deployment stands and will reach it, so the session is
+    // minted, and that is the one session a poll has nothing to serve for. A configuration
+    // that cannot be READ at all is no configuration for a session to be over, so the
+    // refusal the resolution computed is this call's answer — the very refusal a poll of the
+    // same triple is given at the same instant — rather than a token minted over nothing.
+    let pending = match served_in(
         &store,
         &resolved,
         application_identifier,
@@ -1298,22 +1326,28 @@ pub fn resolve_deployed_triple<Eng: Send + Sync + 'static>(
         configuration_profile_identifier,
         target,
         now,
-    )
-    .and_then(Result::ok);
+    )? {
+        Err(NothingToServe::NotInForceAtThisTarget(_)) => None,
+        Err(NothingToServe::Unreadable(unresolved)) => return Some(Err(unresolved)),
+        Ok(pending) => Some(pending),
+    };
     // The AppConfig guard is released before an EXTERNAL source is read, so the two stores
     // are taken one at a time, never nested.
     drop(store);
-    let configuration = pending
-        .and_then(|pending| {
-            source_content(
-                engine,
-                region,
-                configuration_profile_identifier,
-                pending,
-            )
-            .ok()
-        })
-        .map(Arc::new);
+    let configuration = match pending {
+        None => None,
+        Some(pending) => match source_content(
+            engine,
+            region,
+            configuration_profile_identifier,
+            pending,
+        ) {
+            // A source that holds no such version is the same unreadable configuration as a
+            // hosted version the store no longer holds, and is answered the same way.
+            Err(unresolved) => return Some(Err(unresolved)),
+            Ok(configuration) => Some(Arc::new(configuration)),
+        },
+    };
     Some(Ok(SessionBinding {
         learned_names,
         consulted_names,
@@ -1394,7 +1428,10 @@ pub fn served_configuration<Eng: Send + Sync + 'static>(
         target,
         now,
     )? {
-        Err(unresolved) => return Some(Err(unresolved)),
+        // A poll has nothing to serve for either answer — a rollout that has not reached
+        // this session, or a configuration in force that cannot be read — and reports the
+        // same modelled `Configuration` refusal for both.
+        Err(nothing) => return Some(Err(nothing.into_refusal())),
         Ok(pending) => pending,
     };
     // The AppConfig guard is released before an EXTERNAL source is read, so the two stores
@@ -1508,6 +1545,41 @@ fn source_content<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Why a triple whose three levels all resolve has no configuration to serve at a target.
+///
+/// A reader of the configuration answers the same modelled `Configuration` refusal for both
+/// ([`Self::into_refusal`]) — it has nothing to serve either way — while the call that
+/// STARTS a session does not: one of them says the configuration a session would be over
+/// cannot be read at all, and the other only that this target has not been reached yet.
+#[derive(Debug, Clone)]
+enum NothingToServe {
+    /// Nothing is in force AT THIS TARGET: the configuration profile has a deployment into
+    /// the environment whose rollout stands, but that rollout has not reached this target
+    /// and no earlier deployment of the profile is in force for it either.
+    ///
+    /// What the deployment put in service is readable — the rollout simply has not got here
+    /// — so a session over the triple is minted, bound to no configuration until a poll the
+    /// rollout has reached is served one ([`resolve_deployed_triple`]).
+    NotInForceAtThisTarget(UnresolvedResource),
+    /// The configuration in force cannot be READ at all: the hosted configuration version
+    /// the in-force deployment names is no longer in the profile's hosted store, or the
+    /// external source the profile points at holds no such version.
+    ///
+    /// There is no configuration for a session to be over, so this is what the call that
+    /// starts one answers with.
+    Unreadable(UnresolvedResource),
+}
+
+impl NothingToServe {
+    /// The modelled refusal a READER of the configuration answers with, which is the same
+    /// `Configuration` refusal whichever of the two answers it is.
+    fn into_refusal(self) -> UnresolvedResource {
+        match self {
+            Self::NotInForceAtThisTarget(unresolved) | Self::Unreadable(unresolved) => unresolved,
+        }
+    }
+}
+
 /// The configuration a triple whose ids are already resolved has in force at `now`,
 /// inside an already-locked AppConfig store — the one read both the session's mint and
 /// its polls answer from, so neither decides what "in force" means for itself.
@@ -1516,6 +1588,9 @@ fn source_content<Eng: Send + Sync + 'static>(
 /// version's content itself; for one that points at another store it is the SOURCE version
 /// the in-force deployment named, whose content is read once this guard is released
 /// ([`PendingConfiguration`], [`source_content`]).
+///
+/// A triple with nothing to serve is told WHY ([`NothingToServe`]), because the two callers
+/// of this read answer the two causes differently.
 ///
 /// `None` only for ids the store does not hold, which cannot happen for a resolution
 /// this store itself produced.
@@ -1528,7 +1603,7 @@ fn served_in(
     configuration_profile_identifier: &str,
     target: RolloutBucket,
     now: SystemTime,
-) -> Option<Result<PendingConfiguration, UnresolvedResource>> {
+) -> Option<Result<PendingConfiguration, NothingToServe>> {
     let application = store.application(&resolved.application_id)?;
     let profile = application.profiles.get(&resolved.configuration_profile_id)?;
     let environment = application.environments.get(&resolved.environment_id)?;
@@ -1542,12 +1617,12 @@ fn served_in(
     let Some(deployment) =
         environment.in_force_deployment(&resolved.configuration_profile_id, target)
     else {
-        return Some(Err(UnresolvedResource::configuration(
-            no_deployed_configuration(
+        return Some(Err(NothingToServe::NotInForceAtThisTarget(
+            UnresolvedResource::configuration(no_deployed_configuration(
                 application_identifier,
                 environment_identifier,
                 configuration_profile_identifier,
-            ),
+            )),
         )));
     };
     // WHICH STORE the version lives in is the profile's own `LocationUri`: the hosted
@@ -1570,11 +1645,11 @@ fn served_in(
         }));
     }
     let Some(version) = profile.resolve_hosted_version(&deployment.configuration_version) else {
-        return Some(Err(UnresolvedResource::configuration(
-            configuration_version_not_hosted(
+        return Some(Err(NothingToServe::Unreadable(
+            UnresolvedResource::configuration(configuration_version_not_hosted(
                 configuration_profile_identifier,
                 &deployment.configuration_version,
-            ),
+            )),
         )));
     };
     Some(Ok(PendingConfiguration::Hosted(ServedConfiguration {

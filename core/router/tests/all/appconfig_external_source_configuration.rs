@@ -579,10 +579,11 @@ async fn deploy(
     );
 }
 
-/// What AppConfig's data plane serves ONE fresh client right now: a session of its own, then
-/// the configuration that session is handed, answered as it came back off the wire.
-async fn served(router: &MultiServiceRouter, case: &str, hierarchy: &Hierarchy) -> Answered {
-    let session = appconfigdata(
+/// What AppConfig's data plane answers a fresh client that ASKS for a session over the
+/// hierarchy, without judging that answer: the call `served` makes first, for a test about a
+/// triple whose deployed configuration the data plane cannot read.
+async fn session_attempt(router: &MultiServiceRouter, hierarchy: &Hierarchy) -> Answered {
+    appconfigdata(
         router,
         hierarchy.region,
         "POST",
@@ -593,7 +594,13 @@ async fn served(router: &MultiServiceRouter, case: &str, hierarchy: &Hierarchy) 
             "ConfigurationProfileIdentifier": hierarchy.profile,
         }),
     )
-    .await;
+    .await
+}
+
+/// What AppConfig's data plane serves ONE fresh client right now: a session of its own, then
+/// the configuration that session is handed, answered as it came back off the wire.
+async fn served(router: &MultiServiceRouter, case: &str, hierarchy: &Hierarchy) -> Answered {
+    let session = session_attempt(router, hierarchy).await;
     assert_eq!(
         session.status,
         201,
@@ -886,11 +893,14 @@ const MISSING_ROWS: &[MissingRow] = &[
 ];
 
 /// RULE (the same one, from the other side): the hosted store answers only for a profile that
-/// USES it, so a poll for a parameter-backed profile whose source has no such version is
-/// refused as the configuration that could not be retrieved from THAT source
+/// USES it, so a reader of a parameter-backed profile whose source has no such version reports
+/// the configuration that could not be retrieved from THAT source
 /// (`ResourceNotFoundException` / HTTP 404 with `ResourceType` `Configuration`,
-/// `smithy_query(query="operation", operation="GetLatestConfiguration")`) and never as bytes
-/// the AppConfig hosted configuration store does not hold.
+/// `smithy_query(query="operation", operation="StartConfigurationSession")`) and never as bytes
+/// the AppConfig hosted configuration store does not hold. The reader that reports it is the
+/// session's own MINT: `StartConfigurationSession` resolves what the triple has in force before
+/// it hands out a token, so a configuration no store holds is answered there, with the sentence
+/// a poll of such a triple carries.
 #[tokio::test]
 async fn a_source_without_the_deployed_version_is_not_refused_as_a_hosted_version() {
     let router = build_router();
@@ -983,12 +993,12 @@ async fn a_source_without_the_deployed_version_is_not_refused_as_a_hosted_versio
         );
         settled_deployment(&router, case, &hierarchy, 1).await;
 
-        let read = served(&router, case, &hierarchy).await;
+        let read = session_attempt(&router, &hierarchy).await;
         assert_eq!(
             read.status,
             404,
-            "case {case:?}: a poll whose source holds no such version must be refused with 404, \
-             got {} with {}",
+            "case {case:?}: a session whose source holds no such version must be refused with \
+             404, got {} with {}",
             read.status,
             read.text()
         );
