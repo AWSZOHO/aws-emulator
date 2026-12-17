@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the Amazon SNS topic an identity's notifications are to be published to EXISTS —
-//! the admission check `SetIdentityNotificationTopic` runs before it binds one.
+//! Whether the Amazon SNS topic an identity's notifications are to be published to is one Amazon
+//! SES could really publish them to — the admission check `SetIdentityNotificationTopic` runs
+//! before it binds one.
 //!
 //! `SetIdentityNotificationTopicRequest$SnsTopic` is "the Amazon Resource Name (ARN) of the
 //! Amazon SNS topic", and the topic is Amazon SNS's resource, so Amazon SNS is the ONE answer
@@ -11,6 +12,14 @@
 //! destination pre-flights beside this one make
 //! ([`super::event_destination_targets`], [`super::receipt_destinations`]), and the same
 //! question, asked once there ([`super::receipt_destinations::topic_answer`]).
+//!
+//! A topic that IS there is a destination only while Amazon SES may publish to it, and a topic
+//! standing on a customer managed key publishes nothing Amazon SES may not seal under that key:
+//! the key's own policy is the second authority over the publish, read once for every pre-flight
+//! of this service ([`super::topic_encryption_key`]). A topic whose key withholds the seal takes
+//! no notification at all, so it is refused in the same member, with the same sentence, as a
+//! value naming no topic: to the caller both are the one fault that the value names no topic
+//! notifications could reach.
 //!
 //! The question is put the way the framework documents a handler reaching another emulated
 //! service ([`smithy_server_runtime::OperationContext::callback`]): the AWS SDK over the
@@ -43,18 +52,32 @@ pub fn invalid_sns_topic_message(sns_topic: &str) -> String {
 }
 
 /// Why the notification topic `topic_arn` is not one Amazon SES could publish to, and `None`
-/// when Amazon SNS holds it — or when nothing establishes otherwise.
+/// when Amazon SNS holds it and nothing withholds the publish — or when nothing establishes
+/// otherwise.
 ///
 /// `region` is the Region the REQUEST is signed for, which is the Region the topic belongs to:
-/// no text of a request chooses which endpoint is asked.
+/// no text of a request chooses which endpoint is asked. `identity_arn` names the identity whose
+/// notifications the topic would take, which is the resource the publish would be made on behalf
+/// of and therefore what a grant to this service principal is scoped by.
 pub async fn unreachable_notification_topic(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     topic_arn: &str,
+    identity_arn: &str,
 ) -> Option<String> {
-    matches!(
-        super::receipt_destinations::topic_answer(ctx, region, topic_arn, NOTIFICATION_TOPIC).await,
-        super::receipt_destinations::TopicAnswer::NoSuchTopic
-    )
-    .then(|| invalid_sns_topic_message(topic_arn))
+    let attributes =
+        match super::receipt_destinations::topic_answer(ctx, region, topic_arn, NOTIFICATION_TOPIC)
+            .await
+        {
+            // Amazon SNS stated it holds no topic the value names: there is nowhere for a
+            // notification to be published.
+            super::receipt_destinations::TopicAnswer::NoSuchTopic => {
+                return Some(invalid_sns_topic_message(topic_arn))
+            }
+            super::receipt_destinations::TopicAnswer::Unanswered => return None,
+            super::receipt_destinations::TopicAnswer::Held(attributes) => attributes,
+        };
+    super::topic_encryption_key::key_withholds_publish(ctx, region, &attributes, identity_arn)
+        .await
+        .then(|| invalid_sns_topic_message(topic_arn))
 }

@@ -47,10 +47,13 @@
 //! not write. So the generated definition and every routable operation are served behind
 //! `service_common::query_error_envelope`'s two wrappers, which leave every status, code
 //! and message where they are and add that one element — the error-path counterpart of
-//! the `ResponseMetadata/RequestId` a successful response already carries.
+//! the `ResponseMetadata/RequestId` a successful response already carries. The operation
+//! wrapper carries ONE report ([`reported`]), which also states an identity's unset
+//! notification topics as the absent members they are
+//! ([`unset_notification_topics`]).
 
 use service_common::query_error_envelope::{
-    RequestIdEnvelopeDefinition, RequestIdEnvelopeOperation,
+    with_request_id, RequestIdEnvelopeDefinition, RequestIdReportedOperation,
 };
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
@@ -64,6 +67,24 @@ pub mod validation;
 /// Whether IAM lets a request SEND the message it carries: the request-authorization
 /// decision every send of this service takes before it reads the account's identities.
 pub mod authorization;
+
+/// A notification topic an identity does NOT have is ABSENT from the attributes this service
+/// reports, rather than reported as an empty value — the one report that states it, because the
+/// member is modelled `@required` and the generated serializer writes every such member.
+pub mod unset_notification_topics;
+
+/// What every response of this service is reported through: the `<RequestId>` an `awsQuery`
+/// error envelope names the refused request by, and the notification-topic members an identity
+/// that has no topic for a class does not report at all.
+///
+/// One report rather than two wrappers, because both are properties of the RESPONSE and each
+/// leaves everything the other reads exactly as it was: the request id is added to an
+/// `<ErrorResponse>` alone, and the topic members are dropped from a success document alone.
+fn reported(
+    resp: aws_smithy_runtime_api::http::Response,
+) -> aws_smithy_runtime_api::http::Response {
+    unset_notification_topics::without_unset_notification_topics(with_request_id(resp))
+}
 
 /// This service's endpoint prefix, as its model gives it
 /// (`smithy_query(query="service_info")`: `awsService.endpointPrefix` `email`) — the name
@@ -97,11 +118,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// `<RequestId>`, as every other error of this service does. Identity, the protocol
     /// and the routing table are the generated entry's, untouched.
     entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
-    /// The envelope wrapper every modelled operation of this service is served through,
-    /// so a handler-returned modelled error and a constraint refusal raised while an
-    /// operation was being served carry that same element. Held in a field because
+    /// The report wrapper every modelled operation of this service is served through, so a
+    /// handler-returned modelled error and a constraint refusal raised while an operation was
+    /// being served carry that same element — and so an identity's unset notification topics are
+    /// reported as the absent members they are ([`reported`]). Held in a field because
     /// [`Service::override_operation`] hands back a reference borrowed from `&self`.
-    envelope: RequestIdEnvelopeOperation,
+    envelope: RequestIdReportedOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -111,7 +133,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: RequestIdEnvelopeDefinition::new(crate::ServiceDefinition::new(engine)),
-            envelope: RequestIdEnvelopeOperation,
+            envelope: RequestIdReportedOperation::new(reported),
         }
     }
 }

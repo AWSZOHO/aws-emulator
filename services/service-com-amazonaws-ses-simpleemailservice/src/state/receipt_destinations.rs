@@ -325,6 +325,11 @@ async fn function_refusal(
 ///
 /// Any OTHER answer states nothing about the topic and refuses nothing.
 ///
+/// A topic standing on a customer managed key carries a SECOND authority over the publish — the
+/// key's own policy, which has to leave this service principal the operations sealing one message
+/// performs ([`super::topic_encryption_key`]) — because a message Amazon SES may not seal is one
+/// the topic never takes, whoever owns the topic.
+///
 /// `region` is the Region the REQUEST is signed for, as it is for the function above.
 async fn topic_refusal(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -353,7 +358,16 @@ async fn topic_refusal(
     } else {
         withholds(&policy, &request)
     };
-    withheld.then(|| could_not_publish_message(topic_arn))
+    if withheld {
+        return Some(could_not_publish_message(topic_arn));
+    }
+    // A topic standing on a customer managed key publishes nothing Amazon SES may not seal under
+    // that key, whoever owns the topic: the key's own policy is the second authority over the
+    // publish, read once for every pre-flight of this service
+    // ([`super::topic_encryption_key`]).
+    super::topic_encryption_key::key_withholds_publish(ctx, region, &attributes, rule_arn)
+        .await
+        .then(|| could_not_publish_message(topic_arn))
 }
 
 /// What a topic a receipt rule's action notifies is called in a log line.

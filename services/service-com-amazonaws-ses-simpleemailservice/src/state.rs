@@ -66,6 +66,11 @@ pub mod notification_topics;
 /// services' own stores rather than decided here.
 pub mod s3_action_authorization;
 
+/// Whether the KEY an Amazon SNS topic seals its messages under lets Amazon SES publish to that
+/// topic — the ONE reading every pre-flight of this service that binds a topic makes of an
+/// encrypted one, read against KMS's own account of the key rather than decided here.
+pub mod topic_encryption_key;
+
 /// This surface's view of the ACCOUNT's email templates — one set for both SES APIs — and
 /// the token the template listing pages it with.
 pub mod templates;

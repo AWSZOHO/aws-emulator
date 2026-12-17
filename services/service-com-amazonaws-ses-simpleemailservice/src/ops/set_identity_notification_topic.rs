@@ -5,7 +5,9 @@
 //! Points one class of an identity's notifications at an Amazon SNS topic, or
 //! clears it: the topic it writes onto the identity's record is what
 //! `GetIdentityNotificationAttributes` reads back. A topic has to be one Amazon
-//! SNS really holds for this account before it is bound
+//! SNS really holds for this account, and one Amazon SES may publish to — a topic
+//! standing on a customer managed key publishes nothing Amazon SES may not seal
+//! under that key — before it is bound
 //! ([`crate::state::notification_topics`]).
 //!
 //! ## Shape of an operation
@@ -216,20 +218,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The identity the request IDENTIFIES is resolved first, before any
         // question is put to another service about the topic it would bind: an
         // identity this account has not verified is reported as that, not as a
-        // fault of the topic it would have been given.
-        if !state.lock().identities.contains_key(&identity) {
+        // fault of the topic it would have been given. The identity's OWN name is
+        // read out of the record here, because it is what the ARN the topic's key
+        // is judged for addresses — the resource the notification publish would be
+        // made on behalf of.
+        let Some(identity_name) = state
+            .lock()
+            .identities
+            .get(&identity)
+            .map(|record| record.name.clone())
+        else {
             return Err(unverified());
-        }
+        };
 
         // The topic then has to BE there: it is Amazon SNS's resource, so it is
         // resolved against Amazon SNS before anything is stored, and a value
         // naming a topic Amazon SNS holds nothing under is refused instead of
-        // being bound to a destination no notification could ever reach. Asked
-        // with no lock held, because the answer is another service's.
+        // being bound to a destination no notification could ever reach. A topic
+        // that is there is a destination only while Amazon SES may publish to it,
+        // which for a topic standing on a customer managed key is the key's own
+        // policy to decide. Asked with no lock held, because the answer is another
+        // service's.
         if let Some(topic) = stored_topic.as_deref() {
             if let Some(message) =
                 crate::state::notification_topics::unreachable_notification_topic(
-                    ctx, &region, topic,
+                    ctx,
+                    &region,
+                    topic,
+                    &crate::service::authorization::identity_arn(&region, &identity_name),
                 )
                 .await
             {
