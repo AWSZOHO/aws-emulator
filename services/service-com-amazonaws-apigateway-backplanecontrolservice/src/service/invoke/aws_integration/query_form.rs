@@ -26,11 +26,12 @@
 //! themselves are one rule, stated here.
 //!
 //! WHICH SERIALIZATION such a call is answered in is one rule too, and it is stated here
-//! beside them ([`asked_serialization`]): an `AWS` integration's call asks the api for
-//! `application/json` — the media type this data plane states an integration request's ask as
-//! when the configuration maps none — and for whatever the configuration MAPS onto
-//! `integration.request.header.Accept` where it maps one; an api that serves its documents in
-//! more than one serialization answers the one that ask names.
+//! beside them ([`asked_serialization`]): an `AWS` integration's call asks the api for the
+//! serialization THE CALL ITSELF states — whatever the configuration MAPS onto
+//! `integration.request.header.Accept` where it maps one, else the method request's own
+//! `Accept` where it names a media type in particular, else the media type the method
+//! request's own payload is declared under — and an api that serves its documents in more
+//! than one serialization answers the one that ask names.
 
 use std::collections::BTreeMap;
 
@@ -48,32 +49,56 @@ use super::{mapped_header, mapped_value, unanswered};
 /// by this header.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
-/// The media type an `AWS` integration's call asks for where the configuration maps no
-/// `Accept` of its own.
+/// The serialization the api is asked to answer this call in: the ask THE CALL ITSELF states,
+/// which a non-proxy integration carries onto the integration request.
 ///
-/// API Gateway states the ask itself rather than leaving the integration request without one:
-/// `application/json` is the media type this data plane reads a method request's own body as
-/// when the caller names none and the one it selects a response template under by default, and
-/// it is the serialization a service-proxy stage of a query api is observed to pass through —
-/// the api's envelope as a JSON document rather than that protocol's XML. A configuration that
-/// maps an `Accept` of its own overrides it, whatever it names.
-const DEFAULT_ASKED_SERIALIZATION: &str = "application/json";
-
-/// The serialization the api is asked to answer this call in: the value the integration's
-/// `requestParameters` map onto `integration.request.header.Accept`, resolved against this
-/// call, and [`DEFAULT_ASKED_SERIALIZATION`] where the configuration maps none.
+/// Three sources, a later one standing in only where the earlier states nothing:
+///
+/// * the value the integration's `requestParameters` map onto
+///   `integration.request.header.Accept`, resolved against this call — a configuration that
+///   names the serialization it wants decides it, whatever the caller asked for;
+/// * the method request's OWN `Accept`, where it names a media type in particular: the ask a
+///   client states travels to the api that answers it, so a caller with no XML parser is
+///   answered the serialization it can read. A value that names only a wildcard range
+///   (`*/*`, `text/*`) asks for no serialization in particular, which is how this tree reads
+///   one everywhere ([`::service_common::negotiated_json_document`]);
+/// * the media type the method request's own PAYLOAD is declared under, which is the ask a
+///   call that states none carries — the same `Content-Type` this plane selects the
+///   integration request template by, and `application/json` for a call that declares none
+///   at all ([`MethodRequest::media_type`]). So a stage posted a JSON document asks the api
+///   for JSON and one posted another media type is answered that api's own serialization.
 ///
 /// The reading of what an integration maps onto a header is the plane's one
-/// ([`super::mapped_header`]); what is stated here is only WHICH header that is and what an
-/// integration that maps none asks for.
+/// ([`super::mapped_header`]); what is stated here is only WHICH header that is and what a
+/// call whose configuration maps none asks for.
 pub(super) fn asked_serialization(
     integration: &GetIntegrationOutput,
     call: &MethodRequest,
 ) -> Option<String> {
     Some(
         mapped_header(integration, &call.inputs, ACCEPT_HEADER_NAME)
-            .unwrap_or_else(|| DEFAULT_ASKED_SERIALIZATION.to_string()),
+            .or_else(|| stated_ask(call))
+            .unwrap_or_else(|| call.media_type().to_string()),
     )
+}
+
+/// The ask the METHOD REQUEST itself states, or `None` where it states none in particular:
+/// its own `Accept`, read as HTTP compares a field name ([`super::named_header`]), when that
+/// value names at least one media type rather than only a wildcard range.
+fn stated_ask(call: &MethodRequest) -> Option<String> {
+    super::named_header(&call.inputs.header, ACCEPT_HEADER_NAME)
+        .filter(|accepted| names_a_media_type(accepted))
+}
+
+/// Whether an `Accept` value names a media type IN PARTICULAR: a list of media ranges with
+/// parameters, one entry of which is a type rather than a wildcard. A value naming only
+/// wildcards — `*/*`, which is what an SDK and a command-line client send — accepts anything
+/// and so asks for nothing in particular.
+fn names_a_media_type(accepted: &str) -> bool {
+    accepted.split(',').any(|range| {
+        let media = range.split(';').next().unwrap_or(range).trim();
+        !media.is_empty() && !media.contains('*')
+    })
 }
 
 /// The most bytes of an integration request this module reads as the service's wire form.
@@ -216,45 +241,62 @@ mod tests {
         }
     }
 
-    /// One method request, carrying the header a mapping row reads its ask off.
-    fn call() -> MethodRequest {
+    /// One method request declaring `content_type`, accepting `accepted` and carrying the
+    /// `x-accept` header a mapping row reads its ask off.
+    ///
+    /// The `Accept` goes in the header map too, because that is where a request off the wire
+    /// carries every header line it sent ([`crate::service::invoke`]'s reading of a request)
+    /// and where a simulated invocation puts the headers its caller described.
+    fn calling(content_type: Option<&str>, accepted: Option<&str>) -> MethodRequest {
+        let mut header: BTreeMap<String, String> =
+            [("x-accept".to_string(), "text/xml".to_string())]
+                .into_iter()
+                .collect();
+        if let Some(accepted) = accepted {
+            header.insert("accept".to_string(), accepted.to_string());
+        }
         MethodRequest::simulated(
-            Some("application/json"),
-            None,
+            content_type,
+            accepted,
             TemplateInputs {
                 payload: Some(b"the order".to_vec()),
-                header: [("x-accept".to_string(), "text/xml".to_string())]
-                    .into_iter()
-                    .collect(),
+                header,
                 ..TemplateInputs::default()
             },
             crate::service::invoke::lambda_proxy::ProxyInputs::default(),
         )
     }
 
+    /// The method request every CONFIGURATION row below is resolved against: a JSON document
+    /// posted by a caller that asks for no serialization in particular.
+    fn call() -> MethodRequest {
+        calling(Some("application/json"), None)
+    }
+
     /// RULE: the serialization a query api is asked to answer an `AWS` integration's call in
-    /// is the value the configuration MAPS onto `integration.request.header.Accept`, and
-    /// `application/json` where it maps none — the media type API Gateway states the ask as
-    /// itself, so a service-proxy stage of a query api passes that api's envelope through as a
-    /// JSON document.
+    /// is the value the configuration MAPS onto `integration.request.header.Accept`, and —
+    /// where it maps none — the ask the CALL ITSELF states: its own `Accept` where that names
+    /// a media type in particular, else the media type its payload is declared under.
     ///
-    /// The rows differ along how the configuration states the ask — not at all, as a static
+    /// The rows differ along how the CONFIGURATION states the ask — not at all, as a static
     /// value of either serialization, read off a header the call carries, read off one it
     /// does not, as the empty value, and under a key spelled in another case — and along
     /// whether another integration request header is the only one mapped.
     #[test]
-    fn a_configuration_that_maps_no_accept_asks_for_the_plane_s_own_media_type() {
+    fn a_configuration_that_maps_an_accept_decides_what_the_call_asks_for() {
         const KEY: &str = "integration.request.header.Accept";
-        const DEFAULT: Option<&str> = Some(DEFAULT_ASKED_SERIALIZATION);
+        // What the call itself states where the configuration states nothing: this call
+        // declares a JSON payload and asks for nothing in particular.
+        const STATED: Option<&str> = Some("application/json");
         for (case, mapping, asked) in [
-            ("no requestParameters at all", None, DEFAULT),
+            ("no requestParameters at all", None, STATED),
             (
                 "another header mapped, and no Accept",
                 Some((
                     "integration.request.header.Content-Type",
                     "'application/x-www-form-urlencoded'",
                 )),
-                DEFAULT,
+                STATED,
             ),
             ("a static JSON ask", Some((KEY, "'application/json'")), Some("application/json")),
             ("a static XML ask", Some((KEY, "'text/xml'")), Some("text/xml")),
@@ -266,9 +308,9 @@ mod tests {
             (
                 "an ask read off a header the call does not carry",
                 Some((KEY, "method.request.header.x-absent")),
-                DEFAULT,
+                STATED,
             ),
-            ("an ask whose value is empty", Some((KEY, "''")), DEFAULT),
+            ("an ask whose value is empty", Some((KEY, "''")), STATED),
             (
                 "a key spelled in another case",
                 Some(("integration.request.header.accept", "'application/xml'")),
@@ -280,6 +322,82 @@ mod tests {
             assert_eq!(
                 actual.as_deref(),
                 asked,
+                "case {case:?}: expected the call to ask for {asked:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: where the configuration maps no `Accept`, the ask is the one THE CALL states —
+    /// its own `Accept` where that names a media type in particular, and otherwise the media
+    /// type its own payload is declared under, which is `application/json` for a call that
+    /// declares none.
+    ///
+    /// The rows differ along what the call states: the media type of its payload (a JSON
+    /// document, plain text, a form body, none at all), crossed with what it accepts (nothing,
+    /// a media type of either serialization, a media type beside a parameter, a wildcard range
+    /// — which accepts anything and so asks for nothing in particular — and a list naming one
+    /// type after a wildcard).
+    #[test]
+    fn a_call_whose_configuration_maps_no_accept_asks_for_what_the_call_itself_states() {
+        // (case, the payload's media type, what the call accepts, the ask it places)
+        for (case, content_type, accepted, asked) in [
+            ("a JSON document and no ask", Some("application/json"), None, "application/json"),
+            ("plain text and no ask", Some("text/plain"), None, "text/plain"),
+            (
+                "a form body and no ask",
+                Some("application/x-www-form-urlencoded"),
+                None,
+                "application/x-www-form-urlencoded",
+            ),
+            ("no media type at all", None, None, "application/json"),
+            (
+                "plain text, asking for JSON",
+                Some("text/plain"),
+                Some("application/json"),
+                "application/json",
+            ),
+            (
+                "a JSON document, asking for the form's own XML",
+                Some("application/json"),
+                Some("text/xml"),
+                "text/xml",
+            ),
+            (
+                "plain text, asking for JSON beside a parameter",
+                Some("text/plain"),
+                Some("application/json; q=0.9"),
+                "application/json; q=0.9",
+            ),
+            (
+                "a JSON document, accepting anything",
+                Some("application/json"),
+                Some("*/*"),
+                "application/json",
+            ),
+            ("plain text, accepting anything", Some("text/plain"), Some("*/*"), "text/plain"),
+            (
+                "plain text, accepting any text",
+                Some("text/plain"),
+                Some("text/*"),
+                "text/plain",
+            ),
+            (
+                "plain text, accepting anything or JSON",
+                Some("text/plain"),
+                Some("*/*, application/json"),
+                "*/*, application/json",
+            ),
+            (
+                "a charset beside the payload's media type",
+                Some("text/plain; charset=utf-8"),
+                None,
+                "text/plain",
+            ),
+        ] {
+            let actual = asked_serialization(&integration(&[]), &calling(content_type, accepted));
+            assert_eq!(
+                actual.as_deref(),
+                Some(asked),
                 "case {case:?}: expected the call to ask for {asked:?}, got {actual:?}"
             );
         }

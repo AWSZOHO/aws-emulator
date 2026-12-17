@@ -44,10 +44,10 @@
 //! read once for every query api this plane calls ([`query_form::asked_serialization`]): the
 //! api serves its query envelope as that form's own XML and, for a caller that asks for
 //! `application/json`, as the same envelope in JSON — so the integration request carries the
-//! `Accept` the integration MAPS onto it, and the media type this plane states itself where
-//! the configuration maps none, which is that JSON document. A refusal this module words for
-//! the api itself ([`access_denied`]) is written in that same serialization, so one stage
-//! cannot be answered XML by the service and JSON by this plane.
+//! `Accept` the integration MAPS onto it and, where the configuration maps none, the ask the
+//! CALL ITSELF states. A refusal this module words for the api itself ([`access_denied`]) is
+//! written in that same serialization, so one stage cannot be answered XML by the service and
+//! JSON by this plane.
 //!
 //! Which ACTIONS are performed is therefore not a list this module keeps: an action the
 //! `uri` or the integration request names is the call that is made, and an action that api
@@ -103,7 +103,7 @@ const CONTENT_TYPE_HEADER_NAME: &str = "Content-Type";
 /// that asks for `application/json`. WHICH one a stage forwards is therefore decided by this
 /// header, and what it carries is the plane's one reading of that ask
 /// ([`query_form::asked_serialization`]): the value the integration MAPS onto the integration
-/// request, and the media type that reading states itself where the configuration maps none.
+/// request, and the ask the call itself states where the configuration maps none.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
 /// The media type that asks for the JSON serialization of the envelope, and the one such an
@@ -143,7 +143,7 @@ pub(super) struct QueueCall {
     /// this call carries, whichever of the three places it came from.
     parameters: BTreeMap<String, String>,
     /// The serialization the api is asked to answer in — the value the integration maps onto
-    /// the `Accept` header of the integration request, and the one this plane states itself
+    /// the `Accept` header of the integration request, and the ask the call itself states
     /// where it maps none ([`query_form::asked_serialization`]).
     accept: Option<String>,
 }
@@ -213,7 +213,8 @@ impl QueueCall {
     /// Whether the integration asked the api for the JSON serialization of its envelope,
     /// which is the one reading of that ask ([`::service_common::negotiated_json_document`],
     /// the tree's one statement of this negotiation, which the api itself answers through). A
-    /// call the configuration states no `Accept` for asked for no serialization in particular.
+    /// call that asks for another media type asked for no serialization in particular, and is
+    /// answered that form's own.
     fn asked_for_json(&self) -> bool {
         self.accept
             .as_deref()
@@ -359,7 +360,7 @@ fn resolved_queue(
         action,
         parameters,
         // The serialization this call asks the api to answer in: the configuration's where it
-        // maps one, and none at all where it does not.
+        // maps one, and the ask the call itself states where it does not.
         accept: query_form::asked_serialization(integration, call),
     })
 }
@@ -491,17 +492,28 @@ mod tests {
     /// A form-encoded method request carrying `payload`, with one query parameter and one
     /// header the mapping rows name.
     fn request(payload: &str) -> MethodRequest {
+        request_accepting(payload, None)
+    }
+
+    /// The same request, accepting `accepted` where the row states one — the `Accept` a client
+    /// of the method sends, which a call whose configuration maps none states its ask with.
+    fn request_accepting(payload: &str, accepted: Option<&str>) -> MethodRequest {
+        let mut header: BTreeMap<String, String> =
+            [("x-accept".to_string(), "application/json".to_string())]
+                .into_iter()
+                .collect();
+        if let Some(accepted) = accepted {
+            header.insert("accept".to_string(), accepted.to_string());
+        }
         MethodRequest::simulated(
             Some("application/x-www-form-urlencoded"),
-            None,
+            accepted,
             TemplateInputs {
                 payload: Some(payload.as_bytes().to_vec()),
                 querystring: [("note".to_string(), "from the query string".to_string())]
                     .into_iter()
                     .collect(),
-                header: [("x-accept".to_string(), "application/json".to_string())]
-                    .into_iter()
-                    .collect(),
+                header,
                 ..TemplateInputs::default()
             },
             crate::service::invoke::lambda_proxy::ProxyInputs::default(),
@@ -856,34 +868,58 @@ mod tests {
 
     /// What this module adds to that reading: the ask is THREADED onto the queue call the
     /// `uri` and the integration request resolve to, so the call this plane places carries the
-    /// serialization the configuration asked for and, where it asks for none, the one this
-    /// plane states itself — the JSON document of that api's envelope.
+    /// serialization the configuration asked for and, where it asks for none, the one the CALL
+    /// ITSELF states — its own `Accept`, else the media type of its payload.
     ///
-    /// WHICH value the ask is for each form a configuration can state it in is the shared
-    /// reading's own table ([`super::query_form`]), asserted there once; the rows here are the
-    /// two ends of it, so neither end can be threaded wrongly.
+    /// WHICH value the ask is for each form a configuration or a call can state it in is the
+    /// shared reading's own table ([`super::query_form`]), asserted there once; the rows here
+    /// are the ends of it, so no end can be threaded wrongly.
     #[test]
     fn the_integration_decides_which_serialization_the_call_asks_for() {
         let uri = format!("arn:aws:apigateway:us-east-1:sqs:path/{ACCOUNT}/orders");
         let template = Some("Action=SendMessage&MessageBody=$input.body");
-        for (case, mapping, asked) in [
-            ("no mapping at all", None, Some(JSON_CONTENT_TYPE)),
+        // (case, what the configuration maps, what the client accepts, the ask placed)
+        for (case, mapping, accepted, asked) in [
+            (
+                "no mapping at all, by a client that asks for nothing",
+                None,
+                None,
+                Some("application/x-www-form-urlencoded"),
+            ),
+            (
+                "no mapping at all, by a client that asks for the JSON document",
+                None,
+                Some(JSON_CONTENT_TYPE),
+                Some(JSON_CONTENT_TYPE),
+            ),
             (
                 "a configuration asking for the form's own XML",
                 Some(("integration.request.header.Accept", "'text/xml'")),
+                None,
                 Some("text/xml"),
             ),
             (
                 "a configuration asking for the JSON document",
                 Some(("integration.request.header.Accept", "'application/json'")),
+                None,
                 Some(JSON_CONTENT_TYPE),
+            ),
+            (
+                "a configuration whose XML ask overrides the client's JSON one",
+                Some(("integration.request.header.Accept", "'text/xml'")),
+                Some(JSON_CONTENT_TYPE),
+                Some("text/xml"),
             ),
         ] {
             let parameters: Vec<(&str, &str)> = mapping.into_iter().collect();
             let integration = integration(&uri, template, &parameters);
-            let read = addressed_queue(&integration, "us-east-1", &request("hello"))
-                .unwrap_or_else(|| panic!("case {case:?}: the uri names an Amazon SQS call"))
-                .unwrap_or_else(|error| panic!("case {case:?}: unplaced: {:?}", error.reason));
+            let read = addressed_queue(
+                &integration,
+                "us-east-1",
+                &request_accepting("hello", accepted),
+            )
+            .unwrap_or_else(|| panic!("case {case:?}: the uri names an Amazon SQS call"))
+            .unwrap_or_else(|error| panic!("case {case:?}: unplaced: {:?}", error.reason));
             assert_eq!(
                 read.accept.as_deref(),
                 asked,

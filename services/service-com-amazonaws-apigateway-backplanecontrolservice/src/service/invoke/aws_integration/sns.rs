@@ -87,8 +87,8 @@ const CONTENT_TYPE_HEADER_NAME: &str = "Content-Type";
 
 /// The header an integration request ASKS to be answered in one serialization or another,
 /// which is the plane's one reading of that ask ([`query_form::asked_serialization`]): the
-/// value the integration MAPS onto the integration request, and the media type that reading
-/// states itself where the configuration maps none.
+/// value the integration MAPS onto the integration request, and the ask the call itself
+/// states where the configuration maps none.
 const ACCEPT_HEADER_NAME: &str = "Accept";
 
 /// The field that names the action, which is how a query api carries one.
@@ -137,8 +137,8 @@ pub(super) struct TopicCall {
     /// this call carries, whichever of the three places it came from.
     parameters: BTreeMap<String, String>,
     /// The serialization the api is asked to answer in — the value the integration maps onto
-    /// the `Accept` header of the integration request, and `None` where it maps none
-    /// ([`query_form::asked_serialization`]).
+    /// the `Accept` header of the integration request, and the ask the call itself states
+    /// where it maps none ([`query_form::asked_serialization`]).
     accept: Option<String>,
 }
 
