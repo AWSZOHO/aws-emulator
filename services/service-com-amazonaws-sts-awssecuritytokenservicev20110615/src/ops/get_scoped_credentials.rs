@@ -206,10 +206,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::scoped_session::{
-            remaining_lifetime_seconds, scope_down_limit_message, scope_down_limit_reached,
-            scoped_duration_seconds, scoped_policies_count,
-            DURATION_PAST_SESSION_LIFETIME_MESSAGE, NEITHER_POLICY_NOR_DURATION_MESSAGE,
-            NOT_A_SESSION_MESSAGE,
+            duration_past_session_lifetime_message, remaining_lifetime_seconds,
+            scope_down_limit_reached, scoped_duration_seconds, scoped_policies_count,
+            NEITHER_POLICY_NOR_DURATION_MESSAGE, NOT_A_SESSION_MESSAGE, SCOPE_DOWN_LIMIT_MESSAGE,
         };
         use crate::state::{
             caller_may_call, packed_policy_too_large_message, packed_scope_bytes,
@@ -232,9 +231,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are optional individually, but you must specify at least one of them"
         // (`GetScopedCredentialsRequest$Policy`): a request naming neither asks for nothing
         // to be narrowed and nothing to be shortened, which the model cannot express as a
-        // constraint on either member.
+        // constraint on either member. It is a rule about the REQUEST's own members, so it is
+        // refused the way this service refuses every value rule the model cannot carry:
+        // `ValidationError` at HTTP 400 (`crate::scaffolded::Scaffolded::validation_error`).
         if input.policy.is_none() && input.duration_seconds.is_none() {
-            return Err(crate::scaffolded::Scaffolded::validation(
+            return Err(crate::scaffolded::Scaffolded::validation_error(
                 NEITHER_POLICY_NOR_DURATION_MESSAGE,
             ));
         }
@@ -295,12 +296,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // GetScopedCredentials scope-down policies, a subsequent GetScopedCredentials call
         // that supplies a Policy … is denied" (`ScopedPoliciesCount`): the layers the
         // CALLING session carries are what that is counted over, so the count is read off
-        // the session rather than off the request.
+        // the session rather than off the request. The limit is a cap on what this request
+        // may ask for and not an authorization decision about the caller, so it is refused as
+        // a VALIDATION failure — `ValidationError` at HTTP 400 — rather than as the
+        // `AccessDenied`/403 a trust policy or an operation a credential's class may not call
+        // earns.
         let appends_a_policy = input.policy.is_some();
         let carried = session.policies.scope_downs.len();
         if scope_down_limit_reached(carried, appends_a_policy) {
-            return Err(crate::scaffolded::Scaffolded::access_denied(
-                scope_down_limit_message(),
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                SCOPE_DOWN_LIMIT_MESSAGE,
             ));
         }
         let scoped_policies_count = scoped_policies_count(carried, appends_a_policy);
@@ -308,18 +313,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "GetScopedCredentials cannot extend a session beyond its original expiration"
         // (`InsufficientSessionLifetimeException`), and a request naming no duration
         // "will inherit the calling session's expiration time" — both measured against what
-        // is left of the calling session at this instant.
-        let duration_seconds = scoped_duration_seconds(
-            input.duration_seconds,
-            remaining_lifetime_seconds(session.expires_at, now),
-        )
-        .map_err(|_| {
-            GetScopedCredentialsErrorModeled::InsufficientSessionLifetimeException(
-                InsufficientSessionLifetimeException {
-                    message: Some(DURATION_PAST_SESSION_LIFETIME_MESSAGE.to_string()),
-                },
-            )
-        })?;
+        // is left of the calling session at this instant, which the refusal states so the
+        // caller can ask for a duration that fits (`duration_past_session_lifetime_message`).
+        let remaining = remaining_lifetime_seconds(session.expires_at, now);
+        let duration_seconds =
+            scoped_duration_seconds(input.duration_seconds, remaining).map_err(|_| {
+                GetScopedCredentialsErrorModeled::InsufficientSessionLifetimeException(
+                    InsufficientSessionLifetimeException {
+                        message: Some(duration_past_session_lifetime_message(remaining)),
+                    },
+                )
+            })?;
         // A request naming no duration inherits the calling session's EXPIRATION INSTANT, not
         // a whole number of seconds measured from this call: the two differ by the fraction of
         // a second between the calling mint and this call, and what the model says is inherited

@@ -71,9 +71,23 @@ pub(crate) fn stated(
     if violations.is_empty() {
         return None;
     }
+    // Whatever a clause quotes — the value one violation is about, or the collection a
+    // grouped clause states — is quoted as TEXT: a character with no rendering is stated as
+    // the replacement character, the one decision [`super::quoted_value_text`] owns, asked
+    // here so both of this service's refusal paths state one value the same way.
+    let quoted: Vec<Violation> = violations
+        .iter()
+        .cloned()
+        .map(|violation| Violation {
+            value: violation.value.map(super::quoted_value_text::renderable),
+            ..violation
+        })
+        .collect();
+    let quoted_collection =
+        |member: &str| quoted_collection(member).map(super::quoted_value_text::renderable);
     let stated =
         ::service_common::validation_message::aws_validation_refusal_over_elements_quoting_withholding(
-            &Refusal::Invalid(violations.to_vec()),
+            &Refusal::Invalid(quoted),
             input_schemas,
             ::service_common::validation::unanchored,
             quoted_collection,

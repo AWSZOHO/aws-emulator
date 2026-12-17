@@ -66,6 +66,8 @@ mod list_element_clauses;
 pub mod management_events;
 pub mod message_text;
 pub mod negotiated_json;
+/// The text a constraint clause quotes a value as.
+mod quoted_value_text;
 pub mod sensitive_members;
 pub mod unresolved_action;
 

@@ -46,7 +46,7 @@ const ALLOWED_ACTION: &str = "s3:GetObject";
 const OUTER_ONLY_ACTION: &str = "s3:PutObject";
 
 /// A session policy allowing `actions` on every resource, as a mint passes one.
-fn allow(actions: &[&str]) -> String {
+pub(crate) fn allow(actions: &[&str]) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": "*" }],
@@ -56,7 +56,7 @@ fn allow(actions: &[&str]) -> String {
 
 /// Mint a role session over the wire and answer its access key id and the instant it
 /// expires: the caller every row below scopes down.
-async fn given_a_role_session(
+pub(crate) async fn given_a_role_session(
     router: &MultiServiceRouter,
     case: &str,
     session_name: &str,
@@ -84,7 +84,7 @@ async fn given_a_role_session(
 }
 
 /// One `GetScopedCredentials` call signed (in the routing sense) with `access_key_id`.
-async fn scope_down(
+pub(crate) async fn scope_down(
     router: &MultiServiceRouter,
     access_key_id: &str,
     policy: Option<&str>,
@@ -102,6 +102,21 @@ async fn scope_down(
         params.push(("ScopedSessionDescription", description.to_string()));
     }
     call(router, access_key_id, "GetScopedCredentials", &params).await
+}
+
+/// The remaining lifetime an `InsufficientSessionLifetime` sentence names, in seconds, or
+/// `None` where it names no single number — which is what a caller reads a duration that
+/// would be accepted off, so a sentence carrying none, or carrying several numbers the caller
+/// cannot tell apart, is no answer.
+pub(crate) fn stated_remaining_seconds(message: &str) -> Option<i32> {
+    let runs: Vec<&str> = message
+        .split(|character: char| !character.is_ascii_digit())
+        .filter(|run| !run.is_empty())
+        .collect();
+    match runs[..] {
+        [only] => only.parse().ok(),
+        _ => None,
+    }
 }
 
 /// The documents the gate reads as the scope of the session `access_key_id` names — the ONE
@@ -457,22 +472,23 @@ async fn a_fourth_scope_down_policy_layer_is_denied() {
         );
     }
 
-    // A fourth layer is denied, and nothing is vended for it.
+    // A fourth layer is refused, and nothing is vended for it.
     let (status, body) =
         scope_down(&router, &key, Some(&allow(&[ALLOWED_ACTION])), None, None).await;
     assert_eq!(
         (status, element(&body, "Code").as_deref()),
-        (403, Some("AccessDenied")),
-        "case {case:?}: expected a 403 AccessDenied for the fourth layer, got {status} {body}"
+        (400, Some("ValidationError")),
+        "case {case:?}: expected a 400 ValidationError for the fourth layer, got {status} {body}"
     );
     assert_eq!(
         member(case, &body, "Message"),
-        "A maximum of 3 scope down policy layers are allowed per session.",
+        "Credentials have reached the maximum scope down limit and cannot be scoped down \
+         further.",
         "case {case:?}: expected the limit stated, got {body}"
     );
     assert!(
         element(&body, "Credentials").is_none(),
-        "case {case:?}: a denied scope-down must vend no credential, got {body}"
+        "case {case:?}: a refused scope-down must vend no credential, got {body}"
     );
 
     // A call supplying only a duration appends no layer, so it is served at the limit and
@@ -534,11 +550,25 @@ async fn a_duration_past_the_calling_sessions_remaining_lifetime_is_refused() {
             (400, Some("InsufficientSessionLifetime")),
             "case {case:?}: expected a 400 InsufficientSessionLifetime, got {status} {body}"
         );
+        // The sentence names the lifetime the duration was measured against, so the caller
+        // can ask for one that fits: the whole seconds left of the calling session at the
+        // instant of the call, which is inside its own length and never zero. The fixed text
+        // around that one number is the error's own, asserted in full.
+        let message = member(case, &body, "Message");
+        let stated = stated_remaining_seconds(&message);
+        assert!(
+            stated.is_some_and(|stated| stated > 0 && stated <= caller_seconds),
+            "case {case:?}: expected the refusal to name the calling session's remaining \
+             lifetime, inside its own {caller_seconds} seconds, got {message:?}"
+        );
+        let remaining = stated.unwrap_or_default();
         assert_eq!(
-            member(case, &body, "Message"),
-            "The requested DurationSeconds exceeds the remaining lifetime of the calling \
-             session.",
-            "case {case:?}: expected the error's own sentence, got {body}"
+            message,
+            format!(
+                "The requested DurationSeconds exceeds the remaining lifetime of the calling \
+                 session. Remaining session lifetime is {remaining} seconds."
+            ),
+            "case {case:?}: expected the error's own sentence, got {message:?}"
         );
         assert!(
             element(&body, "Credentials").is_none(),
@@ -561,12 +591,12 @@ async fn a_scope_down_refuses_what_it_cannot_narrow() {
     let (status, body) = scope_down(&router, &caller_key, None, None, None).await;
     assert_eq!(
         (status, element(&body, "Code").as_deref()),
-        (400, Some("ValidationException")),
-        "case 'neither member': expected a 400 ValidationException, got {status} {body}"
+        (400, Some("ValidationError")),
+        "case 'neither member': expected a 400 ValidationError, got {status} {body}"
     );
     assert_eq!(
         member("neither member", &body, "Message"),
-        "A request must provide at least one of Policy or DurationSeconds.",
+        "At least one of the Policy or DurationSeconds parameters must be specified.",
         "case 'neither member': expected the rule stated, got {body}"
     );
 

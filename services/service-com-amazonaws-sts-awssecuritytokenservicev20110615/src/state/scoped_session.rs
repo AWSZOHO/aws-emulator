@@ -25,9 +25,10 @@ pub const MAX_SCOPE_DOWN_POLICIES: usize = 3;
 /// at least one of `Policy` or `DurationSeconds`. Both parameters are optional individually,
 /// but you must specify at least one of them" (`GetScopedCredentialsRequest$Policy`, this
 /// service's model). Fixed text: the rule is about which members are there, so the sentence
-/// carries nothing of the request.
+/// carries nothing of the request, and it names the two members in the order the member's own
+/// documentation names them.
 pub const NEITHER_POLICY_NOR_DURATION_MESSAGE: &str =
-    "A request must provide at least one of Policy or DurationSeconds.";
+    "At least one of the Policy or DurationSeconds parameters must be specified.";
 
 /// How this service refuses a call whose credential is no session at all: "you can only call
 /// `GetScopedCredentials` with temporary security credentials, for example, credentials from
@@ -41,18 +42,26 @@ pub const NOT_A_SESSION_MESSAGE: &str =
 /// How AWS refuses a duration past what is left of the calling session: "the request was
 /// rejected because the requested `DurationSeconds` is greater than the remaining lifetime of
 /// the calling session. `GetScopedCredentials` cannot extend a session beyond its original
-/// expiration" (`InsufficientSessionLifetimeException`, this service's model) — stated the
-/// way this service words every other duration refusal, as the bound that was passed rather
-/// than as the two numbers it was measured from.
-pub const DURATION_PAST_SESSION_LIFETIME_MESSAGE: &str =
-    "The requested DurationSeconds exceeds the remaining lifetime of the calling session.";
-
-/// How a call that would append one scope-down policy too many is denied, stating the limit
-/// the session is already at ([`MAX_SCOPE_DOWN_POLICIES`], the model's own sentence).
+/// expiration. Request a duration that is less than or equal to the calling session's
+/// remaining lifetime" (`InsufficientSessionLifetimeException`, this service's model) — so the
+/// refusal states the rule that was broken and then the lifetime it was measured against,
+/// which is what lets a caller ask for a duration that fits instead of guessing. `remaining`
+/// is that lifetime in whole seconds, read off the calling session at the instant of the call
+/// ([`remaining_lifetime_seconds`]); the two sentences around it are fixed text.
 #[must_use]
-pub fn scope_down_limit_message() -> String {
-    format!("A maximum of {MAX_SCOPE_DOWN_POLICIES} scope down policy layers are allowed per session.")
+pub fn duration_past_session_lifetime_message(remaining: i32) -> String {
+    format!(
+        "The requested DurationSeconds exceeds the remaining lifetime of the calling session. \
+         Remaining session lifetime is {remaining} seconds."
+    )
 }
+
+/// How a call that would append one scope-down policy too many is refused: the credential has
+/// reached the layer limit this service counts ([`MAX_SCOPE_DOWN_POLICIES`]) and cannot carry
+/// another. Fixed text — the rule is about the session the call was made with, so the sentence
+/// carries nothing of the request and no number.
+pub const SCOPE_DOWN_LIMIT_MESSAGE: &str =
+    "Credentials have reached the maximum scope down limit and cannot be scoped down further.";
 
 /// How many scope-down policies the session this call vends credentials for carries:
 /// "the caller's existing `GetScopedCredentials` scope-down count plus the one this request
