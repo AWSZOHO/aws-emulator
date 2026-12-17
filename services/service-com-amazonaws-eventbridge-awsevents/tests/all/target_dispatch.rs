@@ -131,6 +131,15 @@ pub(crate) fn emulator() -> Emulator {
     router.register_service(
         service_com_amazonaws_ec2_amazonec2::EmulatedService::new(Arc::clone(&engine)),
     );
+    // CodeBuild: a rule target that is a build project is delivered to by STARTING one
+    // build of it, which is read back through that service's own
+    // `ListBuildsForProject`/`BatchGetBuilds` — and the batch it did not start through
+    // `ListBuildBatchesForProject`.
+    router.register_service(
+        service_com_amazonaws_codebuild_codebuild_20161006::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
     Emulator { router, engine }
 }
 

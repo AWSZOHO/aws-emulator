@@ -3395,6 +3395,11 @@ enum TargetKind {
     /// A CodePipeline pipeline: `codepipeline:StartPipelineExecution`, which
     /// starts one execution of that pipeline.
     Pipeline,
+    /// A CodeBuild BUILD PROJECT: `codebuild:StartBuild`, which starts one build of
+    /// that project — the single build the project's own settings describe, never the
+    /// batch its `buildBatchConfig` would start, which is a different call
+    /// (`StartBuildBatch`) and no rule makes it.
+    BuildProject,
     /// A CloudWatch Logs log group: `logs:PutLogEvents` writing ONE log event
     /// into it, carrying what the target receives (see [`deliver_log_event`]).
     LogGroup,
@@ -3444,6 +3449,9 @@ const KINESIS_ARN_NAMESPACE: &str = "kinesis";
 const GLUE_ARN_NAMESPACE: &str = "glue";
 /// The ARN namespace of AWS CodePipeline, whose pipelines a rule starts.
 const CODEPIPELINE_ARN_NAMESPACE: &str = "codepipeline";
+/// The ARN namespace of AWS CodeBuild, whose build projects a rule builds
+/// (`smithy_query(query="service_info")` of that service: `arnNamespace` `codebuild`).
+const CODEBUILD_ARN_NAMESPACE: &str = "codebuild";
 /// The ARN namespace of Amazon Data Firehose, whose delivery streams a rule
 /// writes records into (`smithy_query(query="service_info")` of that service:
 /// `arnNamespace` `firehose`).
@@ -3462,6 +3470,9 @@ const WORKFLOW_RESOURCE_TYPE: &str = "workflow";
 /// The resource type an Amazon Data Firehose delivery stream ARN names
 /// (`arn:<partition>:firehose:<region>:<account>:deliverystream/<name>`).
 const DELIVERY_STREAM_RESOURCE_TYPE: &str = "deliverystream";
+/// The resource type an AWS CodeBuild build project ARN names
+/// (`arn:<partition>:codebuild:<region>:<account>:project/<name>`).
+const BUILD_PROJECT_RESOURCE_TYPE: &str = "project";
 
 /// The name EventBridge starts ONE state-machine target's execution under: the
 /// id of the event that started it, an underscore, and a UUID minted for this
@@ -4125,6 +4136,7 @@ const SNS_SERVICE_NAME: &str = "AmazonSNS";
 /// CloudWatch Logs and AWS AppSync.
 const SFN_SERVICE_NAME: &str = "AWSStepFunctions";
 const CODEPIPELINE_SERVICE_NAME: &str = "AWSCodePipeline";
+const CODEBUILD_SERVICE_NAME: &str = "AWSCodeBuild";
 const FIREHOSE_SERVICE_NAME: &str = "AmazonKinesisFirehose";
 
 /// The error code Amazon SNS answers a caller its resource policy does not permit
@@ -4678,6 +4690,7 @@ pub(crate) struct Clients {
     ssm: Option<(String, ::aws_sdk_ssm::Client)>,
     kinesis: Option<(String, ::aws_sdk_kinesis::Client)>,
     codepipeline: Option<(String, ::aws_sdk_codepipeline::Client)>,
+    codebuild: Option<(String, ::aws_sdk_codebuild::Client)>,
     logs: Option<(String, ::aws_sdk_cloudwatchlogs::Client)>,
     firehose: Option<(String, ::aws_sdk_firehose::Client)>,
     ecs: Option<(String, ::aws_sdk_ecs::Client)>,
@@ -4762,6 +4775,7 @@ impl Clients {
     callback_client!(sfn, aws_sdk_sfn, "states");
     callback_client!(kinesis, aws_sdk_kinesis, "kinesis");
     callback_client!(codepipeline, aws_sdk_codepipeline, "codepipeline");
+    callback_client!(codebuild, aws_sdk_codebuild, "codebuild");
     // Amazon CloudWatch Logs publishes its endpoint and signs under `logs`.
     callback_client!(logs, aws_sdk_cloudwatchlogs, "logs");
     callback_client!(firehose, aws_sdk_firehose, "firehose");

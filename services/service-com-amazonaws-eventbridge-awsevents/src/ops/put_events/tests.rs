@@ -155,6 +155,37 @@ fn a_target_arn_names_the_invocation_its_service_is_reached_by() {
             None,
             true,
         ),
+        // A CodeBuild build project, which one build is started of, beside resources of
+        // that same service that are not a project at all and a resource field naming no
+        // project.
+        (
+            "a CodeBuild build project",
+            format!("arn:aws:codebuild:eu-west-2:{account}:project/orders-build"),
+            Some(TargetKind::BuildProject),
+            Some("codebuild:StartBuild"),
+            true,
+        ),
+        (
+            "a CodeBuild build, which is not a project",
+            format!("arn:aws:codebuild:eu-west-2:{account}:build/orders-build:1"),
+            None,
+            None,
+            true,
+        ),
+        (
+            "a CodeBuild report group",
+            format!("arn:aws:codebuild:eu-west-2:{account}:report-group/orders-reports"),
+            None,
+            None,
+            true,
+        ),
+        (
+            "a CodeBuild resource field that names no project",
+            format!("arn:aws:codebuild:eu-west-2:{account}:project"),
+            None,
+            None,
+            true,
+        ),
         // A CloudWatch Logs log group, in both forms of its ARN: the group
         // alone and the group with everything under it, which is the ARN a
         // client reads off `DescribeLogGroups`.

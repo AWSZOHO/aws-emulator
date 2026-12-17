@@ -75,6 +75,9 @@ aws-sdk-kinesis = { version = "1", default-features = false }
 # A CodePipeline pipeline target is delivered to with `StartPipelineExecution`,
 # over the same in-process callback.
 aws-sdk-codepipeline = { version = "1", default-features = false }
+# A CodeBuild build-project target is delivered to with `StartBuild`, over the same
+# in-process callback: a rule target naming a build project starts one build of it.
+aws-sdk-codebuild = { version = "1", default-features = false }
 # A CloudWatch Logs log-group target is delivered to by WRITING into the group
 # over the same in-process callback (`CreateLogStream` then `PutLogEvents`), and
 # the resource policies in force over that group — which decide the write — are
@@ -204,6 +207,11 @@ service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
 # interface it was allocated through Amazon EC2's DescribeNetworkInterfaces.
 service-com-amazonaws-ecs-amazonec2containerservicev20141113 = { workspace = true }
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# CodeBuild, mounted beside EventBridge on one engine: the build a delivery to a
+# build-project target started is read back through that service's own
+# ListBuildsForProject/BatchGetBuilds, which is where a client of the pipeline looks for
+# it, and the batches it did NOT start through BatchGetBuildBatches.
+service-com-amazonaws-codebuild-codebuild-20161006 = { workspace = true }
 # The deployment package that suite uploads is a .zip archive it writes in memory.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # The Route 53 health check a global endpoint's failover policy watches, mounted beside

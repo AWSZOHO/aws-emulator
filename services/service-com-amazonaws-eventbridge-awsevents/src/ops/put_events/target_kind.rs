@@ -80,6 +80,19 @@ impl TargetKind {
             {
                 Some(Self::Pipeline)
             }
+            // A build project's ARN names the project directly (`project/<name>`): a
+            // resource naming another resource of that service (a build, a report group,
+            // a fleet), or something further within a project, is not a project, so no
+            // build is started for it.
+            CODEBUILD_ARN_NAMESPACE
+                if ::service_common::arn::resource_id_of_type(
+                    arn,
+                    BUILD_PROJECT_RESOURCE_TYPE,
+                )
+                .is_some_and(|name| !name.is_empty() && !name.contains(['/', ':'])) =>
+            {
+                Some(Self::BuildProject)
+            }
             // A log group's ARN names the group, in either of the two forms that
             // name it (`crate::state::log_group_target::log_group_name`): a
             // resource addressing something WITHIN a group (one of its streams)
@@ -165,6 +178,7 @@ impl TargetKind {
             // EventBridge notifies a workflow's EVENT trigger through.
             Self::Workflow => "glue:notifyEvent",
             Self::Pipeline => "codepipeline:StartPipelineExecution",
+            Self::BuildProject => "codebuild:StartBuild",
             Self::LogGroup => crate::state::log_group_target::PUT_LOG_EVENTS_ACTION,
             Self::DeliveryStream => "firehose:PutRecord",
             Self::EcsTask => crate::state::ecs_target::RUN_TASK_ACTION,
@@ -479,6 +493,36 @@ impl TargetKind {
                     CODEPIPELINE_SERVICE_NAME,
                 )
             }
+            Self::BuildProject => {
+                // `StartBuild` addresses the project by NAME
+                // (`StartBuildInput$projectName` — "the name of the CodeBuild build
+                // project to start running a build"), which is the resource id of its
+                // ARN.
+                let name = ::service_common::arn::resource_id_of_type(
+                    arn,
+                    BUILD_PROJECT_RESOURCE_TYPE,
+                );
+                let Some(name) = name.filter(|name| !name.is_empty()) else {
+                    return Some(crate::state::InvocationOutcome::NotAttempted(
+                        "the target ARN names no build project".to_string(),
+                    ));
+                };
+                // ONE build of the project, run with the settings the project holds:
+                // the call carries no override, because what a rule asks CodeBuild for
+                // is a build of that project and nothing of the event configures it.
+                // `StartBuildBatch` is a different call, which no rule makes — so a
+                // project carrying a batch configuration is still built one build at a
+                // time here.
+                outcome(
+                    clients
+                        .codebuild(callback, region)
+                        .start_build()
+                        .project_name(name)
+                        .send()
+                        .await,
+                    CODEBUILD_SERVICE_NAME,
+                )
+            }
             Self::LogGroup => {
                 // Resolving the record reads the delivered text back as a
                 // document, which is CPU work on this worker: yielding first
@@ -600,6 +644,7 @@ impl TargetKind {
             Self::ApiDestination => crate::state::ARN_NAMESPACE,
             Self::Workflow => GLUE_ARN_NAMESPACE,
             Self::Pipeline => CODEPIPELINE_ARN_NAMESPACE,
+            Self::BuildProject => CODEBUILD_ARN_NAMESPACE,
             Self::LogGroup => crate::state::log_group_target::LOGS_ARN_NAMESPACE,
             Self::DeliveryStream => FIREHOSE_ARN_NAMESPACE,
             Self::EcsTask => ECS_ARN_NAMESPACE,
