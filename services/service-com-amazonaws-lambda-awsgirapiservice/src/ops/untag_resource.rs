@@ -9,7 +9,19 @@
 //! `UntagResource` removes from it exactly the keys the request lists — a key the
 //! resource carries is dropped with its value, a key it does not carry is a NO-OP
 //! rather than a refusal (nothing is left to remove), and every key the request does
-//! not list is left exactly as it was. The resources it can name are the ones
+//! not list is left exactly as it was.
+//!
+//! A key Lambda stores no tag under is a key it removes none under either
+//! ([`crate::state::tag_keys_are_storable_from`]): a key in the `aws:` namespace is AWS's
+//! own ("You can't edit or delete tag keys with this prefix"), an empty key names nothing,
+//! and a key named twice in one request says two things about one tag. Such a request is
+//! refused WHOLE with the modelled 400, before anything is looked up or removed, so the
+//! resource keeps the tag set it had rather than losing the keys that came beside the one
+//! refused. The reserved namespace is a rule about a CALLER, so a request another emulated
+//! service made in-process may name those keys ([`crate::state::tag_key_origin`]) — the same
+//! path on which they were stored.
+//!
+//! The resources it can name are the ones
 //! `ListTags` reports on (see [`crate::state::resolve_resource_tags`]): an ARN that
 //! qualifies a function with a version or an alias names no tag set (`Resource`'s own
 //! documentation: "Lambda does not support adding tags to function aliases or
@@ -183,6 +195,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
 
+        // Which keys this request NAMES is judged before anything is looked up or written:
+        // a key Lambda stores no tag under is a key it removes none under either, so such a
+        // request is refused whole and the resource keeps the tag set it had.
+        // The reserved-namespace half of the rule binds a CALLER, so which path the request
+        // arrived on is part of it ([`crate::state::tag_key_origin`]).
+        if !crate::state::tag_keys_are_storable_from(
+            input.tag_keys.iter().map(String::as_str),
+            crate::state::tag_key_origin(ctx),
+        ) {
+            return Err(invalid_tags());
+        }
+
         let mut store = state.lock();
         // The one tag map the store holds for the named resource — the same map
         // `TagResource` writes and `ListTags` reports, never a second copy.
@@ -203,6 +227,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(UntagResourceOutput)
     }
+}
+
+/// The modelled 400 a request naming a tag key Lambda holds no tag under is refused with.
+///
+/// The sentence names the three conditions and nothing of the request, so it is built from
+/// [`crate::state::INVALID_TAGS_MESSAGE`] alone — the same sentence the tag WRITES answer,
+/// because it is the same judgement about the same keys.
+fn invalid_tags() -> UntagResourceError {
+    UntagResourceErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
+        r#type: None,
+        message: Some(crate::state::INVALID_TAGS_MESSAGE.to_string()),
+    })
+    .into()
 }
 
 /// The modelled error a `Resource` that names no tag set is refused with.

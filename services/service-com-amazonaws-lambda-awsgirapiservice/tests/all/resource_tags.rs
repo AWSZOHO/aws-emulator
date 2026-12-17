@@ -17,7 +17,9 @@
 //! resource does not carry being a no-op rather than a refusal. Both name the same
 //! resource space as `ListTags`, and both refuse the same way when the ARN names no tag
 //! set. A resource carries at most 50 tags, so a write that would leave it holding more
-//! is refused whole.
+//! is refused whole. A key Lambda stores no tag under — one in the `aws:` namespace, one
+//! named more than once in the same request — is a key it removes none under either, so
+//! such an `UntagResource` is refused whole and the resource keeps the tag set it had.
 //!
 //! Every row drives real HTTP requests through the router: the tags go in through
 //! `CreateFunction` ("A list of tags to apply to the function") or `TagResource`, come
@@ -913,6 +915,199 @@ async fn untag_resource_removes_only_the_keys_it_lists() {
             "case {name:?}: expected tags {expected:?}, got {reported:?}"
         );
     }
+}
+
+/// Lambda's sentence for a request naming a tag key it will not store a tag under —
+/// written out here rather than read from the crate, so a change to the wording fails this
+/// test.
+const INVALID_TAGS_MESSAGE: &str = "One or more of your tags had a problem, please ensure \
+     none of your tag names start with \"aws:\", none are empty, and there are no \
+     duplicate tags";
+
+/// The tag set every row of the unstorable-key table starts from. It carries a key that
+/// merely begins with the letters of the reserved prefix and a key carrying the prefix
+/// further in, so a row naming one of those shows the namespace rule is about a PREFIX.
+fn keys_table_tags() -> BTreeMap<String, String> {
+    tag_set(&[
+        ("env", "prod"),
+        ("owner", "platform"),
+        ("awsome", "yes"),
+        ("cost:aws:share", "4815"),
+    ])
+}
+
+/// One row of the unstorable-key table: the keys one `UntagResource` call lists, and
+/// whether Lambda removes tags under them at all.
+struct UnstorableKeyCase {
+    name: &'static str,
+    listed: &'static [&'static str],
+    removable: bool,
+}
+
+/// The rows. They differ along what the rule generalises over: which condition the request
+/// breaks (a key in the reserved namespace, in either letter case, the bare prefix, a key
+/// named more than once), whether the offending key travels alone or beside keys the
+/// resource really carries, and how many keys the call lists. The rows that are FINE are in
+/// the same table, so the rule is shown to refuse these requests and no others — including
+/// the two keys that only look reserved, which the `TagKey` pattern admits
+/// (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`, from `smithy_query(query="shape", shape="TagKey")`).
+const UNSTORABLE_KEY_CASES: &[UnstorableKeyCase] = &[
+    UnstorableKeyCase {
+        name: "one key the resource carries",
+        listed: &["env"],
+        removable: true,
+    },
+    UnstorableKeyCase {
+        name: "several keys the resource carries",
+        listed: &["env", "owner"],
+        removable: true,
+    },
+    UnstorableKeyCase {
+        name: "a key that merely starts with the letters of the reserved prefix",
+        listed: &["awsome"],
+        removable: true,
+    },
+    UnstorableKeyCase {
+        name: "a key carrying the reserved prefix further in",
+        listed: &["cost:aws:share"],
+        removable: true,
+    },
+    UnstorableKeyCase {
+        name: "a key in the reserved namespace",
+        listed: &["aws:cloudformation:stack-name"],
+        removable: false,
+    },
+    UnstorableKeyCase {
+        name: "a key in the reserved namespace written in another letter case",
+        listed: &["AWS:CloudFormation:stack-name"],
+        removable: false,
+    },
+    UnstorableKeyCase {
+        name: "the reserved prefix alone",
+        listed: &["aws:"],
+        removable: false,
+    },
+    UnstorableKeyCase {
+        name: "a reserved key beside keys the resource carries",
+        listed: &["env", "aws:created-by", "owner"],
+        removable: false,
+    },
+    UnstorableKeyCase {
+        name: "the same key named twice",
+        listed: &["env", "env"],
+        removable: false,
+    },
+    UnstorableKeyCase {
+        name: "a key named twice beside another the resource carries",
+        listed: &["env", "owner", "env"],
+        removable: false,
+    },
+];
+
+/// RULE: a key Lambda stores no tag under is a key it removes none under either, so an
+/// `UntagResource` naming a key in the `aws:` namespace or naming one key more than once is
+/// refused WHOLE with the modelled `InvalidParameterValueException` (HTTP 400) and Lambda's
+/// sentence about a tag key it will not store, leaving the resource's tag set exactly as it
+/// was — including the keys that travelled beside the offending one.
+#[tokio::test]
+async fn untag_resource_refuses_a_key_lambda_stores_no_tag_under() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    for (index, case) in UNSTORABLE_KEY_CASES.iter().enumerate() {
+        let name = case.name;
+        // One function per row, so nothing a neighbouring row removed can be mistaken for
+        // what this one did.
+        let function = format!("untag-keys-{index}");
+        let held = keys_table_tags();
+        create_function(&router, name, &function, &held, false).await;
+        let arn = function_arn(&function);
+
+        let answer = untag_resource(&router, &arn, case.listed).await;
+        let expected: BTreeMap<String, String> = if case.removable {
+            assert_eq!(
+                answer.status,
+                TAG_WRITE_STATUS,
+                "case {name:?}: UntagResource {:?} must answer {TAG_WRITE_STATUS}, got {} {}",
+                case.listed,
+                answer.status,
+                answer.text()
+            );
+            held.iter()
+                .filter(|(key, _)| !case.listed.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        } else {
+            assert_eq!(
+                answer.status,
+                400,
+                "case {name:?}: UntagResource {:?} must answer 400, got {} {}",
+                case.listed,
+                answer.status,
+                answer.text()
+            );
+            let code = answer.error_code();
+            assert_eq!(
+                code, "InvalidParameterValueException",
+                "case {name:?}: expected InvalidParameterValueException, got {code:?} in {}",
+                answer.text()
+            );
+            let message = answer
+                .json()
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| answer.text());
+            assert_eq!(
+                message, INVALID_TAGS_MESSAGE,
+                "case {name:?}: expected the unstorable-key sentence, got {message:?}"
+            );
+            held.clone()
+        };
+
+        let reported = tags_of(name, &list_tags(&router, &arn).await);
+        assert_eq!(
+            reported, expected,
+            "case {name:?}: expected the tag set {expected:?} afterwards, got {reported:?}"
+        );
+    }
+}
+
+/// RULE: an empty tag key names no tag at all, so an `UntagResource` listing one is refused
+/// and removes nothing — the `TagKeyList` element the operation takes carries `@length` min
+/// 1 (`smithy_query(query="shape", shape="TagKeyList")`), so the request walk states that
+/// requirement itself and the resource keeps the tag set it had.
+#[tokio::test]
+async fn untag_resource_refuses_an_empty_tag_key() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let held = keys_table_tags();
+    create_function(&router, "an empty tag key", "untag-empty-key", &held, false).await;
+    let arn = function_arn("untag-empty-key");
+
+    // The key travels beside one the resource really carries, so a guard applied key by key
+    // rather than per request would show up as a partial removal.
+    let answer = untag_resource(&router, &arn, &["env", ""]).await;
+    assert_eq!(
+        answer.status,
+        400,
+        "an empty tag key must be refused with 400, got {} {}",
+        answer.status,
+        answer.text()
+    );
+    // The request walk states the element's own requirement, so the refusal is the
+    // modelled constraint clause rather than Lambda's sentence about a tag key.
+    let code = answer.error_code();
+    assert_eq!(
+        code, "ValidationException",
+        "an empty tag key: expected the constraint clause, got {code:?} in {}",
+        answer.text()
+    );
+    let reported = tags_of("an empty tag key", &list_tags(&router, &arn).await);
+    assert_eq!(
+        reported, held,
+        "an empty tag key: a refused request must leave {held:?} untouched, got {reported:?}"
+    );
 }
 
 /// One row of the limit table: how many tags the function is created with, the tags one
