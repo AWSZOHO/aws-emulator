@@ -203,6 +203,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // `fieldName` NAMES the field this resolver is attached to — the update states the
+        // resolver's definition in full, as the create does — so its form is read here
+        // rather than at the boundary (`skip_validation` on `UpdateResolverInput`): the
+        // service answers a value outside the form `ResourceName` declares with ONE sentence
+        // naming that member (`crate::state::invalid_field_name_message`), and an EMPTY value
+        // as the member NOT SPECIFIED, which only the operation that names the resource can
+        // choose. The split is the create's own
+        // (`crate::state::required_name_refusal`), so both writes of a resolver state the
+        // same sentence. `typeName` and `dataSourceName` are NOT read that way: each only
+        // addresses or references something that already exists, and is resolved below.
+        if let Some(message) = crate::state::required_name_refusal(
+            crate::state::FIELD_NAME_SUBJECT,
+            crate::state::FIELD_NAME_RESOURCE,
+            &input.field_name,
+        ) {
+            return Err(UpdateResolverErrorModeled::BadRequestException(BadRequestException {
+                message: Some(message),
+                ..Default::default()
+            })
+            .into());
+        }
+
         // A mapping template outside the modelled `@length` of `MappingTemplate` is
         // refused here rather than at the boundary (`skip_validation` on
         // `UpdateResolverInput`), exactly as `CreateResolver` refuses it: the shape's

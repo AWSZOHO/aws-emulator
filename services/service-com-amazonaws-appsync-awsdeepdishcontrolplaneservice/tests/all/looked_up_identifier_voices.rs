@@ -367,6 +367,144 @@ async fn a_resolver_field_name_is_refused_in_the_services_own_sentence() {
     );
 }
 
+/// AppSync's fixed text for a field of the addressed type that carries no resolver, which is
+/// what a WELL-FORMED field name the API has nothing attached under answers. Written out here
+/// rather than read off the service's own constant, so a change of wording is caught rather
+/// than followed.
+const NO_RESOLVER: &str = "No resolver found.";
+
+/// `GetResolver`'s, `DeleteResolver`'s and `UpdateResolver`'s path for one type and field.
+///
+/// Both are non-greedy `@httpLabel`s, so each is percent-encoded the way an AWS SDK encodes
+/// one — which is how a name carrying a character outside the unreserved set reaches the
+/// handler at all.
+fn resolver_path(api_id: &str, type_name: &str, field_name: &str) -> String {
+    format!(
+        "/v1/apis/{api_id}/types/{}/resolvers/{}",
+        encode_label(type_name),
+        encode_label(field_name)
+    )
+}
+
+/// An `UpdateResolver` body: the definition the update states in full, answering `template`
+/// as its response mapping template. The type and the field are carried by the PATH.
+fn update_body(data_source: &str, template: &str) -> Value {
+    json!({
+        "dataSourceName": data_source,
+        "requestMappingTemplate": "{}",
+        "responseMappingTemplate": template,
+    })
+}
+
+/// RULE, over the OTHER operation that writes a resolver: `fieldName` NAMES the field the
+/// resolver is attached to on EVERY write of that resolver, so `UpdateResolver` refuses a
+/// value outside the declared form in the same sentence `CreateResolver` states — its own
+/// modelled `BadRequestException` naming that member, with neither the member's expression
+/// nor the submitted value in it — rather than the validating layer's constraint report.
+///
+/// The rows span the character class the expression admits nowhere and where it sits (the
+/// shared table), plus a well-formed name the API carries no resolver under, which is the
+/// LOOKUP's own answer and so tells the two voices apart.
+#[tokio::test]
+async fn an_updated_resolver_field_name_is_refused_in_the_services_own_sentence() {
+    let router = router();
+    let (api_id, data_source) = fixture(&router, "Api_update_resolver_field_name").await;
+    let attached = "orders";
+    let created = create_resolver(&router, &api_id, "Query", attached, &data_source).await;
+    assert_eq!(
+        created.status, 200,
+        "case \"seed the resolver\": expected 200, got {created:?}"
+    );
+    let stored = call(&router, "GET", &resolver_path(&api_id, "Query", attached), None).await;
+
+    for (case, field_name) in MALFORMED {
+        let answer = call(
+            &router,
+            "POST",
+            &resolver_path(&api_id, "Query", field_name),
+            Some(update_body(&data_source, "$util.toJson($ctx.result)")),
+        )
+        .await;
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_type.as_str(),
+                answer.message.as_str()
+            ),
+            (BAD_REQUEST.0, BAD_REQUEST.1, INVALID_FIELD_NAME),
+            "case {case:?}: expected {} {} {INVALID_FIELD_NAME:?}, got {answer:?}",
+            BAD_REQUEST.0,
+            BAD_REQUEST.1
+        );
+        assert_ne!(
+            answer.error_type, VALIDATION_EXCEPTION,
+            "case {case:?}: expected a code this operation models, got {answer:?}"
+        );
+        assert!(
+            !answer.message.contains("constraint")
+                && !answer.message.contains("validation error")
+                && !answer.message.contains("^[_A-Za-z]")
+                && !answer.message.contains(field_name),
+            "case {case:?}: expected neither a constraint report nor the submitted name, got \
+             {answer:?}"
+        );
+
+        // The refused update left the stored resolver exactly as it was.
+        let after = call(&router, "GET", &resolver_path(&api_id, "Query", attached), None).await;
+        assert_eq!(
+            after.body["resolver"], stored.body["resolver"],
+            "case {case:?}: expected the stored resolver untouched, got {after:?}"
+        );
+    }
+
+    // A field name INSIDE the form the API carries no resolver under is the lookup's own
+    // answer, so the refusals above are about the value's form rather than about the route.
+    let absent = call(
+        &router,
+        "POST",
+        &resolver_path(&api_id, "Query", "unattached"),
+        Some(update_body(&data_source, "$util.toJson($ctx.result)")),
+    )
+    .await;
+    assert_eq!(
+        (
+            absent.status,
+            absent.error_type.as_str(),
+            absent.message.as_str()
+        ),
+        (NOT_FOUND.0, NOT_FOUND.1, NO_RESOLVER),
+        "case \"a well-formed field name nothing is attached under\": expected {} {} \
+         {NO_RESOLVER:?}, got {absent:?}",
+        NOT_FOUND.0,
+        NOT_FOUND.1
+    );
+
+    // And the resolver that IS attached is updated through the same route, which the read
+    // reports: the refusals cost the served path nothing.
+    let template = "$util.toJson($ctx.result.items)";
+    let updated = call(
+        &router,
+        "POST",
+        &resolver_path(&api_id, "Query", attached),
+        Some(update_body(&data_source, template)),
+    )
+    .await;
+    assert_eq!(
+        updated.status, 200,
+        "case \"a field name inside the form\": expected the update served, got {updated:?}"
+    );
+    let read = call(&router, "GET", &resolver_path(&api_id, "Query", attached), None).await;
+    assert_eq!(
+        (
+            read.status,
+            read.body["resolver"]["fieldName"].clone(),
+            read.body["resolver"]["responseMappingTemplate"].clone()
+        ),
+        (200, json!(attached), json!(template)),
+        "case \"the stored resolver\": expected the update's definition back, got {read:?}"
+    );
+}
+
 /// RULE: a `nextToken` this service did not write is not a resumption point but a payload its
 /// token reader cannot read, so the listing answers the reader's own refusal rather than the
 /// member's modelled expression.

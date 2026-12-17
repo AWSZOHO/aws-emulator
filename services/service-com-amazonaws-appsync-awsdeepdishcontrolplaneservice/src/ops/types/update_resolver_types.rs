@@ -14,12 +14,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 // `skip_validation` names both mapping templates, for the reason given on
 // `CreateResolverInput` (`create_resolver_types`): `MappingTemplate`'s `@pattern` `^.*$`
 // admits every value, newlines included, so a multi-line Velocity template is one
-// AppSync accepts and the boundary's anchored match must not refuse it. This operation
-// is still a scaffold; the handler that implements it enforces the shape's `@length`
-// through `crate::state::mapping_templates_refusal`, as its siblings do.
+// AppSync accepts and the boundary's anchored match must not refuse it. The handler
+// enforces the shape's `@length` through `crate::state::mapping_templates_refusal`, as
+// its siblings do.
+//
+// `fieldName` carries it for the same reason it carries it on `CreateResolverInput`: the
+// member NAMES the field this resolver is attached to, and AppSync refuses a value outside
+// the form `ResourceName` declares in its OWN sentence naming that member
+// (`crate::state::invalid_field_name_message`) under the operation's modelled
+// `BadRequestException`, rather than with the validating layer's constraint report, which
+// recites the member's expression under a shape no operation of this service models. Only
+// the handler that names the resource can choose that sentence, so the form is read there.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#UpdateResolverRequest",
-    skip_validation = ["requestMappingTemplate", "responseMappingTemplate"]
+    skip_validation = ["fieldName", "requestMappingTemplate", "responseMappingTemplate"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateResolverInput {
