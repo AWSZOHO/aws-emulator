@@ -24,11 +24,21 @@
 //!   under the store's guard, cannot;
 //! * `DataProtectionPolicy` and `FieldIndexPolicies`, because the owning service keeps each
 //!   as a document of its own that a call of its own installs (`PutDataProtectionPolicy`,
-//!   `PutIndexPolicy`) rather than as a field of the group's record.
+//!   `PutIndexPolicy`) rather than as a field of the group's record;
+//! * `DeletionProtectionEnabled` and `BearerTokenAuthenticationEnabled`, each a switch the
+//!   owning service turns with a call of its own (`PutLogGroupDeletionProtection`,
+//!   `PutBearerTokenAuthentication`).
 //!
 //! A model may still CARRY any of them with the value the group already holds — every read
 //! reports them, so a model a client round-trips carries them — which is what lets an
 //! update patch something else on a group that has one.
+//!
+//! Each of those four IS part of every model read here ([`unapplied_properties`]): the
+//! owning record carries the state behind it, and where that service holds nothing for one
+//! the model reports the value that service answers with anyway — no policy document, no
+//! field index policy, and a switch nothing has turned. A read of a resource reports the
+//! type's whole model rather than only the properties a caller set, so a client reading one
+//! of them is answered its effective value instead of an absent key.
 
 use ::std::collections::BTreeMap;
 use ::std::time::SystemTime;
@@ -81,6 +91,15 @@ const DATA_PROTECTION_POLICY: &str = "DataProtectionPolicy";
 /// installed by a call of its own and applied by nothing here.
 const FIELD_INDEX_POLICIES: &str = "FieldIndexPolicies";
 
+/// Whether the group is protected from deletion (`DeletionProtectionEnabled`), which the
+/// owning service turns with `PutLogGroupDeletionProtection` and applied by nothing here.
+const DELETION_PROTECTION_ENABLED: &str = "DeletionProtectionEnabled";
+
+/// Whether bearer token authentication is allowed on the group
+/// (`BearerTokenAuthenticationEnabled`), which the owning service turns with
+/// `PutBearerTokenAuthentication` and applied by nothing here.
+const BEARER_TOKEN_AUTHENTICATION_ENABLED: &str = "BearerTokenAuthenticationEnabled";
+
 /// The group's tag set (`Tags`), a list of `{ Key, Value }` pairs — read and rendered by
 /// the shared reading of a tag set every provider uses.
 const TAGS: &str = "Tags";
@@ -95,13 +114,25 @@ const TAGS: &str = "Tags";
 /// the schema before any handler is asked ([`crate::state::registry_schema`]).
 pub const DECLARED_PROPERTIES: &[&str] = &[
     ARN,
+    BEARER_TOKEN_AUTHENTICATION_ENABLED,
     DATA_PROTECTION_POLICY,
+    DELETION_PROTECTION_ENABLED,
     FIELD_INDEX_POLICIES,
     KMS_KEY_ID,
     LOG_GROUP_CLASS,
     IDENTIFIER_PROPERTY,
     RETENTION_IN_DAYS,
     TAGS,
+];
+
+/// The properties of the type's schema THIS path does not apply, each of which every read
+/// of a group reports ([`unapplied_properties`]) and a model may therefore carry with the
+/// value the group holds.
+const UNAPPLIED_PROPERTIES: &[&str] = &[
+    BEARER_TOKEN_AUTHENTICATION_ENABLED,
+    DATA_PROTECTION_POLICY,
+    DELETION_PROTECTION_ENABLED,
+    FIELD_INDEX_POLICIES,
 ];
 
 /// The CloudWatch Logs log groups of one engine, as Cloud Control API resources.
@@ -211,6 +242,9 @@ impl NativeResourceProvider for LogGroupProvider {
                 // class, and a key is one this path cannot apply at all.
                 class: None,
                 kms_key_id: None,
+                // What the group this create provisions will report for the properties it
+                // does not apply.
+                unapplied: unapplied_properties(None),
             },
         )?;
         let mut store = self.state.lock();
@@ -250,6 +284,7 @@ impl NativeResourceProvider for LogGroupProvider {
             held.log_group_class.clone(),
             held.kms_key_id.clone(),
         );
+        let unapplied = unapplied_properties(Some(held));
         let desired = DesiredModel::read(
             identifier,
             properties,
@@ -257,6 +292,7 @@ impl NativeResourceProvider for LogGroupProvider {
                 arn: &arn,
                 class: Some(&class),
                 kms_key_id: kms_key_id.as_deref(),
+                unapplied,
             },
         )?;
         let group = store
@@ -288,8 +324,10 @@ impl NativeResourceProvider for LogGroupProvider {
 }
 
 /// The resource model one log group renders as — the schema's properties the owning record
-/// carries, and only those it HAS: a group under no retention, no key and no tags carries
-/// none of those properties, the same way the owning service's own reader reports none.
+/// carries: the ones a group HAS (a group under no retention, no key and no tags carries
+/// none of those properties, the same way the owning service's own reader reports none),
+/// and the ones the type's read handler reports whether or not anything set them
+/// ([`unapplied_properties`]).
 fn model(group: &logs::LogGroupRecord) -> Value {
     let mut model = Map::new();
     model.insert(IDENTIFIER_PROPERTY.to_string(), Value::from(group.name.clone()));
@@ -307,7 +345,59 @@ fn model(group: &logs::LogGroupRecord) -> Value {
     if !group.tags.is_empty() {
         model.insert(TAGS.to_string(), super::tag_list(group.tags.iter()));
     }
+    model.extend(unapplied_properties(Some(group)));
     Value::Object(model)
+}
+
+/// What a read of a log group reports for the properties of the type's schema this path does
+/// not apply ([`UNAPPLIED_PROPERTIES`]) — read off the owning record, and for `None`, the
+/// group a create is about to provision, which holds none of them yet.
+///
+/// Every one of them is part of the model whether or not anything set it: the owning service
+/// answers for a group it holds no policy document, no field index policy and no switch for
+/// exactly as it answers for one that has never had any — no policy, no policies, and a
+/// switch that is off — so the model carries that effective value rather than leaving the
+/// property out. The same values are what a model submitted here may carry for them
+/// ([`require_unapplied`]), so what a read reports and what a write accepts cannot disagree.
+fn unapplied_properties(group: Option<&logs::LogGroupRecord>) -> Map<String, Value> {
+    let data_protection_policy = group
+        .and_then(|group| group.data_protection_policy.as_ref())
+        .map_or_else(
+            || Value::Object(Map::new()),
+            |policy| policy_document(&policy.policy_document),
+        );
+    let field_index_policies = group
+        .and_then(|group| group.index_policy.as_ref())
+        .map_or_else(
+            || Value::Array(Vec::new()),
+            |policy| Value::Array(vec![policy_document(&policy.policy_document)]),
+        );
+    Map::from_iter([
+        (DATA_PROTECTION_POLICY.to_string(), data_protection_policy),
+        (FIELD_INDEX_POLICIES.to_string(), field_index_policies),
+        (
+            DELETION_PROTECTION_ENABLED.to_string(),
+            Value::Bool(group.is_some_and(|group| group.deletion_protection_enabled)),
+        ),
+        (
+            BEARER_TOKEN_AUTHENTICATION_ENABLED.to_string(),
+            Value::Bool(
+                group
+                    .and_then(|group| group.bearer_token_authentication_enabled)
+                    .unwrap_or(false),
+            ),
+        ),
+    ])
+}
+
+/// One policy document the owning service holds, as a resource model carries it: the JSON
+/// document itself, where a template and a resource model both write a policy as the object
+/// it is, rather than as the text that service keeps it verbatim as.
+///
+/// A document that is not JSON at all is carried as no document: the owning service's own
+/// calls take only a JSON policy, so there is none such to report.
+fn policy_document(document: &str) -> Value {
+    ::serde_json::from_str(document).unwrap_or_else(|_| Value::Object(Map::new()))
 }
 
 /// What the owning service already HOLDS for a group a model is read against: the values
@@ -320,6 +410,9 @@ struct Held<'a> {
     class: Option<&'a str>,
     /// The key the group's data is encrypted with, if any.
     kms_key_id: Option<&'a str>,
+    /// What a read reports for the properties this path does not apply
+    /// ([`unapplied_properties`]) — for a create, what the group it provisions will report.
+    unapplied: Map<String, Value>,
 }
 
 /// What a resource model asks a log group to be: the properties this path APPLIES, having
@@ -393,10 +486,12 @@ impl DesiredModel {
                     desired.retention_in_days = Some(days);
                 }
                 TAGS => desired.tags = tag_set(value)?,
-                // Properties of the type the OWNING service installs with a call of its
-                // own, which this path does not make; see this module's header.
-                other if DECLARED_PROPERTIES.contains(&other) => {
-                    return Err(unsupported(other));
+                // Properties of the type the OWNING service installs or turns with a call of
+                // its own, which this path does not make: every read reports them, so a model
+                // may carry one with the value the group holds and nothing else; see this
+                // module's header.
+                other if UNAPPLIED_PROPERTIES.contains(&other) => {
+                    require_unapplied(other, value, &held.unapplied)?;
                 }
                 other => {
                     return Err(NativeRefusal::Invalid(format!(
@@ -425,6 +520,23 @@ impl DesiredModel {
 /// all.
 fn unsupported(property: &str) -> NativeRefusal {
     super::unsupported(TYPE_NAME, property)
+}
+
+/// Check that a property this path does not apply carries exactly what a read of the group
+/// reports for it.
+///
+/// Every read reports every one of them, so a model a client round-trips carries them, and
+/// carrying one unchanged asks for nothing; any other value asks for the call the owning
+/// service installs or turns it with, which this path does not make — refused as that
+/// ([`unsupported`]) rather than accepted and dropped.
+fn require_unapplied(
+    property: &str,
+    value: &Value,
+    reported: &Map<String, Value>,
+) -> Result<(), NativeRefusal> {
+    (reported.get(property) == Some(value))
+        .then_some(())
+        .ok_or_else(|| unsupported(property))
 }
 
 /// The tag set `value` carries: the shared reading of a tag set, bounded by the owning

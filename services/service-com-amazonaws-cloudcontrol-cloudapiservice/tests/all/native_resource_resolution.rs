@@ -47,8 +47,10 @@ const DESTINATION: &str = "AWS::Logs::Destination";
 const STREAM: &str = "AWS::Kinesis::Stream";
 
 /// The model a read must report for the log group `name` under `retention`: its identity,
-/// the class every group carries, the read-only ARN the type's schema declares and the
-/// retention where the group is under one.
+/// the class every group carries, the read-only ARN the type's schema declares, the
+/// retention where the group is under one, and the properties the type's read handler
+/// reports whatever has been set — no data protection policy, no field index policy and
+/// both of the group's switches off.
 ///
 /// The ARN is built by the OWNING service's own builder, so a case pins the group Cloud
 /// Control API resolved to the one CloudWatch Logs holds rather than to a string this
@@ -62,6 +64,10 @@ fn expected_model(name: &str, retention: Option<i64>) -> Value {
             super::emulator::SIGNING_REGION,
             &format!("log-group:{name}:*"),
         ),
+        "DataProtectionPolicy": {},
+        "FieldIndexPolicies": [],
+        "DeletionProtectionEnabled": false,
+        "BearerTokenAuthenticationEnabled": false,
     });
     if let Some(days) = retention {
         model["RetentionInDays"] = json!(days);
@@ -383,7 +389,10 @@ async fn a_model_the_owning_service_cannot_hold_is_refused_rather_than_dropped()
         ),
         (
             "a document the owning service installs with a call of its own",
-            json!({ "LogGroupName": "refused-document", "DataProtectionPolicy": {} }),
+            json!({
+                "LogGroupName": "refused-document",
+                "DataProtectionPolicy": { "Name": "no-pii" },
+            }),
             "DataProtectionPolicy is a property of AWS::Logs::LogGroup this emulator's \
              handler does not apply",
             "InvalidRequest",
@@ -513,10 +522,15 @@ async fn a_delete_the_owning_service_refuses_leaves_the_resource_where_it_is() {
         "Error occurred during operation 'DeleteLogGroup'.",
         "unexpected wording, got {settled:?}"
     );
+    // The model reports the switch the owning service's own call turned on, beside
+    // everything else that service holds for the group.
+    let mut expected = expected_model(name, None);
+    expected["DeletionProtectionEnabled"] = json!(true);
+    let reported = emulator.properties(LOG_GROUP, name).await;
     assert_eq!(
-        emulator.properties(LOG_GROUP, name).await,
-        expected_model(name, None),
-        "the resource must stay exactly as the owning service holds it"
+        reported, expected,
+        "the resource must stay exactly as the owning service holds it, expected \
+         {expected:?}, got {reported:?}"
     );
     assert!(
         native_groups(&emulator, None).await.contains(&name.to_string()),

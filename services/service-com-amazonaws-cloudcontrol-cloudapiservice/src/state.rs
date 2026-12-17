@@ -337,7 +337,10 @@ pub struct RequestRecord {
     /// "When the resource operation request was initiated" — set once, at the call that
     /// started it, and never moved.
     pub event_time: SystemTime,
-    /// The rendered resource model the request left behind, once it completed.
+    /// The rendered resource model this request REPORTS: the model it SUBMITS, from the
+    /// event that accepted it, for an operation whose desired state this service computes
+    /// from the resource as it is ([`RequestRecord::submitting`]), and the model the work
+    /// left behind once it has been applied.
     pub resource_model: Option<String>,
     /// Any message explaining the current status.
     pub status_message: Option<String>,
@@ -372,7 +375,8 @@ impl RequestRecord {
             operation_status: STATUS_IN_PROGRESS.to_string(),
             event_time: now,
             // The resource model the request leaves behind is what the store holds once
-            // the work has been applied, so there is none to report yet.
+            // the work has been applied, so there is none to report yet — until the request
+            // is one whose submitted model is known at the call ([`Self::submitting`]).
             resource_model: None,
             status_message: None,
             error_code: None,
@@ -382,6 +386,18 @@ impl RequestRecord {
                 effect: Some(effect),
             }),
         }
+    }
+
+    /// This request, reporting `resource_model` from the event that accepted it onward.
+    ///
+    /// For an operation whose desired state this service COMPUTES — an update, which applies
+    /// the caller's patch document to the resource's current model — the model the request
+    /// submits is known at the call, so the event the call answers with reports it rather
+    /// than reporting nothing until the work falls due ([`submitted_model`]).
+    #[must_use]
+    pub fn submitting(mut self, resource_model: String) -> Self {
+        self.resource_model = Some(resource_model);
+        self
     }
 
     /// Whether this request still owes the store work.
@@ -686,7 +702,13 @@ impl ComAmazonawsCloudcontrolCloudapiserviceState {
                     // A cancel abandoned the work this request owed, so there is nothing
                     // to apply and nothing to report a resource model of: what falls due
                     // is the cancellation itself, which is now complete.
-                    None => record.operation_status = STATUS_CANCEL_COMPLETE.to_string(),
+                    None => {
+                        record.operation_status = STATUS_CANCEL_COMPLETE.to_string();
+                        // The model such a request SUBMITTED was never applied, so the
+                        // request leaves no resource model behind: reporting the submitted
+                        // one as the resource's would claim a change that was discarded.
+                        record.resource_model = None;
+                    }
                 }
             }
             // Nothing is left to poll for.
@@ -2319,6 +2341,9 @@ const READ_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     ("AWS::SecretsManager::Secret", &["Id"]),
     ("AWS::SNS::Topic", &["TopicArn"]),
     ("AWS::SQS::Queue", &["Arn", "QueueUrl"]),
+    // A parameter's own ARN, which Systems Manager builds from the Region and the name and
+    // no caller supplies ([`native::parameters`]).
+    ("AWS::SSM::Parameter", &["Arn"]),
     ("AWS::StepFunctions::StateMachine", &["Arn", "Name", "StateMachineRevisionId"]),
 ];
 
@@ -2524,6 +2549,34 @@ pub fn reported_model(type_name: &str, properties: &Value) -> Value {
             })
             .collect(),
     )
+}
+
+/// The resource model a mutating request SUBMITS, as the wire carries it: the model the
+/// request asks the resource to be, which is what the event accepting that request reports.
+///
+/// A desired state is the model a caller asks for, so it carries none of the properties the
+/// type's registry schema declares read-only ([`read_only_properties`]): the OWNING service
+/// computes each of those, no desired state states one, and the model a resource type's
+/// handler is handed to carry the work out therefore has none of them. The primary
+/// identifier stays whatever the schema says about it — the model a handler is handed names
+/// the resource it acts on — which is the one read-only property that list already keeps.
+///
+/// Everything else is projected exactly as a READ projects it ([`reported_model`]), so the
+/// model one request's event reports and the model a later read reports cannot disagree
+/// about a property's name or value.
+pub fn submitted_model(type_name: &str, identifier_property: &str, properties: &Value) -> String {
+    let read_only = read_only_properties(type_name, identifier_property);
+    let Some(model) = properties.as_object().filter(|_| !read_only.is_empty()) else {
+        return rendered_properties(type_name, properties);
+    };
+    let submitted = Value::Object(
+        model
+            .iter()
+            .filter(|(property, _)| !read_only.contains(property))
+            .map(|(property, value)| (property.clone(), value.clone()))
+            .collect(),
+    );
+    rendered_properties(type_name, &submitted)
 }
 
 /// `value`, as the model reports the property `property` holds it under: without the members

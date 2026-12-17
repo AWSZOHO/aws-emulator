@@ -30,14 +30,19 @@ const TABLE: &str = "AWS::Timestream::Table";
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
 /// The model a read reports for the log group `name`: its identity, the class every group
-/// carries and the read-only ARN the type's schema declares — rendered by the owning
+/// carries, the read-only ARN the type's schema declares — rendered by the owning
 /// service's own ARN builder, so the case pins the group Cloud Control API resolved to the
-/// one CloudWatch Logs holds.
+/// one CloudWatch Logs holds — and the properties the type's read handler reports whatever
+/// has been set.
 fn log_group_model(name: &str) -> Value {
     json!({
         "LogGroupName": name,
         "LogGroupClass": "STANDARD",
         "Arn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, &format!("log-group:{name}:*")),
+        "DataProtectionPolicy": {},
+        "FieldIndexPolicies": [],
+        "DeletionProtectionEnabled": false,
+        "BearerTokenAuthenticationEnabled": false,
     })
 }
 

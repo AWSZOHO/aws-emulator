@@ -210,14 +210,19 @@ async fn the_same_identifier_under_two_types_is_two_resources() {
         "each type must report its own resource model"
     );
     // A log group lives in the CloudWatch Logs store, so its model is the one that
-    // service holds for the group: what the create asked for, and the properties the
-    // type's schema declares read-only beside it.
+    // service holds for the group: what the create asked for, the properties the
+    // type's schema declares read-only beside it, and the ones the type's read handler
+    // reports whatever has been set.
     let group = emulator.properties(LOG_GROUP, "shared").await;
     let expected = json!({
         "LogGroupName": "shared",
         "RetentionInDays": 7,
         "LogGroupClass": "STANDARD",
         "Arn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, "log-group:shared:*"),
+        "DataProtectionPolicy": {},
+        "FieldIndexPolicies": [],
+        "DeletionProtectionEnabled": false,
+        "BearerTokenAuthenticationEnabled": false,
     });
     assert_eq!(
         group, expected,

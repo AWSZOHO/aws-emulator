@@ -653,6 +653,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(failure));
         }
 
+        // That same model is what this request SUBMITS to the resource type's handler, which
+        // is what the `ProgressEvent` reports as the resource model of the request: it is
+        // known at the call, because the patch was applied here, so it is reported from the
+        // accepting event rather than only once the work falls due.
+        let submitted =
+            crate::state::submitted_model(&input.type_name, &identifier_property, &patched);
+
         // The request is recorded under a fresh lock and judged against the store once
         // more under THAT lock, so what lands is judged against the store as it is THEN.
         let now = ::std::time::SystemTime::now();
@@ -707,7 +714,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The role this update is to be carried out as, whose permissions the work it
             // owes is judged against when it falls due.
             input.role_arn.clone(),
-        );
+        )
+        // The model the patch leaves behind is the model this update SUBMITS, and it is
+        // known right here: the event this call answers with reports it, so a client reads
+        // the values the update leaves behind off the answer rather than off a second read.
+        .submitting(submitted);
         let progress_event = crate::state::progress_event(&record);
         if store.record_request(record).is_err() {
             return Err(UpdateResourceErrorModeled::ThrottlingException(

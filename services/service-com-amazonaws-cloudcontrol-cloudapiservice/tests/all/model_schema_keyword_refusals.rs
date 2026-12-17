@@ -257,7 +257,13 @@ async fn a_property_the_schema_declares_that_no_handler_applies_is_not_an_undecl
             "the data protection policy a log group carries",
             Emulator::with_cloudwatch_logs(),
             LOG_GROUP,
-            json!({ "LogGroupName": "declared-document", "DataProtectionPolicy": {} }),
+            // A policy document the group does not hold: every read reports this property,
+            // so a model carrying the value a read reports asks for nothing, while one
+            // asking for a DOCUMENT asks for the call that installs it.
+            json!({
+                "LogGroupName": "declared-document",
+                "DataProtectionPolicy": { "Name": "no-pii" },
+            }),
             "DataProtectionPolicy",
         ),
         (

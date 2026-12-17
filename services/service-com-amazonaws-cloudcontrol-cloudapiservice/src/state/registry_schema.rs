@@ -317,13 +317,24 @@ const TYPE_SCHEMAS: &[TypeSchema] = &[
     },
     // `AWS::Logs::LogGroup`: the name's class and length, the retention catalogue and the
     // class set — the last two being the value sets Amazon CloudWatch Logs' own API publishes,
-    // read from that service rather than restated here — and the bound on the key id.
+    // read from that service rather than restated here — the bound on the key id, and the two
+    // switches the schema declares as flags.
     TypeSchema {
         type_name: "AWS::Logs::LogGroup",
         // A log group is the name it answers to, and the schema declares even that optional:
         // "if you don't specify a name, CloudFormation generates a unique physical ID".
         required: &[],
         properties: &[
+            PropertySchema {
+                property: "BearerTokenAuthenticationEnabled",
+                declared: DeclaredType::Flag,
+                constraints: &[],
+            },
+            PropertySchema {
+                property: "DeletionProtectionEnabled",
+                declared: DeclaredType::Flag,
+                constraints: &[],
+            },
             PropertySchema {
                 property: "KmsKeyId",
                 declared: DeclaredType::Text,
