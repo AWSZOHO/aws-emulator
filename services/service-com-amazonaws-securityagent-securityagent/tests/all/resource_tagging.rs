@@ -17,6 +17,9 @@
 //! * the tags a `ListTagsForResource` reports are the tags the last write left ON that
 //!   resource — the ones its create persisted, merged with what `TagResource` added and
 //!   less what `UntagResource` removed — and no other resource's tags move with them;
+//! * a `resourceArn` names the stored record of whichever TAGGABLE class its resource type
+//!   belongs to — an agent space or a target domain — so all three operations serve every
+//!   one of them off that record's own tag map;
 //! * either resource type an agent space's ARN is written with names the same resource, so
 //!   a write addressed through one form is read back through the other;
 //! * the two refusals of the resource-tagging layer in front of this service: a
@@ -29,9 +32,12 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_securityagent_securityagent::state::{
+    VERIFICATION_METHOD_DNS_TXT, VERIFICATION_METHOD_HTTP_ROUTE, VERIFICATION_METHOD_PRIVATE_VPC,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::support::{call, emulator, encoded_uri_component, member, ok, Answer};
+use crate::support::{call, call_in, emulator, encoded_uri_component, member, ok, Answer};
 
 /// What the resource-tagging layer in front of this service answers for an ARN it read and
 /// resolved to no resource: that layer's own wire error code and status, and wholly fixed
@@ -54,6 +60,77 @@ const BAD_REQUEST: (u16, &str, &str) = (
 /// The ARN resource type the tagging surface addresses an agent space by, beside the
 /// `agent-instance` type every agent space response reports its ARN under.
 const TAGGING_ARN_KIND: &str = "agent-space";
+
+/// The ARN resource type a target domain is addressed by: the type the recorded tagging
+/// calls on a target domain carry, and the one this service mints a target domain's ARN
+/// under.
+///
+/// Spelled out here rather than read off the code under test, so a change to the form a
+/// caller holds shows up as a failure.
+const TARGET_DOMAIN_ARN_KIND: &str = "target-domain";
+
+/// The ARN of the target domain `target_domain_id`, registered in `region`:
+/// `arn:aws:securityagent:<region>:<account>:target-domain/<targetDomainId>`.
+///
+/// The account segment is the one account every resource of this emulator belongs to
+/// (`engine::emulator_account_id`) and the Region is the one the registration was signed
+/// for, so this is the ARN a caller of that create holds.
+fn target_domain_arn(region: &str, target_domain_id: &str) -> String {
+    format!(
+        "arn:aws:securityagent:{region}:{}:{TARGET_DOMAIN_ARN_KIND}/{target_domain_id}",
+        engine::emulator_account_id()
+    )
+}
+
+/// `CreateTargetDomain` signed for `region`, as the (id, ARN) pair of the registration it
+/// minted.
+async fn register_domain(
+    router: &MultiServiceRouter,
+    region: &str,
+    request: &Value,
+    case: &str,
+) -> (String, String) {
+    let answer = call_in(router, region, "CreateTargetDomain", request).await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: expected CreateTargetDomain to answer 200, got {} ({}) with {}",
+        answer.status, answer.error_code, answer.body
+    );
+    let id = member(&answer.body, "targetDomainId").unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: CreateTargetDomain minted no targetDomainId: {}",
+            answer.body
+        )
+    });
+    let arn = target_domain_arn(region, &id);
+    (id, arn)
+}
+
+/// Whether `BatchGetTargetDomains` still answers a record for `target_domain_id`.
+///
+/// The round trip behind every target-domain case below: a tag this API wrote lives ON the
+/// record the domain's own read resolves, so that record has to still be there afterwards.
+async fn domain_is_registered(
+    router: &MultiServiceRouter,
+    target_domain_id: &str,
+    case: &str,
+) -> bool {
+    let payload = ok(
+        router,
+        "BatchGetTargetDomains",
+        &json!({"targetDomainIds": [target_domain_id]}),
+        case,
+    )
+    .await;
+    payload
+        .get("targetDomains")
+        .and_then(Value::as_array)
+        .is_some_and(|records| {
+            records
+                .iter()
+                .any(|record| member(record, "targetDomainId").as_deref() == Some(target_domain_id))
+        })
+}
 
 /// `CreateAgentSpace`, as the (id, arn) pair of the record it minted.
 ///
@@ -769,5 +846,313 @@ async fn a_merge_is_refused_only_past_the_per_resource_tag_bound() {
                 "case {case:?}: expected the refused merge to store nothing, got {reported:?}"
             );
         }
+    }
+}
+
+/// RULE: a `resourceArn` names the stored record of whichever TAGGABLE class its resource
+/// type belongs to, so a target domain — a resource this service mints an ARN for and
+/// whose create takes a `tags` map — is served by all three tagging operations off that
+/// record's own tag map: the read reports what the record holds, the merge writes into it,
+/// and the removal takes only the named keys out of it.
+#[tokio::test]
+async fn a_target_domain_arn_is_served_by_every_tagging_operation() {
+    // (case, verification method, the Region the registration is signed for, tags at
+    // create, tags added, the map after the add, keys removed, the map after the removal).
+    // The rows differ along how many tags the registration starts with and the write
+    // carries, whether a key is new or already carried, whether a removed key is one the
+    // domain holds, the form of the keys and values, the `DomainVerificationMethod` the
+    // domain was registered with (every member of the enum), and the Region its ARN names.
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        &str,
+        &str,
+        &str,
+        &[(&str, &str)],
+        &[(&str, &str)],
+        &[(&str, &str)],
+        &[&str],
+        &[(&str, &str)],
+    )> = vec![
+        (
+            "the create's tags read back, then one added and removed",
+            VERIFICATION_METHOD_DNS_TXT,
+            "us-east-1",
+            &[("purpose", "pentest")],
+            &[("env", "prod")],
+            &[("env", "prod"), ("purpose", "pentest")],
+            &["env"],
+            &[("purpose", "pentest")],
+        ),
+        (
+            "no tags at create, several added, only the named ones removed",
+            VERIFICATION_METHOD_HTTP_ROUTE,
+            "us-east-1",
+            &[],
+            &[("a", "1"), ("b", "2"), ("c", "3")],
+            &[("a", "1"), ("b", "2"), ("c", "3")],
+            &["b"],
+            &[("a", "1"), ("c", "3")],
+        ),
+        (
+            "a key already carried takes the new value",
+            VERIFICATION_METHOD_PRIVATE_VPC,
+            "us-east-1",
+            &[("scope", "in"), ("owner", "sec")],
+            &[("scope", "out")],
+            &[("owner", "sec"), ("scope", "out")],
+            &["absent"],
+            &[("owner", "sec"), ("scope", "out")],
+        ),
+        (
+            "a write naming no tag and every key then removed",
+            VERIFICATION_METHOD_DNS_TXT,
+            "us-east-1",
+            &[("x", "1"), ("y", "2")],
+            &[],
+            &[("x", "1"), ("y", "2")],
+            &["x", "y"],
+            &[],
+        ),
+        (
+            "a key in another script and an empty value",
+            VERIFICATION_METHOD_HTTP_ROUTE,
+            "us-east-1",
+            &[],
+            &[("проект", "безопасность"), ("blank", "")],
+            &[("blank", ""), ("проект", "безопасность")],
+            &["blank"],
+            &[("проект", "безопасность")],
+        ),
+        (
+            // The ARN is minted from the Region the registration was signed for, so a
+            // domain registered elsewhere is addressed by the ARN naming THAT Region.
+            "a domain registered in another Region",
+            VERIFICATION_METHOD_DNS_TXT,
+            "eu-west-1",
+            &[("purpose", "pentest")],
+            &[("team", "appsec")],
+            &[("purpose", "pentest"), ("team", "appsec")],
+            &["purpose"],
+            &[("team", "appsec")],
+        ),
+    ];
+
+    // One account for every row, so a write that reached the wrong record shows up: each
+    // row leaves behind an agent space and a target domain of its own that no call names.
+    let router = emulator();
+    let mut bystanders: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+
+    for (index, (case, method, region, created, added, after_add, removed, after_removal)) in
+        rows.into_iter().enumerate()
+    {
+        let created = tags(created);
+        let (id, arn) = register_domain(
+            &router,
+            region,
+            &json!({
+                "targetDomainName": format!("row{index}.example.com"),
+                "verificationMethod": method,
+                "tags": created,
+            }),
+            case,
+        )
+        .await;
+        // Two bystanders of the same account — one of each taggable class — carrying tags
+        // of their own that no call of this row names.
+        let bystander_tags = tags(&[("row", case), ("untouched", "true")]);
+        let (_, bystander_space) = create_space(
+            &router,
+            &json!({"name": format!("bystander-{index}"), "tags": bystander_tags}),
+            case,
+        )
+        .await;
+        let (_, bystander_domain) = register_domain(
+            &router,
+            "us-east-1",
+            &json!({
+                "targetDomainName": format!("bystander{index}.example.com"),
+                "verificationMethod": VERIFICATION_METHOD_DNS_TXT,
+                "tags": bystander_tags,
+            }),
+            case,
+        )
+        .await;
+
+        // The tags the registration persisted are the tags the resource carries before any
+        // tagging call — read back through the tagging surface, not echoed by the create.
+        let at_create = tags_of(&router, &arn, case).await;
+        assert_eq!(
+            at_create, created,
+            "case {case:?}: expected the create's tags {created:?}, got {at_create:?}"
+        );
+
+        let answer = tag_resource(&router, &arn, &tags(added)).await;
+        // `TagResource` carries its own success status
+        // (`smithy_query(query="operation",operation="TagResource")`: http code 204).
+        assert_eq!(
+            answer.status, 204,
+            "case {case:?}: expected TagResource to answer 204, got {} ({}) with {}",
+            answer.status, answer.error_code, answer.body
+        );
+        let merged = tags_of(&router, &arn, case).await;
+        assert_eq!(
+            merged,
+            tags(after_add),
+            "case {case:?}: expected the merged tags {:?}, got {merged:?}",
+            tags(after_add)
+        );
+
+        let answer = untag_resource(&router, &arn, removed).await;
+        assert_eq!(
+            answer.status, 204,
+            "case {case:?}: expected UntagResource to answer 204, got {} ({}) with {}",
+            answer.status, answer.error_code, answer.body
+        );
+        let remaining = tags_of(&router, &arn, case).await;
+        assert_eq!(
+            remaining,
+            tags(after_removal),
+            "case {case:?}: expected the remaining tags {:?}, got {remaining:?}",
+            tags(after_removal)
+        );
+
+        // The tags live ON the target domain record, so the domain its own read resolves is
+        // still there after both writes.
+        assert!(
+            domain_is_registered(&router, &id, case).await,
+            "case {case:?}: expected the target domain {id:?} to still resolve after the \
+             tagging calls"
+        );
+
+        bystanders.push((bystander_space, bystander_tags.clone()));
+        bystanders.push((bystander_domain, bystander_tags));
+    }
+
+    // No write reached a resource it did not name, in this row or any earlier one.
+    for (index, (arn, expected)) in bystanders.iter().enumerate() {
+        let case = format!("bystander {index}");
+        let carried = tags_of(&router, arn, &case).await;
+        assert_eq!(
+            carried, *expected,
+            "case {case:?}: expected the bystander to keep {expected:?}, got {carried:?}"
+        );
+    }
+}
+
+/// RULE: a target domain's ARN resolves through the STORE and not through its form, so an
+/// ARN whose target domain this account does not hold — one never minted, one minted for a
+/// registration since deleted, or one naming another partition, vendor, Region or account —
+/// is refused as not found by all three operations, and a refused write persists nothing.
+#[tokio::test]
+async fn a_target_domain_arn_the_account_does_not_hold_is_refused() {
+    let router = emulator();
+    let live_tags = tags(&[("purpose", "pentest")]);
+    let (live_id, live) = register_domain(
+        &router,
+        "us-east-1",
+        &json!({
+            "targetDomainName": "live.example.com",
+            "verificationMethod": VERIFICATION_METHOD_DNS_TXT,
+            "tags": live_tags,
+        }),
+        "the live target domain",
+    )
+    .await;
+    // A second registration, deregistered again, so one row's ARN is one this service
+    // really minted for a resource that is now gone.
+    let (doomed_id, doomed) = register_domain(
+        &router,
+        "us-east-1",
+        &json!({
+            "targetDomainName": "doomed.example.com",
+            "verificationMethod": VERIFICATION_METHOD_HTTP_ROUTE,
+            "tags": {"purpose": "pentest"},
+        }),
+        "the deregistered target domain",
+    )
+    .await;
+    // Before the delete the ARN names a resource, so the refusal below is about the
+    // resource being gone and not about the ARN form.
+    let before = tags_of(&router, &doomed, "before the delete").await;
+    assert_eq!(
+        before,
+        tags(&[("purpose", "pentest")]),
+        "case \"before the delete\": expected the doomed domain's tags, got {before:?}"
+    );
+    let removed = call(
+        &router,
+        "DeleteTargetDomain",
+        &json!({"targetDomainId": doomed_id}),
+    )
+    .await;
+    assert_eq!(
+        removed.status, 200,
+        "expected DeleteTargetDomain to answer 200, got {} ({}) with {}",
+        removed.status, removed.error_code, removed.body
+    );
+
+    // The ARN fields are `arn:<partition>:<vendor>:<region>:<account>:<resource>`.
+    let (partition, vendor, region, account, resource) = (1, 2, 3, 4, 5);
+
+    // The rows differ along WHY the account holds no target domain under the ARN.
+    let rows: Vec<(&str, String)> = vec![
+        ("a target domain that was deregistered", doomed.clone()),
+        (
+            "a target-domain id nothing minted",
+            target_domain_arn("us-east-1", "td-00000000-0000-0000-0000-000000000000"),
+        ),
+        ("another partition", with_field(&live, partition, "aws-cn")),
+        ("another vendor", with_field(&live, vendor, "securityhub")),
+        ("another Region", with_field(&live, region, "ap-south-1")),
+        ("another account", with_field(&live, account, "123456789012")),
+        (
+            // The id is one the account holds, but not under the agent space's type.
+            "the live id under another resource type",
+            with_field(&live, resource, &format!("{TAGGING_ARN_KIND}/{live_id}")),
+        ),
+        (
+            "the target-domain type with no id",
+            with_field(&live, resource, TARGET_DOMAIN_ARN_KIND),
+        ),
+    ];
+
+    let (status, code, message) = NOT_FOUND;
+    for (case, arn) in rows {
+        for (operation, answer) in [
+            ("ListTagsForResource", list_tags(&router, &arn).await),
+            (
+                "TagResource",
+                tag_resource(&router, &arn, &tags(&[("added", "by-a-refused-call")])).await,
+            ),
+            (
+                "UntagResource",
+                untag_resource(&router, &arn, &["purpose"]).await,
+            ),
+        ] {
+            assert_eq!(
+                (answer.status, answer.error_code.as_str()),
+                (status, code),
+                "case {case:?}: expected {operation} to refuse {arn:?} with {status} {code}, \
+                 got {} ({}) with {}",
+                answer.status,
+                answer.error_code,
+                answer.body
+            );
+            assert_eq!(
+                member(&answer.body, "message").as_deref(),
+                Some(message),
+                "case {case:?}: expected {operation} to state {message:?}, got {}",
+                answer.body
+            );
+        }
+
+        // The refused calls persisted nothing: the domain the account DOES hold still
+        // carries exactly the tags its registration left.
+        let carried = tags_of(&router, &live, case).await;
+        assert_eq!(
+            carried, live_tags,
+            "case {case:?}: expected the live target domain to keep {live_tags:?}, got \
+             {carried:?}"
+        );
     }
 }

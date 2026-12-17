@@ -187,7 +187,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateTargetDomainErrorModeled::InternalServerException(InternalServerException {
                 message: "the target domain store is unavailable".to_string(),
@@ -242,8 +241,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already holds for that domain name where it holds one — a challenge its owner
         // has published goes on matching across registrations.
         let identity = state.mint_target_domain_identity(&input.target_domain_name);
+        // The region the target domain's ARN names comes from the request's own SigV4
+        // credential scope, as an agent space's does, and the ARN is minted once here and
+        // stored on the record: it is the identity the tagging surface addresses this
+        // registration by.
+        let arn = crate::state::target_domain_arn(
+            &crate::state::request_region(ctx.parts()),
+            &identity.target_domain_id,
+        );
         let record = crate::state::TargetDomainRecord::pending(
             identity,
+            arn,
             input.target_domain_name,
             input.verification_method,
             // Persisted at create time so the tagging operations have state to read.

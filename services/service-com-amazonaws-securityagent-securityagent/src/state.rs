@@ -901,6 +901,27 @@ pub const AGENT_SPACE_ARN_SERVICE: &str = "securityagent";
 /// The ARN resource type an agent space carries; see [`agent_space_arn`].
 pub const AGENT_SPACE_ARN_KIND: &str = "agent-instance";
 
+/// The ARN of one target domain:
+/// `arn:aws:securityagent:<region>:<account>:target-domain/<targetDomainId>`.
+///
+/// Built the same way an agent space's is ([`agent_space_arn`]) — the service's own
+/// `arnNamespace` and the emulator's canonical account, through [`::engine::emulator_arn`]
+/// — over the resource type a target domain is addressed by,
+/// [`TARGET_DOMAIN_ARN_KIND`].
+pub fn target_domain_arn(region: &str, target_domain_id: &str) -> String {
+    ::engine::emulator_arn(
+        AGENT_SPACE_ARN_SERVICE,
+        region,
+        &format!("{TARGET_DOMAIN_ARN_KIND}/{target_domain_id}"),
+    )
+}
+
+/// The ARN resource type a target domain carries; see [`target_domain_arn`].
+///
+/// RECORDED, not modelled: the resource type the recorded tagging calls address a target
+/// domain by, and the one a target domain's ARN is reported under.
+pub const TARGET_DOMAIN_ARN_KIND: &str = "target-domain";
+
 /// A stored instant on the wire, as the modelled timestamp members of an agent space
 /// carry it (`smithy_query(query="shape",shape="AgentSpace")`).
 pub fn timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
@@ -1479,6 +1500,11 @@ impl PrivateConnection {
 #[derive(Debug, Clone)]
 pub struct TargetDomainRecord {
     pub target_domain_id: String,
+    /// The target domain's ARN, minted at create time from the region the create was
+    /// signed for — stored rather than recomputed per read, exactly as an agent space's
+    /// is ([`AgentSpaceRecord::arn`]), so the ARN the tagging surface resolves is the one
+    /// this registration was minted with whatever region a later call arrives in.
+    pub arn: String,
     /// The domain name the caller registered, as supplied.
     pub domain_name: String,
     /// The `DomainVerificationMethod` ownership is to be proven with.
@@ -1492,9 +1518,9 @@ pub struct TargetDomainRecord {
     /// Stored, not recomputed per read, so every projection of the record carries the
     /// same token.
     pub verification_token: String,
-    /// The tags supplied at create time. The tagging API resolves a resource by the ARN
-    /// this service minted for it and this record carries none, so nothing has reached
-    /// these since the create (see
+    /// The tags of this target domain: the ones supplied at create time, as
+    /// `TagResource` and `UntagResource` have left them since — the tagging API resolves
+    /// this record by [`Self::arn`] and reads and writes this very map (see
     /// [`ComAmazonawsSecurityagentSecurityagentState::resource_tags`]).
     pub tags: BTreeMap<String, String>,
     pub created_at: SystemTime,
@@ -1517,6 +1543,7 @@ impl TargetDomainRecord {
     /// verification method requires and no verification time yet.
     pub fn pending(
         identity: TargetDomainIdentity,
+        arn: String,
         domain_name: String,
         verification_method: String,
         tags: BTreeMap<String, String>,
@@ -1524,6 +1551,7 @@ impl TargetDomainRecord {
         let created_at = SystemTime::now();
         let mut record = Self {
             target_domain_id: identity.target_domain_id,
+            arn,
             domain_name,
             verification_method,
             verification_status: TARGET_DOMAIN_STATUS_PENDING.to_string(),
