@@ -70,8 +70,10 @@
 //!
 //! And two answers inside that surface are held back from it deliberately: the OPAQUE
 //! refusal of a service-minted token (`crate::service::opaque_members`), whose recorded body
-//! is its fixed sentence and no other member at all, and the refusals listed in
-//! [`NAMES_NO_CLASS`], whose recorded bodies carry their message alone.
+//! is its fixed sentence and no other member at all — whichever seam stated it, the
+//! constraint walk ahead of the handler or the handler that found the token addresses nothing
+//! here — and the refusals listed in [`NAMES_NO_CLASS`], whose recorded bodies carry their
+//! message alone.
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 use aws_smithy_types::body::SdkBody;
@@ -210,12 +212,28 @@ fn named_shape(body: &Value) -> Option<&str> {
     })
 }
 
+/// The `message` an error body of this service carries, under either casing this model's
+/// error shapes spell it (`InvalidParameterValueException$message`,
+/// `ResourceNotFoundException$Message`).
+fn reported_message(body: &Value) -> Option<&str> {
+    body.get("message")
+        .or_else(|| body.get("Message"))?
+        .as_str()
+}
+
 /// Whether the answer `operation` gave, whose body is `body`, is one of the refusals that
 /// names no class of fault ([`NAMES_NO_CLASS`]).
 fn names_no_class(operation: &str, body: &Value) -> bool {
     let Some(shape) = named_shape(body) else {
         return false;
     };
+    // An OPAQUE refusal of a service-minted token is the fixed sentence ALONE, whichever seam
+    // stated it (`crate::service::opaque_members`): the constraint walk ahead of the handler,
+    // or the handler that found the token addresses nothing here.
+    if super::opaque_members::states_an_opaque_refusal(shape, reported_message(body).unwrap_or(""))
+    {
+        return true;
+    }
     NAMES_NO_CLASS
         .iter()
         .any(|refusal| refusal.operation == operation && refusal.shape == shape)
@@ -528,6 +546,96 @@ mod tests {
                 answered.body().bytes().expect("an in-memory body"),
                 body.as_bytes(),
                 "case {case:?}: expected the body untouched"
+            );
+        }
+    }
+
+    /// An OPAQUE refusal of a service-minted token carries its fixed sentence alone,
+    /// whichever seam stated it — so the body a HANDLER rendered for a token that addresses
+    /// nothing here names no class either, while every other refusal of the same operations,
+    /// under the same shape, still names one.
+    #[test]
+    fn an_opaque_refusal_names_no_class_whichever_seam_stated_it() {
+        // The fixed sentence the opaque member is refused with, as the one statement of it
+        // spells it.
+        let opaque = crate::state::INVALID_CALLBACK_ID_MESSAGE;
+        /// The shape that sentence is answered as.
+        const OPAQUE_SHAPE: &str = "InvalidParameterValueException";
+
+        // (case, the operation that answered, the shape, the message, the class expected)
+        let cases: &[(&str, &str, &str, &str, Option<&str>)] = &[
+            // Every operation that binds the opaque member, because being opaque is a
+            // property of the token rather than of the operation.
+            (
+                "a callback completed under an id this service never issued",
+                "SendDurableExecutionCallbackSuccess",
+                OPAQUE_SHAPE,
+                opaque,
+                None,
+            ),
+            (
+                "a callback failed under such an id",
+                "SendDurableExecutionCallbackFailure",
+                OPAQUE_SHAPE,
+                opaque,
+                None,
+            ),
+            (
+                "a callback kept alive under such an id",
+                "SendDurableExecutionCallbackHeartbeat",
+                OPAQUE_SHAPE,
+                opaque,
+                None,
+            ),
+            // The SAME shape from the same operation over anything else is not the opaque
+            // refusal: it quotes the request, so it names its class like every other body.
+            (
+                "the same operation refusing an oversized payload",
+                "SendDurableExecutionCallbackFailure",
+                OPAQUE_SHAPE,
+                "Request must be smaller than 1048576 bytes for the \
+                 SendDurableExecutionCallbackFailure operation",
+                Some(USER_FAULT),
+            ),
+            // And the other refusals of the same callback: a function that is really gone,
+            // and a window that has closed.
+            (
+                "a callback of a function this account no longer holds",
+                "SendDurableExecutionCallbackSuccess",
+                "ResourceNotFoundException",
+                "Function not found",
+                Some(USER_FAULT),
+            ),
+            (
+                "a callback whose window has closed",
+                "SendDurableExecutionCallbackSuccess",
+                "CallbackTimeoutException",
+                "The callback operation has timed out",
+                Some(USER_FAULT),
+            ),
+            // The same sentence is no opaque refusal under another shape: the pair is what
+            // identifies the refusal.
+            (
+                "the same sentence under another shape",
+                "SendDurableExecutionCallbackSuccess",
+                "ResourceNotFoundException",
+                opaque,
+                Some(USER_FAULT),
+            ),
+        ];
+        for (case, operation, shape, message, expected) in cases {
+            let body = serde_json::json!({ "__type": shape, "message": message }).to_string();
+            let answered = with_fault_class(operation, response(400, &body));
+            let document = decoded(answered.body().bytes().expect("an in-memory body"));
+            assert_eq!(
+                document.get(FAULT_CLASS_MEMBER).and_then(Value::as_str),
+                *expected,
+                "case {case:?}: expected the class {expected:?}, got {document}"
+            );
+            assert_eq!(
+                document.get("message").and_then(Value::as_str),
+                Some(*message),
+                "case {case:?}: the message must survive, got {document}"
             );
         }
     }

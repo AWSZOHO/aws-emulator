@@ -37,6 +37,12 @@
 //! same broken constraint two ways, and this module is the one statement of which members
 //! are answered this way.
 //!
+//! A token that satisfies every constraint it declares and still addresses NOTHING here is
+//! the same refusal, raised by the handler that could not use it
+//! (`crate::state::INVALID_CALLBACK_ID_MESSAGE`, the one statement of the sentence, which the
+//! row below carries). So the two seams answer one body, and
+//! [`states_an_opaque_refusal`] is how the renderer recognises it whichever seam wrote it.
+//!
 //! The rule is keyed by the MEMBER rather than by the operation, because being opaque is a
 //! property of the token: every operation that binds the member states it alike, and an
 //! operation added later that binds it inherits the same refusal.
@@ -58,10 +64,13 @@ struct OpaqueMember {
 
 /// Every member of this model that is refused opaquely, one row each.
 const OPAQUELY_REFUSED_MEMBERS: &[OpaqueMember] = &[OpaqueMember {
-    // `CallbackId`, bound by the three durable-execution callback operations.
+    // `CallbackId`, bound by the three durable-execution callback operations. The sentence is
+    // the one statement of it this crate holds, which the HANDLERS raise for an id that
+    // addresses no callback of this emulator (`crate::state::INVALID_CALLBACK_ID_MESSAGE`):
+    // one token, one refusal, whichever seam states it.
     path: "callbackId",
     code: "InvalidParameterValueException",
-    message: "Invalid callback id",
+    message: crate::state::INVALID_CALLBACK_ID_MESSAGE,
 }];
 
 /// How this service states `violations` when any of them broke a constraint on a member it
@@ -93,6 +102,21 @@ pub(super) fn opaque_refusal(violations: &[Violation]) -> Option<Refused> {
 /// nothing else about it.
 pub(super) fn names_no_fault_class(violations: &[Violation]) -> bool {
     opaque_refusal(violations).is_some()
+}
+
+/// Whether an error body naming the shape `code` and carrying `message` IS one of these
+/// opaque refusals.
+///
+/// Being opaque is a property of the TOKEN, not of the seam that refused it: the same member
+/// is refused with the same fixed sentence whether the constraint walk found the value
+/// unusable before any handler ran ([`opaque_refusal`]) or the handler found that it
+/// addresses no resource of this emulator, and AWS's recorded body is that sentence alone
+/// either way. So the answer is recognised by what it SAYS, which is all the two seams share
+/// once a response is rendered, and [`crate::service::fault_class`] names no class on it.
+pub(super) fn states_an_opaque_refusal(code: &str, message: &str) -> bool {
+    OPAQUELY_REFUSED_MEMBERS
+        .iter()
+        .any(|member| member.code == code && member.message == message)
 }
 
 #[cfg(test)]

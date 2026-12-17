@@ -188,12 +188,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // An alias belongs to the function, so the function is addressed the way every
-        // other operation addresses it (any of the documented `FunctionName` forms) and
-        // the alias by its own name. Both facts about the REQUEST are settled by reading
-        // the identifier, before anything is looked up: a value in none of the documented
-        // forms, and one that qualifies a version or an alias of its own — which names no
-        // function whose aliases to look in — exactly as `DeleteAlias` reads the same
-        // member.
+        // other operation addresses it (any of the documented `FunctionName` forms) and the
+        // alias by its own name. A value in NONE of those forms names no function at all,
+        // which is a fact about the REQUEST and is settled by reading the identifier, before
+        // anything is looked up.
+        //
+        // The optional `:<qualifier>` every documented form may carry is not one of those
+        // facts: the resource this read addresses is the alias the `Name` label names, which
+        // belongs to the FUNCTION and not to one of its versions, so a qualifier selects
+        // nothing further to read and the read is served against the function the name
+        // identifies — the same reading `DeleteAlias` makes of the same member. Only an
+        // operation that names a version of its own (`CreateAlias` and `UpdateAlias` take the
+        // `FunctionVersion` an alias invokes) or one whose RESULT SET a qualifier would select
+        // (`ListAliases`) refuses a name that carries one.
         let reference =
             crate::state::parse_function_reference(&input.function_name).ok_or_else(|| {
                 invalid_parameter(format!(
@@ -203,16 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.function_name
                 ))
             })?;
-        if let Some(qualifier) = reference
-            .qualifier
-            .as_deref()
-            .filter(|qualifier| *qualifier != crate::state::VERSION_LATEST)
-        {
-            return Err(invalid_parameter(format!(
-                "An alias belongs to a function and is named by 'Name', and the qualifier \
-                 '{qualifier}' in 'functionName' names a published version or an alias"
-            )));
-        }
 
         // A Lambda function is a REGIONAL resource, so a `FunctionName` given as another
         // Region's ARN names no function at this endpoint. That too is settled by reading
@@ -233,8 +230,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::function_arn(&region, &reference.name),
             &input.name,
         );
+
+        // The function is resolved by the NAME the reference holds, so the qualifier the
+        // request may have carried selects no version here: an alias is a resource of the
+        // function itself.
         let (record, _version) =
-            crate::state::resolve_function(&mut store, &input.function_name, None, &region, now)
+            crate::state::resolve_function(&mut store, &reference.name, None, &region, now)
                 .map_err(|failure| match failure {
                     crate::state::ResolveFailure::Malformed(message) => {
                         invalid_parameter(message)
@@ -255,8 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The modelled 400 for a `FunctionName` that is not one of the documented name forms,
-/// or that qualifies a version or an alias an alias cannot belong to.
+/// The modelled 400 for a `FunctionName` that is not one of the documented name forms.
 fn invalid_parameter(message: String) -> GetAliasError {
     GetAliasErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
         r#type: None,

@@ -202,9 +202,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let mut store = state.lock();
 
-        // An alias belongs to the FUNCTION rather than to one of its versions, so a
-        // `FunctionName` qualified with anything else names no function an alias can be
-        // deleted from — the same reading `CreateAlias` applies to the same member.
+        // An alias belongs to the FUNCTION rather than to one of its versions, so the alias
+        // this call removes is the one the `Name` label names, off the function the
+        // `FunctionName` identifies in any of its documented forms. The optional
+        // `:<qualifier>` those forms may carry therefore selects nothing to remove, and the
+        // delete is served against that function — the same reading `GetAlias` makes of the
+        // same member. A value in NONE of the documented forms names no function at all,
+        // which is a fact about the REQUEST and is settled here, before anything is looked
+        // up.
         let reference =
             crate::state::parse_function_reference(&input.function_name).ok_or_else(|| {
                 invalid_parameter(format!(
@@ -214,17 +219,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.function_name
                 ))
             })?;
-        if let Some(qualifier) = reference
-            .qualifier
-            .as_deref()
-            .filter(|qualifier| *qualifier != crate::state::VERSION_LATEST)
-        {
-            return Err(invalid_parameter(format!(
-                "An alias belongs to a function and is addressed by 'Name', and the \
-                 qualifier '{qualifier}' in 'functionName' names a published version or an \
-                 alias"
-            )));
-        }
 
         // A Lambda function is a REGIONAL resource, so a `FunctionName` given as an ARN of
         // another Region names no function at this endpoint and is refused exactly as a name
@@ -276,8 +270,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The modelled 400 for a `FunctionName` that is not one of the documented name forms,
-/// or that qualifies a version an alias cannot belong to.
+/// The modelled 400 for a `FunctionName` that is not one of the documented name forms.
 fn invalid_parameter(message: String) -> DeleteAliasError {
     DeleteAliasErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
         r#type: None,

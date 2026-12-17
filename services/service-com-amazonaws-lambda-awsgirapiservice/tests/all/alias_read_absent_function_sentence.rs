@@ -17,10 +17,11 @@
 //! that never existed), the alias name (its modelled length bounds, both separators the
 //! pattern admits, mixed case with digits), the documented `FunctionName` form the request
 //! addressed the function by (name, function ARN, partial ARN), and how many versions the
-//! deleted function had published. Facts about the REQUEST are checked too: a
-//! `FunctionName` that qualifies a version names no function whose aliases to look in, and
-//! that stays a 400 rather than becoming this 404, so the refusal order does not depend on
-//! whether the function exists.
+//! deleted function had published. A fact about the REQUEST is checked too: a value in NONE
+//! of the documented forms names no function at all, while the optional `:<qualifier>` those
+//! forms may carry names a version of the function whose alias is being read — which selects
+//! nothing to read, so such a request is served against that function and gets this same 404
+//! when the function is not there.
 
 use std::sync::Arc;
 
@@ -29,17 +30,13 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsg
 
 use crate::alias_update::{
     call, create_alias, create_function, get_alias, router_on, Answer, ACCOUNT, FUNCTIONS_URI,
-    REGION,
+    LATEST, REGION,
 };
 
 /// The error code the model declares, at HTTP 404, for a resource `GetAlias` cannot find:
 /// `smithy_query(query="operation", operation="GetAlias")` lists
 /// `ResourceNotFoundException` — "The resource specified in the request does not exist."
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
-
-/// The error code the model declares, at HTTP 400, for a parameter the request may not
-/// carry: `InvalidParameterValueException`.
-const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
 
 /// The lead-in of the sentence the READ of an alias that cannot be found is refused with,
 /// which the alias ARN follows.
@@ -52,6 +49,11 @@ const FUNCTION_NOT_FOUND_PREFIX: &str = "Function not found: ";
 /// The `@length` maximum the model puts on `Alias` (`@length(min: 1, max: 128)`), from
 /// `smithy_query(query="shape", shape="com.amazonaws.lambda#Alias")`.
 const ALIAS_MAX_LEN: usize = 128;
+
+/// The `@length` maximum the model puts on the `FunctionName` this read binds
+/// (`@length(min: 1, max: 140)`), from `smithy_query(query="operation",
+/// operation="GetAlias")`.
+const FUNCTION_NAME_MAX_LEN: usize = 140;
 
 /// The unqualified ARN a function of `name` carries in this suite's Region and account.
 fn function_arn(name: &str) -> String {
@@ -317,36 +319,121 @@ async fn an_alias_of_a_function_that_never_existed_is_refused_by_the_alias_sente
     );
 }
 
-/// RULE: a `FunctionName` that qualifies a version or an alias names no function whose
-/// aliases to look in — a fact about the REQUEST, so it is refused as the modelled 400
-/// before anything is looked up, whether or not the function exists.
+/// RULE: the resource this read addresses is the ALIAS its `Name` label names, and an alias
+/// belongs to the FUNCTION rather than to one of its versions — so the optional
+/// `:<qualifier>` every documented `FunctionName` form may carry selects nothing to read:
+/// the read is served against the function the name identifies, answering that function's
+/// alias when it holds one of the name and this suite's own sentence when it does not.
 #[tokio::test]
-async fn a_qualified_function_name_stays_a_request_refusal() {
+async fn a_qualified_function_name_reads_the_alias_its_name_addresses() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
-    create_function(&router, "qualified-read", 1).await;
+    let function = "qualified-read";
+    create_function(&router, function, 1).await;
+    for (form, alias) in alias_names() {
+        let created = create_alias(
+            &router,
+            function,
+            &json!({ "Name": alias, "FunctionVersion": "1" }),
+        )
+        .await;
+        assert_eq!(
+            created.status,
+            201,
+            "case {form:?}: the alias under test must be created, got {} {}",
+            created.status,
+            created.text()
+        );
+    }
+    // The qualifier the name carries, one row per kind the member's pattern admits: the
+    // unpublished version's own label, a published version number, an alias of the function,
+    // and — the recorded case — the very alias the request is reading.
+    let held_alias = alias_names()
+        .first()
+        .map(|(_form, alias)| alias.clone())
+        .expect("the alias table must have a row");
 
     for (form, alias) in alias_names() {
-        for (existence, function) in [
-            ("a function that exists", "qualified-read"),
-            ("a function that does not exist", "qualified-absent"),
-        ] {
-            for qualifier in ["1", "live"] {
-                let case = format!("{form} on {existence} qualified by {qualifier}");
-                let answer = get_alias(&router, &format!("{function}:{qualifier}"), &alias).await;
+        for qualifier in [LATEST.to_string(), "1".to_string(), held_alias.clone(), alias.clone()] {
+            for (addressed, reference) in references(function) {
+                let qualified = format!("{reference}:{qualifier}");
+                // `FunctionName` is `@length(1, 140)`, so a combination past that is not a
+                // legal request at all and says nothing about this rule; the bound itself is
+                // driven below, where the two identifiers are at their maxima together.
+                if qualified.chars().count() > FUNCTION_NAME_MAX_LEN {
+                    continue;
+                }
+                let case = format!("{form} addressed by {addressed} qualified by {qualifier}");
+                let answer = get_alias(&router, &qualified, &alias).await;
                 assert_eq!(
-                    (answer.status, answer.error_code()),
-                    (400, INVALID_PARAMETER_VALUE.to_string()),
-                    "case {case:?}: expected 400 {INVALID_PARAMETER_VALUE}, got {} {}",
+                    (answer.status, answer.string("AliasArn")),
+                    (200, Some(alias_arn(function, &alias))),
+                    "case {case:?}: expected 200 and the alias ARN, got {} {}",
                     answer.status,
                     answer.text()
                 );
+                assert_eq!(
+                    (answer.string("Name"), answer.string("FunctionVersion")),
+                    (Some(alias.clone()), Some("1".to_string())),
+                    "case {case:?}: expected the stored alias configuration, got {}",
+                    answer.text()
+                );
                 assert!(
-                    answer.message().contains(qualifier),
-                    "case {case:?}: the refusal must name the qualifier it read, got {:?}",
-                    answer.message()
+                    answer.string("RevisionId").is_some(),
+                    "case {case:?}: expected a RevisionId, got {}",
+                    answer.text()
                 );
             }
+        }
+    }
+
+    // The same reading at the MAXIMA the model declares: `FunctionName` is `@length(1, 140)`
+    // and `Alias` `@length(1, 128)`, so a name of 140 characters whose qualifier is a
+    // 128-character alias is at both bounds at once, and is served like any other.
+    let at_the_bound = "q-read-140x";
+    let longest_alias = format!("g{}", "h".repeat(ALIAS_MAX_LEN - 1));
+    create_function(&router, at_the_bound, 1).await;
+    let created = create_alias(
+        &router,
+        at_the_bound,
+        &json!({ "Name": longest_alias, "FunctionVersion": "1" }),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        201,
+        "case \"an alias at the length maximum\": it must be created, got {} {}",
+        created.status,
+        created.text()
+    );
+    let reference = format!("{at_the_bound}:{longest_alias}");
+    assert_eq!(
+        reference.chars().count(),
+        FUNCTION_NAME_MAX_LEN,
+        "the bound case must address the function at the member's maximum length, got {}",
+        reference.chars().count()
+    );
+    let answer = get_alias(&router, &reference, &longest_alias).await;
+    assert_eq!(
+        (answer.status, answer.string("AliasArn")),
+        (200, Some(alias_arn(at_the_bound, &longest_alias))),
+        "case \"both identifiers at their maxima\": expected 200 and the alias ARN, got {} {}",
+        answer.status,
+        answer.text()
+    );
+
+    // And a qualified name whose FUNCTION is not there is still the alias absence this suite
+    // is about, not a parameter refusal: the request asked about an alias either way.
+    for (form, alias) in alias_names() {
+        for qualifier in [LATEST, "1"] {
+            let case = format!("{form} on a function that does not exist qualified by {qualifier}");
+            let answer = get_alias(
+                &router,
+                &format!("qualified-absent:{qualifier}"),
+                &alias,
+            )
+            .await;
+            assert_alias_refusal(&case, "qualified-absent", &alias, &answer);
         }
     }
 }

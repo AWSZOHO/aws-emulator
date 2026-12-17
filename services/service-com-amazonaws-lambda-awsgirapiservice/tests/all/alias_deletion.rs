@@ -18,8 +18,10 @@
 //! removed more than it was asked for, fails here. The rows differ along what the rule
 //! generalises over: whether the named alias exists, the SHAPE of the name (a word, a
 //! hyphenated name, an underscored one, a name with digits, a 128-character one), the
-//! documented `FunctionName` form the request addresses the function by, and what else the
-//! deleted alias carried.
+//! documented `FunctionName` form the request addresses the function by — the optional
+//! `:<qualifier>` those forms may carry included, which names a version of the function the
+//! alias belongs to and so selects nothing to remove — and what else the deleted alias
+//! carried.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -488,20 +490,6 @@ async fn a_delete_that_names_no_function_or_no_alias_namespace_is_refused() {
             404,
             "ResourceNotFoundException",
         ),
-        (
-            "a function name qualified with an alias",
-            "da-refusals:live".to_string(),
-            "live",
-            400,
-            "InvalidParameterValueException",
-        ),
-        (
-            "a function name qualified with a published version",
-            "da-refusals:1".to_string(),
-            "live",
-            400,
-            "InvalidParameterValueException",
-        ),
     ] {
         let answer = delete_alias(&router, &reference, alias).await;
         assert_eq!(
@@ -540,4 +528,95 @@ async fn a_delete_that_names_no_function_or_no_alias_namespace_is_refused() {
         still_there.status,
         still_there.text()
     );
+}
+
+/// RULE: an alias belongs to the FUNCTION rather than to one of its versions, so the
+/// optional `:<qualifier>` every documented `FunctionName` form may carry selects nothing to
+/// remove — the delete is served against the function the name identifies, taking exactly the
+/// alias its `Name` label names and leaving every other alias of that function where it was.
+#[tokio::test]
+async fn a_qualified_function_name_deletes_the_alias_its_name_addresses() {
+    /// Where the qualifier a row's `FunctionName` carries comes from.
+    enum Qualifier {
+        /// A label every function has, or a version this one published.
+        Fixed(&'static str),
+        /// Another alias of the same function.
+        OtherAlias,
+        /// The very alias the request is deleting — the qualifier a client that round-trips
+        /// the alias ARN it was handed sends back.
+        SameAlias,
+    }
+
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let function = "da-qualified";
+    create_function(&router, function, 1).await;
+
+    // One row per kind of qualifier the member's pattern admits, each addressed in every
+    // documented form of the member.
+    let qualifiers = [
+        ("the unpublished version", Qualifier::Fixed(LATEST)),
+        ("a published version", Qualifier::Fixed("1")),
+        ("another alias of the function", Qualifier::OtherAlias),
+        ("the alias being deleted", Qualifier::SameAlias),
+    ];
+    let forms: [(&str, String); 3] = [
+        ("the bare name", function.to_string()),
+        (
+            "the function ARN",
+            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{function}"),
+        ),
+        ("the partial ARN", format!("{ACCOUNT}:function:{function}")),
+    ];
+
+    let mut row = 0usize;
+    for (kind, qualifier) in &qualifiers {
+        for (addressed, reference) in &forms {
+            row += 1;
+            let case = format!("{kind} addressed by {addressed}");
+            let doomed = format!("live-{row}");
+            let kept = format!("kept-{row}");
+            for alias in [&doomed, &kept] {
+                let created = create_alias(
+                    &router,
+                    function,
+                    &json!({ "Name": alias, "FunctionVersion": "1" }),
+                )
+                .await;
+                assert_eq!(
+                    created.status,
+                    201,
+                    "case {case:?}: the alias {alias:?} must be created, got {} {}",
+                    created.status,
+                    created.text()
+                );
+            }
+            let carried = match qualifier {
+                Qualifier::Fixed(label) => (*label).to_string(),
+                Qualifier::OtherAlias => kept.clone(),
+                Qualifier::SameAlias => doomed.clone(),
+            };
+            let answer = delete_alias(&router, &format!("{reference}:{carried}"), &doomed).await;
+            assert_eq!(
+                answer.status,
+                204,
+                "case {case:?}: expected the modelled 204, got {} {}",
+                answer.status,
+                answer.text()
+            );
+            let held = stored_aliases(&engine, function);
+            assert!(
+                !held.contains(&doomed) && held.contains(&kept),
+                "case {case:?}: expected {doomed:?} removed and {kept:?} kept, got {held:?}"
+            );
+            let read_back = get_alias(&router, function, &doomed).await;
+            assert_eq!(
+                read_back.status,
+                404,
+                "case {case:?}: the deleted alias must not read back, got {} {}",
+                read_back.status,
+                read_back.text()
+            );
+        }
+    }
 }

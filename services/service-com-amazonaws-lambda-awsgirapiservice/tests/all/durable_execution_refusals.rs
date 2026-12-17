@@ -21,7 +21,10 @@
 //!   quote the id back and state the base64 form of a minted token, and not the fault class
 //!   every other error body of this service names (`error_fault_class.rs` pins that rule
 //!   over the rest of the surface): an opaque refusal states the fault and nothing about
-//!   it.
+//!   it. A token is minted by the service, so the refusal is the same whether the id breaks
+//!   a constraint the member declares — stated before any handler runs — or satisfies every
+//!   one of them and still addresses no callback this emulator holds, which the handler
+//!   states: one token, one refusal, and the same body either way.
 //!
 //! The not-found refusal, like every other error body of this service, does name the class
 //! of its fault in `Type`.
@@ -30,14 +33,18 @@
 //! body. The rows differ along what the rule generalises over: for the listing, the FORM the
 //! function was addressed in (bare name, qualified name, partial ARN, full ARN, full ARN
 //! qualified) and WHICH part of the pair named nothing (the function, a version, an alias);
-//! for the callbacks, the OPERATION asked and the way the supplied id is unusable (a
+//! for the callbacks, the OPERATION asked and the way the supplied id cannot be used (a
 //! character outside the token alphabet, padding in the wrong place, a length past the
-//! member's maximum). A recorded case is one row of each table.
+//! member's maximum, and — in the second table — an id inside every one of those constraints
+//! that this emulator issued to nobody, at the member's length minimum, at a token's width
+//! and at its length maximum, with each padding the pattern admits). A recorded case is one
+//! row of each table.
 //!
-//! What a WELL-FORMED callback id is answered with is not asserted here: no operation of
-//! this emulator mints one yet, which the open stub issue for the durable-execution runtime
-//! owns. The scope of the fixed callback sentence is pinned instead by a refusal of the same
-//! surface that keeps the constraint envelope — a `MaxItems` outside its declared range.
+//! What a callback id this emulator DID mint is answered with is not asserted here: no
+//! operation of this emulator mints one yet, which the open stub issue for the
+//! durable-execution runtime owns. The scope of the fixed callback sentence is pinned
+//! instead by a refusal of the same surface that keeps the constraint envelope — a
+//! `MaxItems` outside its declared range.
 
 use std::sync::Arc;
 
@@ -361,6 +368,87 @@ fn unusable_ids() -> Vec<UnusableId> {
             id: "A".repeat(1_100),
         },
     ]
+}
+
+/// An id a client could only have been HANDED is still refused with the same fixed sentence
+/// when this emulator holds no callback under it, and that body carries no other member
+/// either: the refusal is the token's, not the seam's that stated it.
+#[tokio::test]
+async fn an_unissued_callback_id_is_refused_with_the_same_fixed_sentence() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    // Every id here SATISFIES the member's own constraints (`@length(min: 1, max: 1024)`,
+    // `@pattern("^[A-Za-z0-9+/]+={0,2}$")`), so none of them is refused by the constraint
+    // walk: each reaches the handler, which holds no callback under it. The rows differ along
+    // the length (the minimum, a token-sized value, the maximum) and the base64 padding the
+    // pattern admits (none, one `=`, two).
+    let issued_by_nobody = vec![
+        UnusableId {
+            case: "one character, the length minimum",
+            id: "A".to_string(),
+        },
+        UnusableId {
+            case: "a token-sized value with no padding",
+            id: "bGFtYmRhLWNhbGxiYWNrLXRoYXQtd2FzLW5ldmVyLWlzc3VlZA".to_string(),
+        },
+        UnusableId {
+            case: "a token-sized value with one padding character",
+            id: "bGFtYmRhL2NhbGxiYWNrL3VuaXNzdWVk=".to_string(),
+        },
+        UnusableId {
+            case: "a token-sized value with two padding characters",
+            id: "bGFtYmRhL2NhbGxiYWNrL3VuaXNzdWVkLzI==".to_string(),
+        },
+        UnusableId {
+            case: "the member's maximum length exactly",
+            id: "Q".repeat(1_024),
+        },
+    ];
+
+    for operation in callback_operations() {
+        for unissued in &issued_by_nobody {
+            let answer = send(
+                &router,
+                "POST",
+                &format!("{CALLBACKS_URI}/{}/{}", unissued.id, operation.verb),
+                operation.content_type,
+                operation.body.clone(),
+                &[],
+            )
+            .await;
+            let body = String::from_utf8_lossy(&answer.body).to_string();
+            let case = format!("{} with {}", operation.case, unissued.case);
+            assert_eq!(
+                (
+                    answer.status,
+                    answer.header("x-amzn-errortype").unwrap_or_default()
+                ),
+                (400, INVALID_PARAMETER_VALUE.to_string()),
+                "case {case:?}: expected the modelled 400 {INVALID_PARAMETER_VALUE}, got {} {body}",
+                answer.status
+            );
+            let reported = reported_message(&answer);
+            assert_eq!(
+                reported, INVALID_CALLBACK_ID,
+                "case {case:?}: expected the whole message {INVALID_CALLBACK_ID:?}, got \
+                 {reported:?}"
+            );
+            assert_eq!(
+                answer.string("Type"),
+                None,
+                "case {case:?}: an opaque refusal names no fault class, got {body}"
+            );
+            // The id a refusal must not disclose is only meaningful for a value that could
+            // not appear in the sentence by accident: a one-character id would be matched by
+            // any body carrying that letter.
+            const SHORTEST_DISCLOSURE: usize = 8;
+            assert!(
+                unissued.id.len() < SHORTEST_DISCLOSURE || !body.contains(unissued.id.as_str()),
+                "case {case:?}: the refusal must not disclose the id, got {body}"
+            );
+        }
+    }
 }
 
 /// Every callback operation refuses an unusable `CallbackId` with ONE fixed sentence, under
