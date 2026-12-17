@@ -1192,21 +1192,18 @@ const DEFAULT_REGION: &str = "us-east-1";
 /// `^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$`, with RFC 4122's version-4
 /// and variant bits stamped in, so the value is also a well-formed random UUID — which is
 /// what an SDK that parses a `MeetingId` or `AttendeeId` expects.
+///
+/// The unpredictability is this module's: the sixteen bytes are the leading half of the
+/// digest of `label`, which mixes this store's counter with the wall clock
+/// ([`clock_nanos`]). Only the LAYOUT — the version and variant bits and the
+/// `8-4-4-4-12` grouping — comes from [`::service_common::uuid_from_random_bytes`], the
+/// one statement of it this workspace keeps, which is also what this crate renders an
+/// event record's id with.
 fn guid_from(label: &str) -> String {
     let digest = Sha256::digest(label.as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex = hex::encode(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    ::service_common::uuid_from_random_bytes(bytes)
 }
 
 /// Nanoseconds since the Unix epoch: the entropy mixed into a minted id, so successive
