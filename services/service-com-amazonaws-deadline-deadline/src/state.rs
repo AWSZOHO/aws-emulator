@@ -31,6 +31,11 @@ pub use queue_environments::*;
 mod queue_members;
 pub use queue_members::*;
 
+/// The IAM Identity Center principal a membership names, read from the service that owns
+/// users and groups.
+mod member_principals;
+pub use member_principals::*;
+
 /// The steps and tasks a job's template declared, and what a run does to them.
 mod steps;
 pub use steps::*;

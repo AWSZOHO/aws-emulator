@@ -94,6 +94,22 @@ impl Emulator {
         emulator
     }
 
+    /// [`Emulator::new`] with the IAM Identity Center identity store mounted BESIDE this
+    /// service on the same engine.
+    ///
+    /// A member of a farm, a queue or a fleet is a user or a group of an identity store that
+    /// service owns, so a suite about memberships is only meaningful with it reachable
+    /// through the same engine — which is how the router mounts every service in production.
+    pub(crate) fn with_identity_store() -> Self {
+        let mut emulator = Self::new();
+        emulator.router.register_service(
+            service_com_amazonaws_identitystore_awsidentitystore::EmulatedService::new(
+                emulator.engine.clone(),
+            ),
+        );
+        emulator
+    }
+
     /// [`Emulator::new`] with Amazon S3 mounted BESIDE this service on the same engine.
     ///
     /// A job template this service COPIES becomes an object Amazon S3 owns, so a suite about

@@ -16,9 +16,9 @@
 //!   never created, or deleted — is a 404 `ResourceNotFoundException` naming the farm, and a
 //!   farm with no members lists none.
 //!
-//! The memberships themselves are ARRANGED in the store the handlers read, because the
-//! operation that writes one (`AssociateMemberToFarm`, with
-//! `DisassociateMemberFromFarm`) is still a scaffold under its own issue; the behaviour
+//! The memberships themselves are ARRANGED in the store the handlers read, because this
+//! suite is about what the LIST reports rather than about what an association writes
+//! (`farm_members` covers that, through `AssociateMemberToFarm` itself); the behaviour
 //! under test is always driven through a request, over the same harness
 //! (`farm_queue_job::Emulator`) and the same router the other suites use.
 

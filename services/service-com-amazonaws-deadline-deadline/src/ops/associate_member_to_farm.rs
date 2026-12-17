@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateMemberToFarm
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateMemberToFarm`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateMemberToFarm::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Assigns the membership level the request names to the Identity Center principal it
+//! names, on the farm in its path.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +151,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateMemberToFarm` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateMemberToFarmErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                AssociateMemberToFarmErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+
+        // A membership hangs off its farm, so the farm the PATH names is resolved first: a
+        // farm this emulator does not hold is a 404 naming that farm whatever the body
+        // carries, and nothing is stored.
+        let missing_farm = || {
+            AssociateMemberToFarmError::from(
+                AssociateMemberToFarmErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+                ),
+            )
+        };
+        if state.lock().farm(&input.farm_id).is_none() {
+            return Err(missing_farm());
+        }
+
+        // The member is an IAM Identity Center user or group, which belongs to the service
+        // that owns identity stores rather than to this one, so the principal is RESOLVED
+        // there before any membership is written: a principal this emulator's Identity
+        // Center does not hold earns the modelled 404 naming it, and the farm keeps the
+        // members it had. Resolved with NO state guard held — it takes the identity store's
+        // own lock (`crate::state::resolve_member_principal`).
+        if let Err(absent) = crate::state::resolve_member_principal(
+            &*self.engine,
+            &input.identity_store_id,
+            &input.principal_id,
+            &input.principal_type,
+        ) {
+            return Err(
+                AssociateMemberToFarmErrorModeled::ResourceNotFoundException(absent).into(),
+            );
+        }
+
+        let mut store = state.lock();
+        let Some(farm) = store.farm_mut(&input.farm_id) else {
+            return Err(missing_farm());
+        };
+
+        // A farm holds at most this many memberships: each one is a caller-driven insert
+        // that only a disassociation releases.
+        if !farm.members.contains_key(&input.principal_id)
+            && farm.members.len() >= crate::state::MAX_MEMBERS_PER_FARM
+        {
+            return Err(
+                AssociateMemberToFarmErrorModeled::ServiceQuotaExceededException(
+                    crate::state::quota_exceeded(
+                        crate::state::RESOURCE_TYPE_MEMBER,
+                        "You exceeded the number of farm members this emulator stores for \
+                         one farm. Disassociate a member and try again.",
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // The principal is the identity of the membership and this call is `@idempotent`:
+        // assigning a level to a principal that already holds one re-assigns THAT
+        // membership rather than adding a second record for the same principal.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateMemberToFarm"))
+        // `identityCenterRegion` is held by no modelled member of `FarmMember`
+        // (`smithy_query(query="shape", shape="FarmMember")`), so no read reports it and
+        // the stored record carries exactly what one does report.
+        farm.members.insert(
+            input.principal_id.clone(),
+            FarmMember {
+                farm_id: input.farm_id,
+                principal_id: input.principal_id,
+                principal_type: input.principal_type,
+                identity_store_id: input.identity_store_id,
+                membership_level: input.membership_level,
+            },
+        );
+
+        Ok(AssociateMemberToFarmOutput {})
     }
 }

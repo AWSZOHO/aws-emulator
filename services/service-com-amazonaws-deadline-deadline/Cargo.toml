@@ -26,6 +26,11 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # construction (`service_common::s3_client`). Only the generated client is needed — the
 # emulator supplies the transport.
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The IAM Identity Center identity store a membership's principal comes from, read through
+# the same shared engine: a farm member is a user or a group of the service that OWNS them,
+# so a membership is assigned only to a principal that service holds
+# (`state::member_principals`).
+service-com-amazonaws-identitystore-awsidentitystore = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
