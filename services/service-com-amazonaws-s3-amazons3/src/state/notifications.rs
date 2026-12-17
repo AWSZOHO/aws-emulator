@@ -638,6 +638,17 @@ enum Delivery {
     },
 }
 
+/// The `Subject` every notification Amazon S3 publishes to an SNS topic carries.
+///
+/// FIXED text, the same for every publication S3 makes on a topic destination — the
+/// install-time test notification and every object event alike — so it names neither the
+/// event nor the bucket: the Amazon S3 User Guide's own SNS envelope of an event
+/// notification carries it verbatim, and it is what an email subscriber of a topic sees as
+/// the subject line of an S3 notification. A subscriber routing or filtering on the
+/// envelope's `Subject` is how an S3 event is told from any other publish on a shared
+/// topic, so it is set on the publish rather than left to the destination.
+const TOPIC_NOTIFICATION_SUBJECT: &str = "Amazon S3 Notification";
+
 /// The notifications one or more object events owe, rendered while the store is held and
 /// delivered once it has been released.
 ///
@@ -1483,6 +1494,7 @@ pub async fn deliver(callback: &::smithy_server_runtime::EmbeddedEmulator, pendi
                     topic
                         .publish()
                         .topic_arn(&arn)
+                        .subject(TOPIC_NOTIFICATION_SUBJECT)
                         .message(body.as_str())
                         .send()
                         .await
@@ -2173,6 +2185,7 @@ async fn topic_rejection<Eng: ::std::marker::Send + ::std::marker::Sync + 'stati
         .sns(callback, region)
         .publish()
         .topic_arn(arn)
+        .subject(TOPIC_NOTIFICATION_SUBJECT)
         .message(notification)
         .send()
         .await;

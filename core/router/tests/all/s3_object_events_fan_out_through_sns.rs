@@ -31,6 +31,12 @@
 //! itself, the type wildcard, another type's wildcard), the key's own form (plain, prefixed,
 //! carrying a space) and the key-name filter the configuration carries.
 //!
+//! One further rule holds over every publication either table makes: **S3 publishes to an SNS
+//! topic with a fixed `Subject`, so each envelope the topic fans out carries that one text
+//! beside `Type`, `TopicArn` and the `Message`, whichever event it reports and whichever bucket
+//! published it.** The subject rows differ along the change made and the bucket it was made in,
+//! two buckets sharing one topic.
+//!
 //! The awsQuery form encoder and the XML element readers are the test crate's own
 //! ([`crate::query_wire`]), not another copy.
 
@@ -396,12 +402,27 @@ async fn nothing_delivered(router: &MultiServiceRouter, case: &str, url: &str) -
     drain(router, case, url).await
 }
 
+/// The `Subject` every notification Amazon S3 publishes to a topic carries, which the envelope
+/// SNS fans out to a subscriber reports beside `Type`, `TopicArn` and the `Message`: fixed text,
+/// so it names neither the event nor the bucket.
+const NOTIFICATION_SUBJECT: &str = "Amazon S3 Notification";
+
 /// The message one SNS envelope on the queue carries, parsed as the document S3 published.
+///
+/// Every envelope this reads is one Amazon S3 published to the configured topic, so the fixed
+/// `Subject` is asserted here: it holds for the validation's test notification and for every
+/// object event alike, whichever change produced it.
 fn published_document(case: &str, envelope: &Value) -> Value {
     assert_eq!(
         envelope["Type"].as_str(),
         Some("Notification"),
         "case {case:?}: what arrived must be an Amazon SNS notification envelope, got {envelope}"
+    );
+    assert_eq!(
+        envelope["Subject"].as_str(),
+        Some(NOTIFICATION_SUBJECT),
+        "case {case:?}: expected the envelope's Subject to be {NOTIFICATION_SUBJECT:?}, got \
+         {envelope}"
     );
     let message = envelope["Message"].as_str().unwrap_or_default();
     serde_json::from_str(message).unwrap_or_else(|error| {
@@ -1088,6 +1109,143 @@ async fn an_object_change_reaches_the_queue_subscribed_to_the_configured_topic()
         assert!(
             extra.is_empty(),
             "case {case:?}: one change owes one notification, got {extra:?} after it"
+        );
+    }
+}
+
+/// What one row of the subject table publishes onto the shared topic: which bucket the change is
+/// made in, and which change it is.
+struct SubjectRow {
+    case: &'static str,
+    /// Whether the change is made in the SECOND bucket configured on the same topic, which is how
+    /// a subject that varied per bucket would show.
+    second_bucket: bool,
+    change: Change,
+    key: &'static str,
+}
+
+/// The subject table: notifications of different kinds, from different buckets, on ONE topic.
+const SUBJECT_ROWS: &[SubjectRow] = &[
+    SubjectRow {
+        case: "a write in the first bucket",
+        second_bucket: false,
+        change: Change::Write,
+        key: "report.json",
+    },
+    SubjectRow {
+        case: "a write under a prefixed key whose name carries a space",
+        second_bucket: false,
+        change: Change::Write,
+        key: "uploads/red flower.jpg",
+    },
+    SubjectRow {
+        case: "a tag set put in the first bucket",
+        second_bucket: false,
+        change: Change::Tag,
+        key: "tagged.json",
+    },
+    SubjectRow {
+        case: "a delete in the first bucket",
+        second_bucket: false,
+        change: Change::Delete,
+        key: "gone.txt",
+    },
+    SubjectRow {
+        case: "a write in the second bucket configured on the same topic",
+        second_bucket: true,
+        change: Change::Write,
+        key: "elsewhere.json",
+    },
+    SubjectRow {
+        case: "a delete in the second bucket configured on the same topic",
+        second_bucket: true,
+        change: Change::Delete,
+        key: "elsewhere/gone.txt",
+    },
+];
+
+/// Every notification Amazon S3 publishes to a topic destination carries the SAME fixed
+/// `Subject`: the validation's own test notification of each configured bucket, and the
+/// notification of each object change, whichever change it was and whichever bucket it happened
+/// in.
+#[tokio::test]
+async fn every_notification_published_to_a_topic_carries_the_fixed_subject() {
+    let case = "two buckets publishing every change kind to one topic";
+    let router = router();
+    let wiring = wiring(&router, case, "s3-topic-subject").await;
+    // Unscoped, so the SAME topic admits the notifications of both buckets below.
+    set_topic_policy(&router, case, &wiring.topic_arn, &publish_grant(&wiring, None)).await;
+    let second_bucket = format!("{}-second", wiring.bucket);
+    create_bucket(&router, case, &second_bucket).await;
+
+    let configured_events = &[
+        "s3:ObjectCreated:*",
+        "s3:ObjectRemoved:*",
+        "s3:ObjectTagging:*",
+    ];
+    for bucket in [wiring.bucket.as_str(), second_bucket.as_str()] {
+        // Seeded BEFORE the configuration is installed, so only each row's own change notifies.
+        for row in SUBJECT_ROWS {
+            if row.change.needs_a_seeded_object() {
+                put_object(&router, case, bucket, row.key).await;
+            }
+        }
+        let configured =
+            put_topic_notification(&router, bucket, &wiring.topic_arn, configured_events, &[])
+                .await;
+        assert_eq!(
+            configured.status, 200,
+            "case {case:?}: configuring {bucket:?} on the granted topic must succeed, got {} \
+             with {}",
+            configured.status, configured.body
+        );
+        // The configuration's own test notification is a publication to the topic too, so it is
+        // read for the subject rather than discarded.
+        let envelope = delivered(&router, case, &wiring.queue_url)
+            .await
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: no test notification of {bucket:?} reached the queue")
+            });
+        let published = published_document(case, &envelope);
+        assert_eq!(
+            published["Event"].as_str(),
+            Some(TEST_EVENT),
+            "case {case:?}: the first notification of {bucket:?} must be the test event, got \
+             {published}"
+        );
+        assert_eq!(
+            envelope["Subject"].as_str(),
+            Some(NOTIFICATION_SUBJECT),
+            "case {case:?}: the test notification of {bucket:?} must carry Subject \
+             {NOTIFICATION_SUBJECT:?}, got {envelope}"
+        );
+    }
+
+    for row in SUBJECT_ROWS {
+        let case = row.case;
+        let bucket = if row.second_bucket {
+            second_bucket.as_str()
+        } else {
+            wiring.bucket.as_str()
+        };
+        match row.change {
+            Change::Write => put_object(&router, case, bucket, row.key).await,
+            Change::Delete => delete_object(&router, case, bucket, row.key).await,
+            Change::Tag => put_object_tagging(&router, case, bucket, row.key).await,
+        };
+        let envelope = delivered(&router, case, &wiring.queue_url)
+            .await
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the change must reach the queue through the topic; nothing \
+                     did"
+                )
+            });
+        assert_eq!(
+            envelope["Subject"].as_str(),
+            Some(NOTIFICATION_SUBJECT),
+            "case {case:?}: expected Subject {NOTIFICATION_SUBJECT:?} on the envelope, got \
+             {envelope}"
         );
     }
 }
