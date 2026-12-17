@@ -67,3 +67,17 @@ Cause 2 (ListSessions Progress):
 3. Call glue.list_sessions().
 4. Inspect Sessions[0]["Progress"]: the emulator returns 1.0 (all statements finished) where AWS returns 0.0.
 Replay: fixture glue-session-statement-run-get-and-list, step task#9.
+
+## Reconciliation of cause 1 (superseded)
+
+Cause 1 of this report is SUPERSEDED and its wording no longer holds. It and the behavioural
+report 20261213T144150Z-glue-startcrawler-s-crawlerrunningexception-message-is-a-fixed.md
+recorded opposite wordings for one and the same refusal, and this report asked for the two to
+be reconciled rather than fixed in sequence. The reconciliation settled on the interpolated
+sentence — `Crawler with name <Name> has already started` — because that is how this service
+words every refusal about one named crawler (the crawl surface's miss, the stop of a crawler
+with no crawl under way, the delete of a crawler that is crawling: each names the requested
+crawler and carries no terminal period), where `Crawler is already running.` restates
+`CrawlerRunningException`'s own modelled documentation rather than a per-request refusal. The
+status (400) and the error code (CrawlerRunningException) were correct throughout and did not
+change. Cause 2 of this report (`Session.Progress`) is unaffected and stays fixed.

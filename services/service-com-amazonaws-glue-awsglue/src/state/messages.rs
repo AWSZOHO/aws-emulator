@@ -111,14 +111,20 @@ pub fn cannot_delete_running_crawler(name: &str) -> String {
 /// already running, returns a `CrawlerRunningException`" (the operation's own
 /// documentation).
 ///
-/// RECORDED constant, and the whole message: the start states the run state it found and
-/// echoes back NOTHING of the request — not the crawler the request addressed, not the
-/// state it is in — where the STOP of a crawler with no crawl under way NAMES the crawler it
-/// was asked about ([`crawler_not_running`]). It is the START's own sentence and not
-/// [`crawler_running`]'s: each operation words the refusal a crawl in progress earns
-/// itself, which is why the DELETE's runs the name straight into its fixed text
-/// ([`cannot_delete_running_crawler`]) where this one names nothing at all.
-pub const CRAWLER_ALREADY_RUNNING: &str = "Crawler is already running.";
+/// RECORDED template: the start NAMES the crawler the request asked it to start — the fixed
+/// text "Crawler with name ", the `Name` the request sent, then the fixed tail " has already
+/// started", with no terminal period. The only variable part is that `Name`, echoed exactly
+/// as sent; nothing else of the request, the state or the clock appears in it, the same way
+/// every other refusal that is about one named crawler is worded
+/// ([`crawler_not_running`]).
+///
+/// It is the START's own sentence and not [`crawler_running`]'s: each operation words the
+/// refusal a crawl in progress earns itself, which is why the DELETE's runs the name straight
+/// into its own fixed text ([`cannot_delete_running_crawler`]) where this one states that the
+/// crawl has already started.
+pub fn crawler_already_running(name: &str) -> String {
+    format!("Crawler with name {name} has already started")
+}
 
 /// `StopCrawler` for a crawler that has no crawl under way: "if the specified crawler is
 /// running, stops the crawl", so a crawler sitting in the state with no run in it

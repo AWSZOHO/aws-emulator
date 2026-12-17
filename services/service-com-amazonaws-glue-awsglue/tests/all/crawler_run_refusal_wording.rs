@@ -14,8 +14,9 @@
 //! definition states a different one for the very same name, and the delete of a crawler with
 //! a run in progress states the delete it refuses rather than the sentence a write to the
 //! crawler's definition earns. A sentence that names the resource at fault carries exactly one
-//! variable part, the `Name` the request sent, echoed as sent; the sentence the start words for
-//! a crawl already in progress names nothing and is fixed throughout.
+//! variable part, the `Name` the request sent, echoed as sent — the sentence the start words
+//! for a crawl already in progress among them, so it names the crawler the caller asked to
+//! start.
 //!
 //! The rows below span what the rule generalises over — the requested name's length (one
 //! character, and the longest the model admits), the characters in it (a space, a tab, a
@@ -329,11 +330,12 @@ async fn deleting_a_crawling_crawler_states_the_delete_it_refuses() {
 // ---------------------------------------------------------------------------
 
 /// `StartCrawler` for a crawler whose crawl is already under way states the START's own
-/// conflict, and that sentence is FIXED: it echoes nothing of the request back, so every row
-/// below — whatever name it addresses — reads the same sentence, and a sentence that spliced
-/// the request's name in would fail every row.
+/// conflict, and that sentence NAMES the crawler the request asked to start: the fixed text,
+/// the requested name echoed as sent, then the fixed tail. Every row below addresses a
+/// different name, so a sentence that named nothing — or that named some other crawler —
+/// would fail them.
 #[tokio::test]
-async fn starting_a_crawling_crawler_states_one_fixed_conflict() {
+async fn starting_a_crawling_crawler_names_the_crawler_it_refuses() {
     for (case, name) in held_names() {
         let (router, engine) = emulator_with_s3();
         stage(&router, BUCKET, &[("data/rows.csv", "id\n1\n")]).await;
@@ -360,12 +362,11 @@ async fn starting_a_crawling_crawler_states_one_fixed_conflict() {
         )
         .await;
         let actual = error_message(&answer);
-        let expected = "Crawler is already running.";
+        let expected = format!("Crawler with name {name} has already started");
         assert_eq!(
             actual, expected,
             "case {case}: expected {expected:?}, got {actual:?}"
         );
-
 
         // The sentence is the START's own: the delete of that very crawler is refused with the
         // same error class and a different sentence.
@@ -395,6 +396,60 @@ async fn starting_a_crawling_crawler_states_one_fixed_conflict() {
             "case {case}: the owed finish brings the crawler back to rest, got {settled}"
         );
     }
+}
+
+/// Several crawlers crawling at once earn refusals that are told apart by the crawler each one
+/// names: the sentence's only variable part is the `Name` the request sent, so a caller fanning
+/// the start out over many crawlers reads a different sentence for each of them.
+#[tokio::test]
+async fn concurrent_starts_each_name_the_crawler_they_refuse() {
+    let (router, engine) = emulator_with_s3();
+    stage(&router, BUCKET, &[("data/rows.csv", "id\n1\n")]).await;
+    given_database(&router, DATABASE).await;
+
+    // The crawlers started together differ along the axes the name shape admits, so the
+    // sentence is read off the request's name whatever that name is.
+    let crawling: Vec<(String, String)> = held_names();
+    for (_, name) in &crawling {
+        given_crawler_over(
+            &router,
+            name,
+            json!([{ "Path": format!("s3://{BUCKET}/{PREFIX}") }]),
+            json!({}),
+        )
+        .await;
+        ok(&router, "StartCrawler", &json!({ "Name": name })).await;
+    }
+    // Every crawl in flight is held open together, so all of them are in progress at once.
+    set_due_instant(&engine, far_future());
+
+    let mut sentences: Vec<String> = Vec::new();
+    for (case, name) in &crawling {
+        let answer = refused(
+            &router,
+            case,
+            "StartCrawler",
+            &json!({ "Name": name }),
+            "CrawlerRunningException",
+        )
+        .await;
+        let actual = error_message(&answer);
+        let expected = format!("Crawler with name {name} has already started");
+        assert_eq!(
+            actual, expected,
+            "case {case}: expected {expected:?}, got {actual:?}"
+        );
+        sentences.push(actual);
+    }
+
+    let mut distinct = sentences.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        crawling.len(),
+        "case \"concurrent starts\": each crawler earns a refusal of its own, got {sentences:?}"
+    );
 }
 
 /// The conflict a WRITE to the crawler's definition earns for the very same crawler is a

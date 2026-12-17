@@ -68,5 +68,17 @@ Cause 6: $.Crawler.LastCrawl.LogGroup/LogStream/MessagePrefix missing.
 Cause 7: $.Table.Owner, .LastAccessTime, .Parameters.recordCount/.averageRecordSize/.columnsOrdered/.areColumnsQuoted/.CRAWL_RUN_ID, .StorageDescriptor.BucketColumns and .StorageDescriptor.Parameters all missing; NumberOfBuckets expected -1 got 0; VersionId expected '0' got '1'.
 Cause 8: $.Crawls[0].LogGroup/LogStream/MessagePrefix missing; $.Crawls[0].Summary expected the '{"TABLE":{"ADD":"{\\"Details\\":{\\"names\\":[...]},\\"Count\\":1}"}}' document, got '{"TablesCreated":0,"TablesUpdated":1,...}'.
 
+## Reconciliation of causes 2 and 4 (superseded)
+
+Causes 2 and 4 asked for the crawl surface's two refusals to be worded without the crawler's
+name. Both are SUPERSEDED: the behavioural corpus records the same two refusals naming the
+crawler the request addressed, and the service words every refusal about one named crawler
+that way (`Crawler with name <Name> does not exist`, `Crawler with name <Name> is not
+running`, `Crawler with name <Name> has already started`), each carrying no terminal period.
+The stop's sentence has named the crawler for some time; the start's does too as of the fix of
+20261213T144150Z-glue-startcrawler-s-crawlerrunningexception-message-is-a-fixed.md. The status
+(400) and the error codes of both refusals were correct throughout and did not change. Every
+other cause of this report is unaffected and stays fixed.
+
 ## Steps to Reproduce
 Replay trace set simparity-wire-aws-v1 and inspect glue-crawler-schedule-stop-and-restart-round-trip#task#7 and glue-crawler-start-stop-and-crawl-history#task#9, #task#11, #task#12, #task#13, #task#16, #task#17 and #task#18.
