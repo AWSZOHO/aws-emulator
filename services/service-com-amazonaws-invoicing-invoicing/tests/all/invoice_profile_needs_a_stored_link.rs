@@ -4,16 +4,16 @@
 //! protocol (`POST /` with `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0
 //! body, through the same `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **an invoice profile is reported for the account a request is authenticated for and
-//! for those accounts this service's state
+//! RULE: **an invoice profile is reported for exactly those accounts this service's state
 //! records as a
 //! LINKED account of the requester's organization — the operation is documented "This gets the
 //! invoice profile associated with a set of accounts. The accounts must be linked accounts under
 //! the requester management account organization" (`smithy_query(query="doc",
-//! shape="BatchGetInvoiceProfile")`), so for every account but the requester's own a stored link
-//! is what admits it. A
-//! requester whose organization links nothing is answered for its own account and for no other,
-//! and every other id it names refuses the request WHOLE
+//! shape="BatchGetInvoiceProfile")`), so for every account id a stored link is what admits it,
+//! the one the request is signed for included: that is the requester's own management account,
+//! not a linked account of itself. A
+//! requester whose organization links nothing is answered for no account at all,
+//! and every id it names refuses the request WHOLE
 //! with the modelled `AccessDeniedException` (HTTP 403) naming the requester and the first id in
 //! request order it may not read.**
 //!
@@ -91,7 +91,8 @@ async fn batch_get(router: &MultiServiceRouter, accounts: &[String]) -> Answer {
 /// modelled `AccountIdString` form (`@pattern ^\d{12}$`, `smithy_query(query="shape",
 /// shape="AccountIdString")`) — the smallest value that is not the caller's own, the largest, a
 /// repeated digit and an ordinary mixed-digit id. None of them is the account the request is
-/// signed for, which is the one id that needs no link.
+/// signed for, which [`an_organization_that_links_nothing_authorizes_nothing`] drives beside
+/// them under the same rule.
 fn subjects() -> Vec<(&'static str, String)> {
     vec![
         ("the smallest other id", "000000000001".to_string()),
@@ -203,22 +204,22 @@ async fn assert_reported(router: &MultiServiceRouter, label: &str, requested: &[
     );
 }
 
-/// RULE: against an organization that links nothing, every well-formed account id OTHER than
-/// the one the request is signed for is refused with the modelled 403 — because a stored
-/// link is what admits such an account — while the account the request is signed for is
-/// answered.
+/// RULE: against an organization that links nothing, every well-formed account id is refused
+/// with the modelled 403 — because a stored link is what admits an account — the id the
+/// request is signed for included.
 #[tokio::test]
-async fn an_organization_that_links_nothing_authorizes_only_the_own_account() {
+async fn an_organization_that_links_nothing_authorizes_nothing() {
     let router = emulator();
     let own = own_account();
 
-    // The caller's own id, in every batch shape: answered against a store holding no
-    // configuration at all, because its identity is what admits it.
+    // The caller's own id, in every batch shape: refused against a store holding no
+    // configuration at all, because no configuration links it into the organization.
     for (shape, requested) in shapes(&own) {
-        assert_reported(
+        assert_refused(
             &router,
             &format!("a bare organization, the account the request is signed for, {shape}"),
             &requested,
+            &own,
         )
         .await;
     }
@@ -240,8 +241,7 @@ async fn an_organization_that_links_nothing_authorizes_only_the_own_account() {
     }
 
     // A batch mixing several of them is refused for the FIRST id in request order it may not
-    // read, which is every id here; the caller's own id travelling first is readable, so the
-    // refusal still names the first of the subjects.
+    // read, which is every id here, the signed-for one included.
     let mixed: Vec<String> = subjects().into_iter().map(|(_, id)| id).collect();
     assert_refused(
         &router,
@@ -256,7 +256,7 @@ async fn an_organization_that_links_nothing_authorizes_only_the_own_account() {
         &router,
         "a bare organization, the signed-for id before every subject",
         &after_own,
-        &mixed[0],
+        &own,
     )
     .await;
 
@@ -272,20 +272,24 @@ async fn an_organization_that_links_nothing_authorizes_only_the_own_account() {
         listed, 0,
         "case state after the refusals: no invoice unit may exist, got {units}"
     );
-    assert_reported(
+    assert_refused(
         &router,
         "a bare organization, the signed-for id again",
         std::slice::from_ref(&own),
+        &own,
     )
     .await;
 }
 
 /// RULE, the other direction: a stored configuration linking an id is what authorizes it — the
 /// same id, on the same emulator, moves from the modelled 403 to its invoice profile when a
-/// create links it, and the ids the create leaves out stay refused.
+/// create links it, and the ids the create leaves out stay refused. The account the request is
+/// signed for is driven through it too, because it is admitted the same way.
 #[tokio::test]
 async fn a_stored_link_is_what_authorizes_an_account() {
-    for (label, subject) in subjects() {
+    let mut rows = subjects();
+    rows.push(("the account the request is signed for", own_account()));
+    for (label, subject) in rows {
         let router = emulator();
         let bystander = account(1);
         let outsider = account(2);

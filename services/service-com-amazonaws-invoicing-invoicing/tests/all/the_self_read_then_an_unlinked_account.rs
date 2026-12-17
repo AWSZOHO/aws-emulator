@@ -6,20 +6,20 @@
 //! (`POST /` with `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body,
 //! through the same `MultiServiceRouter` the production router uses).
 //!
-//! RULE: **the accounts a requester may be answered an invoice profile for are the UNION of
-//! the account its request is authenticated for and the accounts a stored configuration links
+//! RULE: **the accounts a requester may be answered an invoice profile for are the accounts a
+//! stored configuration links
 //! into its organization. The documented sentence "The accounts must be linked accounts under
 //! the requester management account organization" (`smithy_query(query="doc",
-//! shape="BatchGetInvoiceProfile")`) governs every other account id, while a request carries
-//! the authorization for the account it is signed for, so the self read is answered HTTP 200
-//! against a service holding no configuration at all; an id outside that union refuses the
+//! shape="BatchGetInvoiceProfile")`) governs every account id, the one a request is signed for
+//! included — that account is read once a configuration links it and not before; an id outside
+//! that set refuses the
 //! request WHOLE with the modelled `AccessDeniedException` (HTTP 403), naming the requester and
 //! the first such id in request order.**
 //!
 //! The rows span what the rule generalises over: the FORM of the id outside the organization
 //! (the smallest and largest values of `AccountIdString`, a repeated digit, an ordinary
-//! mixed-digit id), its POSITION in the batch, and whether the organization holds a
-//! configuration at all.
+//! mixed-digit id), its POSITION in the batch, and whether the configuration that links the
+//! caller's own account links other accounts beside it.
 //!
 //! The wire harness is the one `wire_envelope_and_error_detail.rs` builds; `tests/all/main.rs`
 //! picks this file up, so it is reached through `crate::<suite>`.
@@ -120,8 +120,9 @@ async fn assert_refused(
     );
 }
 
-/// RULE: the self read is answered and an id outside the organization is refused by name, on
-/// the same emulator, with nothing stored and with a configuration that links other accounts.
+/// RULE: the self read is answered where a configuration links the caller's own account, and an
+/// id outside the organization is refused by name on the same emulator — with that
+/// configuration naming the own account alone and naming other accounts beside it.
 #[tokio::test]
 async fn the_self_read_answers_and_an_unlinked_id_refuses_the_batch_by_name() {
     // Ids spanning the modelled `AccountIdString` form (`@pattern ^\d{12}$`,
@@ -134,35 +135,42 @@ async fn the_self_read_answers_and_an_unlinked_id_refuses_the_batch_by_name() {
         ("a repeated digit", "111111111111".to_string()),
         ("an ordinary id", "123456789012".to_string()),
     ];
-    // The organization the sequence runs against: bare, then holding a unit that links other
-    // accounts, so the refusals below are about the id and not about the store being empty.
+    // The organization the sequence runs against: a configuration linking the caller's own
+    // account — which is what admits the self read — naming it alone in one row and naming
+    // another account beside it in the other, so the refusals below are about the id asked
+    // about and not about how much the store holds.
     let linked_elsewhere = "000000000777".to_string();
 
-    for stored in ["a bare organization", "a unit linking other accounts"] {
+    for stored in [
+        "a unit linking the caller's own account",
+        "a unit linking the caller's own account and another",
+    ] {
         let router = emulator();
-        if stored == "a unit linking other accounts" {
-            let created = call(
-                &router,
-                "CreateInvoiceUnit",
-                &json!({
-                    "Name": "links-other-accounts",
-                    "InvoiceReceiver": "000000000888",
-                    "TaxInheritanceDisabled": false,
-                    "Rule": {"LinkedAccounts": [linked_elsewhere.clone()]},
-                    "ClientToken": "self-read-then-unlinked",
-                }),
-            )
-            .await;
-            assert_eq!(
-                created.status, 200,
-                "case {stored}: the setup create must succeed, got {created:?}"
-            );
+        let own = own_account();
+        let mut linked = vec![own.clone()];
+        if stored == "a unit linking the caller's own account and another" {
+            linked.push(linked_elsewhere.clone());
         }
+        let created = call(
+            &router,
+            "CreateInvoiceUnit",
+            &json!({
+                "Name": "links-the-own-account",
+                "InvoiceReceiver": "000000000888",
+                "TaxInheritanceDisabled": false,
+                "Rule": {"LinkedAccounts": linked},
+                "ClientToken": "self-read-then-unlinked",
+            }),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "case {stored}: the setup create must succeed, got {created:?}"
+        );
 
         // The FIRST call: the caller's own account alone.
         assert_self_read(&router, stored).await;
 
-        let own = own_account();
         for (form, id) in &unlinked {
             // The SECOND call: the same account with the unlinked id beside it, in each
             // position the batch admits. `AccountIdList` carries no `@uniqueItems`, so a

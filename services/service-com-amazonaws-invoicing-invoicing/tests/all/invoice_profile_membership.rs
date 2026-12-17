@@ -10,18 +10,19 @@
 //! read, and every other account id refuses the request WHOLE with the modelled
 //! 403 `AccessDeniedException` naming that account.
 //!
-//! The ids the requester may read are the account its request is authenticated for, together
-//! with the accounts a stored configuration LINKS into its organization, and no others: a
-//! request is always authorized for its own account, while a configuration decides the answer
-//! for every other account id.
+//! The ids the requester may read are exactly the accounts a stored configuration LINKS into
+//! its organization, and no others: a configuration decides the answer for every account id,
+//! the one the request is authenticated for included — that is the requester's own management
+//! account rather than a linked account of itself, so it is admitted by a configuration naming
+//! it and by nothing else.
 //!
 //! The table below spans every arrangement this service's state can take around one
 //! account id — named nowhere, named as an invoice unit's `InvoiceReceiver`, as an entry
 //! of a rule's `LinkedAccounts` (sole or one of several, current or superseded), named
 //! only by a unit that was deleted again, and named only as a `BillSourceAccounts` entry
-//! — applied BOTH to the requester's own account and to an ordinary account id, and each
-//! arrangement is probed with every account the case knows about plus the batch shapes a
-//! request takes.
+//! — applied BOTH to the requester's own account and to an ordinary account id, which the
+//! rule answers alike, and each arrangement is probed with every account the case knows about
+//! plus the batch shapes a request takes.
 
 use std::sync::Arc;
 
@@ -356,8 +357,9 @@ async fn assert_refused(
 }
 
 /// A profile is reported for exactly the accounts the requester may be answered for: the
-/// account its request is authenticated for, plus the accounts this service's state links into
-/// its organization. Every other account id is refused with the modelled 403 naming it.
+/// accounts this service's state links into its organization. Every other account id — the one
+/// the request is authenticated for included, where no configuration links it — is refused with
+/// the modelled 403 naming it.
 #[tokio::test]
 async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read() {
     let arrangements = [
@@ -371,8 +373,8 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
         Arrangement::AsBillSourceAccountOnly,
     ];
     // The SAME arrangement applied to the requester's own account and to an ordinary
-    // account id: the arrangement decides the ordinary id's answer, while the signed-for
-    // account is answered under every one of them.
+    // account id: the arrangement decides the answer for both alike, because the identity a
+    // request is signed for admits no account of its own.
     let subjects = [
         ("the requester's own account", management_account().to_string()),
         ("an ordinary account id", account(11)),
@@ -384,9 +386,8 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
             let router = emulator();
             let membership = arrange(&router, arrangement, subject).await;
             // What the requester may READ: the accounts the arrangement linked into the
-            // organization, plus the account its request is authenticated for.
-            let subject_is_readable =
-                membership.subject_is_linked || *subject == management_account();
+            // organization, and nothing else.
+            let subject_is_readable = membership.subject_is_linked;
             let bystander_is_readable = membership.bystander_is_linked;
 
             if subject_is_readable {
@@ -452,21 +453,22 @@ async fn a_profile_is_reported_for_exactly_the_accounts_the_requester_may_read()
 
 /// The refusal is a READ that changes nothing: an account refused once is refused
 /// identically afterwards, and a later create that names it makes it readable — so
-/// membership tracks state for every account id other than the one the request is signed
-/// for, which is readable throughout.
+/// membership tracks state for every account id, the one the request is signed for
+/// included.
 #[tokio::test]
 async fn membership_follows_state_and_a_refusal_changes_nothing() {
     let router = emulator();
     let own = management_account().to_string();
     let outsider = account(7);
 
-    // Nothing in state at all: the organization links no account whatsoever, so the account
-    // the caller authenticates as is the only readable id, and an id nothing names is
-    // refused twice over identically.
-    assert_reported(
+    // Nothing in state at all: the organization links no account whatsoever, so no id is
+    // readable — the account the caller authenticates as included — and an id nothing names
+    // is refused twice over identically.
+    assert_refused(
         &router,
         "bare organization, the requester's own account",
         std::slice::from_ref(&own),
+        &own,
     )
     .await;
     let first = batch_get(&router, std::slice::from_ref(&outsider)).await;
@@ -497,8 +499,8 @@ async fn membership_follows_state_and_a_refusal_changes_nothing() {
     )
     .await;
 
-    // The requester's OWN account answers the same way once a create names it too: the
-    // configuration adds nothing its identity did not already give it.
+    // The requester's OWN account answers the same way once a create names it: the
+    // configuration is what admits it, exactly as for any other account id.
     create_unit(
         &router,
         "names-own-account",

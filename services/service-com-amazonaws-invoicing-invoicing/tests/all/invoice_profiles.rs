@@ -489,10 +489,9 @@ async fn the_requesters_own_account_is_reported_whatever_the_request_shape() {
     .await;
 }
 
-/// The account the caller authenticates as is reported whatever a configuration says about it
-/// — the identity a request is signed with admits it — while every other
-/// account id is reported exactly where a configuration links it, and an
-/// account id no configuration names is refused throughout.
+/// The account the caller authenticates as is reported exactly where a configuration links it
+/// — the identity a request is signed with admits no account of its own — as is every other
+/// account id, and an account id no configuration names is refused throughout.
 #[tokio::test]
 async fn the_own_account_is_reported_whatever_a_configuration_names() {
     let own = management_account().to_string();
@@ -510,19 +509,10 @@ async fn the_own_account_is_reported_whatever_a_configuration_names() {
         arrange_own_account(&router, how, &own, &other).await;
 
         if how == OwnAccountInState::NotNamed {
-            // No configuration names either account: the caller's own id is readable through
-            // the identity its request carries, and the other account is not readable at all.
-            let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
-            assert_eq!(
-                status, 200,
-                "case {label} ({own}): the account the request is signed for must be reported, \
-                 got {status} {body}"
-            );
-            assert_eq!(
-                reported_accounts(&body),
-                vec![own.clone()],
-                "case {label} ({own}): expected one profile for that account, got {body}"
-            );
+            // No configuration names either account: neither is readable, the account the
+            // request is signed for included, because a stored link is the whole of what
+            // admits an account.
+            assert_refused(&router, &label, std::slice::from_ref(&own), &own).await;
             assert_refused(&router, &label, std::slice::from_ref(&other), &other).await;
         } else {
             // Every one of these configurations names the caller's own account, which is
@@ -551,13 +541,12 @@ async fn the_own_account_is_reported_whatever_a_configuration_names() {
 /// Every way this service's state can name an account, applied to the caller's OWN
 /// account by [`arrange_own_account`]: its `InvoiceReceiver` and `LinkedAccounts` sources
 /// (`smithy_query(query="shape", shape="InvoiceUnitRule")`), current and superseded, plus
-/// the bare organization that names it nowhere — where it is readable still, because the
-/// identity a request is signed with admits the account it is signed for.
+/// the bare organization that names it nowhere — where it is not readable either, because
+/// the identity a request is signed with admits no account of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnAccountInState {
     /// No invoice units at all — the organization as a fresh emulator holds it, which links
-    /// no account whatsoever, so the account the request is signed for is the only readable
-    /// one.
+    /// no account whatsoever, so no account id is readable.
     NotNamed,
     /// An invoice unit's `InvoiceReceiver`.
     AsInvoiceReceiver,
