@@ -461,12 +461,26 @@ async fn a_run_reaches_its_terminal_status_and_the_data_source_reports_it() {
         "a stopped run expected the assets it counted, got {:?}",
         settled.body
     );
+    // A data source RUN's instants declare `@timestampFormat("date-time")`
+    // (`smithy_query(query="operation",operation="GetDataSourceRun")`), so each arrives as an
+    // RFC 3339 string; what is ordered is the instant each names.
     let instant = |answer: &Answer, member: &str| -> f64 {
-        answer
+        let reported = answer
             .body
             .get(member)
-            .and_then(Value::as_f64)
-            .unwrap_or_else(|| panic!("the run reports {member:?} as a number: {:?}", answer.body))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!(
+                    "the run reports {member:?} as a date-time string: {:?}",
+                    answer.body
+                )
+            });
+        ::aws_smithy_types::DateTime::from_str(
+            reported,
+            ::aws_smithy_types::date_time::Format::DateTime,
+        )
+        .unwrap_or_else(|error| panic!("{member:?} {reported:?} must be a date-time: {error}"))
+        .as_secs_f64()
     };
     let created = instant(&settled, "createdAt");
     let begun = instant(&settled, "startedAt");

@@ -617,12 +617,23 @@ async fn listed_summary(dz: &Emulator, domain: &str, pool: &str, label: &str) ->
         })
 }
 
-/// A timestamp member as epoch seconds, so two of them can be ordered.
+/// A timestamp member as the epoch SECOND it names, so two of them can be ordered.
+///
+/// An account pool's instants declare `@timestampFormat("date-time")`
+/// (`smithy_query(query="operation",operation="GetAccountPool")`), so the member arrives as
+/// an RFC 3339 string; the reading is of the instant, not of the text.
 fn epoch_seconds(answer: &Value, member: &str, label: &str) -> f64 {
-    answer
-        .get(member)
-        .and_then(Value::as_f64)
-        .unwrap_or_else(|| panic!("case {label:?}: expected a {member} timestamp, got {answer:?}"))
+    let reported = answer.get(member).and_then(Value::as_str).unwrap_or_else(|| {
+        panic!("case {label:?}: expected a {member} date-time, got {answer:?}")
+    });
+    let at = ::aws_smithy_types::DateTime::from_str(
+        reported,
+        ::aws_smithy_types::date_time::Format::DateTime,
+    )
+    .unwrap_or_else(|error| {
+        panic!("case {label:?}: {member} {reported:?} must be a date-time: {error}")
+    });
+    at.as_secs_f64()
 }
 
 #[tokio::test]

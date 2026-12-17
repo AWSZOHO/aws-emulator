@@ -205,6 +205,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
+        // The project's TYPE is the version of the domain it lives in
+        // (`crate::state::project_type`), a member the live wire reports that this model
+        // snapshot does not declare — so it cannot be a field of the output and is resolved
+        // here for the one seam that can write it.
+        if let Some(domain) = store.live_domain(&input.domain_identifier) {
+            crate::service::recorded_response_members::hold_project_type(
+                crate::service::recorded_response_members::ServedProject {
+                    domain_id: project.domain_id.clone(),
+                    project_id: project.id.clone(),
+                },
+                crate::state::project_type(domain),
+            );
+        }
+
         Ok(GetProjectOutput {
             domain_id: project.domain_id.clone(),
             id: project.id.clone(),

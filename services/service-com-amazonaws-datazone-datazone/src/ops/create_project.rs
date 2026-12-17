@@ -207,11 +207,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, date_time, domain_not_found_message, membership_from_request, now_ms,
-            Membership, MembershipRefusal, Project, DOMAIN_STATUS_AVAILABLE,
-            MAX_MEMBERSHIPS_PER_PROJECT, PROJECT_STATUS_ACTIVE,
+            caller_user_id, creator_membership, date_time, domain_not_found_message,
+            membership_from_request, now_ms, Membership, MembershipRefusal, Project,
+            DOMAIN_STATUS_AVAILABLE, MAX_MEMBERSHIPS_PER_PROJECT, PROJECT_STATUS_ACTIVE,
         };
-        use std::collections::BTreeMap;
 
         // Environment provisioning is a separate resource this slice of the emulator
         // does not serve yet. A request that asks for it is answered with the
@@ -238,10 +237,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds is that resource's own miss, reported as the modelled not-found naming
         // the identifier the request's path carried. `AccessDeniedException` stays with
         // the authorization decision, which an absent domain is not.
-        let (domain_status, project_count) = store
+        let (domain_status, project_count, root_domain_unit_id) = store
             .domains
             .get(&input.domain_identifier)
-            .map(|d| (d.status.clone(), d.projects.len()))
+            .map(|d| {
+                (
+                    d.status.clone(),
+                    d.projects.len(),
+                    d.root_domain_unit_id.clone(),
+                )
+            })
             .ok_or_else(|| {
                 CreateProjectErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: domain_not_found_message(&input.domain_identifier),
@@ -275,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The memberships the request assigns, validated by the same rules
         // `CreateProjectMembership` applies. Two assignments naming one principal are
         // one membership: the key is the member, so the later assignment holds.
-        let mut memberships: BTreeMap<String, Membership> = BTreeMap::new();
+        let mut memberships: Vec<(String, Membership)> = Vec::new();
         for assignment in input.membership_assignments.iter().flatten() {
             let (key, membership) = membership_from_request(
                 &assignment.member,
@@ -298,7 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &format!("CreateProject assigning a membership with {what}"),
                 ),
             })?;
-            memberships.insert(key, membership);
+            memberships.push((key, membership));
         }
         if memberships.len() > MAX_MEMBERSHIPS_PER_PROJECT {
             return Err(CreateProjectErrorModeled::ServiceQuotaExceededException(
@@ -312,22 +317,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let id = store.mint_id(now);
-        let project = Project {
+        let mut project = Project {
             id: id.clone(),
             domain_id: input.domain_identifier.clone(),
             name: input.name,
             description: input.description,
             project_status: PROJECT_STATUS_ACTIVE.to_string(),
-            created_by,
+            created_by: created_by.clone(),
             created_at_ms: now,
             last_updated_at_ms: now,
             glossary_terms: input.glossary_terms.unwrap_or_default(),
-            domain_unit_id: input.domain_unit_id,
+            // A create that names no domain unit creates the project "at the root domain
+            // unit level" (smithy_query query="doc" shape="CreateProjectInput"
+            // member="domainUnitId"), so the project hangs under the domain's own root unit
+            // and every answer that reports it reports that unit.
+            domain_unit_id: Some(input.domain_unit_id.unwrap_or(root_domain_unit_id)),
             project_profile_id: input.project_profile_id,
             resource_tags: input.resource_tags.unwrap_or_default().into_iter().collect(),
             project_category: input.project_category,
-            memberships,
+            memberships: std::collections::BTreeMap::new(),
         };
+        // The CREATOR's owner membership first, so it holds the first place in the order a
+        // listing reports the project's members in; then the assignments the request
+        // carried, in the order it carried them. An assignment naming the creator replaces
+        // the designation it was given and keeps its place, by the one rule that says a
+        // principal holds at most one designation in a project.
+        let (owner_key, owner) = creator_membership(&created_by);
+        project.put_membership(owner_key, owner);
+        for (key, membership) in memberships {
+            project.put_membership(key, membership);
+        }
         let output = CreateProjectOutput {
             domain_id: project.domain_id.clone(),
             id: project.id.clone(),

@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{date_time, now_ms};
+        use crate::state::{date_time, now_ms, project_name_conflict_message, project_named};
 
         // Environment configuration and project profiles are separate resources this
         // slice of the emulator does not serve yet (`CreateProject` refuses
@@ -237,6 +237,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+        // A project NAME is unique inside its domain, so a rename onto a name another
+        // project of this domain already holds is refused with the error the operation
+        // models for it, naming the project that holds it — before anything is written, so
+        // a refused rename changes nothing.
+        if let Some(name) = input.name.as_deref() {
+            let held_by = store
+                .domains
+                .get(&input.domain_identifier)
+                // A project the domain does not hold is a miss, reported below as the
+                // not-found this operation models rather than as a name collision.
+                .filter(|domain| domain.projects.contains_key(&input.identifier))
+                .and_then(|domain| project_named(domain, name, Some(&input.identifier)))
+                .map(|held| held.id.clone());
+            if let Some(held_by) = held_by {
+                return Err(UpdateProjectErrorModeled::ConflictException(ConflictException {
+                    message: project_name_conflict_message(&held_by),
+                })
+                .into());
+            }
         }
         let project = store
             .domains

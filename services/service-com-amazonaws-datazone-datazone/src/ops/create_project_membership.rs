@@ -245,7 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        project.memberships.insert(key, membership);
+        project.put_membership(key, membership);
 
         Ok(CreateProjectMembershipOutput {})
     }

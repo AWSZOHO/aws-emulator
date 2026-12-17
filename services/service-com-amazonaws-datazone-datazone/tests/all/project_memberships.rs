@@ -30,6 +30,24 @@
 use crate::harness::{Answer, Emulator};
 use serde_json::{json, Value};
 
+// The DataZone user this emulator authenticates every caller as, and the designation the
+// creator of a project holds in it: a project's first membership, from the instant the
+// project exists.
+use service_com_amazonaws_datazone_datazone::state::{
+    CALLER_USER_PROFILE_ID, DESIGNATION_PROJECT_OWNER,
+};
+
+/// The `(kind, identifier, designation)` triple the CREATOR's membership is reported as: the
+/// calling DataZone user, as the project's owner. Every project this suite creates holds it
+/// before any member is added.
+fn creator_member() -> (String, String, String) {
+    (
+        "user".to_string(),
+        CALLER_USER_PROFILE_ID.to_string(),
+        DESIGNATION_PROJECT_OWNER.to_string(),
+    )
+}
+
 /// Every `UserDesignation` the model declares (smithy_query shape="UserDesignation":
 /// PROJECT_OWNER | PROJECT_CONTRIBUTOR | PROJECT_CATALOG_VIEWER |
 /// PROJECT_CATALOG_CONSUMER | PROJECT_CATALOG_STEWARD | USER_CREATED_DESIGNATION). The
@@ -228,7 +246,8 @@ async fn every_designation_is_persisted_and_reported() {
     let holder = project(&dz, &domain, "membership holder").await;
     let bystander = project(&dz, &domain, "bystander").await;
 
-    // A project nobody has been added to reports the required (empty) member list.
+    // A project nobody has been added to reports the membership its CREATOR holds in it,
+    // and nothing else.
     let empty = list_members(&dz, &domain, &holder).await;
     assert_eq!(
         empty.status, 200,
@@ -236,13 +255,13 @@ async fn every_designation_is_persisted_and_reported() {
         empty.status, empty.body
     );
     assert_eq!(
-        empty.body.get("members"),
-        Some(&json!([])),
-        "a project with no members must still report the required members list, got {:?}",
+        reported_members(&empty),
+        vec![creator_member()],
+        "a project nobody was added to must report its creator's owner membership, got {:?}",
         empty.body
     );
 
-    let mut added: Vec<(String, String, String)> = Vec::new();
+    let mut added: Vec<(String, String, String)> = vec![creator_member()];
     for case in member_cases() {
         add_member(&dz, &domain, &holder, &case).await;
         added.push(case.reported());
@@ -272,21 +291,22 @@ async fn every_designation_is_persisted_and_reported() {
         }
     }
 
-    // The whole stored set, in the documented order, and nothing else.
+    // The whole stored set, in the documented order, and nothing else: a listing that names
+    // no `sortBy` reports the members in the order they were added, the creator first.
     let listed = list_members(&dz, &domain, &holder).await;
     assert_eq!(
         reported_members(&listed),
-        in_name_order(added),
-        "ListProjectMemberships must report every stored member once, in member order"
+        added,
+        "ListProjectMemberships must report every stored member once, in the order they were added"
     );
 
-    // The listing is scoped to ONE project: the other project in the same domain has
-    // no members.
+    // The listing is scoped to ONE project: the other project in the same domain holds only
+    // its own creator's membership.
     let other = list_members(&dz, &domain, &bystander).await;
     assert_eq!(
         reported_members(&other),
-        Vec::new(),
-        "a sibling project must report no members, got {:?}",
+        vec![creator_member()],
+        "a sibling project must report no member of this one, got {:?}",
         other.body
     );
 
@@ -401,10 +421,11 @@ async fn a_group_member_needs_a_group_profile_in_its_domain() {
             );
         }
 
-        // Nothing was stored by any refused request.
+        // Nothing was stored by any refused request: the project still holds only its
+        // creator's membership.
         assert_eq!(
             reported_members(&list_members(&dz, domain, project_id).await),
-            Vec::new(),
+            vec![creator_member()],
             "a refused group membership must not be stored"
         );
     }
@@ -467,8 +488,9 @@ async fn deleting_a_membership_removes_only_that_member_and_then_refuses() {
         add_member(&dz, &domain, &project_id, case).await;
     }
 
-    let mut expected: Vec<(String, String, String)> =
-        cases.iter().map(MemberCase::reported).collect();
+    let mut expected: Vec<(String, String, String)> = std::iter::once(creator_member())
+        .chain(cases.iter().map(MemberCase::reported))
+        .collect();
     for case in &cases {
         let removed = dz
             .call(
@@ -486,7 +508,7 @@ async fn deleting_a_membership_removes_only_that_member_and_then_refuses() {
         let listed = reported_members(&list_members(&dz, &domain, &project_id).await);
         assert_eq!(
             listed,
-            in_name_order(expected.clone()),
+            expected.clone(),
             "case {:?}: only that member may disappear",
             case.label
         );
@@ -510,7 +532,7 @@ async fn deleting_a_membership_removes_only_that_member_and_then_refuses() {
         );
         assert_eq!(
             reported_members(&list_members(&dz, &domain, &project_id).await),
-            in_name_order(expected.clone()),
+            expected.clone(),
             "case {:?}: a refused delete must change nothing",
             case.label
         );
@@ -523,8 +545,9 @@ async fn a_page_walk_visits_every_member_exactly_once_in_either_order() {
     let domain = dz.available_domain("paged-members-domain").await;
     let project_id = project(&dz, &domain, "paged members").await;
 
-    // Seven members, enough that every page size below needs more than one page.
-    let mut stored: Vec<(String, String, String)> = Vec::new();
+    // Seven members, enough that every page size below needs more than one page — beside
+    // the creator's own membership, which every project holds.
+    let mut stored: Vec<(String, String, String)> = vec![creator_member()];
     for (index, designation) in SERVICE_DESIGNATIONS
         .iter()
         .chain(SERVICE_DESIGNATIONS.iter())
@@ -589,9 +612,10 @@ async fn a_page_walk_visits_every_member_exactly_once_in_either_order() {
         }
     }
 
-    // No `sortOrder` is the ascending order, and `sortBy=NAME` is the order the store
-    // already keeps.
-    for query in ["", "?sortBy=NAME"] {
+    // No `sortOrder` is the ascending order. `sortBy=NAME` orders by member identifier; a
+    // listing that names no field reports the members in the order they were added, which
+    // puts the creator's membership first.
+    for (query, expected) in [("", &stored), ("?sortBy=NAME", &ascending)] {
         let answer = dz
             .call(
                 "GET",
@@ -601,8 +625,8 @@ async fn a_page_walk_visits_every_member_exactly_once_in_either_order() {
             .await;
         assert_eq!(
             reported_members(&answer),
-            ascending,
-            "case {query:?}: the default order is by member name, ascending"
+            *expected,
+            "case {query:?}: expected the order this listing reports members in"
         );
     }
 
@@ -802,10 +826,11 @@ async fn the_user_created_designation_id_rule_is_enforced() {
             answer.status,
             answer.body
         );
-        // A refused request stores nothing.
+        // A refused request stores nothing: the project still holds only its creator's
+        // membership.
         assert_eq!(
             reported_members(&list_members(&dz, &domain, &project_id).await),
-            Vec::new(),
+            vec![creator_member()],
             "case {label:?}: a refused membership must not be stored"
         );
 
@@ -873,11 +898,13 @@ async fn membership_assignments_are_persisted_and_select_projects_by_member() {
         );
         let id = created.s("id");
 
-        // The assignments are memberships: the listing reports them.
+        // The assignments are memberships: the listing reports them, after the membership
+        // the project's creator holds.
         let listed = reported_members(&list_members(&dz, &domain, &id).await);
         assert_eq!(
             listed,
-            in_name_order(vec![
+            vec![
+                creator_member(),
                 (
                     "user".to_string(),
                     first.to_string(),
@@ -888,7 +915,7 @@ async fn membership_assignments_are_persisted_and_select_projects_by_member() {
                     second.to_string(),
                     SERVICE_DESIGNATIONS[1].to_string()
                 ),
-            ]),
+            ],
             "case {name:?}: CreateProject's membershipAssignments must be stored as memberships"
         );
         projects.push((name, id, first, second));

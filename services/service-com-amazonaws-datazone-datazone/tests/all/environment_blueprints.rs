@@ -119,6 +119,23 @@ fn is_blueprint_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// The epoch SECOND a reported instant names, whichever wire form the member carries it in:
+/// an epoch-seconds number, or the RFC 3339 string a member declaring
+/// `@timestampFormat("date-time")` travels as. `None` for an absent member, so a comparison
+/// against an absent one still fails.
+fn reported_instant(value: Option<&Value>) -> Option<i64> {
+    match value {
+        Some(Value::Number(seconds)) => seconds.as_i64(),
+        Some(Value::String(text)) => ::aws_smithy_types::DateTime::from_str(
+            text,
+            ::aws_smithy_types::date_time::Format::DateTime,
+        )
+        .ok()
+        .map(|at| at.secs()),
+        _ => None,
+    }
+}
+
 #[tokio::test]
 async fn every_domain_is_born_holding_the_blueprints_amazon_datazone_manages() {
     let dz = Emulator::new();
@@ -175,15 +192,20 @@ async fn every_domain_is_born_holding_the_blueprints_amazon_datazone_manages() {
                     .is_some_and(|text| !text.is_empty()),
                 "case {case:?}: expected the blueprint's description, got {item:?}"
             );
-            // Registered WITH the domain, not minted by this listing.
+            // Registered WITH the domain, not minted by this listing. The domain reports its
+            // own instant as an epoch-seconds number (`CreatedAt` carries no
+            // `@timestampFormat`) and a blueprint summary reports it as a date-time string
+            // (`EnvironmentBlueprintSummary$createdAt` declares `date-time`,
+            // `smithy_query(query="shape",shape="EnvironmentBlueprintSummary")`), so the two
+            // are compared as the INSTANT each names.
             assert_eq!(
-                item.get("createdAt").cloned(),
-                domain_created_at,
+                reported_instant(item.get("createdAt")),
+                reported_instant(domain_created_at.as_ref()),
                 "case {case:?}: expected the domain's own creation instant, got {item:?}"
             );
             assert_eq!(
-                item.get("updatedAt").cloned(),
-                domain_created_at,
+                reported_instant(item.get("updatedAt")),
+                reported_instant(domain_created_at.as_ref()),
                 "case {case:?}: expected the same instant for updatedAt, got {item:?}"
             );
             // The only `BlueprintCategory` member the model declares is the one a caller

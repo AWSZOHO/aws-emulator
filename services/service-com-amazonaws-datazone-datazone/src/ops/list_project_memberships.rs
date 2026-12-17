@@ -177,7 +177,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         use crate::state::{
-            decode_page_token, encode_page_token, now_ms, MemberKind, SORT_ORDER_DESCENDING,
+            decode_page_token, encode_page_token, member_user_id, now_ms, MemberKind,
+            SORT_ORDER_DESCENDING,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -235,22 +236,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
+        // The domain the memberships' principals are resolved against: the one the project
+        // is stored in, proved to be there by the lookup above.
+        let domain = store
+            .live_domain(&input.domain_identifier)
+            .expect("the domain the project was just read from is stored");
 
-        // The stored map is ordered by member identifier, which is the `NAME` order
-        // `sortBy` names; `DESCENDING` walks the same sequence backwards.
-        let mut ordered: Vec<_> = project.memberships.iter().collect();
+        // The order a listing reports members in, and the cursor a page token names a
+        // page's end by; `DESCENDING` walks the same sequence backwards.
+        let mut ordered = project.memberships_in_order(input.sort_by.as_deref());
         if descending {
             ordered.reverse();
         }
-        // Resume AFTER the key the previous page ended on, in whichever direction this
+        // Resume AFTER the cursor the previous page ended on, in whichever direction this
         // page runs — located by comparison, so a member added or removed between two
         // pages cannot make the next page skip or repeat a different member.
         let start = match resume_after.as_deref() {
-            Some(after) => ordered.partition_point(|(key, _)| {
+            Some(after) => ordered.partition_point(|(cursor, _)| {
                 if descending {
-                    key.as_str() >= after
+                    cursor.as_str() >= after
                 } else {
-                    key.as_str() <= after
+                    cursor.as_str() <= after
                 }
             }),
             None => 0,
@@ -262,8 +268,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .take(page_size)
             .map(|(_, membership)| ProjectMember {
                 member_details: match membership.kind {
+                    // A member is reported by the DataZone USER it is, which is the id of
+                    // the user profile its domain holds for the principal the membership
+                    // names (`member_user_id`).
                     MemberKind::User => MemberDetails::User(UserDetails {
-                        user_id: membership.identifier.clone(),
+                        user_id: member_user_id(domain, &membership.identifier),
                     }),
                     MemberKind::Group => MemberDetails::Group(GroupDetails {
                         group_id: membership.identifier.clone(),
@@ -278,12 +287,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 user_created_designation_id: None,
             })
             .collect();
-        // A token only when a member is left over, and it names the key this page ended
+        // A token only when a member is left over, and it names the cursor this page ended
         // on, so the next call resumes exactly after it.
         let next_token = remaining
             .get(page_size)
             .and(remaining.get(page_size - 1))
-            .map(|(key, _)| encode_page_token(key));
+            .map(|(cursor, _)| encode_page_token(cursor));
 
         Ok(ListProjectMembershipsOutput {
             members,

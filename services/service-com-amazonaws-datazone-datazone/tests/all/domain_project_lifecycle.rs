@@ -543,6 +543,13 @@ async fn created_projects_are_persisted_scoped_and_deletable() {
     let domain = dz.available_domain("projects-domain").await;
     let other_domain = dz.available_domain("other-domain").await;
     let projects_uri = format!("/v2/domains/{domain}/projects");
+    // The unit a project with no `domainUnitId` of its own is created at: "if it is not
+    // specified, then the project is created at the root domain unit level"
+    // (smithy_query query="doc" shape="CreateProjectInput" member="domainUnitId").
+    let root_domain_unit = dz
+        .call("GET", &format!("/v2/domains/{domain}"), None)
+        .await
+        .s("rootDomainUnitId");
 
     let mut created: Vec<(&'static str, String, Value)> = Vec::new();
     for case in project_cases() {
@@ -597,7 +604,7 @@ async fn created_projects_are_persisted_scoped_and_deletable() {
             "case {label:?}: expected 200 from GetProject, got {} {:?}",
             got.status, got.body
         );
-        for member in ["name", "description", "projectCategory", "domainUnitId"] {
+        for member in ["name", "description", "projectCategory"] {
             assert_eq!(
                 got.body.get(member).and_then(Value::as_str),
                 request.get(member).and_then(Value::as_str),
@@ -605,6 +612,19 @@ async fn created_projects_are_persisted_scoped_and_deletable() {
                 got.body.get(member)
             );
         }
+        // A project is ASSIGNED to a domain unit: the one the create named, or the domain's
+        // root unit when it named none, and the read reports it either way.
+        assert_eq!(
+            got.body.get("domainUnitId").and_then(Value::as_str),
+            Some(
+                request
+                    .get("domainUnitId")
+                    .and_then(Value::as_str)
+                    .unwrap_or(root_domain_unit.as_str())
+            ),
+            "case {label:?}: GetProject must report the project's domain unit, got {:?}",
+            got.body.get("domainUnitId")
+        );
         assert_eq!(
             got.body.get("glossaryTerms").cloned(),
             request.get("glossaryTerms").cloned(),

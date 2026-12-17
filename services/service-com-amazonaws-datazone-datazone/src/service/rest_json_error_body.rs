@@ -44,8 +44,8 @@ use aws_smithy_runtime_api::http::{Request, Response};
 use aws_smithy_schema::serde::{SerializableStruct, ShapeDeserializer};
 use aws_smithy_schema::{Schema, ShapeId};
 use aws_smithy_schema_server::protocol::{ProtocolError, ServerProtocol};
-use aws_smithy_schema_server::RestJsonServerProtocol;
 use serde_json::{Map, Value};
+use service_common::date_time_json::DateTimeRestJson;
 
 /// The body member the AWS JSON protocols name the error shape in, which `restJson1`
 /// names in a header instead.
@@ -97,9 +97,17 @@ pub fn with_served_error_body(resp: Response) -> Response {
 
 /// This service's wire protocol: `restJson1` exactly as the model declares it, with the
 /// error body this service is recorded answering (see the module docs).
+///
+/// The codec underneath is the shared `date-time` one
+/// ([`service_common::date_time_json::DateTimeRestJson`]) rather than the framework's plain
+/// `restJson1`: a timestamp member this model declares `@timestampFormat("date-time")` on
+/// travels as an RFC 3339 STRING in both directions, while every other timestamp member
+/// keeps the protocol's own epoch-seconds form — which is why the SELECTIVE form is taken,
+/// over the catalog in [`crate::ops::types::date_time_wire::DATE_TIME_MEMBERS`]. The
+/// correction is the workspace's one, at the one seam a service owns over its codec.
 #[derive(Debug)]
 pub struct DataZoneRestJson {
-    inner: RestJsonServerProtocol,
+    inner: DateTimeRestJson,
 }
 
 impl DataZoneRestJson {
@@ -114,7 +122,9 @@ impl DataZoneRestJson {
     /// `deserialize_input`, `serialize_output`, `serialize_error`.
     pub fn new() -> Self {
         Self {
-            inner: RestJsonServerProtocol::new(&[]),
+            inner: DateTimeRestJson::for_members(
+                crate::ops::types::date_time_wire::DATE_TIME_MEMBERS,
+            ),
         }
     }
 }

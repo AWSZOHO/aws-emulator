@@ -83,8 +83,13 @@ impl Emulator {
     /// The one fixture write this flow makes, for the reason the module doc states: the
     /// service resolves an ask made by an OWNER of the producing project when it is made, so
     /// a flow about the DECISION needs a producing project the calling identity does not
-    /// own. Nothing is asserted from the store.
+    /// own. Both halves of the attribution move — the audit member and the creator's owner
+    /// membership — so the project is owned by that user the way one it created would be.
+    /// Nothing is asserted from the store.
     fn attribute_project_to(&self, domain: &str, project: &str, user_profile_id: &str) {
+        use service_com_amazonaws_datazone_datazone::state::{
+            creator_membership, membership_key, MemberKind,
+        };
         let state = service_com_amazonaws_datazone_datazone::state::service_state(&*self.engine)
             .expect("the DataZone store is reachable");
         let mut store = state.lock();
@@ -93,7 +98,12 @@ impl Emulator {
             .get_mut(domain)
             .and_then(|domain| domain.projects.get_mut(project))
             .expect("the flow's project is stored");
-        stored.created_by = user_profile_id.to_string();
+        let held_by = std::mem::replace(&mut stored.created_by, user_profile_id.to_string());
+        stored
+            .memberships
+            .remove(&membership_key(MemberKind::User, &held_by));
+        let (key, membership) = creator_membership(user_profile_id);
+        stored.put_membership(key, membership);
     }
 
     /// Send one request. The `Authorization` header carries a SigV4 credential scope,

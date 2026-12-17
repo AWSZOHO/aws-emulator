@@ -14,6 +14,12 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+// Which timestamp members of this model declare the `date-time` wire form, which
+// `src/service.rs` hands to the shared correction at `Service::override_protocol`. Not a
+// shape module: it declares no type, so nothing is re-exported from it and callers name
+// it by path.
+pub mod date_time_wire;
+
 pub mod accept_predictions_types;
 pub mod accept_subscription_request_types;
 pub mod add_entity_owner_types;

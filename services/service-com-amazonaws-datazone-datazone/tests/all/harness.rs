@@ -448,15 +448,19 @@ impl Emulator {
 /// `user_profile_id`, as though that user had created it.
 ///
 /// A FIXTURE seam, shared by every suite that needs a project the CALLER does not own: a
-/// project is attributed to the DataZone user that created it, and this emulator
-/// authenticates every caller as one user, so no wire call records a project another user
-/// owns. Nothing is asserted from the store.
+/// project is attributed to the DataZone user that created it — and that user holds the owner
+/// designation in it from the instant the project exists — and this emulator authenticates
+/// every caller as one user, so no wire call records a project another user owns. Both halves
+/// of the attribution are moved, the audit member and the creator's membership, so the
+/// project is owned by that user the way a project created by it would be. Nothing is
+/// asserted from the store.
 pub(crate) fn attribute_project_to(
     engine: &Arc<engine::InMemoryEngine>,
     domain: &str,
     project: &str,
     user_profile_id: &str,
 ) {
+    use service_com_amazonaws_datazone_datazone::state::{creator_membership, membership_key};
     let state = service_com_amazonaws_datazone_datazone::state::service_state(&**engine)
         .expect("the DataZone store is reachable");
     let mut store = state.lock();
@@ -465,7 +469,13 @@ pub(crate) fn attribute_project_to(
         .get_mut(domain)
         .and_then(|domain| domain.projects.get_mut(project))
         .expect("the fixture's project is stored");
-    stored.created_by = user_profile_id.to_string();
+    let held_by = std::mem::replace(&mut stored.created_by, user_profile_id.to_string());
+    stored.memberships.remove(&membership_key(
+        service_com_amazonaws_datazone_datazone::state::MemberKind::User,
+        &held_by,
+    ));
+    let (key, membership) = creator_membership(user_profile_id);
+    stored.put_membership(key, membership);
 }
 
 /// Put the stored domain `domain` into the one NON-TERMINAL status a domain holds — the

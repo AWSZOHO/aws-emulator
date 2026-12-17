@@ -6,7 +6,7 @@
 //! # The gap this closes
 //!
 //! The model a service crate is generated from is a SNAPSHOT of the API, and the live wire
-//! has moved past it in eight places:
+//! has moved past it in nine places:
 //!
 //! * The domain listing's 200 body carries its domain summaries under `domains`, while the
 //!   model snapshot declares the member as `items`
@@ -59,6 +59,14 @@
 //!   live wire carries it on each of them. A client that reads a subscription to decide
 //!   whether the grant has reached the consumer cannot otherwise tell "not pushed" from
 //!   "member dropped".
+//! * The read of one PROJECT states that project's type under `projectType`, a
+//!   `DomainVersion` (`smithy_query(query="shape",shape="DomainVersion")`: V1 | V2) the model
+//!   declares on no shape that reports a project
+//!   (`smithy_query(query="operation",operation="GetProject,CreateProject,UpdateProject")` and
+//!   `smithy_query(query="shape",shape="ProjectSummary")` name it nowhere), while the live
+//!   wire carries it on the read. The value is the version of the DOMAIN the project lives in
+//!   (`crate::state::project_type`), resolved by the read that reports it, so a client that
+//!   reads a project to decide what that project can do finds the version it runs at.
 //!
 //! A member the model does not declare cannot be a field of a generated shape, so it cannot
 //! be written from a handler. It is written HERE instead, at the one seam where this service
@@ -168,6 +176,16 @@ const MODELLED_DOMAIN_VERSION: &str = "domainVersion";
 
 /// The member name the live wire reports the domain versions a domain supports under.
 const SERVED_SUPPORTED_DOMAIN_VERSIONS: &str = "supportedDomainVersions";
+
+/// The operation that reports one PROJECT as an entity, whose body carries the served type
+/// of that project: the read of one.
+///
+/// Only the read. The recorded 201 of `CreateProject` and the recorded 200 of
+/// `UpdateProject` carry no such member, so neither is written one here.
+const GET_PROJECT: &str = "GetProject";
+
+/// The member name the served wire reports a project's type under.
+const SERVED_PROJECT_TYPE: &str = "projectType";
 
 /// The operation that reports one catalog listing, whose asset listing carries the served
 /// form metadata.
@@ -310,6 +328,14 @@ pub struct ServedSubscriptionRequest {
     pub request_id: String,
 }
 
+/// WHICH project a resolved project type belongs to: the two members a `GetProject` body
+/// names its own answer by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedProject {
+    pub domain_id: String,
+    pub project_id: String,
+}
+
 /// WHICH domain unit a resolved ancestor chain belongs to: the two members a domain-unit
 /// body names its own answer by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -347,6 +373,14 @@ thread_local! {
     /// answer this service writes, success or failure, exactly as the slots beside it are.
     static DOMAIN_UNIT_ANCESTORS: RefCell<Option<(ServedDomainUnit, Vec<String>)>> =
         const { RefCell::new(None) };
+
+    /// The type of the project THIS response reports, and the project it was resolved for.
+    ///
+    /// Filled by the read that reports the project, because a project's type is the version
+    /// of the DOMAIN it lives in — a fact of the store rather than of the rendered body;
+    /// emptied again by the next answer this service writes, success or failure, exactly as
+    /// the slots beside it are.
+    static PROJECT_TYPE: RefCell<Option<(ServedProject, String)>> = const { RefCell::new(None) };
 }
 
 /// Hold the form metadata of `listing` — the forms the listing revision being reported
@@ -377,6 +411,21 @@ pub fn forget_resolved_response_members() {
     let _ = take_asset_forms_metadata();
     let _ = take_subscription_request_creator_name();
     let _ = take_domain_unit_ancestors();
+    let _ = take_project_type();
+}
+
+/// Hold the type of the project being reported — the version of the domain it lives in
+/// (`crate::state::project_type`).
+///
+/// Replaces whatever was held, so one call's answer never leaks into another's.
+pub fn hold_project_type(project: ServedProject, project_type: String) {
+    PROJECT_TYPE.with(|slot| *slot.borrow_mut() = Some((project, project_type)));
+}
+
+/// TAKE whatever project type this thread holds, whether or not the body about to be written
+/// is the one it was resolved for — single-use, like every slot beside it.
+fn take_project_type() -> Option<(ServedProject, String)> {
+    PROJECT_TYPE.with(|slot| slot.borrow_mut().take())
 }
 
 /// Hold the display name of the user that made the subscription request being reported.
@@ -427,6 +476,7 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
     let held = take_asset_forms_metadata();
     let held_creator_name = take_subscription_request_creator_name();
     let held_ancestors = take_domain_unit_ancestors();
+    let held_project_type = take_project_type();
     if PAYLOAD_BODY_OPERATIONS.contains(&operation) {
         return None;
     }
@@ -440,6 +490,7 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
     written |= with_served_asset_forms_metadata(operation, &mut document, held);
     written |= with_served_creator_name(operation, &mut document, held_creator_name);
     written |= with_served_domain_unit_members(operation, &mut document, held_ancestors);
+    written |= with_served_project_type(operation, &mut document, held_project_type);
     written |= with_served_pushed_subscription(operation, &mut document);
     written |= with_served_rendering_configs(&mut document, MAX_REWRITE_DEPTH);
     if !written {
@@ -616,6 +667,56 @@ fn with_served_creator_name(
         return false;
     };
     object.insert(SERVED_CREATOR_NAME.to_string(), Value::String(name));
+    true
+}
+
+/// The TYPE of the project `document` reports, from `held` — what the read that answered
+/// THIS body resolved, already taken off the thread by the caller.
+///
+/// A body this rule owns nothing about — another operation's, one reporting another project,
+/// or one that names no project in full — is answered unchanged, and the resolution is
+/// discarded with it.
+fn with_served_project_type(
+    operation: &str,
+    document: &mut Value,
+    held: Option<(ServedProject, String)>,
+) -> bool {
+    if operation != GET_PROJECT {
+        return false;
+    }
+    let Some(object) = document.as_object_mut() else {
+        return false;
+    };
+    if object.contains_key(SERVED_PROJECT_TYPE) {
+        return false;
+    }
+    // Both identifiers, or no project this body could carry a resolution for: an incomplete
+    // identity is never compared against what was held.
+    let reported = match (text(object, DOMAIN_ID), text(object, ID)) {
+        (Some(domain_id), Some(project_id)) => ServedProject {
+            domain_id,
+            project_id,
+        },
+        _ => return false,
+    };
+    let Some(project_type) = held
+        .filter(|(held_for, _)| held_for == &reported)
+        .map(|(_, project_type)| project_type)
+    else {
+        // A project is reported WITH this member, so a body written without one resolved
+        // for it is a gap in this service rather than an answer: it is reported without the
+        // member — never with another answer's — and said out loud, because the read that
+        // reports a project resolves one.
+        ::tracing::warn!(
+            operation = GET_PROJECT,
+            "no type was resolved for the project being reported, so it is not on the wire"
+        );
+        return false;
+    };
+    object.insert(
+        SERVED_PROJECT_TYPE.to_string(),
+        Value::String(project_type),
+    );
     true
 }
 

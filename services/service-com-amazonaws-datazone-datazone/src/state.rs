@@ -16,6 +16,14 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+/// What a PROJECT's identity and membership follow from: the domain unit it hangs under,
+/// the uniqueness of its name in its domain, the type it reports and the order its
+/// memberships are reported in. A concern of its own, so it lives in its own module beside
+/// this one; everything it declares is re-exported here, so a handler reaches it as
+/// `crate::state::…` like the rest of the store.
+mod projects;
+pub use projects::*;
+
 /// Subscription requests: their stored record and the view every operation reports one
 /// with. A concern of its own, so it lives in its own module beside this one rather than
 /// growing this file; everything it declares is re-exported here, so a handler reaches
@@ -421,13 +429,14 @@ pub fn now_ms() -> i64 {
 /// Render an epoch-millisecond instant as the modelled timestamp type, at the
 /// WHOLE-SECOND resolution this service's responses report an instant in.
 ///
-/// Every timestamp this service reports targets a plain `timestamp` with no
-/// `@timestampFormat` override (`CreatedAt`, `UpdatedAt`, `CreationTimestamp`, …), so
-/// restJson1 puts it on the wire as epoch seconds — and DataZone reports a whole number
-/// of seconds there, never a sub-second tail. The stored instant keeps its millisecond
-/// precision (so orderings inside one second survive in state); only the RENDERED value
-/// is truncated, towards the epoch-second the instant falls in, so a reported instant is
-/// never later than the instant itself.
+/// DataZone reports a whole number of seconds, never a sub-second tail, in BOTH wire forms
+/// its model declares — the epoch-seconds number a member targeting `CreatedAt`/`UpdatedAt`
+/// travels as, and the RFC 3339 string a member declaring `@timestampFormat("date-time")`
+/// does (the form supplied for the members
+/// [`crate::ops::types::date_time_wire::DATE_TIME_MEMBERS`] names). The stored instant keeps
+/// its millisecond precision (so orderings inside one second survive in state); only the
+/// RENDERED value is truncated, towards the epoch-second the instant falls in, so a reported
+/// instant is never later than the instant itself.
 pub fn date_time(ms: i64) -> ::aws_smithy_types::DateTime {
     ::aws_smithy_types::DateTime::from_secs(ms.div_euclid(1000))
 }
@@ -1772,6 +1781,11 @@ pub struct Membership {
     pub kind: MemberKind,
     pub identifier: String,
     pub designation: String,
+    /// WHERE in the project's membership order this membership sits: the position it was
+    /// added at, which a listing that names no `sortBy` reports the memberships in (see
+    /// [`Project::memberships_in_order`]). Assigned by [`Project::put_membership`], the one
+    /// write that stores a membership, so no two of a project's memberships share one.
+    pub added_seq: u64,
 }
 
 /// The separator between a principal's identifier and its kind inside a key this state
@@ -1897,6 +1911,9 @@ pub fn membership_from_request(
             kind,
             identifier: identifier.to_string(),
             designation: designation.to_string(),
+            // The position in the project's membership order belongs to the project that
+            // stores it, which [`Project::put_membership`] fills in.
+            added_seq: 0,
         },
     ))
 }
