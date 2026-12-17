@@ -14,9 +14,10 @@
 //! applied. This module decides WHICH state a run reaches, by doing the work and answering
 //! the [`super::RunOutcome`] that was reached; the task that performed it records that
 //! state against the run the moment the work finishes
-//! ([`super::JobRunRecord::finish`]), and the run is reported there once its completion
-//! falls due ([`super::JobRunRecord::advance_to`]) — the window a DataBrew run is in
-//! flight for. A run
+//! ([`super::JobRunRecord::finish`]), and the run is reported there at the first call that
+//! asks how it ended ([`super::JobRunRecord::advance_to`]), owed from that very instant — a
+//! run is in flight for exactly as long as its own work is. A
+//! run
 //! whose dataset
 //! could not be read, whose recipe could not be applied, or whose output could not be
 //! written reports `FAILED` with the reason as its modelled `ErrorMessage`: there is no
@@ -380,15 +381,16 @@ pub struct AdmittedRun {
 /// A run's reported state is the state its own WORK has reached, and nothing else: the task
 /// reads the dataset, applies the recipe or computes the profile, writes what it produced,
 /// and records the terminal state that work settled against the run the moment the work
-/// finishes ([`super::JobRunRecord::finish`]). The run is reported there once its completion
-/// falls due ([`super::JobRunRecord::advance_to`]), so a client that polls `DescribeJobRun`
-/// watches the run move out of the non-terminal states into the one its work settled — and
-/// a `SUCCEEDED` run's object is in Amazon S3 by then, because the run is what put it there.
+/// finishes ([`super::JobRunRecord::finish`]). The run is reported there at the first call
+/// that asks how it ended ([`super::JobRunRecord::advance_to`]), owed from the instant the
+/// work answered, so a client that polls
+/// `DescribeJobRun` is told the state its work settled — and a `SUCCEEDED` run's object is
+/// in Amazon S3 by then, because the run is what put it there.
 ///
 /// The run is performed by a TASK rather than inside the call that admitted it, so the run
-/// belongs to the job rather than to one request: the start answers while the work is still
-/// in flight, and a caller that never reads that answer does not take the run with it — the
-/// task still records what the run came to. A task that
+/// belongs to the job rather than to one request: a caller that stops waiting for the start's
+/// answer does not take the run with it — the task still records what the run came to. A task
+/// that
 /// never gets to the end at all — the process was shutting down, the work panicked — records
 /// nothing, and the run is given up on rather than left in flight for ever
 /// ([`super::JobRunRecord::advance_to`]). Nothing may be reported as succeeded for work that

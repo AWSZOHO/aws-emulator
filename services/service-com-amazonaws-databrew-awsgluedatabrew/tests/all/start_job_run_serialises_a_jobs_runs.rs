@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: a DataBrew job runs at most ONE run at a time, and the window in
-//! which a job is busy belongs to a run a CLIENT STARTED: `StartJobRun` answers the id of a
-//! run that is still in flight, so the very client that started it finds the job busy — a
-//! further `StartJobRun` on that job while its run is in a non-terminal `JobRunState`
+//! THE RULE UNDER TEST: a DataBrew job runs at most ONE run at a time, and a run is in
+//! flight for exactly as long as its own WORK is: a `StartJobRun` that arrives while a run
+//! of the job is in a non-terminal `JobRunState`
 //! (`smithy_query(query="shape",shape="JobRunState")`: `STARTING`, `RUNNING`, `STOPPING`,
 //! beside the terminal `SUCCEEDED`, `FAILED`, `TIMEOUT` and `STOPPED`) is refused HTTP 409
 //! `ConflictException` with the fixed sentence "Job is already running.", minting and
-//! recording nothing. Once that run is no longer in flight the identical start is admitted
-//! again under an id of its own, which the listing then carries beside the first.
+//! recording nothing, however often it is retried; a start that arrives once the job's run
+//! is no longer in flight is admitted under an id of its own, which the listing then carries
+//! beside the first. So a client's successive starts record exactly ONE run each, and each
+//! of those runs answers the state its own work settled.
 //!
 //! That is the refusal a client serialises its runs by: it starts, catches
 //! `ConflictException` and backs off, so the job records ONE run per start that was
-//! admitted. What `crate::job_run_in_flight_window` asserts for a run SEEDED in flight, this
-//! suite asserts for the only sequence a client can actually drive — start, then start again
-//! — which is what makes the one-run-at-a-time rule decidable over the wire.
+//! admitted. The run held in flight for the refusal is SEEDED in the very store the handlers
+//! serve from (`crate::databrew_harness::Emulator::given_run_in_flight`) rather than raced:
+//! a run STARTED over the wire has had its work performed by the time the start answers
+//! (`crate::job_run_state_on_first_read`), and the refusal a start made WHILE that work is
+//! being performed gets is `crate::start_job_run_admits_one_of_simultaneous_starts`'s.
 //!
 //! The rows differ along what the rule generalises over: the kind of job
 //! (`CreateProfileJob` and `CreateRecipeJob`), the outcome the run's own work reaches
@@ -30,7 +33,7 @@
 use serde_json::json;
 
 use crate::databrew_harness::{
-    poll_until_terminal, Emulator, Reply, IN_FLIGHT_RUN_STATES, ROLE_ARN, TERMINAL_RUN_STATES,
+    poll_until_terminal, Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES,
 };
 
 /// The bucket every row stages its dataset object in and writes its artifact to.
@@ -210,15 +213,15 @@ async fn given_job(emulator: &Emulator, row: &Row, nth: usize) -> String {
 }
 
 #[tokio::test]
-async fn a_second_start_while_the_started_run_is_in_flight_is_refused() {
+async fn each_admitted_start_records_one_run_and_answers_what_it_came_to() {
     for (nth, row) in rows().iter().enumerate() {
         let case = row.case;
         let emulator = Emulator::with_object_store_and_iam();
         emulator.given_bucket(BUCKET).await;
         let job = given_job(&emulator, row, nth).await;
 
-        // The start a client makes: it is admitted, and the run it answers is still in
-        // flight — which is what makes the job observably busy.
+        // The start a client makes: it is admitted, and the run it answers is the job's one
+        // run.
         let started = start(&emulator, &job).await;
         assert_eq!(
             started.status, 200,
@@ -231,11 +234,61 @@ async fn a_second_start_while_the_started_run_is_in_flight_is_refused() {
             "case {case:?}: StartJobRun must mint a RunId, got {:?}",
             started.body
         );
+        assert_eq!(
+            listed_run_ids(&emulator, &job).await,
+            vec![first_id.clone()],
+            "case {case:?}: the admitted start records exactly one run"
+        );
 
-        // Every start inside that window is refused, in the same words, and records
-        // nothing: the job keeps exactly the one run it has, however often the refusal is
-        // repeated.
-        for attempt in ["the second start", "a start retried straight after the refusal"] {
+        // The run that start answered reports the state its own WORK settled.
+        let run_uri = format!("/jobs/{job}/jobRun/{first_id}");
+        let settled = poll_until_terminal(&emulator, &run_uri).await;
+        assert_eq!(
+            settled.text("RunId"),
+            first_id,
+            "case {case:?}: the read must report the run the start minted, got {:?}",
+            settled.body
+        );
+        assert_eq!(
+            settled.text("State"),
+            row.expected,
+            "case {case:?}: expected the state the run's work settled, got {:?}",
+            settled.body
+        );
+        assert!(
+            TERMINAL_RUN_STATES.contains(&settled.text("State").as_str()),
+            "case {case:?}: expected a state the run no longer moves out of, got {:?}",
+            settled.body
+        );
+
+        // The identical start is admitted again, under an id of its own, which the listing
+        // then carries beside the first: one run per start that was admitted.
+        let again = start(&emulator, &job).await;
+        assert_eq!(
+            again.status, 200,
+            "case {case:?}: a start after the run is terminal must be served, got {} {:?}",
+            again.status, again.body
+        );
+        let second_id = again.text("RunId");
+        assert_ne!(
+            second_id, first_id,
+            "case {case:?}: the admitted start mints an id of its own, got {first_id:?} twice"
+        );
+        let mut both = vec![first_id.clone(), second_id.clone()];
+        both.sort();
+        assert_eq!(
+            listed_run_ids(&emulator, &job).await,
+            both,
+            "case {case:?}: the admitted start must record its run beside the first"
+        );
+
+        // And while a run of the job IS in flight — one whose work has not answered — every
+        // start is refused, in the same words, and records nothing, however often the
+        // refusal is repeated.
+        let in_flight_id = emulator.given_run_in_flight(&job);
+        both.push(in_flight_id.clone());
+        both.sort();
+        for attempt in ["a start while a run is in flight", "the start retried after it"] {
             let refused = start(&emulator, &job).await;
             assert_eq!(
                 refused.status, 409,
@@ -263,88 +316,15 @@ async fn a_second_start_while_the_started_run_is_in_flight_is_refused() {
             );
             assert_eq!(
                 listed_run_ids(&emulator, &job).await,
-                vec![first_id.clone()],
+                both,
                 "case {case:?}/{attempt}: a refused start must record no run"
             );
         }
-
-        // And the run the refusal was decided against really is in flight: a read of it
-        // reports one of the non-terminal states, with no completion to report yet.
-        let run_uri = format!("/jobs/{job}/jobRun/{first_id}");
-        let in_flight = emulator.call("GET", &run_uri, None).await;
-        assert_eq!(
-            in_flight.status, 200,
-            "case {case:?}: the minted RunId must resolve, got {} {:?}",
-            in_flight.status, in_flight.body
-        );
-        assert!(
-            IN_FLIGHT_RUN_STATES.contains(&in_flight.text("State").as_str()),
-            "case {case:?}: expected the started run in one of {IN_FLIGHT_RUN_STATES:?}, \
-             got {:?}",
-            in_flight.body
-        );
-        assert!(
-            in_flight.is_absent("CompletedOn"),
-            "case {case:?}: a run in flight has not completed, got {:?}",
-            in_flight.member("CompletedOn")
-        );
-
-        // Nobody asks for the transition: the run reaches the terminal state its own work
-        // settled, and the read that reports it is the condition this waits for.
-        let settled = poll_until_terminal(&emulator, &run_uri).await;
-        assert_eq!(
-            settled.text("State"),
-            row.expected,
-            "case {case:?}: expected the state the run's work settled, got {:?}",
-            settled.body
-        );
-        assert!(
-            TERMINAL_RUN_STATES.contains(&settled.text("State").as_str()),
-            "case {case:?}: expected a state the run no longer moves out of, got {:?}",
-            settled.body
-        );
-
-        // Once the run is no longer in flight the identical start is admitted again, under
-        // an id of its own, which the listing then carries beside the first.
-        let again = start(&emulator, &job).await;
-        assert_eq!(
-            again.status, 200,
-            "case {case:?}: a start after the run is terminal must be served, got {} {:?}",
-            again.status, again.body
-        );
-        let second_id = again.text("RunId");
-        assert_ne!(
-            second_id, first_id,
-            "case {case:?}: the admitted start mints an id of its own, got {first_id:?} twice"
-        );
-        let mut both = vec![first_id.clone(), second_id.clone()];
-        both.sort();
-        assert_eq!(
-            listed_run_ids(&emulator, &job).await,
-            both,
-            "case {case:?}: the admitted start must record its run beside the first"
-        );
-
-        // The second run is in flight in its turn, so the refusal is the job's standing
-        // rule rather than something only the first run earned.
-        let refused_again = start(&emulator, &job).await;
-        assert_eq!(
-            refused_again.status, 409,
-            "case {case:?}: a start while the SECOND run is in flight must be refused too, \
-             got {} {:?}",
-            refused_again.status, refused_again.body
-        );
-        assert_eq!(
-            refused_again.error_message(),
-            ALREADY_RUNNING,
-            "case {case:?}: expected {ALREADY_RUNNING:?}, got {:?}",
-            refused_again.error_message()
-        );
     }
 }
 
-/// The window belongs to the JOB whose run it is: a start of ANOTHER job inside it is
-/// admitted, and each job's run history stays its own.
+/// The one-run-at-a-time rule belongs to the JOB whose run it is: a start of ANOTHER job is
+/// admitted while this one has a run in flight, and each job's run history stays its own.
 #[tokio::test]
 async fn the_busy_window_of_a_started_run_holds_off_only_its_own_jobs_starts() {
     let emulator = Emulator::with_object_store_and_iam();
@@ -360,13 +340,8 @@ async fn the_busy_window_of_a_started_run_holds_off_only_its_own_jobs_starts() {
     let busy_job = given_job(&emulator, &row, 0).await;
     let other_job = given_job(&emulator, &row, 1).await;
 
-    let busy = start(&emulator, &busy_job).await;
-    assert_eq!(
-        busy.status, 200,
-        "case \"the busy job's start\": expected 200, got {} {:?}",
-        busy.status, busy.body
-    );
-    let busy_run = busy.text("RunId");
+    // The busy job has a run in flight: one whose work has not answered.
+    let busy_run = emulator.given_run_in_flight(&busy_job);
 
     let other = start(&emulator, &other_job).await;
     assert_eq!(

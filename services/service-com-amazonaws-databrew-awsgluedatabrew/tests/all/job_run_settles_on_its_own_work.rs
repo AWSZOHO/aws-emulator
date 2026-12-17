@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! THE RULE UNDER TEST: a job run's progression is its own WORK's doing — the run is
-//! admitted IN FLIGHT, its work proceeds on a task of its own, and the run reaches the
-//! terminal `JobRunState` that work settled, with the `CompletedOn` and the `Outputs` that
-//! go with it, once its completion falls due. No call has to perform the run for it.
+//! admitted, its work proceeds on a task of its own, and the run reaches the terminal
+//! `JobRunState` that work settled, with the `CompletedOn` and the `Outputs` that go with
+//! it, owed from the instant the work answered. No call has to perform the run for it, and
+//! no call decides what it came to.
 //!
 //! `StartJobRun` admits the run and hands it to a task of its own, which reads the dataset,
 //! applies the recipe or computes the profile, writes what it produced and records what it
 //! came to against the run. This suite asserts that where a read cannot be what did the
 //! work: in the very store the handlers serve from (`engine.state::<...>()`),
-//! inspected after the start — which holds the run NOT yet terminal — and in Amazon S3,
-//! where the artifact of a run that succeeds appears without any `DescribeJobRun` or
-//! `ListJobRuns` call being made at all. Only then is the run read, and it reports exactly
-//! the state its work reached.
+//! inspected after the start — which already holds the state the run's work settled, with
+//! no `DescribeJobRun` or `ListJobRuns` call having been made — and in Amazon S3,
+//! where the artifact of a run that succeeds appears without any such call either. Only then
+//! is the run read, and it reports exactly the state its work reached.
 //!
 //! Then the artifact itself: one `DescribeJobRun` reports exactly one `Outputs` entry naming
 //! the object the run wrote — in the job's bucket, a `.json` document under the job's own
@@ -34,7 +35,7 @@
 use serde_json::{json, Value};
 
 use crate::databrew_harness::{
-    poll_until_terminal, Emulator, Reply, IN_FLIGHT_RUN_STATES, ROLE_ARN, TERMINAL_RUN_STATES,
+    poll_until_terminal, Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES,
 };
 
 /// The bucket every row stages its dataset object in and writes its artifact to.
@@ -251,19 +252,19 @@ async fn a_runs_own_work_settles_it_without_anything_reading_it() {
         let run_id = started.text("RunId");
 
         // The store itself — no `DescribeJobRun`, no `ListJobRuns`, nothing that could have
-        // moved the run — holds the admitted run IN FLIGHT: the start answered while its
-        // work was still going.
+        // moved the run — already holds the state the run's own WORK settled: the work was
+        // performed by the run's task, and its end is owed from the instant that work
+        // answered rather than from a read.
         let admitted = stored_run(&emulator, &job, &run_id)
             .unwrap_or_else(|| panic!("case {case:?}: the started run must be recorded"));
-        assert!(
-            IN_FLIGHT_RUN_STATES.contains(&admitted.state.as_str()),
-            "case {case:?}: expected the admitted run in one of {IN_FLIGHT_RUN_STATES:?}, \
-             got {:?}",
+        assert_eq!(
+            admitted.state, row.expected,
+            "case {case:?}: expected the state the run's work settled, got {:?}",
             admitted.state
         );
         assert!(
-            !admitted.completed,
-            "case {case:?}: a run in flight has not completed, got state {:?}",
+            admitted.completed,
+            "case {case:?}: a run that has finished records when it completed, got state {:?}",
             admitted.state
         );
 

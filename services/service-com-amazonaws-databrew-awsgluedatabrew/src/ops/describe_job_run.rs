@@ -2,11 +2,13 @@
 
 //! @op DescribeJobRun
 //!
-//! Answers from the run `StartJobRun` persisted, after materialising the transitions the
-//! clock already owed it — the `STARTING -> RUNNING` of a run still in flight, the end of a
-//! run whose work has answered and whose completion has fallen due, and the
-//! `STOPPING -> STOPPED` of one a caller asked to stop — changes that were due at this
-//! instant whether or not anybody described the run. WHICH state a run ends in is not the
+//! Answers from the run `StartJobRun` persisted, after materialising what that run is
+//! already owed — the state its own WORK settled, owed from the instant that work answered,
+//! the `STARTING -> RUNNING` of a run still in flight, and the `STOPPING -> STOPPED` of one
+//! a caller asked to stop — changes that were due at this instant whether or not anybody
+//! described the run. This is the call a client polls to learn how the run it started
+//! ended, and the answer is the state that run's work reached, with the `CompletedOn`, the
+//! `ExecutionTime` and the outputs it wrote. WHICH state a run ends in is not the
 //! clock's at all: its own work settled that when it finished
 //! (`crate::state::JobRunRecord::finish`), so a read only ever reports where the
 //! work got to, and never decides it. Every member comes from
@@ -230,6 +232,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // Everything this run is already owed is materialised first — the state its own WORK
+        // settled, owed from the instant that work answered, the `STARTING -> RUNNING` of a
+        // run still in flight and the `STOPPING -> STOPPED` of one a caller asked to stop —
+        // so the answer is the state the run is IN at this instant. Each of them was owed
+        // whether or not anybody described the run.
         run.advance_to(now);
 
         Ok(DescribeJobRunOutput {

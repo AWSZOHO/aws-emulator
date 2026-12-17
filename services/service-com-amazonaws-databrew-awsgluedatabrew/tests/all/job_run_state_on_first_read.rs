@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: `StartJobRun` admits a run and answers its id while that run is
-//! still IN FLIGHT, and the run then reaches the terminal `JobRunState` its own WORK
-//! settled, without anybody asking for the transition.
-//!
-//! So the FIRST read of the minted id reports one of the non-terminal states a run of a
-//! started job is in (`STARTING`, `RUNNING`) with no completion to report, and a client that
-//! keeps reading sees the state that work reached — `SUCCEEDED` where the artifact was
+//! THE RULE UNDER TEST: `StartJobRun` admits a run and answers its id, and the run reaches
+//! the terminal `JobRunState` its own WORK settled — so the FIRST `DescribeJobRun` of the
+//! minted id, the call a client polls to learn how its run ended, reports that state, with
+//! the `CompletedOn` and `ExecutionTime` that go with it and the outputs the run wrote,
+//! rather than a span of this emulator's choosing later: `SUCCEEDED` where the artifact was
 //! written, `FAILED` with the reason where the input could not be read, `TIMEOUT` where the
-//! job's own period cut the work off before it began — with the `CompletedOn` and
-//! `ExecutionTime` that go with it, which `ListJobRuns` reports too. A job whose run has
-//! finished takes a new run again, under an id of its own, which the listing then carries
-//! beside the first.
+//! job's own period cut the work off before it began. `ListJobRuns` reports the same run,
+//! and a job whose run has finished takes a new run again, under an id of its own, which the
+//! listing then carries beside the first.
+//!
+//! The window in which the JOB is busy is a different question, decided against the run's
+//! own work rather than against a span: a start that arrives while a run of the job is being
+//! performed is refused `ConflictException`
+//! (`crate::start_job_run_admits_one_of_simultaneous_starts` and
+//! `crate::job_run_in_flight_window` are about that refusal).
 //!
 //! The rule is the RUN's rather than a job type's or an outcome's, so the table spans both
 //! kinds of job (`CreateProfileJob` and `CreateRecipeJob`) and the outcomes a run's work
@@ -23,10 +26,10 @@
 //! on one engine — what `core/router` assembles. Nothing here waits for a span: the one wait
 //! is a poll for the CONDITION (`crate::databrew_harness::poll_until_terminal`).
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::databrew_harness::{
-    poll_until_terminal, Emulator, Reply, IN_FLIGHT_RUN_STATES, ROLE_ARN, TERMINAL_RUN_STATES,
+    poll_until_terminal, Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES,
 };
 
 /// The bucket every case stages its dataset object in and writes its artifact to.
@@ -135,7 +138,7 @@ async fn listed_run_ids(emulator: &Emulator, job: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_started_run_is_in_flight_and_then_reports_the_state_its_work_reached() {
+async fn the_first_read_of_a_started_run_reports_the_state_its_work_reached() {
     let cases = [
         Case {
             case: "a profile job whose run writes its profile",
@@ -215,8 +218,8 @@ async fn a_started_run_is_in_flight_and_then_reports_the_state_its_work_reached(
             case.case
         );
 
-        // The FIRST read of the minted id: the run is still in flight, so it reports a
-        // non-terminal state and has no completion to report.
+        // The FIRST read of the minted id: it asks how this run ended, so it reports the
+        // state the run's own work settled, with the completion that goes with it.
         let run_uri = format!("/jobs/{job}/jobRun/{first_id}");
         let first_read = emulator.call("GET", &run_uri, None).await;
         assert_eq!(
@@ -224,17 +227,18 @@ async fn a_started_run_is_in_flight_and_then_reports_the_state_its_work_reached(
             "case {:?}: the minted RunId must resolve, got {} {:?}",
             case.case, first_read.status, first_read.body
         );
-        assert!(
-            IN_FLIGHT_RUN_STATES.contains(&first_read.text("State").as_str()),
-            "case {:?}: expected the started run in one of {IN_FLIGHT_RUN_STATES:?}, got {:?}",
+        assert_eq!(
+            first_read.text("State"),
+            case.expected,
+            "case {:?}: the first read must report the state the run's work settled, got {:?}",
             case.case,
             first_read.body
         );
         assert!(
-            first_read.is_absent("CompletedOn"),
-            "case {:?}: a run in flight has not completed, got {:?}",
+            !first_read.is_absent("CompletedOn"),
+            "case {:?}: a run that has finished reports when it completed, got {:?}",
             case.case,
-            first_read.member("CompletedOn")
+            first_read.body
         );
 
         // And the state the run's own work settled, reported without anybody asking for the
@@ -245,6 +249,13 @@ async fn a_started_run_is_in_flight_and_then_reports_the_state_its_work_reached(
             state, case.expected,
             "case {:?}: expected {}, got {state:?} {:?}",
             case.case, case.expected, settled.body
+        );
+        assert_eq!(
+            settled.member("CompletedOn"),
+            first_read.member("CompletedOn"),
+            "case {:?}: a finished run keeps the completion its work left it, got {:?}",
+            case.case,
+            settled.body
         );
         assert!(
             TERMINAL_RUN_STATES.contains(&state.as_str()),
@@ -315,3 +326,161 @@ async fn a_started_run_is_in_flight_and_then_reports_the_state_its_work_reached(
         );
     }
 }
+
+/// The artifact a `SUCCEEDED` profile run leaves behind is reportable at that same FIRST
+/// read: the run carries exactly ONE `Outputs` entry, its `Location.Key` is a `.json` object
+/// under the prefix the job was created with, and Amazon S3 serves the profile document at
+/// that key — the run is what wrote it, so a client that polls once is told where to find
+/// it and finds it there.
+///
+/// The rows differ along what the rule generalises over: the prefix the output is addressed
+/// by (a bare one, a nested one, none at all) and the dataset the profile is computed over
+/// (how many rows, and columns of different types), so neither the key nor the statistics
+/// are a property of one input.
+#[tokio::test]
+async fn the_first_read_reports_the_artifact_the_profile_run_wrote() {
+    struct Artifact {
+        case: &'static str,
+        /// The key prefix the job's `OutputLocation` names, `""` for a location naming no
+        /// key at all.
+        prefix: &'static str,
+        /// The dataset's own bytes.
+        body: &'static str,
+        /// The rows the profile is computed over: the dataset's data rows.
+        sample_size: u64,
+        /// The columns, in the dataset's own order.
+        columns: &'static [&'static str],
+    }
+
+    let rows = [
+        Artifact {
+            case: "a bare prefix over three rows",
+            prefix: "profiles/",
+            body: "sku,qty,colour\na,1,red\nb,,blue\nc,3,\n",
+            sample_size: 3,
+            columns: &["sku", "qty", "colour"],
+        },
+        Artifact {
+            case: "a nested prefix over one row",
+            prefix: "nested/under/here/",
+            body: "name,size\nhalyard,2\n",
+            sample_size: 1,
+            columns: &["name", "size"],
+        },
+        Artifact {
+            case: "no prefix at all, over repeated rows",
+            prefix: "",
+            body: "size\n1\n1\n2\n",
+            sample_size: 3,
+            columns: &["size"],
+        },
+    ];
+
+    for (nth, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let emulator = Emulator::with_object_store_and_iam();
+        emulator.given_bucket(BUCKET).await;
+        let key = format!("in/artifact-{nth}.csv");
+        emulator.given_object(BUCKET, &key, row.body).await;
+        let dataset = format!("artifact-ds-{nth}");
+        let job = format!("artifact-job-{nth}");
+        assert_eq!(
+            create_dataset(&emulator, &dataset, &key).await.status,
+            200,
+            "case {case:?}: the dataset must be created"
+        );
+        let mut location = json!({"Bucket": BUCKET});
+        if !row.prefix.is_empty() {
+            location["Key"] = json!(row.prefix);
+        }
+        let created = emulator
+            .call(
+                "POST",
+                "/profileJobs",
+                Some(json!({
+                    "Name": job,
+                    "DatasetName": dataset,
+                    "RoleArn": ROLE_ARN,
+                    "LogSubscription": "DISABLE",
+                    "OutputLocation": location,
+                })),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the profile job must be created, got {} {:?}",
+            created.status, created.body
+        );
+
+        let run_id = start_job_run(&emulator, &job).await.text("RunId");
+        let first_read = emulator
+            .call("GET", &format!("/jobs/{job}/jobRun/{run_id}"), None)
+            .await;
+        assert_eq!(
+            first_read.text("State"),
+            "SUCCEEDED",
+            "case {case:?}: the first read must report what the run's work settled, got {:?}",
+            first_read.body
+        );
+        let outputs = first_read.member("Outputs");
+        let written = outputs
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected one Outputs entry, got {outputs:?}"));
+        assert_eq!(
+            written.len(),
+            1,
+            "case {case:?}: a profile run writes ONE document, got {outputs:?}"
+        );
+        let location = &written[0]["Location"];
+        assert_eq!(
+            location["Bucket"],
+            json!(BUCKET),
+            "case {case:?}: the output must name the job's bucket, got {location:?}"
+        );
+        let written_key = location["Key"].as_str().unwrap_or_default().to_string();
+        assert!(
+            written_key.starts_with(row.prefix) && written_key.ends_with(".json"),
+            "case {case:?}: expected a .json key under {:?}, got {written_key:?}",
+            row.prefix
+        );
+
+        // The document Amazon S3 serves at that key, computed over the dataset's rows.
+        let document = emulator
+            .object_text(BUCKET, &written_key)
+            .await
+            .unwrap_or_else(|| panic!("case {case:?}: no object at {written_key:?}"));
+        let profile: Value = serde_json::from_str(&document)
+            .unwrap_or_else(|_| panic!("case {case:?}: the profile must be JSON, got {document}"));
+        assert_eq!(
+            profile["jobName"],
+            json!(job),
+            "case {case:?}: the document names the job that produced it, got {profile}"
+        );
+        assert_eq!(
+            profile["jobRunId"],
+            json!(run_id),
+            "case {case:?}: the document names the run that produced it, got {profile}"
+        );
+        assert_eq!(
+            profile["sampleSize"],
+            json!(row.sample_size),
+            "case {case:?}: expected {} rows profiled, got {profile}",
+            row.sample_size
+        );
+        let profiled: Vec<&str> = profile["columns"]
+            .as_array()
+            .map(|columns| {
+                columns
+                    .iter()
+                    .map(|column| column["name"].as_str().unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            profiled, row.columns,
+            "case {case:?}: expected the dataset's columns in order, got {profile}"
+        );
+    }
+}
+
+

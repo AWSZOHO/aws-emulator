@@ -19,8 +19,7 @@ use serde_json::{json, Value};
 
 use crate::databrew_harness::{
     create_dataset, create_project, job_outputs, label, poll_until_terminal, s3_input,
-    seed_dataset_and_recipe, Emulator, ARN_PREFIX, CALLER_PRINCIPAL, IN_FLIGHT_RUN_STATES,
-    ROLE_ARN,
+    seed_dataset_and_recipe, Emulator, ARN_PREFIX, CALLER_PRINCIPAL, ROLE_ARN,
 };
 
 /// `Source` is the input definition the dataset carries, for every value the model
@@ -818,20 +817,21 @@ async fn a_job_run_reports_the_state_its_work_reached() {
         .text("RunId");
     let run_uri = format!("/jobs/demo-job/jobRun/{run_id}");
 
-    // The read a client takes straight after the start: the start answered while the run's
-    // work was still going, so the run is still IN FLIGHT and has no completion to report.
+    // The read a client takes straight after the start: it ASKS how this run ended, so it
+    // is told the state the run's own work settled, with the completion that goes with it.
     let first_read = emulator.call("GET", &run_uri, None).await;
-    assert!(
-        IN_FLIGHT_RUN_STATES.contains(&first_read.text("State").as_str()),
-        "case \"one read straight after StartJobRun\": expected the started run in one of \
-         {IN_FLIGHT_RUN_STATES:?}, got {:?}",
+    assert_eq!(
+        first_read.text("State"),
+        "SUCCEEDED",
+        "case \"one read straight after StartJobRun\": expected the state the run's work \
+         settled, got {:?}",
         first_read.body
     );
     assert!(
-        first_read.is_absent("CompletedOn"),
-        "case \"one read straight after StartJobRun\": a run in flight has not completed, \
-         got {:?}",
-        first_read.member("CompletedOn")
+        !first_read.is_absent("CompletedOn"),
+        "case \"one read straight after StartJobRun\": a run that has finished reports when \
+         it completed, got {:?}",
+        first_read.body
     );
 
     // And the state the run's own work settled, once that run is no longer in flight.
