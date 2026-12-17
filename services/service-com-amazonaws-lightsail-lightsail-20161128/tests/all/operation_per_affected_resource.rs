@@ -15,9 +15,11 @@
 //! changed resource. The record of the resource the call acts on comes first and
 //! the mirror record keyed to the counterpart follows; each carries its OWN
 //! resource's `resourceName`/`resourceType` and the location of its own
-//! resource's scope, each details the counterpart by name, and all of them carry
-//! the call's `operationType` and the status the one piece of work has. A call
-//! that changes ONE resource answers the one record for it.
+//! resource's scope, each details what the call joined it to — the counterpart
+//! by name, or, for the calls the object-storage plane serves, the store the
+//! access was set for — and all of them carry the call's `operationType` and the
+//! status the one piece of work has. A call that changes ONE resource answers
+//! the one record for it.
 //!
 //! The mirror record is what makes the change visible to a client watching the
 //! COUNTERPART: every case below reads each record back by its id through
@@ -370,26 +372,26 @@ async fn run(emulator: &Emulator, row: &Row) -> (Value, Vec<Expected>) {
         }
         Call::GrantBucketAccess => {
             create_running_instance(emulator, INSTANCE, ZONE).await;
-            create_bucket(emulator).await;
+            let store = create_bucket(emulator).await;
             let answered = set_bucket_access(emulator, "allow").await;
             (
                 answered,
                 vec![
-                    Expected::region_scoped("Instance", INSTANCE, BUCKET),
-                    Expected::region_scoped("Bucket", BUCKET, INSTANCE),
+                    Expected::region_scoped("Instance", INSTANCE, &store),
+                    Expected::region_scoped("Bucket", BUCKET, &store),
                 ],
             )
         }
         Call::RevokeBucketAccess => {
             create_running_instance(emulator, INSTANCE, ZONE).await;
-            create_bucket(emulator).await;
+            let store = create_bucket(emulator).await;
             set_bucket_access(emulator, "allow").await;
             let answered = set_bucket_access(emulator, "deny").await;
             (
                 answered,
                 vec![
-                    Expected::region_scoped("Instance", INSTANCE, BUCKET),
-                    Expected::region_scoped("Bucket", BUCKET, INSTANCE),
+                    Expected::region_scoped("Instance", INSTANCE, &store),
+                    Expected::region_scoped("Bucket", BUCKET, &store),
                 ],
             )
         }
@@ -500,9 +502,12 @@ async fn put_alarm(emulator: &Emulator) -> Value {
         .await
 }
 
-/// Create this suite's bucket in [`REGION`].
-async fn create_bucket(emulator: &Emulator) {
-    emulator
+/// Create this suite's bucket in [`REGION`], answering the store the
+/// object-storage plane serves it from — the field after the account its
+/// support code opens with, which is what the entries of that plane's calls
+/// detail.
+async fn create_bucket(emulator: &Emulator) -> String {
+    let created = emulator
         .ok_at(
             None,
             Some(REGION),
@@ -510,6 +515,12 @@ async fn create_bucket(emulator: &Emulator) {
             json!({"bucketName": BUCKET, "bundleId": BUCKET_BUNDLE}),
         )
         .await;
+    created["bucket"]["supportCode"]
+        .as_str()
+        .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
+        .unwrap_or_else(|| {
+            panic!("expected an <account>/<store> support code on the bucket, got {created:?}")
+        })
 }
 
 /// Set this suite's instance's access to its bucket to `access`.

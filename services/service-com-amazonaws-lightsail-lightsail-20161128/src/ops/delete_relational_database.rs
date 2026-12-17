@@ -261,12 +261,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             operations.push(operation.view());
             for released in &deleted.released_references {
-                let entry = store.start_operation(
+                let entry = store.start_detailed_operation(
                     now,
                     released.operation_type,
-                    released.resource_type,
-                    &released.resource_name,
-                    &released.location,
+                    crate::state::OperationSubject {
+                        resource_type: released.resource_type,
+                        resource_name: &released.resource_name,
+                        location: &released.location,
+                    },
+                    &released.details,
                     None,
                 );
                 operations.push(entry.view());

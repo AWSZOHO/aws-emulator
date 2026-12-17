@@ -19,9 +19,10 @@
 //!   the work is still running, and `<operationType> is now completed` once the
 //!   clock has owed the entry its terminal status. The member is NEVER the
 //!   resource name the entry already reports — the calls served by the
-//!   object-storage plane detail nothing for the bucket they act on, and name
-//!   the CALL for the two that act on one of its access keys, which is no
-//!   resource of the modelled `ResourceType` enum.
+//!   object-storage plane detail the STORE they acted on, as that plane holds it
+//!   (the identifier the bucket's own support code names), and name the CALL for
+//!   the two that act on one of its access keys, which is no resource of the
+//!   modelled `ResourceType` enum.
 //!
 //! The rows span what each rule generalises over: for the session, the computers
 //! of `gui_session_start.rs` — four Availability Zones in four Regions, four
@@ -199,8 +200,8 @@ const BUCKET_ROWS: &[BucketRow] = &[
 
 /// RULE: no entry of the object-storage plane reports the bucket name its own
 /// `resourceName` already carries as its detail — a call that acts on the bucket
-/// details nothing, and the two that act on one of its access keys name the
-/// call — and the log holds what each call answered.
+/// details the store that plane served it from, and the two that act on one of
+/// its access keys name the call — and the log holds what each call answered.
 #[tokio::test]
 async fn a_bucket_plane_entry_never_details_the_bucket_its_entry_already_names() {
     for row in BUCKET_ROWS {
@@ -214,7 +215,16 @@ async fn a_bucket_plane_entry_never_details_the_bucket_its_entry_already_names()
                 json!({"bucketName": row.name, "bundleId": row.bundle_id}),
             )
             .await;
-        assert_detail(&emulator, case, &only_entry(case, &created), NO_DETAIL, row.name).await;
+        // The store the plane serves this bucket from, as the bucket's own
+        // support code names it: the field after the account the code opens
+        // with.
+        let store = created["bucket"]["supportCode"]
+            .as_str()
+            .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
+            .unwrap_or_else(|| {
+                panic!("case {case}: expected an <account>/<store> support code, got {created:?}")
+            });
+        assert_detail(&emulator, case, &only_entry(case, &created), &store, row.name).await;
 
         let key = emulator
             .ok_at(
@@ -262,7 +272,7 @@ async fn a_bucket_plane_entry_never_details_the_bucket_its_entry_already_names()
                 json!({"bucketName": row.name}),
             )
             .await;
-        assert_detail(&emulator, case, &only_entry(case, &deleted), NO_DETAIL, row.name).await;
+        assert_detail(&emulator, case, &only_entry(case, &deleted), &store, row.name).await;
     }
 }
 

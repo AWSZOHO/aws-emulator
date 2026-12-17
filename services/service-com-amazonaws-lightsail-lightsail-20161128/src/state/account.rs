@@ -27,6 +27,11 @@ pub struct ReleasedAttachment {
     /// Where that record lives, so the entry is located where the resource is
     /// rather than where the removed resource was.
     pub location: StoredLocation,
+    /// What the entry details BESIDE the record it names, as the plane that
+    /// serves the released record reports it: the store an object-storage
+    /// release acted on ([`backing_bucket_store_id`]), and
+    /// [`OPERATION_DETAILS_NONE`] for a release with nothing further to detail.
+    pub details: String,
 }
 
 /// The outcome of removing one instance: the record itself, and every

@@ -268,10 +268,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let id = store.mint_uuid();
+            // The store the object-storage plane serves this bucket from is
+            // held under an identifier of the service's own, minted here once
+            // and kept for the bucket's lifetime: the support code names that
+            // store, and so does the detail of every entry that plane writes
+            // about this bucket, so neither republishes the bucket name the
+            // caller already named in the request.
+            let store_id = crate::state::backing_bucket_store_id(&id);
             let bucket = crate::state::StoredBucket {
                 name: input.bucket_name.clone(),
                 arn: crate::state::bucket_arn(&region, &id),
-                support_code: crate::state::support_code(&input.bucket_name),
+                support_code: crate::state::support_code(&store_id),
+                store_id: store_id.clone(),
                 created_at_ms: now,
                 location: location.clone(),
                 tags: tags.clone(),
@@ -311,13 +319,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let view = bucket.view(endpoint.as_deref(), false, false);
             store.insert_bucket(bucket);
             // The bucket exists as this call returns, which is why the operation
-            // it logs is answered terminal.
-            let operation = store.start_operation(
+            // it logs is answered terminal. The entry details the STORE the
+            // object-storage plane created for it — what this call did beside
+            // naming the bucket its `resourceName` already carries.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_CREATE_BUCKET,
-                crate::state::RESOURCE_TYPE_BUCKET,
-                &input.bucket_name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_BUCKET,
+                    resource_name: &input.bucket_name,
+                    location: &location,
+                },
+                &store_id,
                 None,
             );
             Ok(CreateBucketOutput {

@@ -19,10 +19,10 @@
 //! * the firewall rule a public-ports call applied, as
 //!   `<fromPort>/<protocol>(<addresses>)`;
 //! * the call's own name for an object-storage (bucket) call that acts on one
-//!   of the bucket's access keys, and NOTHING for one that acts on the bucket
-//!   itself — the bucket its `resourceName` already names is not what the member
-//!   details — and those entries also carry `errorCode` and `errorDetails`,
-//!   empty while nothing has failed;
+//!   of the bucket's access keys, and the STORE that plane serves the bucket
+//!   from for one that acts on the bucket itself — the bucket its `resourceName`
+//!   already names is not what the member details — and those entries also carry
+//!   `errorCode` and `errorDetails`, empty while nothing has failed;
 //! * and the EMPTY STRING when the call had no second party at all — never an
 //!   absent member, so a caller reading the detail of any entry gets a value to
 //!   compare rather than a null.
@@ -671,10 +671,10 @@ async fn an_add_on_entry_details_the_add_on_the_call_acted_on() {
 // ---------------------------------------------------------------------------
 
 /// RULE: every entry an object-storage (bucket) call appends names the CALL
-/// where the call acted on one of the bucket's access keys and details NOTHING
-/// where it acted on the bucket itself — the bucket is what the entry's own
-/// `resourceName` reports — and reports `errorCode` and `errorDetails` as the
-/// empty string while nothing has failed.
+/// where the call acted on one of the bucket's access keys and details the STORE
+/// that plane served the bucket from where it acted on the bucket itself — the
+/// bucket is what the entry's own `resourceName` reports — and reports
+/// `errorCode` and `errorDetails` as the empty string while nothing has failed.
 #[tokio::test]
 async fn an_object_storage_entry_details_what_it_acted_on_and_reports_an_empty_error_channel() {
     let emulator = Emulator::new();
@@ -686,8 +686,16 @@ async fn an_object_storage_entry_details_what_it_acted_on_and_reports_an_empty_e
             json!({"bucketName": bucket, "bundleId": BUCKET_BUNDLE}),
         )
         .await;
+    // The store the plane serves this bucket from, as the bucket's own support
+    // code names it: the field after the account the code opens with.
+    let store = created["bucket"]["supportCode"]
+        .as_str()
+        .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
+        .unwrap_or_else(|| {
+            panic!("case creating a bucket: expected an <account>/<store> code, got {created:?}")
+        });
     let entry = entry_of_type("creating a bucket", &created, "CreateBucket");
-    assert_served_members(&emulator, "creating a bucket", &entry, NO_DETAIL, true).await;
+    assert_served_members(&emulator, "creating a bucket", &entry, &store, true).await;
 
     let key = emulator
         .ok("CreateBucketAccessKey", json!({"bucketName": bucket}))
@@ -730,5 +738,5 @@ async fn an_object_storage_entry_details_what_it_acted_on_and_reports_an_empty_e
         .ok("DeleteBucket", json!({"bucketName": bucket}))
         .await;
     let entry = entry_of_type("deleting a bucket", &deleted, "DeleteBucket");
-    assert_served_members(&emulator, "deleting a bucket", &entry, NO_DETAIL, true).await;
+    assert_served_members(&emulator, "deleting a bucket", &entry, &store, true).await;
 }

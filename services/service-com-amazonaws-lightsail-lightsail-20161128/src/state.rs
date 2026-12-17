@@ -1376,6 +1376,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_type: RESOURCE_TYPE_DISK,
                 resource_name: disk.name.clone(),
                 location: disk.location.clone(),
+                details: operation_details_of_call(OPERATION_TYPE_DETACH_DISK).to_string(),
             });
         }
         for static_ip in self.static_ips.values_mut() {
@@ -1395,6 +1396,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_type: RESOURCE_TYPE_STATIC_IP,
                 resource_name: static_ip.name.clone(),
                 location: static_ip.location.clone(),
+                details: operation_details_of_call(OPERATION_TYPE_DETACH_STATIC_IP).to_string(),
             });
         }
         for balancer in self.load_balancers.values_mut() {
@@ -1413,6 +1415,10 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_type: RESOURCE_TYPE_LOAD_BALANCER,
                 resource_name: balancer.name.clone(),
                 location: balancer.location.clone(),
+                details: operation_details_of_call(
+                    OPERATION_TYPE_DETACH_INSTANCES_FROM_LOAD_BALANCER,
+                )
+                .to_string(),
             });
         }
         for bucket in self.buckets.values_mut() {
@@ -1429,6 +1435,10 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_type: RESOURCE_TYPE_BUCKET,
                 resource_name: bucket.name.clone(),
                 location: bucket.location.clone(),
+                // The object-storage plane serves this release, so the entry
+                // details the STORE the access was taken away from — the same
+                // detail the call that sets that access by hand records.
+                details: bucket.store_id.clone(),
             });
         }
         released.extend(self.release_alarms_monitoring(RESOURCE_TYPE_INSTANCE, name));
@@ -1479,6 +1489,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
                     resource_type: RESOURCE_TYPE_ALARM,
                     resource_name: alarm.name,
                     location: alarm.location,
+                    details: operation_details_of_call(OPERATION_TYPE_DELETE_ALARM).to_string(),
                 });
             }
         }
@@ -2179,6 +2190,10 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_type: RESOURCE_TYPE_BUCKET,
                 resource_name: bucket.name.clone(),
                 location: bucket.location.clone(),
+                // The object-storage plane serves this release, so the entry
+                // details the STORE whose configuration changed — the same
+                // detail the update that changes it by hand records.
+                details: bucket.store_id.clone(),
             });
         }
         released
@@ -4400,13 +4415,16 @@ const BACKING_RESOURCE_ID_HEX: usize = 17;
 /// `backing` is therefore an AWS resource id for a Lightsail resource whose
 /// backing resource is identified by one ([`backing_volume_id`] and its
 /// siblings), the resource's own NAME where the backing service addresses it by
-/// name — an EC2 key pair, an S3 bucket, a DNS zone, a managed database — and
-/// the ADDRESS itself for a reserved public address, which is what the service
-/// that hands addresses out addresses one by: a static IP is a reservation of
-/// one address, so the address is the identifier support looks that reservation
-/// up by. It is never the Lightsail record's own internal identifier: that one
-/// is the ARN's, and a code a caller quotes to support carries neither it nor
-/// the caller's account.
+/// name — an EC2 key pair, a DNS zone, a managed database — and the ADDRESS
+/// itself for a reserved public address, which is what the service that hands
+/// addresses out addresses one by: a static IP is a reservation of one address,
+/// so the address is the identifier support looks that reservation up by. It is
+/// never the Lightsail record's own internal identifier: that one is the ARN's,
+/// and a code a caller quotes to support carries neither it nor the caller's
+/// account. It is never a name the CALLER chose either: a code built from a
+/// caller-visible name identifies nothing of the service's own, which is why a
+/// store the service itself addresses the backing resource by is minted for it
+/// ([`backing_bucket_store_id`]).
 ///
 /// The ONE owner of that form, so every resource of this service that carries a
 /// support code reports one built the same way.
@@ -4452,6 +4470,20 @@ pub fn backing_instance_id(id: &str) -> String {
 /// is an image rather than a volume snapshot.
 pub fn backing_image_id(id: &str) -> String {
     backing_resource_id("ami", id)
+}
+
+/// The id of the object store a Lightsail bucket IS, as the object-storage
+/// plane that serves it holds it in the service's own account.
+///
+/// A bucket's store is NOT addressed by the name the caller gave the bucket:
+/// that name is the bucket's address in the Lightsail control plane and in the
+/// object endpoint a client signs its object requests to, while the store behind
+/// it is one the service holds under an identifier of its own. That identifier
+/// is what the bucket's support code names and what the entries of the calls
+/// that plane serves detail, so neither publishes a value the caller already
+/// holds.
+pub fn backing_bucket_store_id(id: &str) -> String {
+    backing_resource_id("bucket", id)
 }
 
 /// How Lightsail words the refusal of a create whose name the account already

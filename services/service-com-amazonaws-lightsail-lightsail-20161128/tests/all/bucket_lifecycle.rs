@@ -372,8 +372,14 @@ async fn a_created_bucket_reports_the_request_and_the_members_the_service_assign
             .unwrap_or_else(|| panic!("case {case}: expected a supportCode, got {bucket:?}"));
         assert_eq!(
             support_code,
-            state::support_code(row.name),
-            "case {case}: the support code must name this bucket"
+            state::support_code(&state::backing_bucket_store_id(arn_id)),
+            "case {case}: the support code must name the store this bucket is served from, \
+             got {support_code:?}"
+        );
+        assert!(
+            !support_code.contains(row.name),
+            "case {case}: the bucket name the caller chose belongs to the name member, not to \
+             the support code, got {support_code:?}"
         );
         assert_eq!(
             bucket["url"].as_str(),

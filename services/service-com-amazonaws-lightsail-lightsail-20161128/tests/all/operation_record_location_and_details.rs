@@ -21,13 +21,14 @@
 //! * `Operation$operationDetails` is "details about the operation", a member
 //!   BESIDE the `resourceName` the entry already carries: EVERY entry reports
 //!   it, as the empty string where the call acted with no second party, and
-//!   otherwise as the detail that identifies that second party. Every call in
-//!   this suite's table acts on the one resource its entry names, so each
-//!   details nothing — the object-storage (bucket) calls included, whose entries
-//!   carry the error channel empty while nothing has failed but detail no
-//!   second party either. (A call that acted on a SECOND resource details that
-//!   counterpart by name; `instance_snapshot_create.rs` and
-//!   `operation_record_served_members.rs` pin that half.)
+//!   otherwise as the detail that identifies what the call acted with. Most
+//!   calls in this suite's table act on the one resource its entry names, so
+//!   each details nothing; the object-storage (bucket) calls detail the STORE
+//!   that plane serves the bucket from — the identifier the bucket's own support
+//!   code names — and carry the error channel empty while nothing has failed.
+//!   (A call that acted on a SECOND resource details that counterpart by name;
+//!   `instance_snapshot_create.rs` and `operation_record_served_members.rs` pin
+//!   that half.)
 //!
 //! The rows below span the class the rules generalise over: the KIND of resource
 //! (whether one zone holds it or the Region as a whole does, and so which
@@ -368,6 +369,38 @@ fn entry_of_type(case: &str, entries: &[Value], operation_type: &str) -> Value {
     found[0].clone()
 }
 
+/// What every entry of `row` details, as the call that wrote it decides: the
+/// record's OWN name where the call's work is about that record, the STORE the
+/// object-storage plane serves the bucket from where that plane served the call,
+/// and the empty string where the call had no second party at all.
+///
+/// The store is read off the bucket's own support code — the field after the
+/// account the code opens with — so it is asked of the record rather than
+/// rebuilt here, and it is read while the bucket is still there.
+async fn expected_detail(emulator: &Emulator, row: &Row) -> String {
+    if row.kind.details_itself() {
+        return row.name.to_string();
+    }
+    if !row.kind.is_object_storage() {
+        return String::new();
+    }
+    let case = row.case;
+    let listed = emulator
+        .ok_at(
+            None,
+            Some(row.kind.region()),
+            "GetBuckets",
+            json!({"bucketName": row.name}),
+        )
+        .await;
+    listed["buckets"][0]["supportCode"]
+        .as_str()
+        .and_then(|code| code.split_once('/').map(|(_, store)| store.to_string()))
+        .unwrap_or_else(|| {
+            panic!("case {case}: expected an <account>/<store> support code, got {listed:?}")
+        })
+}
+
 /// Assert the `location` of `record` is the one `row`'s resource lives at.
 fn assert_location(case: &str, row: &Row, what: &str, record: &Value) {
     assert_eq!(
@@ -387,16 +420,10 @@ fn assert_location(case: &str, row: &Row, what: &str, record: &Value) {
 }
 
 /// Assert `entry` reports the members every entry of this log serves: the detail
-/// of what its call acted WITH — the empty string for a call with no second
-/// party, which includes every call on a bucket, and the record's own name for a
-/// call whose work is about the record it names — and, for an object-storage call
-/// alone, the error channel empty while nothing has failed.
-fn assert_served_members(case: &str, row: &Row, entry: &Value) {
-    let expected = if row.kind.details_itself() {
-        row.name
-    } else {
-        ""
-    };
+/// of what its call acted WITH — `expected` as [`expected_detail`] decides it —
+/// and, for an object-storage call alone, the error channel empty while nothing
+/// has failed.
+fn assert_served_members(case: &str, row: &Row, entry: &Value, expected: &str) {
     assert_eq!(
         entry["operationDetails"].as_str(),
         Some(expected),
@@ -475,17 +502,18 @@ async fn every_record_names_the_zones_its_resource_lives_in() {
 // ---------------------------------------------------------------------------
 
 /// RULE: every log entry reports `operationDetails` — the empty string where its
-/// call acted with no second party, the object-storage (bucket) calls included —
-/// and the object-storage entries alone also report `errorCode` and
-/// `errorDetails`, empty while nothing has failed.
+/// call acted with no second party, the STORE the object-storage plane serves a
+/// bucket from on the calls it serves — and the object-storage entries alone
+/// also report `errorCode` and `errorDetails`, empty while nothing has failed.
 #[tokio::test]
 async fn every_entry_reports_the_detail_of_what_its_call_acted_with() {
     for row in ROWS {
         let emulator = Emulator::new();
         let case = row.case;
         let entries = create(&emulator, row).await;
+        let detail = expected_detail(&emulator, row).await;
         for entry in &entries {
-            assert_served_members(case, row, entry);
+            assert_served_members(case, row, entry, &detail);
         }
 
         let (operation, body) = row.kind.second_call(row.name);
@@ -494,7 +522,7 @@ async fn every_entry_reports_the_detail_of_what_its_call_acted_with() {
             .await;
         let answered = answered_entries(case, &answered);
         let second = entry_of_type(case, &answered, row.kind.second_type());
-        assert_served_members(case, row, &second);
+        assert_served_members(case, row, &second, &detail);
 
         // The log HOLDS what the call answered: the same entry, read back by the
         // resource name it was recorded against, reports the same detail.

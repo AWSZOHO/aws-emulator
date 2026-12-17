@@ -312,13 +312,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
 
             // The bucket is gone as this call returns, which is why the operation it logs
-            // is answered terminal.
-            let operation = store.start_operation(
+            // is answered terminal. The entry details the STORE the object-storage
+            // plane held it in, beside the bucket name its `resourceName` carries.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DELETE_BUCKET,
-                crate::state::RESOURCE_TYPE_BUCKET,
-                &input.bucket_name,
-                &removed.bucket.location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_BUCKET,
+                    resource_name: &input.bucket_name,
+                    location: &removed.bucket.location,
+                },
+                &removed.bucket.store_id,
                 None,
             );
             // `operations` is a list because a Lightsail call can act on several
@@ -328,12 +332,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and so terminal too.
             let mut operations = vec![operation.view()];
             for released in &removed.released_references {
-                let entry = store.start_operation(
+                let entry = store.start_detailed_operation(
                     now,
                     released.operation_type,
-                    released.resource_type,
-                    &released.resource_name,
-                    &released.location,
+                    crate::state::OperationSubject {
+                        resource_type: released.resource_type,
+                        resource_name: &released.resource_name,
+                        location: &released.location,
+                    },
+                    &released.details,
                     None,
                 );
                 operations.push(entry.view());

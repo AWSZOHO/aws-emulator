@@ -263,6 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::RESOURCE_TYPE_INSTANCE,
                 allow,
             );
+            let store_id = bucket.store_id.clone();
 
             // `operations` is a list because a Lightsail call can act on
             // several resources at once, and this one does: setting bucket
@@ -275,12 +276,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // keyed to the instance is what leaves the grant in THAT resource's
             // own operation history.
             //
-            // Each entry details the COUNTERPART it was joined to: the
-            // instance's entry names the bucket its access was set for, and the
-            // bucket's entry names the resource the access was set for, which is
-            // what links the two halves for a caller reading either of them —
-            // the same pairing every other two-resource call in this service
-            // records (`crate::state::start_operation_pair`).
+            // Both entries detail the STORE the access was set for, as the
+            // object-storage plane holds it: that plane serves this call, the
+            // access it set is access to that store, and each entry's
+            // `resourceName` already names the resource the entry is keyed to —
+            // the bucket on one, the instance on the other — so neither entry
+            // details a name a caller reading it already holds.
             //
             // Both entries are located where the work this call records
             // belongs: the Region as such. Granting access is the Region's
@@ -289,21 +290,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // keyed to the instance names a zone or the collective token a
             // resource every zone of the Region holds reports.
             let operation_location = crate::state::StoredLocation::region_scoped(&region);
-            let operations = store.start_operation_pair(
-                now,
-                crate::state::OPERATION_TYPE_SET_RESOURCE_ACCESS_FOR_BUCKET,
-                crate::state::OperationSubject {
-                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
-                    resource_name: &input.resource_name,
-                    location: &operation_location,
-                },
-                crate::state::OperationSubject {
-                    resource_type: crate::state::RESOURCE_TYPE_BUCKET,
-                    resource_name: &input.bucket_name,
-                    location: &operation_location,
-                },
-                None,
-            );
+            let operations = [
+                store.start_detailed_operation(
+                    now,
+                    crate::state::OPERATION_TYPE_SET_RESOURCE_ACCESS_FOR_BUCKET,
+                    crate::state::OperationSubject {
+                        resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                        resource_name: &input.resource_name,
+                        location: &operation_location,
+                    },
+                    &store_id,
+                    None,
+                ),
+                store.start_detailed_operation(
+                    now,
+                    crate::state::OPERATION_TYPE_SET_RESOURCE_ACCESS_FOR_BUCKET,
+                    crate::state::OperationSubject {
+                        resource_type: crate::state::RESOURCE_TYPE_BUCKET,
+                        resource_name: &input.bucket_name,
+                        location: &operation_location,
+                    },
+                    &store_id,
+                    None,
+                ),
+            ];
             Ok(SetResourceAccessForBucketOutput {
                 operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })

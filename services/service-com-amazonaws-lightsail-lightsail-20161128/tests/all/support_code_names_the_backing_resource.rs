@@ -17,8 +17,9 @@
 //! one) — names the AWS resource that BACKS the Lightsail resource: the account
 //! the service holds that resource in, a `/`, and the identifier it has there —
 //! the machine image an instance snapshot is, the volume snapshot a disk
-//! snapshot is, and the resource's own NAME where the backing service addresses
-//! it by name (an EC2 key pair, an S3 bucket). It therefore carries neither the
+//! snapshot is, the store the object-storage plane holds a bucket in, and the
+//! resource's own NAME where the backing service addresses it by the name the
+//! Lightsail record carries (an EC2 key pair). It therefore carries neither the
 //! caller's account id nor the Lightsail record's own identifier.
 //!
 //! What this suite adds to the sibling's table is the kinds it leaves out, and
@@ -32,7 +33,8 @@
 //!   the zone that instance runs in;
 //! * a key pair the account holds because a caller IMPORTED a public key, rather
 //!   than one the service minted;
-//! * a bucket, which the object store behind it addresses by name;
+//! * a bucket, whose store the object-storage plane holds under an identifier of
+//!   the service's own rather than under the name the caller gave the bucket;
 //! * and, for every one of them, the plural listing — `GetInstanceSnapshots`,
 //!   `GetDiskSnapshots`, `GetKeyPairs`, `GetBuckets` — reporting the same
 //!   identity members as the singular read, because both answer from the one
@@ -75,8 +77,11 @@ enum Backing {
     /// The volume snapshot a disk snapshot is.
     Snapshot,
     /// The backing service addresses the resource by the NAME the Lightsail
-    /// resource carries — an EC2 key pair, an S3 bucket.
+    /// resource carries — an EC2 key pair.
     Name,
+    /// The store the object-storage plane holds a bucket in, under an identifier
+    /// of the service's own.
+    Store,
 }
 
 impl Backing {
@@ -87,6 +92,7 @@ impl Backing {
             Self::Image => state::backing_image_id(id),
             Self::Snapshot => state::backing_snapshot_id(id),
             Self::Name => name.to_string(),
+            Self::Store => state::backing_bucket_store_id(id),
         }
     }
 }
@@ -142,11 +148,11 @@ const ROWS: &[Row] = &[
         region_wide: true,
     },
     Row {
-        case: "a bucket, which the object store addresses by name",
+        case: "a bucket, whose store the object-storage plane holds for it",
         kind: Kind::Bucket,
         name: "backing-bucket",
         arn_resource_type: "Bucket",
-        backing: Backing::Name,
+        backing: Backing::Store,
         region_wide: true,
     },
 ];
