@@ -150,6 +150,12 @@ pub const VPC_PEERING_CONNECTION_ALREADY_EXISTS: &str = "VpcPeeringConnectionAlr
 /// instead.
 pub const INVALID_STATE_TRANSITION: &str = "InvalidStateTransition";
 
+/// EC2's error code for a request that asked a side of a peering connection to resolve its
+/// own public DNS hostnames from the peer VPC while that side's VPC hands out none (EC2 API
+/// error codes, "InvalidVpcPeeringConnectionState.DnsHostnamesDisabled").
+pub const INVALID_VPC_PEERING_CONNECTION_STATE_DNS_HOSTNAMES_DISABLED: &str =
+    "InvalidVpcPeeringConnectionState.DnsHostnamesDisabled";
+
 /// The `VpcPeeringConnectionStateReason$Message` of a request EC2 has just taken, which
 /// names the account the request goes TO — the owner of the accepter VPC
 /// (`CreateVpcPeeringConnectionRequest$PeerOwnerId`), read off the request or defaulted to
@@ -190,10 +196,15 @@ pub const VPC_PEERING_CONNECTION_PROVISIONING_MESSAGE: &str = "Provisioning";
 /// [`VPC_PEERING_CONNECTION_STATE_ACTIVE`].
 pub const VPC_PEERING_CONNECTION_ACTIVE_MESSAGE: &str = "Active";
 
-/// The `VpcPeeringConnectionStateReason$Message` of a request the accepter's owner refused:
-/// the connection carries no traffic and never will, the request having been answered no. It
-/// names no account, as the states a request reaches after it stops waiting do not.
-pub const VPC_PEERING_CONNECTION_REJECTED_MESSAGE: &str = "Inactive";
+/// The `VpcPeeringConnectionStateReason$Message` of a request the accepter's owner refused,
+/// naming the account that refused it — the owner of the accepter VPC, a rejection being that
+/// owner's answer to the request (`RejectVpcPeeringConnection`).
+///
+/// Worded like the sentence a finished deletion carries ([`vpc_peering_deleted_message`]): the
+/// states a request is PUT in by somebody name the account that put it there.
+pub fn vpc_peering_rejected_message(accepter_owner_id: &str) -> String {
+    format!("Rejected by {accepter_owner_id}")
+}
 
 /// The `VpcPeeringConnectionStateReason$Message` that goes with `code`, or `None` for a
 /// state EC2 reports no message for — "A message that provides more information about the
@@ -204,9 +215,10 @@ pub const VPC_PEERING_CONNECTION_REJECTED_MESSAGE: &str = "Inactive";
 /// ([`ComAmazonawsEc2Amazonec2State::materialize_due_vpc_peering_connections`]) and the
 /// acceptance that answers it ([`ComAmazonawsEc2Amazonec2State::accept_vpc_peering_connection`])
 /// cannot word one state two ways. The two states a request passes through while it waits
-/// name the account it waits for; the states it reaches afterwards do not — except a finished
-/// deletion, whose sentence names the account that deleted it and is therefore written by the
-/// delete rather than mapped from the state ([`vpc_peering_deleted_message`]).
+/// name the account it waits for, and the two a request is PUT in by somebody name that
+/// account — a rejection's ([`vpc_peering_rejected_message`]) the owner that refused it, and a
+/// finished deletion's the account that deleted it, which is therefore written by the delete
+/// rather than mapped from the state ([`vpc_peering_deleted_message`]).
 pub fn vpc_peering_connection_state_message(
     code: &str,
     accepter_owner_id: &str,
@@ -228,7 +240,7 @@ pub fn vpc_peering_connection_state_message(
             Some(VPC_PEERING_CONNECTION_FAILED_MESSAGE.to_string())
         }
         VPC_PEERING_CONNECTION_STATE_REJECTED => {
-            Some(VPC_PEERING_CONNECTION_REJECTED_MESSAGE.to_string())
+            Some(vpc_peering_rejected_message(accepter_owner_id))
         }
         _ => None,
     }
@@ -291,6 +303,21 @@ pub fn vpc_peering_connection_was_accepted(code: Option<&str>) -> bool {
 /// one does not, so the same two VPCs may be peered again after one of those.
 pub fn vpc_peering_connection_holds_its_pair(code: Option<&str>) -> bool {
     vpc_peering_connection_awaits_acceptance(code) || vpc_peering_connection_was_accepted(code)
+}
+
+/// Whether a rejection may be ANSWERED for a connection in this state.
+///
+/// "Rejects a VPC peering connection request. The VPC peering connection must be in the
+/// pending-acceptance state" (`RejectVpcPeeringConnection`): what a rejection answers is a
+/// request that is still waiting ([`vpc_peering_connection_awaits_acceptance`]) — and a
+/// connection that is ALREADY [`VPC_PEERING_CONNECTION_STATE_REJECTED`] is in the very state
+/// the call asks it to reach, so the call asks for no transition at all and is answered on what
+/// already holds rather than refused. Every other state is one the request was answered in
+/// otherwise (accepted, deleted) or one it left without being answered (failed, expired), and
+/// from none of those can it reach `rejected`.
+pub fn vpc_peering_connection_is_rejectable(code: Option<&str>) -> bool {
+    vpc_peering_connection_awaits_acceptance(code)
+        || code == Some(VPC_PEERING_CONNECTION_STATE_REJECTED)
 }
 
 /// Whether a delete may act on a connection in this state.
@@ -526,6 +553,27 @@ pub fn vpc_peering_connection_options_wrong_account<E>(
          account {side_owner_id}",
         side.named()
     ))
+}
+
+/// Refuse a change that would let the peer VPC resolve a side's own public DNS hostnames
+/// while that side's VPC hands out none: HTTP 400
+/// [`INVALID_VPC_PEERING_CONNECTION_STATE_DNS_HOSTNAMES_DISABLED`], naming the VPC whose
+/// `enableDnsHostnames` attribute is off.
+///
+/// "If true, the public DNS hostnames of instances in the specified VPC resolve to private IP
+/// addresses when queried from instances in the peer VPC"
+/// (`PeeringConnectionOptions$AllowDnsResolutionFromRemoteVpc`): what the option turns on is
+/// the resolution of THAT side's own public hostnames, and "this name is only available if
+/// you've enabled DNS hostnames for your VPC" (`Instance$PublicDnsName`) — a VPC whose
+/// instances get no public hostnames has none for the peer to resolve, so the option cannot be
+/// enabled on it. Read through the one reading of that attribute
+/// ([`ComAmazonawsEc2Amazonec2State::vpc_hands_out_public_hostnames`]).
+pub fn vpc_peering_connection_dns_hostnames_disabled<E>(vpc_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_VPC_PEERING_CONNECTION_STATE_DNS_HOSTNAMES_DISABLED,
+        400,
+        format!("Public Hostnames are disabled for: {vpc_id}"),
+    )
 }
 
 /// The peering options a side of a freshly created connection has: every one of them OFF.

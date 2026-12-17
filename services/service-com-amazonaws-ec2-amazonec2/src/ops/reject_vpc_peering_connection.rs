@@ -3,7 +3,8 @@
 //! @op RejectVpcPeeringConnection
 //! IMPLEMENTED: refuses the peering request the store holds for the id the request names,
 //! moving it out of the state it was waiting to be answered in into `rejected`, and answers
-//! `true`. This is the ONLY file to touch for this operation.
+//! `true` — a request already in `rejected` being answered `true` on what already holds. This
+//! is the ONLY file to touch for this operation.
 //!
 //! ## Which connections it refuses
 //!
@@ -11,15 +12,17 @@
 //! reproduced below): a rejection is the ANSWER to a request that is still waiting, so
 //! [`RejectVpcPeeringConnection::handle`] asks the same three questions its counterpart
 //! `AcceptVpcPeeringConnection` asks — whose accepter VPC it is, which Region the call was
-//! made in, and whether the connection is one an answer can still be given for — and differs
-//! only in the answer it records.
+//! made in, and whether the connection is one this answer can be given for — and differs in the
+//! answer it records and in which states admit it.
 //!
 //! The two states a request passes through while it waits are both refusable,
 //! `initiating-request` included: that is the state the create's own answer reports and the
 //! real service leaves inside that call, so a rejection issued straight after a create is
-//! served. Every other state is one the request has already been answered in or has left —
-//! one that was accepted, one being set up, one that failed, one nobody answered in time, one
-//! already rejected and one on its way out or gone — and for each of those there is no
+//! served. So is a request that was already refused: `rejected` is the state this call asks
+//! for, so a second rejection of the same request asks for nothing that does not already hold
+//! and is answered `true` on it. Every other state is one the request has already been answered
+//! in otherwise or has left — one that was accepted, one being set up, one that failed, one
+//! nobody answered in time and one on its way out or gone — and for each of those there is no
 //! request left to answer: "To delete an active VPC peering connection, or to delete a VPC
 //! peering connection request that you initiated, use DeleteVpcPeeringConnection".
 //!
@@ -235,11 +238,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The VPC peering connection must be in the pending-acceptance state": what a
         // rejection answers is a request that is still WAITING — one on its way in included,
         // the real service leaving that state inside the call that mints it, so a rejection
-        // issued straight after a create is served. Every other state is one the request has
-        // already been answered in or has left, and there is no request left to refuse:
-        // nothing is written, and the refusal names the state the connection IS in, the way
-        // every refusal of this family's lifecycle does.
-        if !state::vpc_peering_connection_awaits_acceptance(Some(status_code.as_str())) {
+        // issued straight after a create is served — or one that is ALREADY refused, which is in
+        // the very state this call asks it to reach and so needs no transition made for it.
+        // Every other state is one the request has already been answered in otherwise or has
+        // left, and there is no request left to refuse: nothing is written, and the refusal
+        // names the state the connection IS in, the way every refusal of this family's lifecycle
+        // does. The one predicate of that question lives beside the state words
+        // ([`crate::state::vpc_peering_connection_is_rejectable`]).
+        if !state::vpc_peering_connection_is_rejectable(Some(status_code.as_str())) {
             return Err(state::vpc_peering_connection_invalid_state_transition(
                 &input.vpc_peering_connection_id,
                 &status_code,

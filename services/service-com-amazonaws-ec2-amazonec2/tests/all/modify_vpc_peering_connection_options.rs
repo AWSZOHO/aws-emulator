@@ -11,10 +11,17 @@
 //!   VPC peering connection options on one side of a VPC peering connection"
 //!   (`ModifyVpcPeeringConnectionOptions`). Inside a named side, an option the request names
 //!   takes the value it names and one it does not name keeps the value it had; a side the
-//!   request carries no options for is neither changed nor answered. The rows differ in which
+//!   request carries no options for is not changed, and is ANSWERED all the same, the answer
+//!   describing the connection rather than the request. The rows differ in which
 //!   side is named, which members of the option set
 //!   (`smithy_query(query="shape",shape="PeeringConnectionOptionsRequest")`) the request
 //!   carries, how many of them and what each is set to.
+//! * A SIDE HAS PUBLIC HOSTNAMES TO RESOLVE BEFORE THE PEER MAY RESOLVE THEM: "If true, the
+//!   public DNS hostnames of instances in the specified VPC resolve to private IP addresses
+//!   when queried from instances in the peer VPC"
+//!   (`PeeringConnectionOptions$AllowDnsResolutionFromRemoteVpc`) — a side whose VPC hands out
+//!   no public DNS hostnames (`ModifyVpcAttributeRequest$EnableDnsHostnames`) is refused that
+//!   option, naming that side's own VPC, and nothing is written.
 //! * WHAT IT ANSWERED IS WHAT THE CONNECTION IS THEN DESCRIBED WITH:
 //!   `DescribeVpcPeeringConnections` reports the same options under that side's
 //!   `PeeringOptions` (`VpcPeeringConnectionVpcInfo$PeeringOptions`), the other side's left as
@@ -40,10 +47,11 @@ use ec2::ops::types::{
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, DRY_RUN_OPERATION, INVALID_STATE_TRANSITION,
     INVALID_VPC_PEERING_CONNECTION_ID_MALFORMED, INVALID_VPC_PEERING_CONNECTION_ID_NOT_FOUND,
+    INVALID_VPC_PEERING_CONNECTION_STATE_DNS_HOSTNAMES_DISABLED as DNS_HOSTNAMES_DISABLED,
     VPC_PEERING_CONNECTION_STATE_ACTIVE, VPC_PEERING_CONNECTION_STATE_DELETING,
     VPC_PEERING_CONNECTION_STATE_PROVISIONING, VPC_PEERING_CONNECTION_STATE_REJECTED,
-    vpc_peering_connection_awaits_acceptance, vpc_peering_connection_holds_its_pair,
-    vpc_peering_connection_is_deletable,
+    vpc_peering_connection_holds_its_pair, vpc_peering_connection_is_deletable,
+    vpc_peering_connection_is_rejectable,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -100,6 +108,22 @@ async fn create_vpc(router: &MultiServiceRouter, cidr_block: &str) -> String {
     super::wire::member(&format!("CreateVpc {cidr_block}"), &body, "vpcId")
 }
 
+/// Turn on the VPC attribute that gives the resources in `vpc_id` public DNS hostnames
+/// (`ModifyVpcAttributeRequest$EnableDnsHostnames`) — what a side of a peering connection must
+/// have before the peer may be allowed to resolve that side's public hostnames.
+async fn enable_dns_hostnames(router: &MultiServiceRouter, case: &str, vpc_id: &str) {
+    let params = [
+        param("VpcId", vpc_id),
+        param("EnableDnsHostnames.Value", "true"),
+    ];
+    let (status, body) = call(router, REGION, "ModifyVpcAttribute", &params).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from enabling DNS hostnames on {vpc_id}, got {status} \
+         with body {body}"
+    );
+}
+
 /// The options of one side, as a response wrote them: each member of the set is `None` when the
 /// response carried no element for it, so "reported false" is never read as "not reported".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -143,8 +167,7 @@ fn options_of(node: roxmltree::Node<'_, '_>) -> Options {
 }
 
 /// The options a modify ANSWERED for the side its element `name` carries — `None` when the
-/// answer carries no element for that side at all, which is the answer for a side the request
-/// said nothing about.
+/// answer carries no element for that side at all.
 fn answered(case: &str, body: &str, name: &str) -> Option<Options> {
     let parsed = document(case, body);
     child(parsed.root_element(), name).map(options_of)
@@ -196,20 +219,46 @@ async fn described_status(router: &MultiServiceRouter, case: &str, id: &str) -> 
 /// starting point of the rows below, and the state a client enabling cross-VPC DNS resolution
 /// is in when it calls.
 ///
-/// The acceptance is served on a request still on its way in, and the accepted connection is
-/// then owed the state in which it carries traffic: that move is due at its instant whether or
-/// not anybody calls, so this waits for the CONDITION through the suite tree's shared
-/// poll-until helper ([`super::rbin_retention_rules::poll_until`]) rather than for a span —
-/// nothing here depends on how fast the host runs.
+/// BOTH VPCs hand out public DNS hostnames here: a side may only be allowed to have its public
+/// hostnames resolved from the peer VPC while it has some to resolve
+/// (`ModifyVpcAttributeRequest$EnableDnsHostnames`), and that precondition is a table of its own
+/// below rather than something every row of every other table has to carry.
 async fn active_connection(
     router: &MultiServiceRouter,
     case: &str,
     requester_cidr: &str,
     accepter_cidr: &str,
 ) -> String {
-    let accepter_vpc_id = create_vpc(router, accepter_cidr).await;
-    let accepter = [param("PeerVpcId", &accepter_vpc_id)];
-    let id = requested_connection(router, case, requester_cidr, &accepter).await;
+    active_connection_with_hostnames(router, case, (requester_cidr, true), (accepter_cidr, true))
+        .await
+        .0
+}
+
+/// The same connection, with each side's `enableDnsHostnames` attribute as that side's flag
+/// says — as `(connection id, requester VPC id, accepter VPC id)`, so a row can name the VPC a
+/// refusal has to point at.
+///
+/// The acceptance is served on a request still on its way in, and the accepted connection is
+/// then owed the state in which it carries traffic: that move is due at its instant whether or
+/// not anybody calls, so this waits for the CONDITION through the suite tree's shared
+/// poll-until helper ([`super::rbin_retention_rules::poll_until`]) rather than for a span —
+/// nothing here depends on how fast the host runs.
+async fn active_connection_with_hostnames(
+    router: &MultiServiceRouter,
+    case: &str,
+    requester: (&str, bool),
+    accepter: (&str, bool),
+) -> (String, String, String) {
+    let requester_vpc_id = create_vpc(router, requester.0).await;
+    let accepter_vpc_id = create_vpc(router, accepter.0).await;
+    if requester.1 {
+        enable_dns_hostnames(router, case, &requester_vpc_id).await;
+    }
+    if accepter.1 {
+        enable_dns_hostnames(router, case, &accepter_vpc_id).await;
+    }
+    let accepter_fields = [param("PeerVpcId", &accepter_vpc_id)];
+    let id = connection_from(router, case, &requester_vpc_id, &accepter_fields).await;
     let params = [param("VpcPeeringConnectionId", &id)];
     let (status, body) = call(router, REGION, "AcceptVpcPeeringConnection", &params).await;
     assert_eq!(
@@ -224,7 +273,7 @@ async fn active_connection(
         },
     )
     .await;
-    id
+    (id, requester_vpc_id, accepter_vpc_id)
 }
 
 /// One peering connection requested FROM a VPC of this account with `requester_cidr` as its
@@ -237,7 +286,17 @@ async fn requested_connection(
     accepter: &[(String, String)],
 ) -> String {
     let requester_vpc_id = create_vpc(router, requester_cidr).await;
-    let mut params = vec![param("VpcId", &requester_vpc_id)];
+    connection_from(router, case, &requester_vpc_id, accepter).await
+}
+
+/// One peering connection requested FROM the VPC `requester_vpc_id` names, as its id.
+async fn connection_from(
+    router: &MultiServiceRouter,
+    case: &str,
+    requester_vpc_id: &str,
+    accepter: &[(String, String)],
+) -> String {
+    let mut params = vec![param("VpcId", requester_vpc_id)];
     params.extend_from_slice(accepter);
     let (status, body) = call(router, REGION, "CreateVpcPeeringConnection", &params).await;
     assert_eq!(
@@ -330,7 +389,8 @@ struct ModifyCase {
 
 /// RULE: a modify sets the options of the side or sides the request carries options FOR — the
 /// members it names to the values it names, the members it does not name left where they
-/// stand — answers exactly those sides, and the connection is described with what it answered.
+/// stand — answers BOTH sides as they then stand, and the connection is described with what it
+/// answered.
 #[tokio::test]
 async fn a_modify_sets_the_options_of_the_sides_the_request_names() {
     let rows: &[ModifyCase] = &[
@@ -422,16 +482,17 @@ async fn a_modify_sets_the_options_of_the_sides_the_request_names() {
             "case {case:?}: expected HTTP 200, got {status} with body {body}"
         );
 
-        // What the call ANSWERED: the sides it was asked about, and only those.
+        // What the call ANSWERED: BOTH sides as they now stand, the side the request said
+        // nothing about included.
         let answered_requester = answered(case, &body, "requesterPeeringConnectionOptions");
-        let expected_requester = row.requester.map(|_| row.expected_requester);
+        let expected_requester = Some(row.expected_requester);
         assert_eq!(
             answered_requester, expected_requester,
             "case {case:?}: expected the answer to carry {expected_requester:?} for the \
              requester side, got {answered_requester:?}"
         );
         let answered_accepter = answered(case, &body, "accepterPeeringConnectionOptions");
-        let expected_accepter = row.accepter.map(|_| row.expected_accepter);
+        let expected_accepter = Some(row.expected_accepter);
         assert_eq!(
             answered_accepter, expected_accepter,
             "case {case:?}: expected the answer to carry {expected_accepter:?} for the accepter \
@@ -519,6 +580,197 @@ async fn an_option_a_request_leaves_out_keeps_the_value_it_had() {
             read,
             Some(*expected),
             "case {case:?}: expected the describe to report {expected:?}, got {read:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A side has public hostnames to resolve before the peer may resolve them
+// ---------------------------------------------------------------------------
+
+/// One row of the public-hostnames table: which pair of ranges, which of the two VPCs hands out
+/// public DNS hostnames, which side's options the request carries and which members it asks
+/// for — and whether the operation refuses it.
+struct HostnamesCase {
+    case: &'static str,
+    requester_cidr: &'static str,
+    accepter_cidr: &'static str,
+    /// Whether the requester VPC's `enableDnsHostnames` attribute is on.
+    requester_hostnames: bool,
+    /// The same for the accepter VPC.
+    accepter_hostnames: bool,
+    /// The side the request carries options for, as its request member is named.
+    side: &'static str,
+    /// The members it names inside that side's options.
+    asked: &'static [(&'static str, bool)],
+    /// Whether the call is refused because the side it names hands out no public hostnames.
+    refused: bool,
+}
+
+/// RULE: what `AllowDnsResolutionFromRemoteVpc` turns on for a side is the resolution of THAT
+/// side's own public DNS hostnames from the peer VPC — "the public DNS hostnames of instances in
+/// the specified VPC resolve to private IP addresses when queried from instances in the peer
+/// VPC" (`PeeringConnectionOptions$AllowDnsResolutionFromRemoteVpc`) — so a side whose VPC hands
+/// out no public hostnames at all is refused the option, with the VPC that hands out none named,
+/// and nothing of the connection moves. Whether the PEER hands them out decides nothing, turning
+/// the option off is never refused, and the other members of the option set are not about
+/// hostnames at all.
+#[tokio::test]
+async fn the_dns_option_needs_the_side_s_own_vpc_to_hand_out_public_hostnames() {
+    let rows: &[HostnamesCase] = &[
+        HostnamesCase {
+            case: "the DNS option on a requester that hands out no public hostnames",
+            requester_cidr: "10.200.0.0/16",
+            accepter_cidr: "10.201.0.0/16",
+            requester_hostnames: false,
+            accepter_hostnames: false,
+            side: "Requester",
+            asked: &[(DNS_OPTION, true)],
+            refused: true,
+        },
+        HostnamesCase {
+            case: "the DNS option on an accepter that hands out no public hostnames",
+            requester_cidr: "10.202.0.0/16",
+            accepter_cidr: "10.203.0.0/16",
+            requester_hostnames: false,
+            accepter_hostnames: false,
+            side: "Accepter",
+            asked: &[(DNS_OPTION, true)],
+            refused: true,
+        },
+        // The PEER's attribute decides nothing: the side that would be resolved is the one that
+        // needs hostnames of its own.
+        HostnamesCase {
+            case: "the DNS option on a side that hands out none, its peer does",
+            requester_cidr: "10.204.0.0/16",
+            accepter_cidr: "10.205.0.0/16",
+            requester_hostnames: false,
+            accepter_hostnames: true,
+            side: "Requester",
+            asked: &[(DNS_OPTION, true)],
+            refused: true,
+        },
+        HostnamesCase {
+            case: "the DNS option on a side that hands them out, its peer does not",
+            requester_cidr: "10.206.0.0/16",
+            accepter_cidr: "10.207.0.0/16",
+            requester_hostnames: true,
+            accepter_hostnames: false,
+            side: "Requester",
+            asked: &[(DNS_OPTION, true)],
+            refused: false,
+        },
+        HostnamesCase {
+            case: "the DNS option on an accepter that hands them out",
+            requester_cidr: "10.208.0.0/16",
+            accepter_cidr: "10.209.0.0/16",
+            requester_hostnames: false,
+            accepter_hostnames: true,
+            side: "Accepter",
+            asked: &[(DNS_OPTION, true)],
+            refused: false,
+        },
+        // Turning the option OFF asks for no resolution of anything, so there is nothing to
+        // have hostnames for.
+        HostnamesCase {
+            case: "the DNS option turned off on a side that hands out none",
+            requester_cidr: "10.210.0.0/16",
+            accepter_cidr: "10.211.0.0/16",
+            requester_hostnames: false,
+            accepter_hostnames: false,
+            side: "Requester",
+            asked: &[(DNS_OPTION, false)],
+            refused: false,
+        },
+        // The other members of the set are not about hostnames.
+        HostnamesCase {
+            case: "another member of the option set on a side that hands out none",
+            requester_cidr: "10.212.0.0/16",
+            accepter_cidr: "10.213.0.0/16",
+            requester_hostnames: false,
+            accepter_hostnames: false,
+            side: "Requester",
+            asked: &[(EGRESS_TO_CLASSIC_LINK_OPTION, true)],
+            refused: false,
+        },
+    ];
+
+    let (router, _engine) = super::ec2_query::emulator();
+    for row in rows {
+        let case = row.case;
+        let (id, requester_vpc_id, accepter_vpc_id) = active_connection_with_hostnames(
+            &router,
+            case,
+            (row.requester_cidr, row.requester_hostnames),
+            (row.accepter_cidr, row.accepter_hostnames),
+        )
+        .await;
+        let side_vpc_id = if row.side == "Requester" {
+            &requester_vpc_id
+        } else {
+            &accepter_vpc_id
+        };
+        let side_element = if row.side == "Requester" {
+            "requesterVpcInfo"
+        } else {
+            "accepterVpcInfo"
+        };
+
+        let params = option_params(row.side, row.asked);
+        let (status, body) = modify(&router, &id, &params).await;
+
+        if row.refused {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with body {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                DNS_HOSTNAMES_DISABLED,
+                "case {case:?}: expected the hostnames refusal, got {body}"
+            );
+            let message = error_message(&body);
+            let wanted = format!("Public Hostnames are disabled for: {side_vpc_id}");
+            assert_eq!(
+                message, wanted,
+                "case {case:?}: expected {wanted:?}, got {message:?}"
+            );
+            // Nothing was written: both sides still carry the options a connection is created
+            // with.
+            for name in ["requesterVpcInfo", "accepterVpcInfo"] {
+                let read = described_options(&router, case, &id, name).await;
+                assert_eq!(
+                    read,
+                    Some(Options::off()),
+                    "case {case:?}: expected {name} to keep the options it had, got {read:?}"
+                );
+            }
+            continue;
+        }
+
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with body {body}"
+        );
+        // What the call asked for took effect on the side it named, and is what the connection
+        // is described with.
+        let mut expected = Options::off();
+        for (member, value) in row.asked {
+            match *member {
+                DNS_OPTION => expected.dns = Some(*value),
+                EGRESS_FROM_CLASSIC_LINK_OPTION => {
+                    expected.egress_from_classic_link = Some(*value)
+                }
+                EGRESS_TO_CLASSIC_LINK_OPTION => expected.egress_to_classic_link = Some(*value),
+                other => panic!("case {case:?}: {other} is no member of the option set"),
+            }
+        }
+        let read = described_options(&router, case, &id, side_element).await;
+        assert_eq!(
+            read,
+            Some(expected),
+            "case {case:?}: expected the describe to report {expected:?} for {side_element}, got \
+             {read:?}"
         );
     }
 }
@@ -754,7 +1006,7 @@ async fn a_state_transition_refusal_names_the_move_it_attempted() {
         LifecycleCall {
             action: "RejectVpcPeeringConnection",
             attempted: VPC_PEERING_CONNECTION_STATE_REJECTED,
-            acts_on: vpc_peering_connection_awaits_acceptance,
+            acts_on: vpc_peering_connection_is_rejectable,
         },
         LifecycleCall {
             action: "DeleteVpcPeeringConnection",

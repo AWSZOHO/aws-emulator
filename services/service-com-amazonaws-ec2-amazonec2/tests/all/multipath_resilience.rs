@@ -729,13 +729,20 @@ async fn a_modify_moves_one_side_and_the_status_follows_the_pair() {
                 .map(|(member, value)| param(&format!("{side}.{member}"), value)),
         );
         let answered = ok_body(&row, &router, "ModifyVpcPeeringConnectionOptions", &params).await;
+        // The answer carries BOTH sides' options — it describes the connection, not the
+        // request — so each assertion reads the block of the side this step NAMED rather than
+        // whichever block the answer writes first.
+        let answered_document = document(&row, &answered);
+        let side_element = format!("{}{}", side[..1].to_lowercase(), &side[1..]);
+        let side_block = child(answered_document.root_element(), &side_element)
+            .unwrap_or_else(|| panic!("case {row:?}: the answer carries no {side_element}"));
         let allowed = asked
             .iter()
             .find(|(member, _)| *member == "AllowMultipathResilience")
             .map(|(_, value)| *value)
             .unwrap_or("false");
         assert_eq!(
-            element(&answered, "allowMultipathResilience").as_deref(),
+            child_text(side_block, "allowMultipathResilience").as_deref(),
             Some(allowed),
             "case {row:?}: expected the modify to answer the flag it set, got {answered}"
         );
@@ -749,7 +756,7 @@ async fn a_modify_moves_one_side_and_the_status_follows_the_pair() {
                 .unwrap_or(MULTIPATH_RESILIENCE_MODE_ALWAYS_ON)
         });
         assert_eq!(
-            element(&answered, "multipathResilienceMode").as_deref(),
+            child_text(side_block, "multipathResilienceMode").as_deref(),
             expected_mode,
             "case {row:?}: expected the mode the side then takes, got {answered}"
         );

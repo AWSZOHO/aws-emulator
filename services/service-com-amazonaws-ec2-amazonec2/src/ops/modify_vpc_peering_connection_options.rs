@@ -1,27 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVpcPeeringConnectionOptions
-//! IMPLEMENTED: sets the peering options of ONE SIDE of the peering connection the request
-//! names on the side the request carries options for, and answers each of those sides' options
-//! as they then stand. This is the ONLY file to touch for this operation.
+//! IMPLEMENTED: sets the peering options of the peering connection the request names on the
+//! side or sides the request carries options for, and answers BOTH sides' options as they then
+//! stand. This is the ONLY file to touch for this operation.
 //!
 //! ## What a call changes, and what it leaves
 //!
 //! "Modifies the VPC peering connection options on one side of a VPC peering connection" (the
 //! contract reproduced below): the request carries a set of options per side
 //! (`$RequesterPeeringConnectionOptions` / `$AccepterPeeringConnectionOptions`), and a side the
-//! request carries none for is a side it asks nothing about — nothing of it is changed and
-//! nothing of it is answered. Inside a side, an option the request names is set to the value it
-//! names and one it does not name is left where it stands, so a caller enabling DNS resolution
-//! does not turn the other options off. The change is held on the connection
+//! request carries none for is a side it asks nothing about — nothing of it is changed. Inside a
+//! side, an option the request names is set to the value it names and one it does not name is
+//! left where it stands, so a caller enabling DNS resolution does not turn the other options
+//! off. What is ANSWERED is both sides either way, the answer describing the connection rather
+//! than the request. The change is held on the connection
 //! ([`crate::state::ComAmazonawsEc2Amazonec2State::set_vpc_peering_connection_options`], the
 //! store's one writer of a side's options), which is what makes
 //! `DescribeVpcPeeringConnections` report it afterwards under that side's `PeeringOptions`.
 //!
 //! ## Whose side it is
 //!
-//! A side's options belong to the VPC on that side, so two facts of that VPC decide whether
-//! this caller may change them: "For peered VPCs in different Amazon Web Services accounts,
+//! A side's options belong to the VPC on that side, so facts of that VPC decide whether this
+//! caller may change them, and whether what it asks for can hold at all — a side that would let
+//! the peer resolve its public DNS hostnames while its VPC hands none out is refused. Of whose
+//! side it is: "For peered VPCs in different Amazon Web Services accounts,
 //! each Amazon Web Services account owner must initiate a separate request to modify the
 //! peering connection options" and "For inter-region peering connections, you must use the
 //! Region for the requester VPC to modify the requester VPC peering options and the Region for
@@ -278,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "you must use the Region for the requester VPC to modify the requester VPC
             // peering options and the Region for the accepter VPC to modify the accepter VPC
             // peering options": a side's options are the Region of that side's VPC to change.
-            let side_region = info.region.unwrap_or_default();
+            let side_region = info.region.clone().unwrap_or_default();
             if side_region != region {
                 return Err(state::vpc_peering_connection_options_wrong_region(
                     &region,
@@ -287,42 +290,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &side_region,
                 ));
             }
+            // "If true, the public DNS hostnames of instances in the specified VPC resolve to
+            // private IP addresses when queried from instances in the peer VPC"
+            // (`$AllowDnsResolutionFromRemoteVpc`): what this side would let the peer resolve
+            // is its OWN instances' public hostnames, and "this name is only available if
+            // you've enabled DNS hostnames for your VPC" (`Instance$PublicDnsName`) — so a side
+            // whose VPC hands out no public hostnames has nothing for the peer to resolve and
+            // the option is refused while that stands, read through the one reading of that
+            // attribute ([`crate::state::ComAmazonawsEc2Amazonec2State::vpc_hands_out_public_hostnames`]).
+            if asked_options.allow_dns_resolution_from_remote_vpc == Some(true) {
+                let side_vpc_id = info.vpc_id.clone().unwrap_or_default();
+                if !store.vpc_hands_out_public_hostnames(Some(&side_vpc_id)) {
+                    return Err(state::vpc_peering_connection_dns_hostnames_disabled(
+                        &side_vpc_id,
+                    ));
+                }
+            }
         }
 
         // The change itself, through the store's ONE writer of a side's options, which settles
         // what that side is described with from here on. The connection was resolved a moment
         // ago under this same lock, so the store holding none now would mean this handler
         // disagrees with itself rather than that the request was wrong.
-        let mut requester: Option<PeeringConnectionOptions> = None;
-        let mut accepter: Option<PeeringConnectionOptions> = None;
         for (side, options) in asked {
             let Some(options) = options else {
                 continue;
             };
-            let Some(set) = store.set_vpc_peering_connection_options(
-                &input.vpc_peering_connection_id,
-                side,
-                options,
-            ) else {
+            if store
+                .set_vpc_peering_connection_options(
+                    &input.vpc_peering_connection_id,
+                    side,
+                    options,
+                )
+                .is_none()
+            {
                 return Err(state::internal_error(
                     "the VPC peering connection just resolved could not be modified",
                 ));
-            };
-            // Each side's answer is kept under the side it IS, so which output member carries
-            // it is a fact of the side rather than of the order they were asked in.
-            match side {
-                VpcPeeringConnectionSide::Requester => requester = Some(set),
-                VpcPeeringConnectionSide::Accepter => accepter = Some(set),
             }
         }
 
         // "Information about the VPC peering connection options for the requester VPC" /
         // "… for the accepter VPC" (`$RequesterPeeringConnectionOptions` /
-        // `$AccepterPeeringConnectionOptions`): what the call changed, which is the side or
-        // sides it was asked about and no other.
+        // `$AccepterPeeringConnectionOptions`): BOTH sides' options as they now stand, whichever
+        // side the request carried options for — the answer describes the connection, not the
+        // request, so a caller that changed one side reads the other side's options off the same
+        // answer rather than through a follow-up describe. Each is read back off the stored side
+        // through the one crossing to the answered shape
+        // ([`crate::state::reported_peering_connection_options`]), so what this reports is what
+        // `DescribeVpcPeeringConnections` reports from here on.
+        let reported = |side| {
+            state::reported_peering_connection_options(
+                &store
+                    .vpc_peering_connection_vpc_info(&input.vpc_peering_connection_id, side)
+                    .and_then(|info| info.peering_options)
+                    .unwrap_or_else(state::vpc_peering_connection_default_options),
+            )
+        };
         Ok(ModifyVpcPeeringConnectionOptionsOutput {
-            accepter_peering_connection_options: accepter,
-            requester_peering_connection_options: requester,
+            accepter_peering_connection_options: Some(reported(
+                VpcPeeringConnectionSide::Accepter,
+            )),
+            requester_peering_connection_options: Some(reported(
+                VpcPeeringConnectionSide::Requester,
+            )),
         })
     }
 }

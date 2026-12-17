@@ -15,8 +15,9 @@
 //!   `true`. `DescribeVpcPeeringConnections` reads every one of those facts back.
 //! * Over the WHOLE modelled `VpcPeeringConnectionStateReasonCode` catalog, a request that is
 //!   still waiting — the one on its way in included, so a rejection issued straight after the
-//!   create is served — is refused by the accepter, and every other state is answered with the
-//!   code EC2 words the peering lifecycle's refusals in, with nothing written.
+//!   create is served — is refused by the accepter, a request ALREADY refused is answered on the
+//!   state it is already in, and every other state is answered with the code EC2 words the
+//!   peering lifecycle's refusals in, with nothing written.
 //! * A rejection is the ACCEPTER's answer, so a connection whose accepter VPC belongs to
 //!   another account, and one rejected outside the accepter's Region, are both refused and the
 //!   request is left waiting.
@@ -45,9 +46,9 @@ use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, INVALID_STATE_TRANSITION,
     INVALID_VPC_PEERING_CONNECTION_ID_MALFORMED, INVALID_VPC_PEERING_CONNECTION_ID_NOT_FOUND,
     ROUTE_STATE_ACTIVE, ROUTE_STATE_BLACKHOLE, TRANSITION_DELAY,
-    VPC_PEERING_CONNECTION_ALREADY_EXISTS, VPC_PEERING_CONNECTION_REJECTED_MESSAGE,
+    VPC_PEERING_CONNECTION_ALREADY_EXISTS,
     VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE, VPC_PEERING_CONNECTION_STATE_REJECTED,
-    vpc_peering_connection_awaits_acceptance,
+    vpc_peering_connection_is_rejectable, vpc_peering_rejected_message,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -305,6 +306,12 @@ async fn reject(router: &MultiServiceRouter, id: &str) -> (u16, String) {
     reject_in(router, REGION, id, false).await
 }
 
+/// The sentence a refused request is reported with, naming the account that refused it — the
+/// owner of the accepter VPC, which is this emulator's own account for every row here.
+fn rejected_message() -> String {
+    vpc_peering_rejected_message(engine::emulator_account_id())
+}
+
 /// The `return` member of a rejection's answer.
 fn returned(case: &str, body: &str) -> String {
     element(body, "return")
@@ -403,7 +410,7 @@ async fn a_rejection_of_a_waiting_request_records_rejected_and_round_trips() {
             (code.as_str(), message.as_deref()),
             (
                 VPC_PEERING_CONNECTION_STATE_REJECTED,
-                Some(VPC_PEERING_CONNECTION_REJECTED_MESSAGE)
+                Some(rejected_message().as_str())
             ),
             "case {name:?}: expected the stored request refused, got {code:?} / {message:?}"
         );
@@ -425,7 +432,7 @@ async fn a_rejection_of_a_waiting_request_records_rejected_and_round_trips() {
             Reported {
                 id: id.clone(),
                 status_code: VPC_PEERING_CONNECTION_STATE_REJECTED.to_string(),
-                status_message: Some(VPC_PEERING_CONNECTION_REJECTED_MESSAGE.to_string()),
+                status_message: Some(rejected_message()),
                 expiration_time: None,
             },
             "case {name:?}: expected the describe to report the refused request, got \
@@ -442,8 +449,9 @@ async fn a_rejection_of_a_waiting_request_records_rejected_and_round_trips() {
 /// (`RejectVpcPeeringConnection`). Every member of the modelled
 /// `VpcPeeringConnectionStateReasonCode` catalog is a row: a request still WAITING — the one on
 /// its way in included, which is the state the create's own answer reports — is refused by the
-/// accepter, and every other state is answered with the code EC2 words the peering lifecycle's
-/// refusals in, naming the connection and the state it IS in, with nothing written.
+/// accepter, a request already refused is answered on the state it is already in, and every
+/// other state is answered with the code EC2 words the peering lifecycle's refusals in, naming
+/// the connection and the state it IS in, with nothing written.
 #[tokio::test]
 async fn a_rejection_is_served_for_a_waiting_request_and_refused_for_every_other_state() {
     let (router, engine) = super::ec2_query::emulator();
@@ -466,7 +474,7 @@ async fn a_rejection_is_served_for_a_waiting_request_and_refused_for_every_other
         let before = described(code, &router, &id).await;
         let (status, body) = reject(&router, &id).await;
 
-        if vpc_peering_connection_awaits_acceptance(Some(code)) {
+        if vpc_peering_connection_is_rejectable(Some(code)) {
             served += 1;
             assert_eq!(
                 status, 200,
@@ -477,10 +485,15 @@ async fn a_rejection_is_served_for_a_waiting_request_and_refused_for_every_other
                 "true",
                 "case {code:?}: expected the rejection to answer true, got {body}"
             );
-            let (stored, _message) = stored_status(&engine, &id);
+            let (stored, message) = stored_status(&engine, &id);
             assert_eq!(
-                stored, VPC_PEERING_CONNECTION_STATE_REJECTED,
-                "case {code:?}: a waiting request is recorded as refused, got {stored:?}"
+                (stored.as_str(), message.as_deref()),
+                (
+                    VPC_PEERING_CONNECTION_STATE_REJECTED,
+                    Some(rejected_message().as_str())
+                ),
+                "case {code:?}: a request a rejection answers is recorded as refused, got \
+                 {stored:?} / {message:?}"
             );
             continue;
         }
@@ -516,6 +529,75 @@ async fn a_rejection_is_served_for_a_waiting_request_and_refused_for_every_other
         VPC_PEERING_CONNECTION_STATE_REASON_CODE_VALUES.len(),
         "every state of the catalog is a row"
     );
+}
+
+/// RULE: a request already in `rejected` is in the very state a rejection asks it to reach, so a
+/// rejection repeated on it asks for nothing that does not already hold: it is answered `true`
+/// and leaves the connection exactly as the first one left it. The rows differ in how many
+/// rejections in a row the request is sent, which is what a client retrying a call does.
+#[tokio::test]
+async fn a_rejection_repeated_on_a_refused_request_is_answered_and_changes_nothing() {
+    let (router, engine) = super::ec2_query::emulator();
+
+    for (name, rejections) in [("rejected twice", 2usize), ("rejected four times", 4)] {
+        let id = peering_between_fresh_vpcs(
+            &router,
+            &format!("10.{}.0.0/16", 200 + rejections),
+            &format!("10.{}.0.0/16", 210 + rejections),
+        )
+        .await;
+        poll_until_state(
+            name,
+            &router,
+            &id,
+            VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE,
+        )
+        .await;
+
+        let mut recorded: Option<Reported> = None;
+        for attempt in 1..=rejections {
+            let case = format!("{name}: rejection {attempt}");
+            let (status, body) = reject(&router, &id).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200, got {status} with body {body}"
+            );
+            assert_eq!(
+                returned(&case, &body),
+                "true",
+                "case {case:?}: expected the rejection to answer true, got {body}"
+            );
+            let seen = described(&case, &router, &id).await;
+            assert_eq!(
+                (seen.status_code.as_str(), seen.status_message.as_deref()),
+                (
+                    VPC_PEERING_CONNECTION_STATE_REJECTED,
+                    Some(rejected_message().as_str())
+                ),
+                "case {case:?}: expected the refused request to be reported as refused, got \
+                 {seen:?}"
+            );
+            if let Some(first) = &recorded {
+                assert_eq!(
+                    &seen, first,
+                    "case {case:?}: a repeated rejection must leave the connection the first one \
+                     left, got {seen:?}"
+                );
+            } else {
+                recorded = Some(seen);
+            }
+            let (has_expiry, owed) = stored_expiry_and_owed_move(&engine, &id);
+            assert!(
+                !has_expiry,
+                "case {case:?}: a request nothing can accept any more must carry no expiry"
+            );
+            assert_eq!(
+                owed, None,
+                "case {case:?}: a refused request is answered, so the clock owes it nothing, got \
+                 {owed:?}"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
