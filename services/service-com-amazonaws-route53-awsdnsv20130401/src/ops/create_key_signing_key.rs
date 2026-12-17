@@ -96,7 +96,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::signing_key::{self, INVALID_KEY_SIGNING_KEY_STATUS_MESSAGE};
+use crate::state::signing_key;
 use crate::state::{
     no_such_hosted_zone, normalize_zone_id, now_millis, resource_location, zone_dnssec_support,
     MAX_KEY_SIGNING_KEYS_PER_ZONE, SIGNING_KEY_STATUS_ACTIVE, SIGNING_KEY_STATUS_INACTIVE,
@@ -238,12 +238,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A status the request ASKED for that is not one a key can be created in
+        // is a fault of that field, so the refusal states the value that arrived
+        // and the statuses this operation accepts instead of the error shape's
+        // documentation sentence, which is about a key ANOTHER request left in
+        // error (`signing_key::invalid_created_key_signing_key_status`).
         if !CREATABLE_STATUSES.contains(&input.status.as_str()) {
             return Err(
                 CreateKeySigningKeyErrorModeled::InvalidKeySigningKeyStatus(
-                    InvalidKeySigningKeyStatus {
-                        message: Some(INVALID_KEY_SIGNING_KEY_STATUS_MESSAGE.to_string()),
-                    },
+                    signing_key::invalid_created_key_signing_key_status(
+                        &input.status,
+                        &CREATABLE_STATUSES,
+                    ),
                 )
                 .into(),
             );

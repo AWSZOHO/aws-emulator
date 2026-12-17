@@ -108,9 +108,9 @@
 use super::types::*;
 
 use crate::state::{
-    hosted_zone_not_found, normalize_zone_id, resource_location, StoredDelegationSet,
-    DELEGATION_SET_ALREADY_CREATED_MESSAGE, DELEGATION_SET_ALREADY_REUSABLE_MESSAGE,
-    MAX_REUSABLE_DELEGATION_SETS,
+    decodes_as_a_hosted_zone_id, hosted_zone_not_found, invalid_hosted_zone_id, normalize_zone_id,
+    resource_location, StoredDelegationSet, DELEGATION_SET_ALREADY_CREATED_MESSAGE,
+    DELEGATION_SET_ALREADY_REUSABLE_MESSAGE, MAX_REUSABLE_DELEGATION_SETS,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -241,6 +241,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name_servers = match requested_zone.as_deref() {
             None => store.mint_name_servers(),
             Some(requested) => {
+                // An id is DECODED before any zone is looked up under it: a string
+                // that is no hosted zone identifier at all identifies nothing to
+                // look up, and the two answers mean different things to a caller —
+                // this one says the id itself has to be corrected, the not-found
+                // below says a well-formed id names no zone of the account (see
+                // `crate::state::decodes_as_a_hosted_zone_id`). Both are HTTP 400
+                // here; only the code and the sentence differ.
+                if !decodes_as_a_hosted_zone_id(requested) {
+                    return Err(CreateReusableDelegationSetErrorModeled::InvalidArgument(
+                        invalid_hosted_zone_id(requested),
+                    )
+                    .into());
+                }
                 // The caller may pass the bare id or the `/hostedzone/`-prefixed
                 // `Id` a hosted-zone response handed it back; both name the same
                 // zone.

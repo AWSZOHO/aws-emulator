@@ -173,7 +173,7 @@ use crate::ops::types::shared_types::{
     DelegationSet, HealthCheck,
     HealthCheckConfig, HostedZoneConfig, HostedZoneFeatures, NoSuchChange,
     HealthCheckObservation, HostedZone,
-    InvalidInput,
+    InvalidArgument, InvalidInput,
     InvalidPaginationToken, InvalidTrafficPolicyDocument, KeySigningKey, NoSuchCidrCollectionException,
     NoSuchDelegationSet,
     NoSuchHealthCheck, NoSuchHealthCheckSource, NoSuchHostedZone, NoSuchTrafficPolicy,
@@ -3758,11 +3758,19 @@ pub fn dns_name_fault(name: &str) -> Option<DnsNameFault> {
 /// data of a `CNAME`, `NS` or `PTR` record set, and the `DNSName` a listing is
 /// positioned at — so one broken rule of the domain-name format is stated
 /// identically whichever operation was asked to accept the name.
+///
+/// The PROBLEM TOKEN in front of the parenthesised sentence is the only
+/// machine-readable part of the clause — the prose beside it says the same thing
+/// in words — so each token is the one this API publishes for that rule rather
+/// than a restatement of the sentence: a whole name past its bound is
+/// `DomainNameTooLong`, a label past its own is `DomainLabelTooLong`, and a label
+/// with no octets is `DomainLabelEmpty`. A caller branching on the token sees an
+/// unrecognised failure if any of them is spelled otherwise.
 pub fn dns_name_fault_clause(fault: DnsNameFault) -> &'static str {
     match fault {
         DnsNameFault::EmptyLabel => "DomainLabelEmpty (Domain label is empty)",
         DnsNameFault::LabelTooLong(_) => "DomainLabelTooLong (Domain label is too long)",
-        DnsNameFault::NameTooLong(_) => "DomainTooLong (Domain name is too long)",
+        DnsNameFault::NameTooLong(_) => "DomainNameTooLong (Domain name is too long)",
     }
 }
 
@@ -3776,8 +3784,14 @@ pub fn dns_name_fault_clause(fault: DnsNameFault) -> &'static str {
 /// about the whole name — its total length, or a name with no labels to spell a
 /// component with — is broken by the name itself, so the name is what is quoted.
 ///
-/// The label is reported in the OCTETS it spells ([`dns_labels`]), so a label
-/// written with presentation escape codes is quoted as the label it spells.
+/// Quoted AS THE RULE MEASURED IT, which is why neither is the request's text
+/// verbatim: a label is reported in the OCTETS it spells ([`dns_labels`]), so a
+/// label written with presentation escape codes is quoted as the label it spells,
+/// and a name past the whole-name bound is reported as the name those octets were
+/// counted over ([`canonical_dns_name`]) without the root dot that terminates the
+/// stored form, since the bound is measured on the parsed name and not on its
+/// spelling. A name with a label of no octets PARSES to nothing to measure, so it
+/// is quoted as it arrived.
 pub fn dns_name_fault_subject(name: &str, fault: DnsNameFault) -> String {
     match fault {
         DnsNameFault::LabelTooLong(_) => dns_labels(name)
@@ -3785,7 +3799,10 @@ pub fn dns_name_fault_subject(name: &str, fault: DnsNameFault) -> String {
             .find(|label| label.len() > MAX_DNS_LABEL_OCTETS)
             .map(|label| String::from_utf8_lossy(&label).into_owned())
             .unwrap_or_else(|| name.to_string()),
-        DnsNameFault::NameTooLong(_) | DnsNameFault::EmptyLabel => name.to_string(),
+        DnsNameFault::NameTooLong(_) => canonical_dns_name(name)
+            .trim_end_matches('.')
+            .to_string(),
+        DnsNameFault::EmptyLabel => name.to_string(),
     }
 }
 
@@ -3801,13 +3818,14 @@ pub fn dns_name_fault_subject(name: &str, fault: DnsNameFault) -> String {
 /// whole-name lengths, and a label with no octets at all.
 ///
 /// The sentence states the rule that was broken ([`dns_name_fault_clause`]) and
-/// quotes the name that broke it verbatim from the request, so it is built
-/// wholly from the request.
+/// quotes what broke it as that rule measured it ([`dns_name_fault_subject`]), so
+/// it is built wholly from the request.
 pub fn invalid_domain_name_message(name: &str) -> Option<String> {
     let fault = dns_name_fault(name)?;
     Some(format!(
-        "FATAL problem: {} encountered with '{name}'",
-        dns_name_fault_clause(fault)
+        "FATAL problem: {} encountered with '{}'",
+        dns_name_fault_clause(fault),
+        dns_name_fault_subject(name, fault)
     ))
 }
 
@@ -4619,6 +4637,81 @@ pub fn no_such_hosted_zone(requested_id: &str) -> NoSuchHostedZone {
 pub fn hosted_zone_not_found(requested_id: &str) -> HostedZoneNotFound {
     HostedZoneNotFound {
         message: Some(missing_hosted_zone_message(requested_id)),
+    }
+}
+
+/// The most characters a hosted zone id carries after its leading `Z`.
+///
+/// A zone id is an ENCODED identifier rather than free text: Route 53 decodes it
+/// back to the zone it stands for, and a string that is no such encoding decodes
+/// to nothing at all — which is a different answer from an id that decodes and
+/// names no zone (see [`decodes_as_a_hosted_zone_id`]).
+///
+/// WHAT THIS WIDTH IS, and what it is not. The real decode is a keyed one — the
+/// service's own refusal calls an id it cannot read "not a valid encrypted
+/// identifier" — so whether a given string decodes is a fact of a key this
+/// emulator does not hold and cannot reproduce. What this emulator holds instead
+/// is its own identifier space: ids it issued, of the width its own encoding
+/// produces ([`mint_zone_id`]), so the width is this emulator's stand-in for that
+/// decode. It is reference data about the identifier FORMAT rather than anything
+/// the model carries — the model bounds the FIELD (`ResourceId` is
+/// `@length 0..32`, `smithy_query(query="shape",shape="ResourceId")`) and says
+/// nothing about the encoding — and it is read off the two answers this API gives
+/// either side of it: an id of this payload width is reported as a zone that was
+/// not found, and a wider one as an id that is not a valid identifier. That is
+/// the same way the other reference data of this service is stated (see
+/// `crate::service::STATED_VALUE_ORDERS`).
+///
+/// The consequence to know: a string a keyed decode would read, but whose width
+/// this encoding does not produce, is reported here as no identifier rather than
+/// as a zone that was not found. A stand-in for a key can only be as faithful as
+/// the answers it was read from; the alternative — treating every id as
+/// decodable — loses the distinction the two error codes exist to make.
+const MAX_ZONE_ID_PAYLOAD: usize = 16;
+
+/// The character a hosted zone id starts with, which every id this service mints
+/// and every id Route 53 reports carries.
+const ZONE_ID_PREFIX: char = 'Z';
+
+/// Whether `id` DECODES as a hosted zone identifier at all — the question Route 53
+/// answers before it looks a zone up.
+///
+/// An identifier of this API is the leading [`ZONE_ID_PREFIX`] followed by at most
+/// [`MAX_ZONE_ID_PAYLOAD`] characters of the alphabet this service's ids are drawn
+/// from (uppercase letters and digits, [`IdMinter::ALPHABET`]). A string outside
+/// that form is not an identifier that was ever issued, so nothing can be looked
+/// up under it; one INSIDE it may still name no zone, which is the not-found the
+/// zone lookup reports.
+///
+/// Asked of the BARE id ([`normalize_zone_id`]), because the `/hostedzone/`-prefixed
+/// spelling a response hands back names the same zone.
+pub fn decodes_as_a_hosted_zone_id(id: &str) -> bool {
+    let bare = normalize_zone_id(id);
+    let Some(payload) = bare.strip_prefix(ZONE_ID_PREFIX) else {
+        return false;
+    };
+    !payload.is_empty()
+        && payload.chars().count() <= MAX_ZONE_ID_PAYLOAD
+        && payload
+            .bytes()
+            .all(|byte| IdMinter::ALPHABET.contains(&byte))
+}
+
+/// The modelled `InvalidArgument` (HTTP 400) for a `HostedZoneId` that is no
+/// hosted zone identifier at all ([`decodes_as_a_hosted_zone_id`]).
+///
+/// A caller branches on the two codes differently: this one says the id it holds
+/// is not a well-formed Route 53 zone id, so the INPUT has to be corrected, while
+/// [`hosted_zone_not_found`] says a well-formed id names nothing, so the zone has
+/// to be created — or the request abandoned. REQUEST-DERIVED: the sentence quotes
+/// the id that could not be decoded, bare, as every other zone refusal of this
+/// service reports it.
+pub fn invalid_hosted_zone_id(requested_id: &str) -> InvalidArgument {
+    InvalidArgument {
+        message: Some(format!(
+            "\"{}\" is not a valid hosted zone id. is not a valid encrypted identifier",
+            normalize_zone_id(requested_id)
+        )),
     }
 }
 

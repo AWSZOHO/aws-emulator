@@ -397,9 +397,14 @@ async fn an_id_or_version_the_store_does_not_hold_is_refused() {
 #[tokio::test]
 async fn an_input_outside_the_modelled_bounds_never_reaches_the_store() {
     // The published bounds of `TrafficPolicyVersion` (1..1000) and of
-    // `TrafficPolicyComment` (0..1024): one step past either is refused with
-    // HTTP 400 before the handler, and the versions the policy holds are left
-    // as they were.
+    // `TrafficPolicyComment` (0..1024): one step past either is refused before
+    // anything is written, and the versions the policy holds are left as they
+    // were. The two are refused by DIFFERENT layers, which is what each row's
+    // status states: the comment travels in the request BODY, so the request
+    // schema refuses it while the body is parsed (HTTP 400, see
+    // `request_schema_facets`), while the version is the half of the policy's
+    // address the lookup matches versions against, so it is answered by that
+    // lookup (HTTP 404, see `traffic_policy_version_lookup_order`).
     let router = router();
     let held = held_policy(&router, "bounds").await;
 
@@ -408,24 +413,27 @@ async fn an_input_outside_the_modelled_bounds_never_reaches_the_store() {
             "a version below the modelled minimum",
             (VERSION_MIN - 1).to_string(),
             "a comment for an impossible version".to_string(),
+            404,
         ),
         (
             "a version above the modelled maximum",
             (VERSION_MAX + 1).to_string(),
             "a comment for an impossible version".to_string(),
+            404,
         ),
         (
             "a comment one character past the modelled maximum",
             VERSION_MIN.to_string(),
             "c".repeat(COMMENT_MAX_LEN + 1),
+            400,
         ),
     ];
 
-    for (case, version, comment) in &rows {
+    for (case, version, comment, status) in &rows {
         let reply = update_comment(&router, &held.id, version, comment).await;
         assert_eq!(
-            reply.status, 400,
-            "case {case:?}: expected HTTP 400 for an input outside the modelled bounds, \
+            reply.status, *status,
+            "case {case:?}: expected HTTP {status} for an input outside the modelled bounds, \
              got {} with body {}",
             reply.status, reply.body
         );

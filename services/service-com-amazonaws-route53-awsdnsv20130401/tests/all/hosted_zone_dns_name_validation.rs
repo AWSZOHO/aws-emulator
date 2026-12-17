@@ -64,6 +64,12 @@ struct FaultRow {
     name: String,
     /// The `<rule>` clause the refusal names.
     rule: &'static str,
+    /// What the refusal quotes as the thing that broke the rule: the name as the
+    /// broken rule MEASURED it. A rule about one label quotes that label, and the
+    /// whole-name bound is measured on the PARSED name — the one whose octets it
+    /// counts — which is the submitted name without the root dot that terminates
+    /// the stored form.
+    subject: String,
 }
 
 /// Every malformed name the rows below submit to both operations.
@@ -73,36 +79,47 @@ fn fault_rows() -> Vec<FaultRow> {
             case: "an empty label in the middle of the name",
             name: "bad..example.com".to_string(),
             rule: "DomainLabelEmpty (Domain label is empty)",
+            subject: "bad..example.com".to_string(),
         },
         FaultRow {
             case: "an empty label at the front of the name",
             name: ".example.com".to_string(),
             rule: "DomainLabelEmpty (Domain label is empty)",
+            subject: ".example.com".to_string(),
         },
         FaultRow {
             case: "an empty label past the root dot",
             name: "example.com..".to_string(),
             rule: "DomainLabelEmpty (Domain label is empty)",
+            subject: "example.com..".to_string(),
         },
         FaultRow {
             case: "three dots in a row, which spell two empty labels",
             name: "a...b.example.com".to_string(),
             rule: "DomainLabelEmpty (Domain label is empty)",
+            subject: "a...b.example.com".to_string(),
         },
         FaultRow {
             case: "a label one octet past the published maximum",
             name: format!("{}.example.com", label(MAX_LABEL_OCTETS + 1)),
             rule: "DomainLabelTooLong (Domain label is too long)",
+            subject: label(MAX_LABEL_OCTETS + 1),
         },
         FaultRow {
             case: "a label far past the published maximum",
             name: format!("{}.example.com", label(200)),
             rule: "DomainLabelTooLong (Domain label is too long)",
+            subject: label(200),
         },
         FaultRow {
             case: "a name one octet past the published maximum",
             name: name_of_octets(MAX_NAME_OCTETS + 1),
-            rule: "DomainTooLong (Domain name is too long)",
+            rule: "DomainNameTooLong (Domain name is too long)",
+            // The parsed name: the submitted one carries the root dot, which the
+            // bound counts and the quoted name does not carry.
+            subject: name_of_octets(MAX_NAME_OCTETS + 1)
+                .trim_end_matches('.')
+                .to_string(),
         },
     ]
 }
@@ -120,8 +137,8 @@ fn message_of(reply: &Reply, case: &str) -> String {
         .to_string()
 }
 
-/// Assert `reply` is the domain-name refusal for `name`, stating `rule`.
-fn assert_refused(reply: &Reply, case: &str, name: &str, rule: &str) {
+/// Assert `reply` is the domain-name refusal for `subject`, stating `rule`.
+fn assert_refused(reply: &Reply, case: &str, subject: &str, rule: &str) {
     assert_eq!(
         reply.status, 400,
         "case {case:?}: expected HTTP 400, got {} with body {}",
@@ -134,7 +151,7 @@ fn assert_refused(reply: &Reply, case: &str, name: &str, rule: &str) {
         reply.body
     );
     let got = message_of(reply, case);
-    let expected = format!("FATAL problem: {rule} encountered with '{name}'");
+    let expected = format!("FATAL problem: {rule} encountered with '{subject}'");
     assert_eq!(
         got, expected,
         "case {case:?}: expected message {expected:?}, got {got:?}"
@@ -183,7 +200,7 @@ async fn a_malformed_dnsname_is_refused_by_the_listing() {
 
     for row in fault_rows() {
         let reply = list_by_name(&router, Some(&row.name), None, None).await;
-        assert_refused(&reply, row.case, &row.name, row.rule);
+        assert_refused(&reply, row.case, &row.subject, row.rule);
         // A refusal positions no page at all.
         assert!(
             reply.all("HostedZone/Id").is_empty(),
@@ -217,7 +234,7 @@ async fn a_malformed_name_is_refused_by_the_create() {
 
     for (index, row) in fault_rows().iter().enumerate() {
         let reply = create_zone(&router, &row.name, &format!("dns-name-create-{index}")).await;
-        assert_refused(&reply, row.case, &row.name, row.rule);
+        assert_refused(&reply, row.case, &row.subject, row.rule);
         assert!(
             reply.first("HostedZone/Id").is_none(),
             "case {:?}: a refused create answers no zone; body {}",

@@ -480,8 +480,8 @@ async fn another_refusal_of_the_same_operations_still_states_its_message() {
     // so every OTHER refusal the same operations answer still says why. The rows
     // span a refusal of each remaining class these operations model: a hosted
     // zone that does not exist, a document the published format does not define,
-    // a version traffic policy instances were created from, and an input outside
-    // the model's own bounds.
+    // a version traffic policy instances were created from, and a value the
+    // request schema refuses while it parses the body.
     let router = router();
     let zone = create_zone_ok(&router, "example.com", "ref-other-refusals").await;
     let policy = policy_id(&router, "other-refusals").await;
@@ -517,9 +517,9 @@ async fn another_refusal_of_the_same_operations_still_states_its_message() {
             delete_policy(&router, &policy, "1").await,
         ),
         (
-            "GetTrafficPolicy with a version outside the modelled range",
+            "UpdateTrafficPolicyComment with a comment past its type's bound",
             "InvalidInput",
-            get_policy(&router, &policy, "0").await,
+            update_comment(&router, &policy, "1", &"c".repeat(1025)).await,
         ),
     ];
 

@@ -654,8 +654,10 @@ async fn an_id_or_version_the_store_does_not_hold_is_refused() {
     let held = policy_of(&created, "the only policy");
 
     // Both halves of `(Id, Version)` address the policy, so either half naming
-    // something the store does not hold is the same refusal; a version outside
-    // the modelled range never reaches the handler at all.
+    // something the store does not hold is the same refusal — a version outside
+    // the modelled range included, because the version is the half of the address
+    // the lookup matches versions against rather than a field the request's shape
+    // bounds (`traffic_policy_version_lookup_order` owns that rule).
     let rows = [
         (
             "an id no policy carries",
@@ -682,15 +684,15 @@ async fn an_id_or_version_the_store_does_not_hold_is_refused() {
             "a version below the modelled minimum",
             held.id.clone(),
             (VERSION_MIN - 1).to_string(),
-            400,
-            "",
+            404,
+            "NoSuchTrafficPolicy",
         ),
         (
             "a version above the modelled maximum",
             held.id.clone(),
             (VERSION_MAX + 1).to_string(),
-            400,
-            "",
+            404,
+            "NoSuchTrafficPolicy",
         ),
     ];
 

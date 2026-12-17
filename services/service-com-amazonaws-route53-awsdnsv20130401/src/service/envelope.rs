@@ -201,6 +201,26 @@ impl<Eng: Send + Sync + 'static> Route53Definition<Eng> {
     }
 }
 
+/// Forget what this endpoint judged about the signature of the request it was serving.
+///
+/// The verdict is a note about ONE request ([`super::sigv4_verification`]), read by the
+/// two seams that state how that request is authenticated — the routing table this
+/// definition hands the framework and [`ErrorEnvelope::auth_schemes`] — and both of them
+/// are read BEFORE a request is dispatched. So every exit a request can leave by has to
+/// clear it, or a request answered without reaching a dispatch at all would leave the note
+/// behind for the next request on this thread, which would then be admitted with no scheme
+/// to authenticate it under. The dispatch path clears it at the far end of the dispatch
+/// that recorded it ([`ErrorEnvelope::run`]); the three renderers below are the other
+/// exits, each of which answers a request the dispatch path never reaches, so each clears
+/// it on the way out too.
+///
+/// Clearing here cannot withhold the verdict from the decision it exists for: these
+/// renderers answer a request the framework has already admitted or already refused, which
+/// is past the point where either seam is read.
+fn forget_the_verdict() {
+    crate::service::sigv4_verification::forget();
+}
+
 impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<Eng> {
     fn identity(&self) -> &ServiceIdentity {
         self.entry.identity()
@@ -224,6 +244,7 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<E
     }
 
     fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
+        forget_the_verdict();
         finished(self.entry.routing_error_response(req))
     }
 
@@ -232,6 +253,7 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<E
         error: aws_smithy_schema_server::ProtocolError,
         req: &RtRequest,
     ) -> RtResponse {
+        forget_the_verdict();
         finished(self.entry.framework_error_response(error, req))
     }
 
@@ -241,6 +263,7 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<E
         chosen: Option<smithy_server_runtime::Refused>,
         req: &RtRequest,
     ) -> RtResponse {
+        forget_the_verdict();
         finished(ErasedServiceDefinition::refusal_response(
             &self.entry,
             error,
@@ -323,6 +346,14 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             if let Some(refused) = crate::service::xml_schema::refusal(svc, req) {
                 return refused;
             }
+            // The pagination token of a CIDR collection listing is held to the length
+            // those APIs accept, which is narrower than the length their model declares
+            // for the field: a token inside the field bound that those APIs still do not
+            // accept would otherwise reach a handler with the request already read (see
+            // `pagination_token_bound`).
+            if let Some(refused) = crate::service::pagination_token_bound::refusal(svc, req) {
+                return refused;
+            }
             // A key-signing key is addressed by `(HostedZoneId, Name)`, and Route 53 resolves
             // the ZONE half of that address before it holds the rest of the request to its
             // shape: a request naming a zone that does not exist is told THAT, whatever its
@@ -330,6 +361,17 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             // whose zone exists, and one whose own zone id breaks its bound — is handed on.
             if let Some(refused) =
                 crate::service::key_signing_key_address::refusal(&*self.engine, svc, req)
+            {
+                return finished(refused);
+            }
+            // A traffic policy version is addressed by `(Id, Version)`, and Route 53
+            // resolves that address before it holds the rest of the request to its
+            // shape: a request naming a version the addressed policy does not hold is
+            // told THAT, whatever number it names (see
+            // `traffic_policy_version_address`, which states the rule it shares with the
+            // key-signing key's address).
+            if let Some(refused) =
+                crate::service::traffic_policy_version_address::refusal(&*self.engine, svc, req)
             {
                 return finished(refused);
             }

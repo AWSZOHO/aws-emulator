@@ -83,4 +83,59 @@ mod tests {
         forget();
         assert!(!verified_here(), "the verdict must be forgotten at the end of a dispatch");
     }
+
+    /// EVERY exit a request can leave this endpoint by forgets the verdict, not only the
+    /// dispatch: a request answered by one of the renderers that never reaches a dispatch —
+    /// one that names no modelled operation, one whose transport failed, and one the
+    /// boundary refused — must leave the note behind cleared, or the next request on this
+    /// thread would be served with no scheme to authenticate it under.
+    ///
+    /// The rows are the three renderers; each is asked with the verdict set, and each must
+    /// clear it.
+    #[test]
+    fn every_exit_of_a_request_forgets_the_verdict() {
+        use ::aws_smithy_runtime_api::http::Request as RtRequest;
+        use ::aws_smithy_types::body::SdkBody;
+        use ::smithy_server_runtime::ErasedServiceDefinition as _;
+
+        let definition = crate::service::envelope::Route53Definition::new(::std::sync::Arc::new(
+            ::engine::InMemoryEngine::new(),
+        ));
+        let request = || {
+            let mut req = RtRequest::new(SdkBody::empty());
+            req.set_method("GET").expect("the method must be valid");
+            req.set_uri("/2013-04-01/hostedzone")
+                .expect("the uri must be valid");
+            req
+        };
+
+        let exits: [(&str, &dyn Fn()); 3] = [
+            ("a request naming no modelled operation", &|| {
+                let _ = definition.routing_error_response(&request());
+            }),
+            ("a transport-level failure", &|| {
+                let _ = definition.framework_error_response(
+                    ::aws_smithy_schema_server::ProtocolError::Invalid(Vec::new()),
+                    &request(),
+                );
+            }),
+            ("a refusal the boundary made", &|| {
+                let _ = definition.refusal_response(
+                    ::aws_smithy_schema_server::ProtocolError::Invalid(Vec::new()),
+                    None,
+                    &request(),
+                );
+            }),
+        ];
+
+        for (case, answered) in exits {
+            VERIFIED_HERE.with(|note| note.set(true));
+            answered();
+            assert!(
+                !verified_here(),
+                "case {case:?}: the verdict must be forgotten on every exit, so the next \
+                 request is held to the schemes its operation declares"
+            );
+        }
+    }
 }

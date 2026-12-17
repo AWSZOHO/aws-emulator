@@ -67,9 +67,21 @@ pub mod endpoint_claim;
 pub mod deletion_protection;
 
 /// The request-schema check every request this service serves passes through
-/// before it is read: an element whose accepted values the schema enumerates is
-/// held to that set.
+/// before it is read: an element whose accepted values the schema enumerates, or
+/// whose type bounds its length or fixes its shape, is held to that facet.
 pub mod xml_schema;
+
+/// The length of pagination token the CIDR collection listings ACCEPT, which the
+/// model does not record: a token past it is refused before the request is read.
+pub mod pagination_token_bound;
+
+/// The rule both of this service's composite-ADDRESS seams implement: the address is
+/// resolved before the request's own shape is enforced on its parts.
+pub mod resource_address;
+
+/// The answer a traffic policy VERSION's address gives, for a version the constraint
+/// walk would refuse before the lookup ever ran.
+pub mod traffic_policy_version_address;
 
 /// The field a refusal of a tag operation's resource id is stated at: the id field of
 /// the resource TYPE the request names, rather than the path the framework walked to

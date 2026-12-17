@@ -2035,7 +2035,7 @@ async fn a_record_sets_name_must_be_a_usable_domain_name() {
     // format's own ("The maximum length of each label is 63 characters", "The
     // total DNS name can't exceed 255 characters").
     const LABEL_TOO_LONG: &str = "DomainLabelTooLong (Domain label is too long)";
-    const NAME_TOO_LONG: &str = "DomainTooLong (Domain name is too long)";
+    const NAME_TOO_LONG: &str = "DomainNameTooLong (Domain name is too long)";
     const LABEL_EMPTY: &str = "DomainLabelEmpty (Domain label is empty)";
 
     let at_bound = "b".repeat(63);

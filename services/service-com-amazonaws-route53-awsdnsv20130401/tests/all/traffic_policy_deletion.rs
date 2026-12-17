@@ -620,13 +620,14 @@ async fn an_id_or_version_the_account_does_not_hold_is_refused() {
 }
 
 #[tokio::test]
-async fn a_version_outside_the_modelled_range_is_refused_before_the_handler() {
+async fn a_version_outside_the_modelled_range_is_answered_by_the_lookup() {
     // `TrafficPolicyVersion` is `range 1..1000`
-    // (smithy_query(query="shape",shape="TrafficPolicyVersion")): a version
-    // outside it is refused by the constraint rather than by this operation, so
-    // it never reaches the store — the published bounds themselves are served
-    // (as the `NoSuchTrafficPolicy` above) and only what is past them is
-    // rejected here.
+    // (smithy_query(query="shape",shape="TrafficPolicyVersion")), and the version
+    // is the half of the policy's address this operation matches versions
+    // against: a number outside that range can name no version the policy holds,
+    // so it is answered by the lookup — the same HTTP 404 as a version inside the
+    // range that the policy does not hold (`traffic_policy_version_lookup_order`
+    // owns that rule) — and nothing in the store is touched.
     let router = router();
     let held = policy_with_versions(&router, "range", "bounded", &["A"]).await;
     let id = held[0].id.clone();
@@ -634,10 +635,16 @@ async fn a_version_outside_the_modelled_range_is_refused_before_the_handler() {
     for version in ["0", "-1", "1001"] {
         let reply = delete_policy(&router, &id, version).await;
         assert_eq!(
-            reply.status, 400,
-            "case {version:?}: expected HTTP 400 for a version outside the modelled range, \
+            reply.status, 404,
+            "case {version:?}: expected HTTP 404 for a version the policy does not hold, \
              got {} with body {}",
             reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error_code(),
+            "NoSuchTrafficPolicy",
+            "case {version:?}: expected NoSuchTrafficPolicy, got body {}",
+            reply.body
         );
     }
 

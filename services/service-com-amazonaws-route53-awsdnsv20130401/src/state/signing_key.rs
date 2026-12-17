@@ -25,7 +25,7 @@
 
 use ::service_com_amazonaws_kms_trentservice as kms;
 
-use crate::ops::types::shared_types::{InvalidKMSArn, NoSuchKeySigningKey};
+use crate::ops::types::shared_types::{InvalidKMSArn, InvalidKeySigningKeyStatus, NoSuchKeySigningKey};
 
 /// The modelled `InvalidKMSArn` (HTTP 400) for a `KeyManagementServiceArn` this
 /// service cannot sign a zone with.
@@ -96,6 +96,32 @@ pub fn no_such_key_signing_key_for_missing_zone(requested_zone_id: &str) -> NoSu
 /// cannot word the same modelled refusal differently.
 pub const INVALID_KEY_SIGNING_KEY_STATUS_MESSAGE: &str =
     "The key-signing key (KSK) status isn't valid or another KSK has the status INTERNAL_FAILURE.";
+
+/// The modelled `InvalidKeySigningKeyStatus` (HTTP 400) for a status a request
+/// asked a NEW key to be created in that is not one a key can be created in.
+///
+/// A refusal of a status the REQUEST chose is a refusal of that request's own
+/// field, so it is worded from the request: it quotes the status that arrived and
+/// names the statuses a key may be created with, which is what a caller has to
+/// know to fix the field. [`INVALID_KEY_SIGNING_KEY_STATUS_MESSAGE`] — the error
+/// shape's own documentation sentence — stays for the OTHER condition that shape
+/// reports, a zone holding a key the service left in error, which no field of the
+/// request chose and which the caller cannot see from its own request.
+///
+/// `creatable` is the statuses a key may be created in, in the order the sentence
+/// lists them, so the alternatives offered are the ones the operation actually
+/// accepts rather than a second list.
+pub fn invalid_created_key_signing_key_status(
+    status: &str,
+    creatable: &[&str],
+) -> InvalidKeySigningKeyStatus {
+    InvalidKeySigningKeyStatus {
+        message: Some(format!(
+            "Key Signing Key cannot be created with status: '{status}'. Please use either {}.",
+            creatable.join(" or ")
+        )),
+    }
+}
 
 /// The key spec the customer managed key behind a KSK must have.
 ///

@@ -4,28 +4,45 @@
 //!
 //! Route 53 is `restXml`, and its API takes a request BODY that is validated
 //! against the service's request schema while it is parsed — before any
-//! operation sees it. Some elements of that schema accept a narrower set of
-//! values than their modelled type: the Smithy model carries
-//! `HealthCheckConfig$RequestInterval` as `@range min 10 max 30`, while the
-//! service accepts only the two values the schema enumerates, and the refusal it
-//! answers for anything else is the schema violation itself — an XML parse
-//! failure naming the offending value, the enumeration it is not in, and the
-//! position in the request body where that value ends.
+//! operation sees it. A value that breaks a FACET of the schema type its element
+//! is declared with is therefore refused by the parse rather than by the
+//! parameter validation in front of the handler, and the refusal is the schema
+//! violation itself: an XML parse failure naming the facet, the offending value
+//! in full, the facet's own value, the schema type whose facet it is, and the
+//! position in the request body where that value ends. The envelope a refusal of
+//! the request's PARAMETERS is stated in — `N validation error(s) detected: Value
+//! '<value>' at '<member path>' …` — says none of that, and a client that
+//! classifies a failure by its shape (re-serialize the document, or re-prompt for
+//! a field) takes the wrong branch when a body-schema rejection arrives in it.
 //!
-//! That position is why the check lives here rather than in an operation's
+//! Three facet classes are held to here, and the frame is the same for all three
+//! ([`frame`]): the value SET an element is enumerated over
+//! (`cvc-enumeration-valid`), the LENGTH bounds of its type (`cvc-minLength-valid`
+//! and `cvc-maxLength-valid`) and its type's PATTERN (`cvc-pattern-valid`), in the
+//! order a schema validator checks them — the length facets, then the pattern,
+//! then the enumeration.
+//!
+//! The position is why the check lives here rather than in an operation's
 //! handler: a handler is given the deserialized input, which no longer knows how
 //! the request was spelled, while this seam is given the request. It runs for
-//! every request this service serves, so an enumerated element is held to its
-//! value set wherever it appears, and a request that breaks none is handed on
+//! every request this service serves, so a constrained element is held to its
+//! facets wherever it appears, and a request that breaks none is handed on
 //! untouched. The body is read with the same maintained XML reader the rest of
 //! this emulator reads restXml with, never by looking at the text; an element
 //! spelled with no value at all (`<RequestInterval/>`) carries no value to judge
-//! against a value set, and is refused by the codec that reads the request for
-//! its type instead.
+//! against a facet, and is refused by the codec that reads the request for its
+//! type instead.
 //!
-//! The catalog below is the value SET of each such element. It is not in the
-//! model — a model records the type, not the service's schema — so each row
-//! names where its set comes from.
+//! The two catalogs below say WHICH elements those are. [`ENUMERATED_ELEMENTS`]
+//! holds a value set that is not in the model at all — a model records the type,
+//! not the service's schema — so each row names where its set comes from.
+//! [`FACETED_ELEMENTS`] holds the length and pattern facets, which ARE the
+//! model's: each row carries the schema TYPE its element is declared with, which
+//! no generated schema can state (a member schema carries the member's own id and
+//! nothing of the shape it targets), and the facets of that type as the model
+//! declares them, with the member each is read off named. An element the catalogs
+//! do not name is judged by the parameter validation in front of the handler, in
+//! its own envelope.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::ProtocolError;
@@ -63,6 +80,249 @@ const ENUMERATED_ELEMENTS: &[EnumeratedElement] = &[EnumeratedElement {
     values: &["10", "30"],
 }];
 
+/// One element whose value the request schema holds to the LENGTH bounds or the
+/// PATTERN of the type it is declared with.
+struct FacetedElement {
+    /// The root element of the request document the element belongs to — which is
+    /// what tells two elements of the same name apart: a `Comment` is declared with
+    /// one schema type in a hosted zone's request and with another in a traffic
+    /// policy's.
+    request: &'static str,
+    /// The element as the request body spells it, at any depth of that document.
+    element: &'static str,
+    /// The schema type the element is declared with, which the violation names.
+    ///
+    /// Usually the name of the shape the member targets, which the schema and the
+    /// model spell alike; where the schema names the type otherwise, the name here
+    /// is the one the service's own violation reports (see the note on
+    /// [`FACETED_ELEMENTS`]).
+    schema_type: &'static str,
+    /// The fewest characters that type admits, where it states a minimum at all.
+    min_length: Option<usize>,
+    /// The most characters that type admits.
+    max_length: Option<usize>,
+    /// The type's pattern, as the model writes it; the violation quotes it as this
+    /// service publishes it ([`service_common::validation::unanchored`]).
+    pattern: Option<&'static str>,
+}
+
+/// Every element of this service's request bodies whose type's length bounds or
+/// pattern the request schema enforces.
+///
+/// Each row is the model's own facets for the type its element is declared with,
+/// read off that member
+/// (`smithy_query(query="shape",shape="ResourceDescription,TrafficPolicyComment,\
+/// CidrLocationNameDefaultNotAllowed,Nonce,SigningKeyName,SigningKeyStatus,\
+/// TrafficPolicyName,TrafficPolicyDocument,DNSName,ResourceId,Cidr,HostedZoneConfig,\
+/// CidrCollectionChange,UpdateHostedZoneCommentRequest,CreateHostedZoneRequest,\
+/// CreateKeySigningKeyRequest,CreateTrafficPolicyRequest,\
+/// CreateTrafficPolicyVersionRequest,UpdateTrafficPolicyCommentRequest")`), keyed by
+/// the request document the element belongs to and the element as that document
+/// spells it. A `@length` minimum of zero bounds nothing, so it is no facet and is
+/// left out, and a member whose type declares neither bound nor pattern
+/// (`CreateKeySigningKeyRequest$KeyManagementServiceArn`) has no facet to state.
+///
+/// A member carried OUTSIDE the body is not here and is not judged by this check at
+/// all: `ListCidrBlocks$LocationName` is the same
+/// `CidrLocationNameDefaultNotAllowed`, bound to a query parameter, which no document
+/// carries and no schema validates; the same goes for every `@httpLabel`, whose value
+/// sits in the request's URI.
+///
+/// The schema TYPE NAME is the schema's, not the model's: the two agree for most of
+/// the rows below, and where they do not — the key-signing key's status, declared as
+/// `KeySigningKeyStatus` where the model names the shape `SigningKeyStatus` — the name
+/// is the one this service's own violation reports, which is the only place that name
+/// exists. A model records the shape it targets; what the schema calls the type is a
+/// fact of the schema, so it is reference data here rather than something derivable.
+///
+/// WHY THE FACETS ARE STATED HERE rather than read off the generated schemas, which
+/// DO carry them: a generated member schema carries the member's own id and its
+/// constraint traits and NOTHING of the shape it targets — no shape name and no member
+/// list (the same limit `service_common::validation` records for rendering a nested
+/// structure) — so a member reached BELOW a top-level one, which is where three of
+/// these elements sit (`HostedZoneConfig$Comment`, `CidrCollectionChange$LocationName`
+/// and the `Cidr` of its list), cannot be walked to from the operation's input schema
+/// at all. Reading the top-level rows off the schema and keeping the nested ones here
+/// would make one rule out of two mechanisms, so the catalog states every row the same
+/// way, each against the member the comment above names.
+const FACETED_ELEMENTS: &[FacetedElement] = &[
+    FacetedElement {
+        request: "UpdateHostedZoneCommentRequest",
+        element: "Comment",
+        schema_type: "ResourceDescription",
+        min_length: None,
+        max_length: Some(256),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateHostedZoneRequest",
+        element: "Comment",
+        schema_type: "ResourceDescription",
+        min_length: None,
+        max_length: Some(256),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateHostedZoneRequest",
+        element: "Name",
+        schema_type: "DNSName",
+        min_length: None,
+        max_length: Some(1024),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateHostedZoneRequest",
+        element: "CallerReference",
+        schema_type: "Nonce",
+        min_length: Some(1),
+        max_length: Some(128),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateHostedZoneRequest",
+        element: "DelegationSetId",
+        schema_type: "ResourceId",
+        min_length: None,
+        max_length: Some(32),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "UpdateTrafficPolicyCommentRequest",
+        element: "Comment",
+        schema_type: "TrafficPolicyComment",
+        min_length: None,
+        max_length: Some(1024),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateTrafficPolicyRequest",
+        element: "Comment",
+        schema_type: "TrafficPolicyComment",
+        min_length: None,
+        max_length: Some(1024),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateTrafficPolicyRequest",
+        element: "Name",
+        schema_type: "TrafficPolicyName",
+        min_length: None,
+        max_length: Some(512),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateTrafficPolicyRequest",
+        element: "Document",
+        schema_type: "TrafficPolicyDocument",
+        min_length: None,
+        max_length: Some(102_400),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateTrafficPolicyVersionRequest",
+        element: "Comment",
+        schema_type: "TrafficPolicyComment",
+        min_length: None,
+        max_length: Some(1024),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateTrafficPolicyVersionRequest",
+        element: "Document",
+        schema_type: "TrafficPolicyDocument",
+        min_length: None,
+        max_length: Some(102_400),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateKeySigningKeyRequest",
+        element: "Status",
+        schema_type: "KeySigningKeyStatus",
+        min_length: Some(5),
+        max_length: Some(150),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateKeySigningKeyRequest",
+        element: "Name",
+        schema_type: "SigningKeyName",
+        min_length: Some(3),
+        max_length: Some(128),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateKeySigningKeyRequest",
+        element: "CallerReference",
+        schema_type: "Nonce",
+        min_length: Some(1),
+        max_length: Some(128),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "CreateKeySigningKeyRequest",
+        element: "HostedZoneId",
+        schema_type: "ResourceId",
+        min_length: None,
+        max_length: Some(32),
+        pattern: None,
+    },
+    FacetedElement {
+        request: "ChangeCidrCollectionRequest",
+        element: "LocationName",
+        schema_type: "CidrLocationNameDefaultNotAllowed",
+        min_length: Some(1),
+        max_length: Some(16),
+        pattern: Some(r"^[0-9A-Za-z_\-]+$"),
+    },
+    FacetedElement {
+        request: "ChangeCidrCollectionRequest",
+        element: "Cidr",
+        schema_type: "Cidr",
+        min_length: Some(1),
+        max_length: Some(50),
+        pattern: Some(r"\S"),
+    },
+];
+
+impl FacetedElement {
+    /// The facet `value` breaks, worded as a schema validator states one, or `None`
+    /// when it breaks none of this element's.
+    ///
+    /// The facets are checked in the order a schema validator checks them: the
+    /// length bounds first, then the pattern.
+    fn violated_by(&self, value: &str) -> Option<String> {
+        let length = value.chars().count();
+        let Self {
+            schema_type,
+            min_length,
+            max_length,
+            pattern,
+            ..
+        } = self;
+        if let Some(min) = min_length.filter(|min| length < *min) {
+            return Some(format!(
+                "cvc-minLength-valid: Value '{value}' with length = '{length}' is not \
+                 facet-valid with respect to minLength '{min}' for type '{schema_type}'."
+            ));
+        }
+        if let Some(max) = max_length.filter(|max| length > *max) {
+            return Some(format!(
+                "cvc-maxLength-valid: Value '{value}' with length = '{length}' is not \
+                 facet-valid with respect to maxLength '{max}' for type '{schema_type}'."
+            ));
+        }
+        let unsatisfied = pattern.filter(|pattern| {
+            !service_common::unapplied_patterns::modelled_pattern_admits(pattern, value)
+        })?;
+
+        Some(format!(
+            "cvc-pattern-valid: Value '{value}' is not facet-valid with respect to \
+             pattern '{}' for type '{schema_type}'.",
+            service_common::validation::unanchored(unsatisfied)
+        ))
+    }
+}
+
 /// Where one element's value sits in a request body, as a parser reports a
 /// position: the 1-based line, and the 1-based column the value ENDS at.
 struct Position {
@@ -90,7 +350,7 @@ fn position_of(body: &str, offset: usize) -> Option<Position> {
 }
 
 /// The schema violation `body` carries, worded as the service states one, or
-/// `None` when every enumerated element it carries holds a value the schema
+/// `None` when every constrained element it carries holds a value the schema
 /// accepts.
 ///
 /// The body is read with the XML reader the rest of this emulator reads restXml
@@ -103,14 +363,34 @@ fn position_of(body: &str, offset: usize) -> Option<Position> {
 /// deserializes the request answers that, in its own words.
 pub fn violation_in(body: &str) -> Option<String> {
     let mut reader = Reader::from_str(body);
-    let mut inside: Option<&EnumeratedElement> = None;
+    // The request document this body is, as the catalog names it: read off the ROOT
+    // element, once, and `None` for a document no row of the catalog belongs to.
+    let mut request: Option<&'static str> = None;
+    let mut root_read = false;
+    // The catalog rows the element the reader is inside is held to, which is what
+    // carries a value at all. Borrowed from the catalogs, so reading a body allocates
+    // nothing per element.
+    let mut faceted: Option<&'static FacetedElement> = None;
+    let mut enumerated: Option<&'static EnumeratedElement> = None;
     loop {
         let value = match reader.read_event() {
             Ok(Event::Start(start)) => {
-                let name = start.local_name();
-                inside = ENUMERATED_ELEMENTS
+                let local = start.local_name();
+                let name = local.as_ref();
+                if !root_read {
+                    root_read = true;
+                    request = FACETED_ELEMENTS.iter().find_map(|faceted| {
+                        (faceted.request.as_bytes() == name).then_some(faceted.request)
+                    });
+                }
+                faceted = request.and_then(|request| {
+                    FACETED_ELEMENTS.iter().find(|faceted| {
+                        faceted.request == request && faceted.element.as_bytes() == name
+                    })
+                });
+                enumerated = ENUMERATED_ELEMENTS
                     .iter()
-                    .find(|enumerated| enumerated.element.as_bytes() == name.as_ref());
+                    .find(|enumerated| enumerated.element.as_bytes() == name);
                 continue;
             }
             Ok(Event::Text(text)) => text
@@ -129,37 +409,62 @@ pub fn violation_in(body: &str) -> Option<String> {
                 .map(|text| text.trim().to_string())
                 .unwrap_or_default(),
             // The value of an element ends with it, so nothing after its end tag
-            // is judged against its value set.
+            // is judged against that element's facets.
             Ok(Event::End(_)) => {
-                inside = None;
+                faceted = None;
+                enumerated = None;
                 continue;
             }
             Ok(Event::Eof) | Err(_) => return None,
             _ => continue,
         };
-        let Some(enumerated) = inside else {
+        let Some(violated) = facet_violated_by(faceted, enumerated, &value) else {
             continue;
         };
-        if enumerated.values.contains(&value.as_str()) {
-            continue;
-        }
         let ends_at = usize::try_from(reader.buffer_position()).ok()?;
-        let position = position_of(body, ends_at)?;
-        return Some(format!(
-            "Invalid XML ; javax.xml.stream.XMLStreamException: \
-             org.xml.sax.SAXParseException; lineNumber: {}; columnNumber: {}; \
-             cvc-enumeration-valid: Value '{value}' is not facet-valid with respect to \
-             enumeration '[{}]'. It must be a value from the enumeration.",
-            position.line,
-            position.column,
-            enumerated.values.join(", ")
-        ));
+        return Some(frame(&position_of(body, ends_at)?, &violated));
     }
+}
+
+/// The facet `value` breaks at the element the reader is inside, or `None` when
+/// neither catalog names that element or the value satisfies every facet of it.
+///
+/// The length and pattern facets are asked first and the enumeration last, which
+/// is the order a schema validator checks them in.
+fn facet_violated_by(
+    faceted: Option<&'static FacetedElement>,
+    enumerated: Option<&'static EnumeratedElement>,
+    value: &str,
+) -> Option<String> {
+    if let Some(violated) = faceted.and_then(|faceted| faceted.violated_by(value)) {
+        return Some(violated);
+    }
+    let enumerated = enumerated?;
+    (!enumerated.values.contains(&value)).then(|| {
+        format!(
+            "cvc-enumeration-valid: Value '{value}' is not facet-valid with respect to \
+             enumeration '[{}]'. It must be a value from the enumeration.",
+            enumerated.values.join(", ")
+        )
+    })
+}
+
+/// One schema violation as the service states it: the parse failure the violation
+/// arrived in, naming where in the submitted document it was found.
+///
+/// The ONE frame every facet of every element is stated in, so two facets cannot
+/// come to be reported in two different parse failures.
+fn frame(position: &Position, violated: &str) -> String {
+    format!(
+        "Invalid XML ; javax.xml.stream.XMLStreamException: \
+         org.xml.sax.SAXParseException; lineNumber: {}; columnNumber: {}; {violated}",
+        position.line, position.column
+    )
 }
 
 /// The refusal `req` earns from the request schema, or `None` when its body
 /// satisfies it — which is every request with no body and every body that
-/// carries no enumerated element.
+/// carries no constrained element.
 ///
 /// Rendered through the service's own refusal renderer, so the document is the
 /// `<ErrorResponse>` envelope every other refusal this service answers is
@@ -254,7 +559,7 @@ mod tests {
         );
     }
 
-    /// A body with no enumerated element, and one with none at all, are left
+    /// A body with no constrained element, and one with none at all, are left
     /// alone.
     #[test]
     fn a_body_carrying_no_enumerated_element_is_accepted() {
@@ -267,7 +572,172 @@ mod tests {
             assert_eq!(
                 violation_in(case),
                 None,
-                "case {case:?}: a body with no enumerated element must be accepted"
+                "case {case:?}: a body with no constrained element must be accepted"
+            );
+        }
+    }
+
+    /// One request document carrying `element` with `value`, as an SDK spells it.
+    fn document(request: &str, element: &str, value: &str) -> String {
+        format!(
+            "<{request} xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+             <{element}>{value}</{element}></{request}>"
+        )
+    }
+
+    /// A value AT a length bound is accepted and one past it is refused, with the
+    /// violation naming the facet, the value in full, its length, the bound and the
+    /// schema type the element is declared with.
+    ///
+    /// The rows differ along what the rule generalises over: the schema type and its
+    /// bound, the request document the element sits in (two of them declaring the
+    /// SAME element name with two different types), and which end of the bound the
+    /// value broke.
+    #[test]
+    fn a_value_past_a_length_facet_is_refused_as_a_schema_violation() {
+        // (case, request, element, schema type, the bound, the facet)
+        let rows: &[(&str, &str, &str, &str, usize, &str)] = &[
+            (
+                "a hosted zone's comment",
+                "UpdateHostedZoneCommentRequest",
+                "Comment",
+                "ResourceDescription",
+                256,
+                "maxLength",
+            ),
+            (
+                "the comment of a zone being created",
+                "CreateHostedZoneRequest",
+                "Comment",
+                "ResourceDescription",
+                256,
+                "maxLength",
+            ),
+            (
+                "a traffic policy's comment",
+                "UpdateTrafficPolicyCommentRequest",
+                "Comment",
+                "TrafficPolicyComment",
+                1024,
+                "maxLength",
+            ),
+            (
+                "the comment of a policy version being created",
+                "CreateTrafficPolicyVersionRequest",
+                "Comment",
+                "TrafficPolicyComment",
+                1024,
+                "maxLength",
+            ),
+            (
+                "a CIDR collection location's name",
+                "ChangeCidrCollectionRequest",
+                "LocationName",
+                "CidrLocationNameDefaultNotAllowed",
+                16,
+                "maxLength",
+            ),
+        ];
+
+        for (case, request, element, schema_type, bound, facet) in rows {
+            let at_the_bound = "n".repeat(*bound);
+            assert_eq!(
+                violation_in(&document(request, element, &at_the_bound)),
+                None,
+                "case {case:?}: a value at the bound must be accepted"
+            );
+            for over in [bound + 1, bound + 64] {
+                let value = "n".repeat(over);
+                let violation = violation_in(&document(request, element, &value))
+                    .unwrap_or_else(|| panic!("case {case:?}: {over} characters must be refused"));
+                let expected = format!(
+                    "cvc-{facet}-valid: Value '{value}' with length = '{over}' is not \
+                     facet-valid with respect to {facet} '{bound}' for type '{schema_type}'."
+                );
+                assert!(
+                    violation.contains(&expected) && violation.starts_with("Invalid XML ;"),
+                    "case {case:?}: expected the parse failure to state {expected:?}, got \
+                     {violation:?}"
+                );
+            }
+        }
+
+        // The other end of the same facet family: a value short of a minimum.
+        let violation = violation_in(&document(
+            "ChangeCidrCollectionRequest",
+            "LocationName",
+            " ",
+        ))
+        .expect("a value short of the minimum must be refused");
+        assert!(
+            violation.contains(
+                "cvc-minLength-valid: Value '' with length = '0' is not facet-valid with \
+                 respect to minLength '1' for type 'CidrLocationNameDefaultNotAllowed'."
+            ),
+            "expected the minimum-length facet, got {violation:?}"
+        );
+    }
+
+    /// A value outside its type's pattern is refused by that facet, quoting the
+    /// expression this service publishes (the model's, without the anchors it makes
+    /// the match total with), and a value inside it is accepted.
+    #[test]
+    fn a_value_outside_a_pattern_facet_is_refused_as_a_schema_violation() {
+        for accepted in ["edge", "edge_a", "edge-1", "EDGE1"] {
+            assert_eq!(
+                violation_in(&document(
+                    "ChangeCidrCollectionRequest",
+                    "LocationName",
+                    accepted
+                )),
+                None,
+                "case {accepted:?}: a value inside the pattern must be accepted"
+            );
+        }
+        for refused in ["edge.a", "edge a", "edge+1"] {
+            let violation = violation_in(&document(
+                "ChangeCidrCollectionRequest",
+                "LocationName",
+                refused,
+            ))
+            .unwrap_or_else(|| panic!("case {refused:?}: a value outside the pattern is refused"));
+            let expected = format!(
+                "cvc-pattern-valid: Value '{refused}' is not facet-valid with respect to \
+                 pattern '[0-9A-Za-z_\\-]+' for type 'CidrLocationNameDefaultNotAllowed'."
+            );
+            assert!(
+                violation.contains(&expected),
+                "case {refused:?}: expected the parse failure to state {expected:?}, got \
+                 {violation:?}"
+            );
+        }
+    }
+
+    /// An element of the catalog is judged only inside the request document that
+    /// declares it: the same element name in another document, and a member of the
+    /// same type carried outside a body, are left to the parameter validation.
+    #[test]
+    fn an_element_is_judged_only_in_the_document_that_declares_it() {
+        let over_the_zone_comment_bound = "n".repeat(257);
+        for case in [
+            // `GetHostedZoneRequest` declares no comment at all.
+            document(
+                "GetHostedZoneRequest",
+                "Comment",
+                &over_the_zone_comment_bound,
+            ),
+            // A traffic policy's comment admits four times as much.
+            document(
+                "UpdateTrafficPolicyCommentRequest",
+                "Comment",
+                &over_the_zone_comment_bound,
+            ),
+        ] {
+            assert_eq!(
+                violation_in(&case),
+                None,
+                "case {case:?}: an element outside the document that declares it must be left \
+                 alone"
             );
         }
     }

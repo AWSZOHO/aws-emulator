@@ -31,11 +31,17 @@
 //! A name outside the modelled bounds can never match a stored key — a key's name is minted
 //! by `CreateKeySigningKey`, whose `Name` is the same bounded shape — so the lookup always
 //! has something missing to report; if it ever did not, the request is handed on untouched.
+//!
+//! The three readings this shares with the OTHER address seam of this service — the label
+//! values of a modelled route, the walk's verdict about the address alone, and the rendering
+//! of a modelled error — live in [`super::resource_address`], which states the rule both
+//! implement.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
-use smithy_server_runtime::{Operation, OperationError, ServerHttpProtocol, Service};
+use smithy_server_runtime::{ServerHttpProtocol, Service};
 
+use super::resource_address::{label_value, only_these_paths_are_refused, rendered};
 use crate::ops::types::shared_types::NoSuchKeySigningKey;
 use crate::state::{normalize_zone_id, signing_key};
 
@@ -46,39 +52,6 @@ const NAME_MEMBER: &str = "name";
 /// The label the modelled `@http` URI of each key-addressed operation spells the ZONE half
 /// of a key's address with.
 const HOSTED_ZONE_ID_LABEL: &str = "{HostedZoneId}";
-
-/// The position of `label` among the segments of a modelled `@http` URI `pattern`.
-fn label_position(pattern: &str, label: &str) -> Option<usize> {
-    pattern
-        .split('?')
-        .next()
-        .unwrap_or(pattern)
-        .trim_matches('/')
-        .split('/')
-        .position(|segment| segment == label)
-}
-
-/// The value `req` carries at the `label` of `schema`'s modelled route, decoded as the codec
-/// that reads the request decodes a path label.
-fn label_value(req: &RtRequest, schema: &Schema, label: &str) -> Option<String> {
-    let position = label_position(schema.http()?.uri(), label)?;
-    let segment =
-        service_common::nth_path_segment(service_common::uri_path(req.uri()), position)?;
-    Some(service_common::percent_decode_path_label(segment))
-}
-
-/// Whether every violation `req` earns from `Op`'s own rules is about the key's `Name` — so
-/// the request's own shape is sound everywhere the ZONE lookup comes before.
-///
-/// `false` for a request that earns no violation at all: that one is served by the handler,
-/// which resolves the same address itself.
-fn only_the_name_is_refused<Op: Operation>(
-    protocol: &dyn ServerHttpProtocol,
-    req: &RtRequest,
-) -> bool {
-    let violations = service_common::validation::refusing_violations::<Op>(protocol, req);
-    !violations.is_empty() && violations.iter().all(|violation| violation.path == NAME_MEMBER)
-}
 
 /// The refusal the ZONE half of the address earns when no zone of this store carries
 /// `zone_label`, and `None` when one does — which leaves the request to the walk, and with
@@ -92,25 +65,6 @@ fn missing_zone<Eng: Send + Sync + 'static>(
     let store = state.lock();
     (!store.zones.contains_key(normalize_zone_id(zone_label)))
         .then(|| signing_key::no_such_key_signing_key_for_missing_zone(zone_label))
-}
-
-/// `error` rendered in this service's envelope, under the status and wire error code the
-/// modelled error itself carries.
-fn rendered<E: OperationError>(protocol: &dyn ServerHttpProtocol, error: E) -> Option<RtResponse> {
-    let (status, code) = (error.http_status(), error.shape_name());
-    protocol
-        .serialize_error(error.as_serializable(), error.variant_schema(), code, status)
-        .map_err(|error| {
-            // A refusal that will not serialize leaves the request to the framework, which
-            // refuses it in its own envelope — the very divergence this seam removes, so it
-            // is logged rather than passed over silently.
-            ::tracing::warn!(
-                %error,
-                "the key-signing key lookup's refusal would not serialize; it falls back to \
-                 the framework's own envelope"
-            );
-        })
-        .ok()
 }
 
 /// Which of the three key-addressed operations a request names. It decides only which input
@@ -145,22 +99,23 @@ impl Addressed {
     }
 
     /// Whether every violation `req` earns from THIS operation's own rules is about the
-    /// key's name ([`only_the_name_is_refused`]).
+    /// key's name ([`only_these_paths_are_refused`]).
     fn only_the_name_is_refused<Eng: Send + Sync + 'static>(
         self,
         protocol: &dyn ServerHttpProtocol,
         req: &RtRequest,
     ) -> bool {
+        let name = &[NAME_MEMBER];
         match self {
-            Self::Activate => only_the_name_is_refused::<
+            Self::Activate => only_these_paths_are_refused::<
                 crate::ops::activate_key_signing_key::ActivateKeySigningKey<Eng>,
-            >(protocol, req),
-            Self::Deactivate => only_the_name_is_refused::<
+            >(protocol, req, name),
+            Self::Deactivate => only_these_paths_are_refused::<
                 crate::ops::deactivate_key_signing_key::DeactivateKeySigningKey<Eng>,
-            >(protocol, req),
-            Self::Delete => only_the_name_is_refused::<
+            >(protocol, req, name),
+            Self::Delete => only_these_paths_are_refused::<
                 crate::ops::delete_key_signing_key::DeleteKeySigningKey<Eng>,
-            >(protocol, req),
+            >(protocol, req, name),
         }
     }
 
