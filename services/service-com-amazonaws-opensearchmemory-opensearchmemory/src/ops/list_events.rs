@@ -225,11 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(position) => Some(position),
                 None => {
                     return Err(ListEventsErrorModeled::ValidationException(
-                        crate::state::invalid_field(
-                            "nextToken",
-                            "nextToken is not a token this service issued for this listing.",
-                            "invalidNextToken",
-                        ),
+                        crate::state::invalid_next_token(),
                     )
                     .into())
                 }

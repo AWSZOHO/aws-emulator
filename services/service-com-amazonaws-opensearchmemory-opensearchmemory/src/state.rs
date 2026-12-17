@@ -24,8 +24,8 @@ use crate::ops::types::{
     BlobSource, ConflictException, ConversationalPayload, CreateSpaceOutput,
     EncryptionConfiguration, Event, EventDetail, EventPayload, EventSummary, GetSpaceOutput,
     InternalServerException, MemoryStrategy, MemoryStrategyConfiguration,
-    ResourceNotFoundException, ServiceQuotaExceededException, StructuredDataSource, Tag,
-    UnifiedConversationalSource, ValidationException, ValidationExceptionField,
+    ResourceNotFoundException, ServiceQuotaExceededException, SpaceSummary, StructuredDataSource,
+    Tag, UnifiedConversationalSource, ValidationException, ValidationExceptionField,
 };
 
 /// The query language a search of this service runs, and the chunks it ranks.
@@ -69,6 +69,10 @@ pub const IDEMPOTENCY_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
 /// operations read this one constant.
 pub const DEFAULT_LIST_EVENTS_PAGE_SIZE: i32 = 20;
 
+/// The page `ListSpaces` serves when the request names no `maxResults`: its own doc, "The
+/// maximum number of spaces to return, from 1 to 100. The default is 100."
+pub const DEFAULT_LIST_SPACES_PAGE_SIZE: i32 = 100;
+
 /// The bounds of `maxResults` (`smithy_query` reports `range {min: 1, max: 100}`).
 pub const MIN_PAGE_SIZE: i32 = 1;
 /// See [`MIN_PAGE_SIZE`].
@@ -77,6 +81,10 @@ pub const MAX_PAGE_SIZE: i32 = 100;
 /// The longest `nextToken` this service will even look at: `PaginationToken`'s
 /// modelled `length {min: 1, max: 2048}`.
 pub const MAX_PAGE_TOKEN_LEN: usize = 2048;
+
+/// The longest `ListSpaces` cursor this service will even look at: `NextToken`'s
+/// modelled `length {min: 1, max: 4096}`, the shape that listing's token uses.
+pub const MAX_SPACE_PAGE_TOKEN_LEN: usize = 4096;
 
 /// The Amazon Bedrock model ids `extractionModelId` accepts.
 ///
@@ -328,6 +336,19 @@ impl Space {
         }
     }
 
+    /// The `SpaceSummary` `ListSpaces` answers: this record's identifiers, its name, the
+    /// status it reports right now and when it was created — every member the shape
+    /// declares, each read off the record rather than off a request.
+    pub fn summary(&self) -> SpaceSummary {
+        SpaceSummary {
+            space_id: self.space_id.clone(),
+            arn: self.arn.clone(),
+            name: self.name.clone(),
+            status: self.status.as_str().to_string(),
+            created_at: DateTime::from_millis(self.created_at_millis),
+        }
+    }
+
     /// The `GetSpaceOutput` this record renders: the identifiers plus every
     /// configuration member `CreateSpace` persisted.
     pub fn describe(&self) -> GetSpaceOutput {
@@ -571,6 +592,21 @@ pub fn invalid_field(
             message,
         }]),
     }
+}
+
+/// The refusal a `nextToken` earns when it is not one this service issued for the listing
+/// or search it was presented to.
+///
+/// One wording for every paginated operation of this service, because the request is
+/// wrong in exactly one way however it was reached: the token names no position in the
+/// collection asked for. The modelled `reason` is the one whose own doc is "The
+/// pagination token is invalid or past the paging limit."
+pub fn invalid_next_token() -> ValidationException {
+    invalid_field(
+        "nextToken",
+        "Invalid nextToken: Invalid pagination token",
+        "invalidNextToken",
+    )
 }
 
 /// Resolve the memory strategies a `CreateSpace` request carries into the strategies a
@@ -977,6 +1013,39 @@ pub fn decode_page_token(scope: &str, token: &str) -> Option<(i64, u64)> {
     let millis = fields.next()?.parse::<i64>().ok()?;
     let position = (millis, seq);
     (encode_page_token(scope, position) == token).then_some(position)
+}
+
+/// The collection a `ListSpaces` cursor is issued FOR. This service keeps ONE listing of
+/// spaces, so the scope is a constant: it is what keeps a cursor of another listing of
+/// this service from resuming this one.
+pub const LIST_SPACES_SCOPE: &str = "spaces";
+
+/// The opaque `nextToken` for a page of spaces that stopped at `last_space_id`.
+///
+/// Hex of `<scope>|<spaceId>`, so the token stays opaque to a client yet resumes EXACTLY
+/// where the page stopped: the next page starts at the first space strictly after that id
+/// in the listing's order, whether or not that space still exists.
+pub fn encode_space_page_token(last_space_id: &str) -> String {
+    ::hex::encode(format!("{LIST_SPACES_SCOPE}|{last_space_id}").as_bytes())
+}
+
+/// The `spaceId` a `ListSpaces` `nextToken` resumes after, or `None` when the token is not
+/// one this service issued for that listing.
+///
+/// As with the `ListEvents` cursor, only the ONE spelling [`encode_space_page_token`]
+/// writes for a position names that position: the hex decode reads `A-F` as well as the
+/// `a-f` the minter emits, so without comparing the re-encoded token a re-cased copy of a
+/// cursor — a string no response of this service ever carried — would resume a listing.
+pub fn decode_space_page_token(token: &str) -> Option<String> {
+    if token.len() > MAX_SPACE_PAGE_TOKEN_LEN {
+        return None;
+    }
+    let plaintext = String::from_utf8(::hex::decode(token).ok()?).ok()?;
+    let space_id = plaintext
+        .strip_prefix(LIST_SPACES_SCOPE)?
+        .strip_prefix('|')?
+        .to_string();
+    (encode_space_page_token(&space_id) == token).then_some(space_id)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

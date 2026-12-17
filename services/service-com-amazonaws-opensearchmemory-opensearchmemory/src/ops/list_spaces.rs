@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSpaces
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSpaces`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSpaces::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages this account's stored spaces in `spaceId` order, rendering each one's summary
+//! off its record. The cursor is a position in that order
+//! ([`crate::state::encode_space_page_token`]), so the next page continues exactly where
+//! the previous one stopped and the pages together cover the unpaged listing.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +149,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSpaces` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSpacesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSpaces"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListSpacesErrorModeled::InternalServerException(
+                crate::state::store_unreachable("ListSpaces"),
+            )
+            .into());
+        };
+
+        // "The maximum number of spaces to return, from 1 to 100. The default is 100."
+        let page_size = usize::try_from(
+            input
+                .max_results
+                .unwrap_or(crate::state::DEFAULT_LIST_SPACES_PAGE_SIZE)
+                .clamp(crate::state::MIN_PAGE_SIZE, crate::state::MAX_PAGE_SIZE),
+        )
+        .unwrap_or(1);
+
+        // Resume STRICTLY after the space the cursor names, whether or not that space
+        // still exists.
+        let resume = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::decode_space_page_token(token) {
+                Some(space_id) => Some(space_id),
+                None => {
+                    return Err(ListSpacesErrorModeled::ValidationException(
+                        crate::state::invalid_next_token(),
+                    )
+                    .into())
+                }
+            },
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // Reporting only: the one thing this read materialises is a status move the clock
+        // had ALREADY made due, which was owed at this instant whether or not anybody
+        // called — so a listing reports no status the clock has moved on from.
+        store.settle_due(now);
+
+        // `spaces` is keyed by `spaceId`, so iterating it IS the listing's order and a
+        // page is a window on it.
+        let rest: Vec<&crate::state::Space> = store
+            .spaces
+            .iter()
+            .filter(|(space_id, _)| {
+                resume
+                    .as_deref()
+                    .is_none_or(|position| space_id.as_str() > position)
+            })
+            .map(|(_, space)| space)
+            .collect();
+
+        let spaces: Vec<SpaceSummary> = rest
+            .iter()
+            .take(page_size)
+            .map(|space| space.summary())
+            .collect();
+        // A cursor is issued only when a space is left after this page, so an exhausted
+        // listing never hands one out.
+        let next_token = (rest.len() > page_size)
+            .then(|| rest.get(page_size.saturating_sub(1)))
+            .flatten()
+            .map(|last| crate::state::encode_space_page_token(&last.space_id));
+
+        Ok(ListSpacesOutput { spaces, next_token })
     }
 }

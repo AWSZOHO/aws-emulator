@@ -235,11 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(offset) => offset,
                 None => {
                     return Err(SearchEventsErrorModeled::ValidationException(
-                        crate::state::invalid_field(
-                            "nextToken",
-                            "nextToken is not a token this service issued for this search.",
-                            "invalidNextToken",
-                        ),
+                        crate::state::invalid_next_token(),
                     )
                     .into())
                 }
