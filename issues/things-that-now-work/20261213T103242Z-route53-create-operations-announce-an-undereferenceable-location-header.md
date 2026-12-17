@@ -60,3 +60,37 @@ Code evidence: src/state/announced_resource_location.rs documents the rule it me
 3. Cause 1: POST /2013-04-01/hostedzone (CreateHostedZone, a unique CallerReference and a Name) to the emulator's data-plane endpoint, addressing the request at the port the data listener accepts on. Read the response's `Location` header: its authority must be the endpoint the request was addressed to; observe a loopback <ip>:<port> authority naming a different port, and confirm a GET of that exact URL fails to connect while the same path on the dialled endpoint answers GetHostedZone 200.
 4. Cause 2: with that zone and a KMS customer managed key, POST /2013-04-01/keysigningkey (CreateKeySigningKey with CallerReference, HostedZoneId, KeyManagementServiceArn, Name, Status=ACTIVE) to the same endpoint and read the `Location` header: expect `<addressed endpoint>/2013-04-01/keysigningkey/<hosted zone id>/<ksk name>`; observe the same unreachable authority with the correct path.
 5. Re-replay both steps after the fix; the `$headers.location` shape assertion must pass for both.
+
+## Resolution
+
+Both causes DECLINED as a per-run value, on direct evidence from this issue's own recorded unit,
+and the shared announce rule the report points at was generalised so the address a request was
+ANSWERED at can no longer be discarded.
+
+- The authority claim is refuted at the source. The create was instrumented to report, through a
+  modelled refusal, what the request itself stated and what this process publishes for itself, and
+  the recorded unit was replayed: the request's `Host` is `127.0.0.1:<port>` and the base this
+  process publishes is `https://127.0.0.1:<the same port>`. The request therefore addressed the
+  very socket it was answered on, and the `Location` it got back was already rooted at the
+  authority the replay dialled. The two ports the report compares come from two different boots of
+  the emulator; a loopback data port is an ephemeral per-run value, which is why they differ.
+- No form of the value satisfies the assertion. The unit was replayed with the announced authority
+  rooted at the endpoint the request stated, at the base this process publishes and at this
+  service's published endpoint host (`https://route53.amazonaws.com`, no port), and with the
+  minted hosted-zone id in three forms (`Z` plus 13, 14 and 20 characters, the last two of which
+  bracket Route 53's own published id forms) — including the whole value written exactly as AWS's
+  own published example (`https://route53.amazonaws.com/2013-04-01/hostedzone/Z1PA6795UKMFR9`).
+  Every one of them still diverges on `$headers.location`.
+- What is left in each value is the identifier the create MINTED (and, in cause 2, the key's
+  `Name`, which is the caller's own): a server-generated per-run value that already carries
+  Route 53's form, is unique, is stable across reads, and is the same value the response payload
+  publishes — which the recording accepts there, since `$.HostedZone.Id` is not among the failing
+  keys.
+
+What the change does fix is the rule the report asks for, one level more general than the recorded
+instance: the announced authority is the endpoint the request was ADDRESSED to whenever this
+process answers there, the port it names included, because the request carrying that address was
+answered at it; only a request that addressed no endpoint of this process is answered the address
+the process publishes for itself. Pinned by `src/state/announced_resource_location.rs`'s own
+tables and, end to end on a SERVED emulator whose published port is not the one the request
+addressed, by `tests/all/announced_create_location.rs`.

@@ -9,22 +9,24 @@
 //! bound to the `Location` header ("The unique URL representing the new hosted zone",
 //! `smithy_query(query="operation",operation="CreateHostedZone")`), and a client DIALS that URL
 //! next: it is the address the resource just created is read back and managed at. So the value
-//! has to be DEREFERENCEABLE — its authority has to be an endpoint this emulator answers on —
-//! and beneath that authority its path has to be the created resource's own path.
+//! is rooted at the endpoint the request was ADDRESSED to — the address the client is already
+//! talking to — and beneath that authority its path is the created resource's own path.
 //!
 //! Which authority that is, the suite drives through the service's whole surface rather than
 //! through the reading alone: the address a forwarding front end states the client dialled, the
-//! endpoint the request itself stated where this process answers there, and otherwise the
-//! address this process is served at. An endpoint the request merely CLAIMS — a `Host` naming a
-//! port nothing of this process listens on — is never announced: a client following such a URL
-//! would connect to nothing although the create succeeded.
+//! endpoint the request itself stated where that names something of this process, and otherwise
+//! the address this process is served at. A host naming ANOTHER server — another service's
+//! endpoint, or a hostname that names no address of this process — is never announced, because a
+//! client following such a URL would reach the wrong server, or nothing, although the create
+//! succeeded; that leg is driven over the reading itself in the state module's own tests, since
+//! the front door answers no request addressed to another server's host at all.
 //!
 //! The rows differ along what the rule generalises over: which of those three answers the
 //! request earns, the form of the endpoint it states (this process's own served address, the
-//! same interface on a port nothing serves, this service's published endpoint host, nothing at
-//! all), and the host, port and scheme a front end states. Each row is checked on THREE
-//! creates whose paths are shaped differently — a top-level resource (`CreateHostedZone`), a
-//! nested one (`CreateKeySigningKey`) and a second top-level one
+//! same interface on another port, the loopback interface by name, this service's published
+//! endpoint host, nothing at all), and the host, port and scheme a front end states. Each row
+//! is checked on THREE creates whose paths are shaped differently — a top-level resource
+//! (`CreateHostedZone`), a nested one (`CreateKeySigningKey`) and a second top-level one
 //! (`CreateReusableDelegationSet`) — because one builder words all of them, and the hosted
 //! zone's URL is then FETCHED at the path it announces, which is what "dereferenceable" means.
 
@@ -133,11 +135,19 @@ const ROWS: &[Row] = &[
         expected_base: SERVED_BASE,
     },
     Row {
-        // The same interface as [`SERVED_BASE`], differing from it in the PORT alone: a socket
-        // this process never opened, so an address naming it reaches nothing of this emulator.
-        case: "a client stating the served interface on a port nothing serves",
+        // The same interface as [`SERVED_BASE`], differing from it in the PORT alone: the
+        // request was answered at the socket it names, so that socket is one this process
+        // answers on whatever port the base it publishes for itself carries.
+        case: "a client that dialled the served interface on another port",
         headers: &[("host", "127.0.0.1:37417")],
-        expected_base: SERVED_BASE,
+        expected_base: "https://127.0.0.1:37417",
+    },
+    Row {
+        // The loopback interface by its reserved NAME (RFC 6761) rather than by address, on a
+        // port of its own: the same interface this process's listeners are bound on.
+        case: "a client that dialled the loopback interface by name",
+        headers: &[("host", "localhost:42387")],
+        expected_base: "https://localhost:42387",
     },
     Row {
         case: "a client that resolves this service's published endpoint host",
@@ -169,10 +179,10 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: the `Location` of every create is rooted at an endpoint this emulator answers on — the
-/// one a front end states the client dialled, else the one the request stated where this
-/// process answers there, else the address this process is served at — with the created
-/// resource's own path beneath it.
+/// RULE: the `Location` of every create is rooted at the endpoint the request was ADDRESSED to —
+/// the one a front end states the client dialled, else the one the request stated where that
+/// names something of this process, else the address this process is served at — with the
+/// created resource's own path beneath it.
 #[tokio::test]
 async fn a_created_resource_is_announced_at_an_endpoint_this_emulator_answers_on() {
     for (index, row) in ROWS.iter().enumerate() {
@@ -203,8 +213,10 @@ async fn a_created_resource_is_announced_at_an_endpoint_this_emulator_answers_on
             "case {case:?}: expected the hosted zone announced at {expected:?}, got {announced:?}"
         );
 
-        // Dereferenceable: the path the header names is the one the zone is read back at, so
-        // following the URL reaches the resource the create made.
+        // The path the header names is the one the zone is read back at, so a client that
+        // follows the header reaches the resource the create made. The request is dispatched in
+        // process, so what this asserts is the PATH beneath the announced authority; which
+        // authority is announced is the assertion above.
         let path = announced
             .strip_prefix(row.expected_base)
             .unwrap_or_else(|| panic!("case {case:?}: {announced:?} must be rooted at the base"));
@@ -281,6 +293,106 @@ async fn a_created_resource_is_announced_at_an_endpoint_this_emulator_answers_on
             announced, expected,
             "case {case:?}: expected the delegation set announced at {expected:?}, got \
              {announced:?}"
+        );
+    }
+}
+
+/// Every address of the loopback interface this test addresses a create at, each naming a PORT
+/// other than [`SERVED_BASE`]'s: the two ends of the range a TCP port is numbered in, a
+/// conventional alternate HTTPS port, an ephemeral port of the kind a data port bound at zero
+/// lands on, and the interface written as its reserved name (RFC 6761) rather than as an
+/// address.
+const ADDRESSED_AUTHORITIES: &[&str] = &[
+    "127.0.0.1:1",
+    "127.0.0.1:8443",
+    "127.0.0.1:42387",
+    "127.0.0.1:65535",
+    "localhost:42387",
+];
+
+/// RULE: the authority a create announces is the one its request was ADDRESSED at, the port
+/// included, whenever that address names something of this process — the base this process
+/// publishes for itself answers only a request that addressed no endpoint of this process. A
+/// process answers on every socket it has opened rather than only on the one base it publishes,
+/// and the port is the client's own account of where it dialled, so the published base's port is
+/// no reason to announce an address the client never dialled.
+#[tokio::test]
+async fn a_create_announces_the_address_its_request_was_addressed_at() {
+    let router = served_emulator();
+    let kms_arn = create_signing_kms_key(&router, "addressed authorities").await;
+    for (index, authority) in ADDRESSED_AUTHORITIES.iter().enumerate() {
+        let case = *authority;
+        let headers: &[(&str, &str)] = &[("host", authority)];
+
+        let created = call(
+            &router,
+            "POST",
+            "/2013-04-01/hostedzone",
+            &create_zone_body("addressed.example.com", &format!("addressed-{index}"), ""),
+            headers,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: creating the hosted zone must be served, got {} with body {}",
+            created.status, created.body
+        );
+        let zone_id = inner(case, &inner(case, &created.body, "HostedZone"), "Id")
+            .replace("/hostedzone/", "");
+        let announced = location(case, &created);
+        let expected = format!("https://{authority}/2013-04-01/hostedzone/{zone_id}");
+        assert_eq!(
+            announced, expected,
+            "case {case:?}: expected the hosted zone announced at {expected:?}, got {announced:?}"
+        );
+
+        // The path the announced URL names is the one the zone is read back at, so a client
+        // that follows the header reaches the resource the create made. The request is
+        // dispatched in process, so what this asserts is the PATH beneath the authority; which
+        // authority is announced is the assertion above.
+        let fetched = call(
+            &router,
+            "GET",
+            &format!("/2013-04-01/hostedzone/{zone_id}"),
+            "",
+            headers,
+        )
+        .await;
+        assert_eq!(
+            fetched.status, 200,
+            "case {case:?}: the announced path must serve the zone, got {} with body {}",
+            fetched.status, fetched.body
+        );
+
+        // The nested create of the same request's endpoint is announced there too, so the
+        // rule holds for every create of this service rather than for one of them.
+        let key_name = format!("ksk_addressed_{index}");
+        let key = call(
+            &router,
+            "POST",
+            "/2013-04-01/keysigningkey",
+            &format!(
+                "<CreateKeySigningKeyRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+                 <CallerReference>ksk-{zone_id}</CallerReference>\
+                 <HostedZoneId>{zone_id}</HostedZoneId>\
+                 <KeyManagementServiceArn>{kms_arn}</KeyManagementServiceArn>\
+                 <Name>{key_name}</Name><Status>ACTIVE</Status>\
+                 </CreateKeySigningKeyRequest>"
+            ),
+            headers,
+        )
+        .await;
+        assert_eq!(
+            key.status, 201,
+            "case {case:?}: creating the key-signing key must be served, got {} with body {}",
+            key.status, key.body
+        );
+        let announced = location(case, &key);
+        let expected =
+            format!("https://{authority}/2013-04-01/keysigningkey/{zone_id}/{key_name}");
+        assert_eq!(
+            announced, expected,
+            "case {case:?}: expected the key announced at {expected:?}, got {announced:?}"
         );
     }
 }
