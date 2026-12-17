@@ -1318,6 +1318,15 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
             let arn = self.inference_profile_arn_of(resource_arn, region)?;
             return Some(TaggedResource::InferenceProfile(arn));
         }
+        if resource_arn.contains(&format!(":{PROJECT_RESOURCE_TYPE}/")) {
+            // `TaggableResourcesArn` admits a project ARN
+            // (`smithy_query(query="shape",shape="TooManyTagsException")`), so a tagging
+            // call reaches the very `tags` list the create that minted the project filled —
+            // resolved through [`Self::project_arn_of`], the index every read of a
+            // `ProjectIdentifier` resolves through.
+            let arn = self.project_arn_of(resource_arn, region)?;
+            return Some(TaggedResource::Project(arn));
+        }
         if !resource_arn.starts_with("arn:") {
             // A bare resource NAME, which `TaggableResourcesArn` admits beside an ARN: it
             // names at most one resource of a family whose own identifier admits a name,
@@ -1379,6 +1388,7 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
             TaggedResource::InferenceProfile(arn) => {
                 self.inference_profiles.get(arn).map(|record| &record.tags)
             }
+            TaggedResource::Project(arn) => self.projects.get(arn).map(|record| &record.tags),
         }
         .map(Vec::as_slice)
     }
@@ -1426,6 +1436,9 @@ impl ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
                 .inference_profiles
                 .get_mut(arn)
                 .map(|record| &mut record.tags),
+            TaggedResource::Project(arn) => {
+                self.projects.get_mut(arn).map(|record| &mut record.tags)
+            }
         }
     }
 

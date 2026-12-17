@@ -128,6 +128,11 @@ use super::*;
 ///   most one entry per live profile for the same reason `create_tokens` does — including
 ///   across a delete, which drops the entries naming the profile it removed.
 ///
+/// * `projects` holds one entry per stored project, capped at
+///   [`MAX_PROJECTS_PER_ACCOUNT`] by the quota `CreateProject` enforces (the entry is keyed
+///   by the project ARN, which carries a freshly minted id, so no two creates can address
+///   one entry).
+///
 /// * `foundation_models` is the PUBLISHED catalog, seeded once per store and never
 ///   written: no operation here creates or deletes a foundation model.
 ///
@@ -491,6 +496,16 @@ pub struct ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     /// emulator serves, and a read of a model's availability answers the same in every
     /// region the request can address.
     pub foundation_model_agreements: BTreeSet<String>,
+    /// Every stored project, keyed by its `ProjectArn` — one of the two spellings a
+    /// `ProjectIdentifier` carries, the other being the `ProjectResourceId` that ARN itself
+    /// carries, so both spellings reach one record.
+    ///
+    /// Capped at [`MAX_PROJECTS_PER_ACCOUNT`] by the quota `CreateProject` enforces, which
+    /// is what bounds this part of the store: a project name need not be unique, so nothing
+    /// else would.
+    pub projects: HashMap<String, ProjectRecord>,
+    /// How many project ids this store has minted; the uniqueness half of a minted id.
+    pub minted_projects: u64,
     /// The account's data retention setting, as `PutAccountDataRetention` last stored it,
     /// or `None` while no put has set one — in which case the mode in force is
     /// [`DATA_RETENTION_MODE_DEFAULT`].
@@ -537,6 +552,8 @@ pub enum TaggedResource {
     CustomModelDeployment(String),
     /// An application inference profile, by its `InferenceProfileArn`.
     InferenceProfile(String),
+    /// A project, by its `ProjectArn`.
+    Project(String),
 }
 
 /// The region field of an ARN (`arn:<partition>:<service>:<region>:<account>:<resource>`),

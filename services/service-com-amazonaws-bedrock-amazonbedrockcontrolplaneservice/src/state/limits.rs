@@ -1219,6 +1219,64 @@ pub const INFERENCE_PROFILE_NOT_FOUND: &str = "Inference profile not found.";
 /// fresh regions, which is why the bound is over the whole store rather than per region.
 pub const MAX_INFERENCE_PROFILES_PER_ACCOUNT: usize = 100;
 
+/// `ProjectStatus` — the project has not been archived, which is the status every project
+/// a create mints carries.
+///
+/// The enum is `[active, archived]` and the model documents `active` as "The project has
+/// not been archived" (`smithy_query(query="shape",shape="ProjectStatus")`). A create
+/// returns a project a caller can use straight away, so there is no non-terminal status for
+/// the clock to owe a move out of.
+pub const PROJECT_STATUS_ACTIVE: &str = "active";
+
+/// `ProjectStatus` — the project "rejects new inference requests and mutations", the
+/// terminal state an archive moves it to (there is no delete,
+/// `smithy_query(query="shape",shape="ProjectStatus")`). The other value
+/// [`ProjectRecord::status`] ranges over.
+pub const PROJECT_STATUS_ARCHIVED: &str = "archived";
+
+/// `DataRetentionMode` — the mode a project carries while no request has set one at its
+/// scope.
+///
+/// `CreateProjectRequest$dataRetention` documents it: "If you omit this field, Amazon
+/// Bedrock sets the mode to inherit. The project then uses the account setting or the model
+/// default" (`smithy_query(query="operation",operation="CreateProject")`), and the enum
+/// documents `inherit` as "No data retention mode is set at this scope".
+pub const PROJECT_DATA_RETENTION_MODE_INHERIT: &str = "inherit";
+
+/// What this service answers as its `ResourceNotFoundException` message for a
+/// `projectIdentifier` that names no project of this account — one that was never created,
+/// and one named by an ARN of another account or region.
+///
+/// RECORDED behaviour, not the model's own doc for the error ("The specified resource
+/// Amazon Resource Name (ARN) was not found. …"): Amazon Bedrock reports that the project
+/// asked for is not there and nothing about the request — a FIXED sentence carrying no
+/// identifier, no account and no region — so every operation that resolves a project
+/// identifier answers with this one value rather than wording the miss itself.
+pub const PROJECT_NOT_FOUND: &str = "The requested project was not found.";
+
+/// The most projects this account may hold at once, past which a create is refused with
+/// the `ServiceQuotaExceededException` the operation models.
+///
+/// The emulator's own bound rather than a published quota: without a server-side cap a
+/// caller could grow this part of the store with nothing but repeated creates, which
+/// project names not having to be unique makes easy.
+pub const MAX_PROJECTS_PER_ACCOUNT: usize = 100;
+
+/// What a create past [`MAX_PROJECTS_PER_ACCOUNT`] answers as its
+/// `ServiceQuotaExceededException` message.
+///
+/// The emulator's own sentence, like the bound it reports: no recording of this service
+/// fixes the wording of a project quota refusal, so it is worded the way this service's
+/// other emulator-bound quota refusals are (`ops/create_prompt_router.rs`) — the bound
+/// interpolated from the constant above and nothing of the request in it.
+#[must_use]
+pub fn project_quota_message() -> String {
+    format!(
+        "this account already holds the maximum of {MAX_PROJECTS_PER_ACCOUNT} projects; \
+         archive one or request a quota increase"
+    )
+}
+
 /// The number of base-36 digits each half of a minted resource id carries.
 ///
 /// `GuardrailId` is `^[a-z0-9]+$` with length at most 64; base 36 over

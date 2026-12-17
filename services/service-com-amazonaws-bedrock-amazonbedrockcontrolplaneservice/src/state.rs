@@ -137,6 +137,11 @@
 //! `ops/put_account_data_retention.rs` stores and `ops/get_account_data_retention.rs` reads
 //! back, so the mode one request sets is the mode the next request reports.
 //!
+//! And it holds the projects `ops/create_project.rs` mints and `ops/get_project.rs` reads
+//! back ([`projects`]) — the workload boundary an inference request can be associated
+//! with — each with the display name and the data-retention mode the request that named it
+//! carried, so a project created by one request is the project every later request sees.
+//!
 //! And it holds the application inference profiles `ops/create_inference_profile.rs`
 //! mints, `ops/get_inference_profile.rs` reads back,
 //! `ops/list_inference_profiles.rs` reports and `ops/delete_inference_profile.rs`
@@ -251,7 +256,7 @@ use crate::ops::types::{
     MarketplaceModelEndpoint,
     ModelConfiguration, ModelCopyJobSummary, ModelDataSource, ModelEnforcement, Offer,
     OutputDataConfig,
-    PricingTerm, PromptRouterSummary, PromptRouterTargetModel,
+    PricingTerm, ProjectDataRetention, PromptRouterSummary, PromptRouterTargetModel,
     ProvisionedModelSummary, RoutingCriteria, SelectiveContentGuarding, SupportTerm, Tag,
     TermDetails, TrainingDataConfig,
     ValidationDataConfig, VpcConfig,
@@ -347,6 +352,11 @@ pub use limits::*;
 /// creates.
 mod records;
 pub use records::*;
+
+/// The project family: the workload boundary a create mints, the statuses it holds and the
+/// one projection every project-returning operation reports it through.
+mod projects;
+pub use projects::*;
 
 /// The account-level configuration this service enforces on an inference request, and the
 /// pass-role denials a create answers.

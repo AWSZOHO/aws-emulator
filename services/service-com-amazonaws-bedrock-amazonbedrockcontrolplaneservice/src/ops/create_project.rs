@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Creates a project: the account's workload boundary an inference request can be
+//! associated with. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this handler does
+//!
+//! A create mints a project of this account and region: a `ProjectResourceId` of the
+//! documented `proj_` form, the `ProjectArn` that id spells, the display name the request
+//! carried (names need not be unique, so no name is refused for being taken), the
+//! data-retention mode it named or `inherit` while it named none, and the tags it carried.
+//! The project is minted [`crate::state::PROJECT_STATUS_ACTIVE`] with no `archivedAt`:
+//! Amazon Bedrock returns a project a caller can use straight away, so there is no
+//! non-terminal status for the clock to owe a move out of.
+//!
+//! A request carrying more tags than one resource may hold
+//! ([`crate::state::MAX_TAGS_PER_RESOURCE`], the bound `TooManyTagsException` itself
+//! documents) is refused with that error, before anything is stored; a create past the
+//! account's project quota is refused with the modelled `ServiceQuotaExceededException`.
+//!
+//! The response is read back out of the STORED record, so what the caller is told is
+//! exactly what a later `GetProject` finds.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +184,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProject"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateProjectErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("project state is not available on this engine".to_string()),
+                },
+            )
+            .into());
+        };
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+
+        // `TagList` is `@length(0..200)`, so a list longer than one resource may hold
+        // reaches this handler: the per-resource quota is the one `TooManyTagsException`
+        // itself documents ("50 tags per resource"), and the sentence is the one every
+        // surface of this service answers for a request whose own list breaks it
+        // ([`crate::state::too_many_tags_message`]).
+        let tag_count = input.tags.as_ref().map_or(0, Vec::len);
+        if tag_count > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(CreateProjectErrorModeled::TooManyTagsException(
+                TooManyTagsException {
+                    message: Some(crate::state::too_many_tags_message()),
+                    resource_name: None,
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+
+        // The account's project quota. Enforcing it here is also what bounds this part of
+        // the store: a project name need not be unique, so without a server-side cap a
+        // caller could grow it with nothing but repeated creates.
+        if store.projects.len() >= crate::state::MAX_PROJECTS_PER_ACCOUNT {
+            return Err(CreateProjectErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(crate::state::project_quota_message()),
+                },
+            )
+            .into());
+        }
+
+        let id = store.mint_project_id(&region, now);
+        let arn = crate::state::project_arn(&region, &id);
+        let project = crate::state::ProjectRecord {
+            arn: arn.clone(),
+            id,
+            name: input.name,
+            region: region.clone(),
+            status: crate::state::PROJECT_STATUS_ACTIVE,
+            // The member documents the omitted case itself: "If you omit this field, Amazon
+            // Bedrock sets the mode to inherit."
+            data_retention_mode: input.data_retention.map_or_else(
+                || crate::state::PROJECT_DATA_RETENTION_MODE_INHERIT.to_string(),
+                |retention| retention.mode,
+            ),
+            tags: input.tags.unwrap_or_default(),
+            created_at: now,
+            archived_at: None,
+        };
+        store.projects.insert(arn.clone(), project);
+
+        // Read the response back out of the STORED record, through the one projection every
+        // project-returning operation reports a project with, so what the caller is told is
+        // exactly what a later GetProject will find.
+        let stored = store
+            .project(&arn, &region)
+            .expect("the project just inserted under this ARN");
+        let view = crate::state::project_view(stored);
+        Ok(CreateProjectOutput {
+            id: view.id,
+            arn: view.arn,
+            name: view.name,
+            status: view.status,
+            created_at: view.created_at,
+            archived_at: view.archived_at,
+            data_retention: view.data_retention,
+        })
     }
 }

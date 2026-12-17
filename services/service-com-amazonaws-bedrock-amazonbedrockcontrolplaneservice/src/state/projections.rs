@@ -51,19 +51,16 @@ pub(super) fn minted_id(ordinal: u64, now: SystemTime) -> String {
     )
 }
 
-/// A minted UUIDv4-shaped resource id: the lowercase hyphenated form
-/// `AutomatedReasoningPolicyBuildWorkflowId` spells.
-///
-/// The 128 bits come from three sources hashed together with SHA-256 (the `sha2` crate)
-/// and hex-rendered (the `hex` crate), the way this repo's other services mint a
-/// UUID-shaped id (see
+/// The 32 bytes a minted resource id is drawn from: three sources hashed together with
+/// SHA-256 (the `sha2` crate), the way this repo's other services mint an id (see
 /// `services/service-com-amazonaws-wafv2-awswaf-20190729/src/state.rs`): this store's mint
 /// `ordinal`, so two ids of one store can never collide; `now` in nanoseconds; and the
-/// OS-seeded randomness a `RandomState` draws, so an id is not a guessable sequence
-/// number. RFC 4122 §4.4's version nibble and variant bits are then set, which is what the
-/// `4` and the `[89ab]` in that pattern require. An id names a resource; a credential
-/// would come from `ctx.credential_store()`, never here.
-pub(super) fn minted_uuid(ordinal: u64, now: SystemTime) -> String {
+/// OS-seeded randomness a `RandomState` draws, so an id is not a guessable sequence number.
+///
+/// ONE draw, so the minters that render it differently ([`minted_uuid`] as a UUID, a
+/// project id as `[a-z2-7]`) cannot drift apart in what they draw from. An id names a
+/// resource; a credential would come from `ctx.credential_store()`, never here.
+pub(super) fn minted_digest(ordinal: u64, now: SystemTime) -> [u8; 32] {
     use ::sha2::{Digest, Sha256};
     use ::std::collections::hash_map::RandomState;
     use ::std::hash::BuildHasher;
@@ -75,7 +72,17 @@ pub(super) fn minted_uuid(ordinal: u64, now: SystemTime) -> String {
     hasher.update(RandomState::new().hash_one(ordinal).to_le_bytes());
     hasher.update(nanos.to_le_bytes());
     hasher.update(ordinal.to_le_bytes());
-    let digest = hasher.finalize();
+    hasher.finalize().into()
+}
+
+/// A minted UUIDv4-shaped resource id: the lowercase hyphenated form
+/// `AutomatedReasoningPolicyBuildWorkflowId` spells.
+///
+/// The 128 bits come from [`minted_digest`] and are hex-rendered (the `hex` crate). RFC
+/// 4122 §4.4's version nibble and variant bits are then set, which is what the `4` and the
+/// `[89ab]` in that pattern require.
+pub(super) fn minted_uuid(ordinal: u64, now: SystemTime) -> String {
+    let digest = minted_digest(ordinal, now);
     let mut bytes = [0_u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
