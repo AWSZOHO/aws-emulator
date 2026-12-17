@@ -359,6 +359,13 @@ aws-credential-types = { workspace = true }
 # Manager beside this one on its own engine and writes and reads every version through that
 # service's OWN API — the very seam the authorizer's function reads it over.
 service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
+# A Lambda authorizer may decide a request from an AUTHORIZATION DECISION another service
+# computes, so the suite that drives a `REQUEST` authorizer asking Amazon Verified Permissions
+# about the presented identity token
+# (`tests/all/stage_request_authorizer_decides_from_token_group_claims.rs`) mounts that service
+# beside this one on its own engine and writes every policy store, identity source and policy
+# through its OWN API — the very seam the authorizer's function asks it over.
+service-com-amazonaws-verifiedpermissions-verifiedpermissions = { workspace = true }
 # Reads the RSA key inside the X.509 certificate `GenerateClientCertificate` reports in its
 # `pemEncodedCertificate`, so the suite asserts the certificate's own signature and key
 # algorithms as a client parsing the member sees them rather than by matching bytes. The
