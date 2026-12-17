@@ -119,6 +119,12 @@ async fn an_updated_identity_source_is_read_back_as_the_new_provider() {
     let arn = user_pool_arn(REGION, &pool);
     let other_arn = user_pool_arn(REGION, &other_pool);
     let cognito_issuer = format!("https://cognito-idp.{REGION}.amazonaws.com/{other_pool}");
+    // An app client of the second pool, for the rows whose Cognito configuration
+    // names one: `clientIds` name app clients OF the pool the source points at.
+    let other_client =
+        crate::is_authorized_with_token::app_client(&router, &other_pool, "lifecycle-client").await;
+    let client = crate::is_authorized_with_token::app_client(&router, &pool, "lifecycle-pool-client")
+        .await;
 
     let cases: Vec<(&str, Value, Value, Value, &str)> = vec![
         (
@@ -134,7 +140,12 @@ async fn an_updated_identity_source_is_read_back_as_the_new_provider() {
                     } },
                 } },
             }),
-            json!({ "updateConfiguration": { "openIdConnectConfiguration": {
+            json!({
+                // An update settles `principalEntityType` as the create does, so a
+                // replacement that lands on OIDC — which has no default of its own
+                // — names the entity type it leaves stored.
+                "principalEntityType": "MyCorp::User",
+                "updateConfiguration": { "openIdConnectConfiguration": {
                 "issuer": OTHER_ISSUER,
                 "entityIdPrefix": "UpdatedOIDC",
                 "tokenSelection": { "accessTokenOnly": {
@@ -164,7 +175,9 @@ async fn an_updated_identity_source_is_read_back_as_the_new_provider() {
                     } },
                 } },
             }),
-            json!({ "updateConfiguration": { "openIdConnectConfiguration": {
+            json!({
+                "principalEntityType": "MyCorp::User",
+                "updateConfiguration": { "openIdConnectConfiguration": {
                 "issuer": ISSUER,
                 "tokenSelection": { "accessTokenOnly": { "principalIdClaim": "uid" } },
             } } }),
@@ -217,17 +230,17 @@ async fn an_updated_identity_source_is_read_back_as_the_new_provider() {
             }),
             json!({ "updateConfiguration": { "cognitoUserPoolConfiguration": {
                 "userPoolArn": other_arn,
-                "clientIds": ["app-1"],
+                "clientIds": [other_client],
                 "groupConfiguration": { "groupEntityType": "MyCorp::Group" },
             } } }),
             json!({ "cognitoUserPoolConfiguration": {
                 "userPoolArn": other_arn,
-                "clientIds": ["app-1"],
+                "clientIds": [other_client],
                 "issuer": cognito_issuer,
                 "groupConfiguration": { "groupEntityType": "MyCorp::Group" },
             } }),
-            // No `principalEntityType` on either call, so the create's default
-            // for a Cognito source stands.
+            // No `principalEntityType` on either call, so both writes resolve the
+            // default a Cognito source's principals carry.
             "AWS::Cognito",
         ),
         (
@@ -236,10 +249,12 @@ async fn an_updated_identity_source_is_read_back_as_the_new_provider() {
                 "principalEntityType": "MyCorp::User",
                 "configuration": { "cognitoUserPoolConfiguration": {
                     "userPoolArn": arn,
-                    "clientIds": ["app-1"],
+                    "clientIds": [client],
                 } },
             }),
-            json!({ "updateConfiguration": { "openIdConnectConfiguration": {
+            json!({
+                "principalEntityType": "MyCorp::User",
+                "updateConfiguration": { "openIdConnectConfiguration": {
                 "issuer": OTHER_ISSUER,
                 "entityIdPrefix": "Switched",
                 "tokenSelection": { "identityTokenOnly": { "principalIdClaim": "sub" } },
@@ -275,9 +290,11 @@ async fn an_updated_identity_source_is_read_back_as_the_new_provider() {
                 // resolved and every read reports.
                 "groupConfiguration": { "groupEntityType": "AWS::CognitoGroup" },
             } }),
-            // `principalEntityType` is absent from the update, so the value the
-            // create stored is unchanged — a read requires it.
-            "MyCorp::User",
+            // `principalEntityType` is absent from the update, so this write
+            // resolves it again for the provider kind it names — the default a
+            // Cognito source's principals carry — rather than keeping what the
+            // create stored.
+            "AWS::Cognito",
         ),
     ];
 

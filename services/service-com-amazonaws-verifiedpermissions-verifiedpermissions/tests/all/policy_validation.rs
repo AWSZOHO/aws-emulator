@@ -1084,3 +1084,322 @@ async fn an_incomplete_cedar_triple_names_the_first_absent_member_in_modelled_or
          policies, got {decided}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The entity types inside submitted Cedar text
+// ---------------------------------------------------------------------------
+
+/// The inclusive bounds the API's own entity-type members carry, which every
+/// entity type named inside submitted Cedar text is held to as well
+/// (`smithy_query(query="shape", shape="EntityType,ActionType")`: both are
+/// `@length` 1..200).
+const ENTITY_TYPE_MIN: usize = 1;
+/// The upper bound of that range.
+const ENTITY_TYPE_MAX: usize = 200;
+
+/// An entity type of `length` characters, inside Cedar's own identifier grammar
+/// so the statement that names it still parses.
+fn entity_type_of_length(length: usize) -> String {
+    "T".repeat(length)
+}
+
+/// The `fieldList` entry a refused entity type earns: the position inside the
+/// statement that carried it, and the clause stating the bound it is outside of.
+fn entity_type_refusal(
+    statement_path: &str,
+    position: &str,
+    shape: &str,
+    length: usize,
+) -> (String, String) {
+    let member = shape.rsplit('#').next().unwrap_or(shape);
+    (
+        format!("{statement_path}/{position}/{member}"),
+        format!(
+            "Invalid pattern: Value with length {length} provided for '{shape}' failed to \
+             satisfy constraint: Member must have length between {ENTITY_TYPE_MIN} and \
+             {ENTITY_TYPE_MAX}, inclusive"
+        ),
+    )
+}
+
+/// The shape an entity type in the principal or resource position is an instance
+/// of.
+const ENTITY_TYPE_SHAPE: &str = "com.aws.verifiedpermissions#EntityType";
+
+/// The shape the type of an action is an instance of.
+const ACTION_TYPE_SHAPE: &str = "com.aws.verifiedpermissions#ActionType";
+
+/// One statement a policy writer submits, and the entity type in it that is
+/// outside the bound — `None` when every type it names is within it.
+struct EntityTypeRow {
+    case: &'static str,
+    statement: String,
+    /// `(position inside the statement, the shape that position's type is an
+    /// instance of, the submitted type's length)`.
+    refused: Option<(&'static str, &'static str, usize)>,
+}
+
+/// RULE: every entity type named inside the Cedar text a policy writer submits is
+/// held to the same length bound the API's own entity-type members carry, so a
+/// statement naming one outside it is the modelled 400 `ValidationException` whose
+/// `fieldList` addresses that position of the statement, and nothing is stored.
+///
+/// The rows differ along the position the type sits in (principal, resource,
+/// action), the form it arrives in (the entity a position names, the type a
+/// position is restricted to), and its length — the bound itself, one character
+/// past it and far past it — and each one is submitted to both writers of a static
+/// policy's text.
+#[tokio::test]
+async fn an_entity_type_inside_submitted_policy_text_is_held_to_the_api_bound() {
+    let router = router();
+    let store = store_with_mode(&router, "OFF").await;
+    let at_bound = entity_type_of_length(ENTITY_TYPE_MAX);
+    let over_bound = entity_type_of_length(ENTITY_TYPE_MAX + 1);
+    let far_over = entity_type_of_length(500);
+    // Cedar's own grammar fixes the last segment of an action's type (`Action` or
+    // `<namespace>::Action`), so an over-long action type is an over-long
+    // NAMESPACE in front of that segment.
+    let action_suffix = "::Action";
+    let over_bound_action = format!(
+        "{}{action_suffix}",
+        entity_type_of_length(ENTITY_TYPE_MAX + 1 - action_suffix.len())
+    );
+
+    let rows: Vec<EntityTypeRow> = vec![
+        EntityTypeRow {
+            case: "a principal entity type at the bound",
+            statement: format!("permit(principal == {at_bound}::\"alice\", action, resource);"),
+            refused: None,
+        },
+        EntityTypeRow {
+            case: "a principal entity type one character past the bound",
+            statement: format!("permit(principal == {over_bound}::\"alice\", action, resource);"),
+            refused: Some(("principal", ENTITY_TYPE_SHAPE, ENTITY_TYPE_MAX + 1)),
+        },
+        EntityTypeRow {
+            case: "a principal entity type far past the bound",
+            statement: format!("permit(principal == {far_over}::\"alice\", action, resource);"),
+            refused: Some(("principal", ENTITY_TYPE_SHAPE, 500)),
+        },
+        EntityTypeRow {
+            case: "a principal position RESTRICTED to a type past the bound",
+            statement: format!("permit(principal is {over_bound}, action, resource);"),
+            refused: Some(("principal", ENTITY_TYPE_SHAPE, ENTITY_TYPE_MAX + 1)),
+        },
+        EntityTypeRow {
+            case: "a resource entity type past the bound",
+            statement: format!("permit(principal, action, resource == {over_bound}::\"photo\");"),
+            refused: Some(("resource", ENTITY_TYPE_SHAPE, ENTITY_TYPE_MAX + 1)),
+        },
+        EntityTypeRow {
+            case: "an action type past the bound",
+            statement: format!(
+                "permit(principal, action == {over_bound_action}::\"view\", resource);"
+            ),
+            refused: Some(("action", ACTION_TYPE_SHAPE, ENTITY_TYPE_MAX + 1)),
+        },
+        EntityTypeRow {
+            case: "every position within the bound",
+            statement: format!(
+                "permit(principal == {at_bound}::\"alice\", action == MyCorp::Action::\"view\", \
+                 resource is MyCorp::Photo);"
+            ),
+            refused: None,
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let (status, body) = call(
+            &router,
+            "CreatePolicy",
+            &json!({
+                "policyStoreId": store,
+                "definition": { "static": { "statement": row.statement } },
+            }),
+        )
+        .await;
+
+        match row.refused {
+            None => assert_eq!(
+                status, 200,
+                "case {case:?}: expected CreatePolicy to store the policy, got {status} {body}"
+            ),
+            Some((position, shape, length)) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected CreatePolicy to refuse with HTTP 400, got {status} \
+                     {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ValidationException",
+                    "case {case:?}: expected a ValidationException, got {body}"
+                );
+                assert_eq!(
+                    fault_message(&body),
+                    INVALID_INPUT_MESSAGE,
+                    "case {case:?}: expected the fixed summary message, got {body}"
+                );
+                let expected = vec![entity_type_refusal(
+                    "/definition/static/statement",
+                    position,
+                    shape,
+                    length,
+                )];
+                assert_eq!(
+                    field_list(&body),
+                    expected,
+                    "case {case:?}: expected fieldList {expected:?}, got {:?}",
+                    field_list(&body)
+                );
+            }
+        }
+    }
+
+    // The refusals stored nothing: the store holds exactly the policies the
+    // accepted rows created.
+    let accepted = rows.iter().filter(|row| row.refused.is_none()).count();
+    let listed = ok(&router, "ListPolicies", &json!({ "policyStoreId": store })).await;
+    assert_eq!(
+        listed["policies"].as_array().map(Vec::len),
+        Some(accepted),
+        "expected the store to hold the {accepted} policies the accepted rows created, got \
+         {listed}"
+    );
+
+    // The OTHER writer of a static policy's text answers the same way. A
+    // replacement that names a different principal or resource is also the
+    // documented immutable change, so only the refused rows are submitted here:
+    // what they pin is that this refusal comes from the text itself, before any
+    // comparison with what the stored policy references.
+    let seeded = ok(
+        &router,
+        "CreatePolicy",
+        &json!({
+            "policyStoreId": store,
+            "definition": { "static": { "statement": "permit(principal, action, resource);" } },
+        }),
+    )
+    .await;
+    let policy_id = seeded["policyId"]
+        .as_str()
+        .expect("policyId is required on the CreatePolicy response")
+        .to_string();
+    for row in rows.iter() {
+        let Some((position, shape, length)) = row.refused else {
+            continue;
+        };
+        let case = row.case;
+        let (status, body) = call(
+            &router,
+            "UpdatePolicy",
+            &json!({
+                "policyStoreId": store,
+                "policyId": policy_id,
+                "definition": { "static": { "statement": row.statement } },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected UpdatePolicy to refuse with HTTP 400, got {status} {body}"
+        );
+        let expected = vec![entity_type_refusal(
+            "/definition/static/statement",
+            position,
+            shape,
+            length,
+        )];
+        assert_eq!(
+            field_list(&body),
+            expected,
+            "case {case:?}: expected UpdatePolicy to answer fieldList {expected:?}, got {:?}",
+            field_list(&body)
+        );
+    }
+
+    // And the policy the seed stored still reads back as it was written.
+    let stored = ok(
+        &router,
+        "GetPolicy",
+        &json!({ "policyStoreId": store, "policyId": policy_id }),
+    )
+    .await;
+    assert_eq!(
+        stored["definition"]["static"]["statement"].as_str(),
+        Some("permit(principal, action, resource);"),
+        "every refused update must leave the stored statement alone, got {stored}"
+    );
+}
+
+/// RULE, on the other text a caller writes: a policy TEMPLATE's statement names
+/// entity types in the same positions, so the same bound holds there, reported
+/// against the member that carried the template's text.
+#[tokio::test]
+async fn an_entity_type_inside_a_submitted_template_is_held_to_the_api_bound() {
+    let router = router();
+    let store = store_with_mode(&router, "OFF").await;
+    let at_bound = entity_type_of_length(ENTITY_TYPE_MAX);
+    let over_bound = entity_type_of_length(ENTITY_TYPE_MAX + 1);
+
+    // The same rows, as the template writer carries them.
+    let rows: Vec<EntityTypeRow> = vec![
+        EntityTypeRow {
+            case: "a template principal type at the bound",
+            statement: format!(
+                "permit(principal == {at_bound}::\"alice\", action, resource == ?resource);"
+            ),
+            refused: None,
+        },
+        EntityTypeRow {
+            case: "a template principal type past the bound",
+            statement: format!(
+                "permit(principal == {over_bound}::\"alice\", action, resource == ?resource);"
+            ),
+            refused: Some(("principal", ENTITY_TYPE_SHAPE, ENTITY_TYPE_MAX + 1)),
+        },
+        EntityTypeRow {
+            case: "a template resource type past the bound",
+            statement: format!(
+                "permit(principal == ?principal, action, resource == {over_bound}::\"photo\");"
+            ),
+            refused: Some(("resource", ENTITY_TYPE_SHAPE, ENTITY_TYPE_MAX + 1)),
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let (status, body) = call(
+            &router,
+            "CreatePolicyTemplate",
+            &json!({ "policyStoreId": store, "statement": row.statement }),
+        )
+        .await;
+        match row.refused {
+            None => assert_eq!(
+                status, 200,
+                "case {case:?}: expected CreatePolicyTemplate to store the template, got \
+                 {status} {body}"
+            ),
+            Some((position, shape, length)) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status} {body}"
+                );
+                let expected = vec![entity_type_refusal(
+                    "/template/statement",
+                    position,
+                    shape,
+                    length,
+                )];
+                assert_eq!(
+                    field_list(&body),
+                    expected,
+                    "case {case:?}: expected fieldList {expected:?}, got {:?}",
+                    field_list(&body)
+                );
+            }
+        }
+    }
+}

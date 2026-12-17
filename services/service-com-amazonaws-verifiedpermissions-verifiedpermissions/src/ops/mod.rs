@@ -44,6 +44,16 @@ pub struct InvalidInput {
     /// leaves that fixed summary in place and reports the specifics in
     /// `fieldList` alone.
     pub message: Option<String>,
+    /// Whether the exception this becomes NAMES this member in its `fieldList`.
+    ///
+    /// `true` — the default — reports the member and the reason, which is what a
+    /// refusal of the VALUE a member carries does: the caller reads the pointer,
+    /// finds the member in the request it sent and fixes it. `false` is for the
+    /// class of refusal the API answers as the sentence ALONE: a member whose
+    /// value is well formed but names a resource in another service, where what
+    /// the caller has to be told is which reference resolved to nothing, and the
+    /// answer carries `message` and no `fieldList` at all.
+    pub names_the_member: bool,
 }
 
 impl InvalidInput {
@@ -53,6 +63,7 @@ impl InvalidInput {
             path: path.into(),
             reason: reason.into(),
             message: None,
+            names_the_member: true,
         }
     }
 
@@ -67,6 +78,18 @@ impl InvalidInput {
     pub fn worded(mut self, message: impl Into<String>) -> Self {
         self.message = Some(message.into());
         self
+    }
+
+    /// This refusal as the SENTENCE alone: `message` is the exception's
+    /// `message`, and no `fieldList` entry names the member.
+    ///
+    /// What the member still carries — its pointer and its reason — is what this
+    /// service logs and compares internally; it is not reported, because this is
+    /// the class of refusal whose answer is the sentence and nothing else. See
+    /// [`Self::names_the_member`].
+    pub fn worded_alone(mut self, message: impl Into<String>) -> Self {
+        self.names_the_member = false;
+        self.worded(message)
     }
 
     /// This member, re-rooted under the request member whose pointer is
@@ -140,6 +163,10 @@ pub fn validation_exception(
         .unwrap_or_else(|| INVALID_INPUT_MESSAGE.to_string());
     let field_list: Vec<types::ValidationExceptionField> = invalid
         .into_iter()
+        // A refusal the service answers as the sentence alone names no member
+        // ([`InvalidInput::worded_alone`]), so it contributes no entry; when it
+        // is the only refusal there are none, and `fieldList` stays absent.
+        .filter(|field| field.names_the_member)
         .map(|field| types::ValidationExceptionField {
             path: field.path,
             message: field.reason,
@@ -401,6 +428,12 @@ pub mod paths {
     /// named the same whichever writer carried it, and only its root differs.
     pub const COGNITO_USER_POOL_ARN_IN_CONFIGURATION: &str =
         "/cognitoUserPoolConfiguration/userPoolArn";
+    /// The app client ids a Cognito configuration names, WITHIN the member that
+    /// carries the configuration — the sibling of the ARN above, under the same
+    /// two roots. One of them is addressed by its own 0-based position, which a
+    /// pointer numbers an array element from (RFC 6901).
+    pub const COGNITO_CLIENT_IDS_IN_CONFIGURATION: &str =
+        "/cognitoUserPoolConfiguration/clientIds";
     /// An authorization request's `principal`.
     pub const PRINCIPAL: &str = "/principal";
     /// The access token an authorization call takes its principal from.
@@ -720,6 +753,15 @@ fn listed(values: Option<&[String]>) -> Vec<String> {
 /// does not exist is refused instead of stored; an OIDC `issuer` names a provider
 /// outside the emulator and is accepted as given.
 ///
+/// Every reference the configuration carries is resolved the same way, against
+/// the state of whichever service owns the resource: a Cognito configuration's
+/// `clientIds` name app clients OF the pool it points at, so each one is resolved
+/// there too ([`crate::state::resolve_user_pool_app_clients`]) and an id that is
+/// no app client of that pool is refused rather than stored as a live reference
+/// to nothing. An OIDC configuration's `clientIds` / `audiences` are token claim
+/// values and not references to anything this emulator holds, so they are stored
+/// as given.
+///
 /// It is also where a member the SERVICE decides for an absent request member is
 /// resolved, so state holds the value and every reader reports it: a Cognito user
 /// pool source whose write carried no `groupConfiguration` is stored mapping its
@@ -750,12 +792,23 @@ pub fn persisted_identity_source_configuration<
             let (region, user_pool_id) =
                 crate::state::resolve_user_pool_arn(engine, user_pool_arn, request_region)
                     .map_err(|invalid| invalid.within(C::MEMBER_PATH))?;
+            let client_ids = listed(client_ids);
+            // The pool's APP CLIENTS are the next reference to resolve: the
+            // member names "the unique application client IDs that are
+            // associated with the specified Amazon Cognito user pool"
+            // (`CognitoUserPoolConfiguration$clientIds`), so each id has to name
+            // an app client of the pool the ARN just resolved to, read out of the
+            // state of the service that owns app clients
+            // ([`crate::state::resolve_user_pool_app_clients`]) — exactly as the
+            // ARN itself is resolved against the pools that exist.
+            crate::state::resolve_user_pool_app_clients(engine, &user_pool_id, &client_ids)
+                .map_err(|invalid| invalid.within(C::MEMBER_PATH))?;
             Ok(crate::state::IdentitySourceConfiguration::CognitoUserPool(
                 crate::state::CognitoUserPoolSource {
                     user_pool_arn: user_pool_arn.to_string(),
                     user_pool_id,
                     region,
-                    client_ids: listed(client_ids),
+                    client_ids,
                     // A user pool source maps its groups to SOME entity type
                     // whatever the write said, so the service's own default is
                     // resolved here — as `principalEntityType`'s is — and
@@ -806,72 +859,44 @@ pub fn persisted_identity_source_configuration<
     }
 }
 
-/// The `principalEntityType` a WRITE of an identity source leaves stored, and
-/// whether the SERVICE rather than the caller decided it — what
-/// [`persisted_principal_entity_type`] resolves.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PersistedPrincipalEntityType {
-    /// The value [`crate::state::IdentitySource::principal_entity_type`] holds
-    /// after the write.
-    pub value: String,
-    /// Whether `value` is the default the service resolved for the provider kind
-    /// the write describes, rather than a value the caller named — what
-    /// [`crate::state::IdentitySource::principal_entity_type_is_service_default`]
-    /// records.
-    pub service_default: bool,
-}
-
 /// Resolve the `principalEntityType` a write of an identity source stores, from
-/// the member the request carried (`None` when it carried none), the source the
-/// write REPLACES (`None` on a create) and the provider the write points it at.
+/// the member the request carried (`None` when it carried none) and the provider
+/// the write points the source at.
 ///
 /// This is the SINGLE decision both writers of
 /// [`crate::state::IdentitySource::principal_entity_type`] go through —
 /// `CreateIdentitySource` and `UpdateIdentitySource` — the companion of
 /// [`persisted_identity_source_configuration`], which is the single decision for
-/// the configuration stored beside it. The two members are resolved together
-/// because the rule relates them:
+/// the configuration stored beside it. Both members are SETTLED by the write that
+/// carries them, which is why they are resolved together:
 ///
 /// * a value the CALLER named is stored as given, for either provider kind;
-/// * an omitted member keeps a stored value the caller once named, because an
-///   update leaves a member it does not carry as it is and every read requires
-///   this one;
-/// * an omitted member with nothing caller-chosen behind it falls to the
-///   service's own default, and that default belongs to ONE provider kind
+/// * an omitted member falls to the service's own default for the provider kind
+///   the write names, and nothing of what an earlier write stored carries over —
+///   a write of an identity source settles the whole source, so a member it does
+///   not carry is the service's to decide again rather than the previous write's
+///   to keep;
+/// * that default belongs to ONE provider kind
 ///   ([`crate::state::DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE`], the type a Cognito
 ///   user pool source's principals carry). An OIDC source's principals are of a
 ///   type only the caller's Cedar schema supplies, so there is nothing to resolve
 ///   to and the write is refused rather than left reporting a type nobody chose.
 ///
-/// The last arm is why this is shared: a defaulted value cannot follow a source
-/// onto a provider kind that has no default, so the kind the write LANDS on
-/// decides, whether that kind arrived on a create or on an update. The refusal
-/// names [`paths::PRINCIPAL_ENTITY_TYPE`], the member the caller has to fix,
-/// which both operations declare under the same name.
+/// The last arm is why this is shared: the provider kind the write LANDS on
+/// decides what an omitted member resolves to, whether that kind arrived on a
+/// create or on an update. The refusal names [`paths::PRINCIPAL_ENTITY_TYPE`],
+/// the member the caller has to fix, which both operations declare under the same
+/// name.
 pub fn persisted_principal_entity_type(
     requested: Option<&str>,
-    replacing: Option<&crate::state::IdentitySource>,
     configuration: &crate::state::IdentitySourceConfiguration,
-) -> Result<PersistedPrincipalEntityType, InvalidInput> {
+) -> Result<String, InvalidInput> {
     if let Some(entity_type) = requested {
-        return Ok(PersistedPrincipalEntityType {
-            value: entity_type.to_string(),
-            service_default: false,
-        });
-    }
-    if let Some(stored) = replacing.filter(|stored| !stored.principal_entity_type_is_service_default)
-    {
-        return Ok(PersistedPrincipalEntityType {
-            value: stored.principal_entity_type.clone(),
-            service_default: false,
-        });
+        return Ok(entity_type.to_string());
     }
     match configuration {
         crate::state::IdentitySourceConfiguration::CognitoUserPool(_) => {
-            Ok(PersistedPrincipalEntityType {
-                value: crate::state::DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE.to_string(),
-                service_default: true,
-            })
+            Ok(crate::state::DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE.to_string())
         }
         crate::state::IdentitySourceConfiguration::OpenIdConnect(_) => Err(InvalidInput::new(
             paths::PRINCIPAL_ENTITY_TYPE,

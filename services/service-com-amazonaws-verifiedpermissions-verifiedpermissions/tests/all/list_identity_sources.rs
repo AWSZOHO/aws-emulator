@@ -14,6 +14,10 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::harness::{
     call, error_code, ok, store_with_validation_off as store, user_pool_arn, SIGNING_REGION,
 };
+// The suite that owns this test crate's app-client seeding: a Cognito identity
+// source's `clientIds` name app clients OF the pool it points at, so a suite that
+// configures any mints them through the service that owns them.
+use crate::is_authorized_with_token::app_client;
 
 /// A Cognito user pool this emulator can resolve: one freshly created in the
 /// region the harness signs for, which is how it comes to exist at all — an
@@ -117,7 +121,12 @@ async fn walk(
 #[tokio::test]
 async fn a_listed_identity_source_reports_what_get_identity_source_reports() {
     let router = super::harness::router();
-    let arn = pool_arn(&router).await;
+    let pool = super::harness::user_pool(&router, "list-item-pool").await;
+    let arn = user_pool_arn(SIGNING_REGION, &pool);
+    // Two app clients of that pool, so the row that configures `clientIds` names
+    // clients the pool really holds.
+    let first_client = app_client(&router, &pool, "list-item-client-one").await;
+    let second_client = app_client(&router, &pool, "list-item-client-two").await;
     // (case, request members beside policyStoreId)
     let cases: Vec<(&str, Value)> = vec![
         (
@@ -132,7 +141,7 @@ async fn a_listed_identity_source_reports_what_get_identity_source_reports() {
                 "configuration": {
                     "cognitoUserPoolConfiguration": {
                         "userPoolArn": arn,
-                        "clientIds": ["a1b2c3d4e5f6g7h8i9j0kalbmc", "zyxwvutsrq9876543210"],
+                        "clientIds": [first_client, second_client],
                         "groupConfiguration": { "groupEntityType": "MyCorp::Group" },
                     }
                 },

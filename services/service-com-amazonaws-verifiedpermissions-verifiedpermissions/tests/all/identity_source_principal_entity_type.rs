@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Who may hold the service's own default `principalEntityType`.
+//! Who decides an identity source's stored `principalEntityType`.
 //!
-//! The rule under test, one sentence: an identity source's stored
-//! `principalEntityType` is only ever a value the CALLER named or the default of
-//! the provider kind the source actually points at, so a write — by either
-//! writer of that member — that would leave the service's Cognito-only default on
-//! a provider kind with no default of its own is refused with a 400
-//! `ValidationException` naming `principalEntityType`, and persists nothing.
+//! The rule under test, one sentence: every write of an identity source SETTLES
+//! that member — the value the write named, or, when it named none, the default
+//! of the provider kind that write points the source at — so nothing an earlier
+//! write stored carries over, and a write that leaves the service nothing to
+//! resolve to is refused with a 400 `ValidationException` naming
+//! `principalEntityType` and persists nothing.
 //!
 //! `CreateIdentitySource` states half of it already: it resolves an omitted
 //! member to [`DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE`] for a Cognito user pool
 //! source and refuses an OIDC source that names none, because an OIDC source's
 //! principals are of a type only the caller's Cedar schema supplies.
-//! `UpdateIdentitySource` writes the same member, so the rule is the same there:
-//! a value the caller once named carries over, a value the SERVICE defaulted does
-//! not follow the source onto another provider kind.
+//! `UpdateIdentitySource` writes the same member under the same rule: a request
+//! that names it stores that value, and a request that names none leaves the
+//! service to resolve it again for the provider kind the update names.
 //!
-//! Every row drives a source through a SEQUENCE of updates, because the member's
-//! provenance — caller-named or service-defaulted — is what each write decides,
-//! and only a sequence can tell the two apart. Every assertion goes over the wire
-//! through the shared [`crate::harness`], so a refusal only counts when nothing
-//! reached state behind it.
+//! Every row drives a source through a SEQUENCE of updates, because what each
+//! write settles is only visible against what the write before it stored. Every
+//! assertion goes over the wire through the shared [`crate::harness`], so a
+//! refusal only counts when nothing reached state behind it.
 //!
 //! The second rule here is about READING the same stored member back: the member
 //! admits any string (`^.*$`), so a store can hold an entity type Cedar will not
@@ -141,19 +140,19 @@ fn arm(configuration: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// RULE: the stored `principalEntityType` is the caller's value where the caller
-/// named one and the default of the provider kind the source points at otherwise,
-/// so an update that would leave the Cognito-only default on an OpenID Connect
-/// source is refused and changes nothing.
+/// RULE: every write of an identity source settles `principalEntityType` — the
+/// value that write named, or the default of the provider kind it points the
+/// source at — so an update that names none resolves it again rather than keeping
+/// what was stored, and one that lands on an OpenID Connect provider, which has no
+/// default, is refused and changes nothing.
 ///
 /// The rows span the provider kind the source starts on (Cognito, OIDC) and the
 /// one it is updated to (the same kind, the other kind), whether the member was
 /// named on the create, on a later update or never, the case where the caller
-/// names the service's own default value ITSELF — which is a choice, not a default
-/// — and the length of the sequence, so a defaulted value is followed across
-/// several writes.
+/// names the service's own default value ITSELF, and the length of the sequence,
+/// so what each write settles is read against several predecessors.
 #[tokio::test]
-async fn a_defaulted_principal_entity_type_never_crosses_to_another_provider_kind() {
+async fn every_write_of_an_identity_source_settles_its_principal_entity_type() {
     let router = router();
     let pool = crate::harness::user_pool(&router, "entity-type-pool").await;
     let arn = user_pool_arn(REGION, &pool);
@@ -192,20 +191,32 @@ async fn a_defaulted_principal_entity_type_never_crosses_to_another_provider_kin
             ],
         },
         Row {
-            case: "an entity type the create named, carried onto OIDC",
+            // A value the CREATE named is still only that write's value: the
+            // update names none and lands on a kind with no default, so there is
+            // nothing left to resolve to.
+            case: "an entity type the create named does not carry onto OIDC",
             create: json!({
                 "principalEntityType": "MyCorp::User",
                 "configuration": cognito(&arn),
             }),
-            steps: vec![Step {
-                update: json!({ "updateConfiguration": oidc(OIDC_ISSUER) }),
-                expect: Expect::Stores("MyCorp::User"),
-            }],
+            steps: vec![
+                Step {
+                    update: json!({ "updateConfiguration": oidc(OIDC_ISSUER) }),
+                    expect: Expect::Refused,
+                },
+                // The same update, with the member the refusal asked for.
+                Step {
+                    update: json!({
+                        "principalEntityType": "MyCorp::Person",
+                        "updateConfiguration": oidc(OIDC_ISSUER),
+                    }),
+                    expect: Expect::Stores("MyCorp::Person"),
+                },
+            ],
         },
         Row {
             // The caller NAMED the value the service would also have defaulted
-            // to, which makes it the caller's choice and not a default, so it
-            // crosses like any other chosen value.
+            // to, which changes nothing about what the NEXT write settles.
             case: "the caller names the service's own default itself",
             create: json!({
                 "principalEntityType": DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE,
@@ -213,13 +224,13 @@ async fn a_defaulted_principal_entity_type_never_crosses_to_another_provider_kin
             }),
             steps: vec![Step {
                 update: json!({ "updateConfiguration": oidc(OIDC_ISSUER) }),
-                expect: Expect::Stores(DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE),
+                expect: Expect::Refused,
             }],
         },
         Row {
-            // An UPDATE names the member, so from then on the stored value is
-            // the caller's and the next update carries it over.
-            case: "an update names the entity type, a later update keeps it",
+            // An UPDATE names the member, and the update after it names none, so
+            // the service resolves the default for the pool that update names.
+            case: "an update names the entity type, the next update resolves the default",
             create: json!({ "configuration": cognito(&arn) }),
             steps: vec![
                 Step {
@@ -230,15 +241,14 @@ async fn a_defaulted_principal_entity_type_never_crosses_to_another_provider_kin
                     expect: Expect::Stores("MyCorp::Staff"),
                 },
                 Step {
-                    update: json!({ "updateConfiguration": oidc(OTHER_OIDC_ISSUER) }),
-                    expect: Expect::Stores("MyCorp::Staff"),
+                    update: json!({ "updateConfiguration": cognito(&arn) }),
+                    expect: Expect::Stores(DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE),
                 },
             ],
         },
         Row {
-            // The other direction: an OIDC source's entity type is always the
-            // caller's, so it carries onto a Cognito pool rather than being
-            // replaced by the default.
+            // The other direction: the update names no entity type and lands on a
+            // Cognito pool, which has a default of its own to resolve.
             case: "an OIDC source's entity type, updated to a Cognito pool",
             create: json!({
                 "principalEntityType": "MyCorp::Person",
@@ -246,7 +256,7 @@ async fn a_defaulted_principal_entity_type_never_crosses_to_another_provider_kin
             }),
             steps: vec![Step {
                 update: json!({ "updateConfiguration": cognito(&arn) }),
-                expect: Expect::Stores("MyCorp::Person"),
+                expect: Expect::Stores(DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE),
             }],
         },
         Row {
@@ -255,16 +265,28 @@ async fn a_defaulted_principal_entity_type_never_crosses_to_another_provider_kin
                 "principalEntityType": "MyCorp::Person",
                 "configuration": oidc(OIDC_ISSUER),
             }),
-            steps: vec![Step {
-                update: json!({ "updateConfiguration": oidc(OTHER_OIDC_ISSUER) }),
-                expect: Expect::Stores("MyCorp::Person"),
-            }],
+            steps: vec![
+                // The update names none and OIDC has no default, so it is refused
+                // whichever entity type the source already carried.
+                Step {
+                    update: json!({ "updateConfiguration": oidc(OTHER_OIDC_ISSUER) }),
+                    expect: Expect::Refused,
+                },
+                Step {
+                    update: json!({
+                        "principalEntityType": "MyCorp::Person",
+                        "updateConfiguration": oidc(OTHER_OIDC_ISSUER),
+                    }),
+                    expect: Expect::Stores("MyCorp::Person"),
+                },
+            ],
         },
         Row {
-            // A longer sequence: the default stays a default across updates that
-            // keep the source on a Cognito pool, so the crossing is still
-            // refused several writes later.
-            case: "the default survives Cognito updates and still cannot cross",
+            // A longer sequence: every update that names none resolves the
+            // default again while the source stays on a Cognito pool, and the one
+            // that crosses to OIDC naming none is still refused several writes
+            // later.
+            case: "the default is resolved again by each Cognito update and still cannot cross",
             create: json!({ "configuration": cognito(&arn) }),
             steps: vec![
                 Step {

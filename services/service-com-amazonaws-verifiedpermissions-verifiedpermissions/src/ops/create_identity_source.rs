@@ -34,6 +34,16 @@
 //! request's ARN — in the exception's `message`, while `fieldList` still names
 //! the member and the segment at fault.
 //!
+//! Each `clientIds` entry is resolved in that same registry, inside the pool the
+//! ARN resolved to: the member names the app client ids "associated with the
+//! specified Amazon Cognito user pool", so an id that names no app client of that
+//! pool is a reference to nothing and is refused with the same 400, stating the
+//! sentence the service words that with — `ClientId: <clientId> is not associated
+//! with UserPool Id: <userPoolId>` — and naming no member, because a client id is
+//! well formed whatever it spells and what the caller is told is which reference
+//! resolved to nothing. Nothing is minted behind either refusal, so a `List` or
+//! `Get` that follows reports no such source.
+//!
 //! An OIDC `issuer` is a provider OUTSIDE the emulator, and AWS resolves it by
 //! fetching `<issuer>/.well-known/openid-configuration`. This emulator makes no
 //! outbound connections, so it cannot reproduce that fetch: a syntactically
@@ -314,8 +324,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // thing an emulator must not do.
         let principal_entity_type = crate::ops::persisted_principal_entity_type(
             input.principal_entity_type.as_deref(),
-            // A create REPLACES nothing, so there is no stored value to keep.
-            None,
             &configuration,
         )
         .map_err(invalid)?;
@@ -346,8 +354,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::IdentitySource {
                 identity_source_id: identity_source_id.clone(),
                 policy_store_id: store_id.clone(),
-                principal_entity_type: principal_entity_type.value,
-                principal_entity_type_is_service_default: principal_entity_type.service_default,
+                principal_entity_type,
                 created_date: created,
                 last_updated_date: created,
                 configuration,

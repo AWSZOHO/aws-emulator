@@ -170,10 +170,13 @@ pub const MAX_REPORTED_EVALUATION_ERRORS: usize = 100;
 ///
 /// Refuses a statement past [`MAX_STATEMENT_BYTES`] BEFORE handing it to the
 /// parser, so an over-long payload costs a length check rather than a parse.
+///
+/// The scope the parser reports is then held to the bounds the API's entity-type
+/// members carry ([`check_scope_entity_types`]), which is why this reads the
+/// template's scope rather than only asking whether it parses: a template's text
+/// names entity types exactly as a static policy's does.
 pub fn parse_policy_template(statement: &str) -> Result<(), InvalidInput> {
-    parse_template(None, statement)
-        .map(|_| ())
-        .map_err(|reason| InvalidInput::new(paths::TEMPLATE_STATEMENT, reason))
+    template_scope(statement).map(|_| ())
 }
 
 /// The parsed Cedar template, for the callers that need it: the parse check
@@ -439,12 +442,143 @@ fn policy_body_refusal() -> InvalidInput {
 /// parser, so an over-long payload costs a length check rather than a parse —
 /// and that refusal states the bound it exceeded, because the size check is this
 /// emulator's own and not a parse.
+///
+/// A statement that PARSES is then held to the bounds the API's own entity-type
+/// members carry, for every entity type its scope names
+/// ([`check_scope_entity_types`]).
 pub fn parse_static_policy(statement: &str) -> Result<StaticScope, InvalidInput> {
     check_statement_size(statement)?;
     let policy =
         cedar_policy::Policy::parse(None, statement).map_err(|_| policy_body_refusal())?;
 
-    Ok(scope_of(&policy))
+    let scope = scope_of(&policy);
+    check_scope_entity_types(paths::STATIC_STATEMENT, scope_entity_types(&scope))?;
+    Ok(scope)
+}
+
+/// The inclusive `@length` bounds the API's own entity-type members carry, which
+/// are the bounds every entity type NAMED IN CEDAR TEXT is held to as well
+/// (`smithy_query(query="shape", shape="EntityType,ActionType")` — both are
+/// `@length` 1..200).
+pub const MIN_ENTITY_TYPE_LENGTH: usize = 1;
+/// The upper bound of that range.
+pub const MAX_ENTITY_TYPE_LENGTH: usize = 200;
+
+/// The shape a refusal names for an entity type in the principal or resource
+/// position of a scope — the API's own `EntityType`, which is the member an
+/// entity type arrives in everywhere the API takes one directly.
+const ENTITY_TYPE_SHAPE: &str = "com.aws.verifiedpermissions#EntityType";
+
+/// The shape a refusal names for the type of an ACTION a scope names: the API
+/// models an action's type as its own `ActionType` (`ActionIdentifier$actionType`),
+/// carrying the same bounds.
+const ACTION_TYPE_SHAPE: &str = "com.aws.verifiedpermissions#ActionType";
+
+/// One scope position, as the pointer of a refusal about it spells it.
+const PRINCIPAL_POSITION: &str = "principal";
+/// The resource position.
+const RESOURCE_POSITION: &str = "resource";
+/// The action position.
+const ACTION_POSITION: &str = "action";
+
+/// Every entity type a STATIC policy's scope names, each with the position it is
+/// in and the API shape it is an instance of.
+///
+/// A position contributes the type it RESTRICTS to (`principal is T`) and the
+/// type of the entity it NAMES (`principal == T::"id"`), because both are entity
+/// types the submitted text carries. The principal comes first, so a statement
+/// that gets two positions wrong is answered about the first one.
+fn scope_entity_types(scope: &StaticScope) -> Vec<(&'static str, &'static str, String)> {
+    let mut types = Vec::new();
+    for (position, reference) in [
+        (PRINCIPAL_POSITION, &scope.principal),
+        (RESOURCE_POSITION, &scope.resource),
+    ] {
+        push_entity_types(
+            &mut types,
+            position,
+            reference.entity_type.as_deref(),
+            reference.entity.as_ref().map(|entity| entity.entity_type.as_str()),
+        );
+    }
+    for action in &scope.actions {
+        types.push((ACTION_POSITION, ACTION_TYPE_SHAPE, action.entity_type.clone()));
+    }
+    types
+}
+
+/// The same reading of a policy TEMPLATE's scope: a template names entity types
+/// in exactly the places a static policy does, except where a position holds the
+/// placeholder an instantiating policy binds, which names no type at all.
+fn template_scope_entity_types(scope: &TemplateScope) -> Vec<(&'static str, &'static str, String)> {
+    let named = |named: &TemplateScopeName| match named {
+        TemplateScopeName::Entity(entity) => Some(entity.entity_type.clone()),
+        TemplateScopeName::Nothing | TemplateScopeName::Placeholder => None,
+    };
+    let mut types = Vec::new();
+    for (position, reference) in [
+        (PRINCIPAL_POSITION, &scope.principal),
+        (RESOURCE_POSITION, &scope.resource),
+    ] {
+        let entity = named(&reference.named);
+        push_entity_types(
+            &mut types,
+            position,
+            reference.entity_type.as_deref(),
+            entity.as_deref(),
+        );
+    }
+    for action in &scope.actions {
+        types.push((ACTION_POSITION, ACTION_TYPE_SHAPE, action.entity_type.clone()));
+    }
+    types
+}
+
+/// Both entity types one scope position can carry, in the order a refusal reports
+/// them: the type the position is restricted to, then the type of the entity it
+/// names.
+fn push_entity_types(
+    types: &mut Vec<(&'static str, &'static str, String)>,
+    position: &'static str,
+    restricted_to: Option<&str>,
+    names: Option<&str>,
+) {
+    for entity_type in [restricted_to, names].into_iter().flatten() {
+        types.push((position, ENTITY_TYPE_SHAPE, entity_type.to_string()));
+    }
+}
+
+/// Refuse Cedar text whose scope names an entity type outside the bounds the
+/// API's entity-type members carry.
+///
+/// The members of this API that take an entity type directly are bounded by the
+/// model, and the boundary validator enforces those bounds before a handler runs;
+/// an entity type inside submitted Cedar TEXT reaches state through a member the
+/// model bounds only in bytes, so the same bounds are applied here, to the types
+/// the parser read out of the text. `statement_path` is the pointer of the member
+/// that carried the text, and the entry addresses the position within it and the
+/// shape the type is an instance of, so a caller is told which entity type of
+/// which position it has to fix.
+fn check_scope_entity_types(
+    statement_path: &str,
+    types: Vec<(&'static str, &'static str, String)>,
+) -> Result<(), InvalidInput> {
+    for (position, shape, entity_type) in types {
+        let length = entity_type.chars().count();
+        if (MIN_ENTITY_TYPE_LENGTH..=MAX_ENTITY_TYPE_LENGTH).contains(&length) {
+            continue;
+        }
+        let member = shape.rsplit('#').next().unwrap_or(shape);
+        return Err(InvalidInput::new(
+            format!("{statement_path}/{position}/{member}"),
+            format!(
+                "Invalid pattern: Value with length {length} provided for '{shape}' failed to \
+                 satisfy constraint: Member must have length between {MIN_ENTITY_TYPE_LENGTH} \
+                 and {MAX_ENTITY_TYPE_LENGTH}, inclusive"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The effect and scope of ONE parsed Cedar policy, however it was obtained:
@@ -852,12 +986,17 @@ pub fn template_scope(statement: &str) -> Result<TemplateScope, InvalidInput> {
         }
     };
 
-    Ok(TemplateScope {
+    let scope = TemplateScope {
         effect: effect_name(template.effect()),
         principal,
         resource,
         actions: actions_of(template.action_constraint()),
-    })
+    };
+    check_scope_entity_types(
+        paths::TEMPLATE_STATEMENT,
+        template_scope_entity_types(&scope),
+    )?;
+    Ok(scope)
 }
 
 /// What a template scope position that CARRIES an entity reference names: the

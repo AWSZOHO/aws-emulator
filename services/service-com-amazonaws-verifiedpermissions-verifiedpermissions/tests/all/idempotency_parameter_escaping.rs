@@ -108,7 +108,16 @@ struct SourcePair {
 #[tokio::test]
 async fn two_different_identity_source_requests_under_one_client_token_conflict() {
     let router = router();
-    let arn = pool_arn(&router).await;
+    let pool = user_pool(&router, "escaping-pool").await;
+    let arn = user_pool_arn(SIGNING_REGION, &pool);
+    let arn = arn.as_str();
+    // App clients of that pool, for the Cognito row below: a Cognito
+    // configuration's `clientIds` name app clients OF the pool it points at, so
+    // their values are the ones the user-pool service minted.
+    let first_client =
+        crate::is_authorized_with_token::app_client(&router, &pool, "escaping-client-one").await;
+    let second_client =
+        crate::is_authorized_with_token::app_client(&router, &pool, "escaping-client-two").await;
     let pairs: Vec<SourcePair> = vec![
         SourcePair {
             // The separators move the boundary between `principalEntityType`
@@ -288,14 +297,20 @@ async fn two_different_identity_source_requests_under_one_client_token_conflict(
         },
         SourcePair {
             // The other arm of the `Configuration` union, whose client ids are a
-            // list too.
-            case: "cognito-client-ids-split-across-one-element-or-two",
+            // list too. Its ids name app clients OF the pool the source points
+            // at, so this row's values are minted rather than crafted and the
+            // separator-carrying form of a list member is pinned on the OIDC arm
+            // above — whose client ids are token claim values and reference
+            // nothing. What this row pins is that this list is part of the
+            // rendering at all: the same pool with one client id and with two is
+            // two different requests.
+            case: "cognito-client-ids-one-app-client-or-two",
             first: json!({
                 "principalEntityType": "MyCorp::User",
                 "configuration": {
                     "cognitoUserPoolConfiguration": {
                         "userPoolArn": arn,
-                        "clientIds": ["first;second"],
+                        "clientIds": [first_client],
                     }
                 },
             }),
@@ -304,13 +319,13 @@ async fn two_different_identity_source_requests_under_one_client_token_conflict(
                 "configuration": {
                     "cognitoUserPoolConfiguration": {
                         "userPoolArn": arn,
-                        "clientIds": ["first", "second"],
+                        "clientIds": [first_client, second_client],
                     }
                 },
             }),
             second_reads: vec![(
                 "/configuration/cognitoUserPoolConfiguration/clientIds",
-                json!(["first", "second"]),
+                json!([first_client, second_client]),
             )],
         },
         SourcePair {
@@ -867,8 +882,11 @@ async fn read_source(router: &MultiServiceRouter, store_id: &str, source_id: &st
 struct VanishedPool {
     case: &'static str,
     /// The request members beside `policyStoreId` and `clientToken`, built from
-    /// the ARN of the pool the row creates.
-    members: fn(&str) -> Value,
+    /// the ARN of the pool the row creates and the ids of the app clients minted
+    /// in it — a Cognito configuration's `clientIds` name app clients OF that
+    /// pool, so a row that configures any takes them from the service that minted
+    /// them.
+    members: fn(&str, &[String]) -> Value,
 }
 
 /// RULE: a create that carries an `@idempotencyToken` settles the token replay
@@ -888,11 +906,11 @@ async fn an_identity_source_replay_answers_with_the_first_call_even_once_its_poo
             // Every optional member omitted, so the entity type and the group
             // entity type a read reports are the service's own defaults.
             case: "a create that named only the pool",
-            members: |arn| json!({ "configuration": cognito_provider(arn) }),
+            members: |arn, _| json!({ "configuration": cognito_provider(arn) }),
         },
         VanishedPool {
             case: "a create that named an entity type of its own",
-            members: |arn| {
+            members: |arn, _| {
                 json!({
                     "configuration": cognito_provider(arn),
                     "principalEntityType": SOURCE_ENTITY_TYPE,
@@ -901,12 +919,12 @@ async fn an_identity_source_replay_answers_with_the_first_call_even_once_its_poo
         },
         VanishedPool {
             case: "a create that named a client-id list and a group configuration",
-            members: |arn| {
+            members: |arn, clients| {
                 json!({
                     "configuration": {
                         "cognitoUserPoolConfiguration": {
                             "userPoolArn": arn,
-                            "clientIds": ["a1b2c3d4e5f6g7h8i9j0kalbmc", "zz1yy2xx3ww4vv5uu6tt7ss8rr"],
+                            "clientIds": clients,
                             "groupConfiguration": { "groupEntityType": "MyCorp::UserGroup" },
                         }
                     },
@@ -924,10 +942,25 @@ async fn an_identity_source_replay_answers_with_the_first_call_even_once_its_poo
         let store_id = store(&router).await;
         let token = format!("vanished-{index}");
         let pool = user_pool(&router, &format!("vanished-pool-{index}")).await;
-        let request = source_request(&store_id, &token, &(row.members)(&user_pool_arn(
-            SIGNING_REGION,
-            &pool,
-        )));
+        let clients = vec![
+            crate::is_authorized_with_token::app_client(
+                &router,
+                &pool,
+                &format!("vanished-client-{index}-one"),
+            )
+            .await,
+            crate::is_authorized_with_token::app_client(
+                &router,
+                &pool,
+                &format!("vanished-client-{index}-two"),
+            )
+            .await,
+        ];
+        let request = source_request(
+            &store_id,
+            &token,
+            &(row.members)(&user_pool_arn(SIGNING_REGION, &pool), &clients),
+        );
 
         let created = ok(&router, "CreateIdentitySource", &request).await;
         let created_id = created["identitySourceId"]

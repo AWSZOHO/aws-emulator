@@ -108,6 +108,21 @@ async fn identity_source_round_trips_every_configuration_it_was_created_with() {
     let store_id = store(&router).await;
     let pool = super::harness::user_pool(&router, "round-trip-pool").await;
     let arn = user_pool_arn(REGION, &pool);
+    // Two app clients of that pool: a Cognito source's `clientIds` name app
+    // clients OF the pool it points at, so the row that configures them names
+    // clients the pool really holds.
+    let first_client = crate::is_authorized_with_token::app_client(
+        &router,
+        &pool,
+        "round-trip-client-one",
+    )
+    .await;
+    let second_client = crate::is_authorized_with_token::app_client(
+        &router,
+        &pool,
+        "round-trip-client-two",
+    )
+    .await;
     // The issuer and discovery URL the model documents for a Cognito user pool:
     // `https://cognito-idp.<region>.amazonaws.com/<user-pool-id>`, and that URL
     // plus `/.well-known/openid-configuration`.
@@ -146,7 +161,7 @@ async fn identity_source_round_trips_every_configuration_it_was_created_with() {
                 "configuration": {
                     "cognitoUserPoolConfiguration": {
                         "userPoolArn": arn,
-                        "clientIds": ["a1b2c3d4e5f6g7h8i9j0kalbmc", "zyxwvutsrq9876543210"],
+                        "clientIds": [first_client, second_client],
                         "groupConfiguration": { "groupEntityType": "MyCorp::Group" },
                     }
                 },
@@ -156,13 +171,13 @@ async fn identity_source_round_trips_every_configuration_it_was_created_with() {
             json!({
                 "cognitoUserPoolConfiguration": {
                     "userPoolArn": arn,
-                    "clientIds": ["a1b2c3d4e5f6g7h8i9j0kalbmc", "zyxwvutsrq9876543210"],
+                    "clientIds": [first_client, second_client],
                     "issuer": issuer,
                     "groupConfiguration": { "groupEntityType": "MyCorp::Group" },
                 }
             }),
             json!({
-                "clientIds": ["a1b2c3d4e5f6g7h8i9j0kalbmc", "zyxwvutsrq9876543210"],
+                "clientIds": [first_client, second_client],
                 "userPoolArn": arn,
                 "discoveryUrl": discovery,
                 "openIdIssuer": "COGNITO",

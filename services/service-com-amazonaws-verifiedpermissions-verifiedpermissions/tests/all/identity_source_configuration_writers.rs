@@ -119,6 +119,13 @@ async fn both_writers_store_one_provider_description_the_same_way() {
     // plus `/.well-known/openid-configuration`.
     let issuer = format!("https://cognito-idp.{REGION}.amazonaws.com/{pool}");
     let discovery = format!("{issuer}/.well-known/openid-configuration");
+    // Two app clients of that pool, for the row that configures `clientIds`: the
+    // member names app clients OF the pool the source points at, so the ids come
+    // from the service that mints them.
+    let first_client =
+        crate::is_authorized_with_token::app_client(&router, &pool, "writers-client-one").await;
+    let second_client =
+        crate::is_authorized_with_token::app_client(&router, &pool, "writers-client-two").await;
 
     // (case, the provider description both writers carry, the `configuration` a
     //  read must report, the deprecated `details` a read must report)
@@ -169,17 +176,17 @@ async fn both_writers_store_one_provider_description_the_same_way() {
             "cognito: client ids and a group entity type",
             json!({ "cognitoUserPoolConfiguration": {
                 "userPoolArn": arn,
-                "clientIds": ["a1b2c3d4e5f6g7h8i9j0kalbmc", "zyxwvutsrq9876543210"],
+                "clientIds": [first_client, second_client],
                 "groupConfiguration": { "groupEntityType": "MyCorp::Group" },
             } }),
             json!({ "cognitoUserPoolConfiguration": {
                 "userPoolArn": arn,
-                "clientIds": ["a1b2c3d4e5f6g7h8i9j0kalbmc", "zyxwvutsrq9876543210"],
+                "clientIds": [first_client, second_client],
                 "issuer": issuer,
                 "groupConfiguration": { "groupEntityType": "MyCorp::Group" },
             } }),
             json!({
-                "clientIds": ["a1b2c3d4e5f6g7h8i9j0kalbmc", "zyxwvutsrq9876543210"],
+                "clientIds": [first_client, second_client],
                 "userPoolArn": arn,
                 "discoveryUrl": discovery,
                 "openIdIssuer": "COGNITO",

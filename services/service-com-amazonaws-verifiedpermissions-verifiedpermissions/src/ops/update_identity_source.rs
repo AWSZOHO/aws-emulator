@@ -11,18 +11,18 @@
 //! what the request names rather than merged into: a member the new
 //! configuration does not carry (an `entityIdPrefix`, a group configuration) is
 //! absent afterwards, exactly as it would be on a create carrying the same
-//! configuration. `principalEntityType` is a request member beside it and keeps
-//! its own rule, the one
-//! [`crate::ops::persisted_principal_entity_type`] states for both writers of
-//! the stored member: the request's value when it carries one, otherwise the
-//! stored one, because every read of an identity source requires it — except
-//! where the stored one is the default the SERVICE resolved for the provider
-//! kind this update points the source AWAY from, which belongs to that kind
-//! alone. An update that would leave such a default on a provider kind with no
-//! default of its own is therefore refused with the same 400
-//! `ValidationException` naming `principalEntityType` that a create carrying
-//! that provider and no entity type answers, and nothing is written: the two
-//! writers of one member cannot admit different states.
+//! configuration. `principalEntityType` is settled the same way: it is a member
+//! of this request, so a request that carries one stores it and a request that
+//! carries none leaves the SERVICE to resolve it again for the provider kind this
+//! update names — [`crate::ops::persisted_principal_entity_type`], the one
+//! decision both writers of the stored member go through — rather than keeping
+//! what an earlier write put there. For a Cognito user pool source that is
+//! [`crate::state::DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE`]; an OIDC source has no
+//! default of its own, so an update that points the source there carrying no
+//! entity type is refused with the same 400 `ValidationException` naming
+//! `principalEntityType` that a create carrying that provider and no entity type
+//! answers, and nothing is written: the two writers of one member cannot admit
+//! different states.
 //!
 //! A Cognito `userPoolArn` is resolved exactly as the create resolves it, and
 //! every other member is stored exactly as the create stores it, because both
@@ -38,7 +38,11 @@
 //! exist, naming the pool id the request's ARN carried — and nothing is written;
 //! only the member the `fieldList` entry addresses differs, because it is rooted
 //! at `updateConfiguration` — the member THIS operation's input declares —
-//! rather than at the create's `configuration`.
+//! rather than at the create's `configuration`. A `clientIds` entry that names no
+//! app client of that pool ([`crate::state::resolve_user_pool_app_clients`]) is
+//! likewise the same 400 with the same sentence, so an update cannot repoint a
+//! working identity source at a client id that authorizes nobody, and the stored
+//! configuration is left exactly as it was.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -237,26 +241,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(invalid)?;
 
         // "Specifies the data type of principals generated for identities
-        // authenticated by the identity source": optional here and REQUIRED on
-        // every read, so a request naming none keeps the stored value rather
-        // than clearing a member a read must still report — unless that stored
-        // value is the one the SERVICE defaulted for the provider kind the
-        // source is being pointed AWAY from, which no read may report for the
-        // new kind. The same resolution the create goes through decides it, and
-        // refuses the write when nothing is left to resolve to, so this writer
-        // cannot leave a state the create refuses to make. It is resolved
-        // BEFORE anything is assigned, so a refused update still changes
-        // nothing.
+        // authenticated by the identity source": a member of THIS request, so
+        // this write settles it. A request that carries one stores that value; a
+        // request that carries none leaves the service to resolve it again for
+        // the provider kind this update names, because an update of an identity
+        // source settles the whole source and a member it does not carry is not
+        // the previous write's to keep. The same resolution the create goes
+        // through decides it, and refuses the write when there is nothing to
+        // resolve to, so this writer cannot leave a state the create refuses to
+        // make. It is resolved BEFORE anything is assigned, so a refused update
+        // still changes nothing.
         let principal_entity_type = crate::ops::persisted_principal_entity_type(
             input.principal_entity_type.as_deref(),
-            Some(&*source),
             &configuration,
         )
         .map_err(invalid)?;
 
         source.configuration = configuration;
-        source.principal_entity_type = principal_entity_type.value;
-        source.principal_entity_type_is_service_default = principal_entity_type.service_default;
+        source.principal_entity_type = principal_entity_type;
         source.last_updated_date = crate::state::now();
 
         // Read the response back out of what was just persisted, so a value that

@@ -620,20 +620,10 @@ pub struct IdentitySource {
     pub policy_store_id: String,
     /// The resolved `principalEntityType`, as
     /// [`crate::ops::persisted_principal_entity_type`] decides it for either
-    /// writer: the value the write named, the value a previous write named when
-    /// this one named none, or [`DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE`] when no
-    /// write ever named one and the source points at a Cognito user pool.
+    /// writer: the value the write named, or
+    /// [`DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE`] when the write named none and
+    /// pointed the source at a Cognito user pool.
     pub principal_entity_type: String,
-    /// Whether `principal_entity_type` is the value the SERVICE resolved for a
-    /// Cognito user pool source rather than one the CALLER named.
-    ///
-    /// A defaulted value belongs to the provider kind it is the default of, so a
-    /// later write that points this source at a provider kind with no default of
-    /// its own cannot carry it over — that is the difference between a type the
-    /// caller chose and one only this source's current provider explains. It is
-    /// never reported: a read reports `principal_entity_type` alone, because the
-    /// API has no member for who decided it.
-    pub principal_entity_type_is_service_default: bool,
     pub created_date: DateTime,
     pub last_updated_date: DateTime,
     pub configuration: IdentitySourceConfiguration,
@@ -890,6 +880,101 @@ fn holds_user_pool<Eng: Send + Sync + 'static>(engine: &Eng, user_pool_id: &str)
     };
     let pools = pools.lock();
     pools.pool(user_pool_id).is_some()
+}
+
+/// Resolve the client ids a Cognito user pool identity source names against the
+/// APP CLIENTS of the pool it points at, in this same engine.
+///
+/// `clientIds` are "the unique application client IDs that are associated with
+/// the specified Amazon Cognito user pool", so each one is a reference to an app
+/// client OF that pool and is resolved where app clients live — the state of the
+/// service that owns user pools — exactly as the pool itself is resolved by
+/// [`resolve_user_pool_arn`]. An id no app client of that pool carries resolves
+/// to nothing, so it is refused rather than stored as a live reference to a
+/// client no token will ever be issued for. The pool must already have been
+/// resolved (`user_pool_id` is what that resolution returned), because a client
+/// is only ever looked up inside a pool.
+///
+/// The refusal states the sentence Verified Permissions words such an id with
+/// ([`client_id_not_associated_with_user_pool`]) and names NO member: a client id
+/// is well formed whatever it spells, and what the caller is told is which of its
+/// references resolved to nothing ([`crate::ops::InvalidInput::worded_alone`]).
+/// The first id in request order that resolves to nothing decides, so one write
+/// is answered about one reference.
+///
+/// LOCK ORDER: as [`holds_user_pool`] — the user-pool service's state lock is
+/// taken while this service's is held, and nothing in that service reads this
+/// one's.
+pub fn resolve_user_pool_app_clients<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    user_pool_id: &str,
+    client_ids: &[String],
+) -> Result<(), crate::ops::InvalidInput> {
+    let Some((index, client_id)) = unassociated_app_client(engine, user_pool_id, client_ids) else {
+        return Ok(());
+    };
+    Err(crate::ops::InvalidInput::new(
+        format!(
+            "{}/{index}",
+            crate::ops::paths::COGNITO_CLIENT_IDS_IN_CONFIGURATION
+        ),
+        format!("no app client {client_id} is associated with user pool {user_pool_id}"),
+    )
+    .worded_alone(client_id_not_associated_with_user_pool(
+        &client_id,
+        user_pool_id,
+    )))
+}
+
+/// The sentence Verified Permissions states when an identity-source write names a
+/// client id that is not an app client of the user pool the write points the
+/// source at: `ClientId: <clientId> is not associated with UserPool Id:
+/// <userPoolId>`.
+///
+/// Both variable parts are what the REQUEST referenced — the id as the caller
+/// wrote it, and the pool id read out of the `userPoolArn` the same configuration
+/// carried — so the sentence reports the reference that resolved to nothing and
+/// nothing of this emulator's state. The recorded refusal quotes the client id
+/// itself, which is why this sentence does too even though the member is
+/// `@sensitive`: it is the caller's own value coming straight back, and it is what
+/// names which of the request's references the caller has to fix. ONE renderer, so
+/// both writers of an identity source
+/// ([`crate::ops::persisted_identity_source_configuration`]) state it identically.
+fn client_id_not_associated_with_user_pool(client_id: &str, user_pool_id: &str) -> String {
+    format!("ClientId: {client_id} is not associated with UserPool Id: {user_pool_id}")
+}
+
+/// The first client id of `client_ids`, with its position, that the pool
+/// `user_pool_id` holds no app client for — `None` when the pool holds one for
+/// every id, which an empty list is the trivial case of.
+///
+/// One lock of the user-pool service's state answers for the whole list, and only
+/// the app clients' ids are read; nothing is written. A state that cannot be
+/// reached at all holds no app client, which is how [`holds_user_pool`] reads the
+/// same unreachable state.
+fn unassociated_app_client<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    user_pool_id: &str,
+    client_ids: &[String],
+) -> Option<(usize, String)> {
+    let found = |holds: &dyn Fn(&str) -> bool| {
+        client_ids
+            .iter()
+            .enumerate()
+            .find(|(_, client_id)| !holds(client_id))
+            .map(|(index, client_id)| (index, client_id.clone()))
+    };
+    let Some(pools) =
+        ::service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice
+            ::state::service_state(engine)
+    else {
+        return found(&|_| false);
+    };
+    let pools = pools.lock();
+    // One pool lookup answers for the whole list: a client is only ever looked up
+    // inside the pool the configuration named.
+    let pool = pools.pool(user_pool_id);
+    found(&|client_id| pool.is_some_and(|pool| pool.clients.contains_key(client_id)))
 }
 
 /// The region the request was signed for, or [`DEFAULT_REGION`] when it carries
