@@ -51,11 +51,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// (`smithy_query(query="shape", shape="com.amazonaws.emr#StepState")` — `COMPLETED`,
 /// `CANCELLED`, `FAILED` and `INTERRUPTED`; the last is reached only by the shutdown of a
 /// step's cluster, which no case here performs).
-const SETTLED_STATES: &[&str] = &["COMPLETED", "CANCELLED", "FAILED", "INTERRUPTED"];
+pub(crate) const SETTLED_STATES: &[&str] =
+    &["COMPLETED", "CANCELLED", "FAILED", "INTERRUPTED"];
 
 /// A `StepConfig` whose command line is `program`, with the failure action that leaves the rest
 /// of the queue alone so one row's failing step does not stop another's.
-fn step(name: &str, program: &str) -> Value {
+pub(crate) fn step(name: &str, program: &str) -> Value {
     json!({
         "Name": name,
         "ActionOnFailure": "CONTINUE",
@@ -67,7 +68,7 @@ fn step(name: &str, program: &str) -> Value {
 }
 
 /// A cluster that stays up, launched with `steps` already submitted.
-fn launch_request(name: &str, steps: Vec<Value>) -> Value {
+pub(crate) fn launch_request(name: &str, steps: Vec<Value>) -> Value {
     json!({
         "Name": name,
         "JobFlowRole": INSTANCE_PROFILE,
@@ -82,7 +83,11 @@ fn launch_request(name: &str, steps: Vec<Value>) -> Value {
 }
 
 /// The ids of a cluster's steps in SUBMISSION order (`ListSteps` reports newest first).
-async fn submitted_step_ids(emr: &Emr, cluster_id: &str, expected: usize) -> Vec<String> {
+pub(crate) async fn submitted_step_ids(
+    emr: &Emr,
+    cluster_id: &str,
+    expected: usize,
+) -> Vec<String> {
     let listed = emr.list_steps(json!({ "ClusterId": cluster_id })).await;
     let mut ids: Vec<String> = listed["Steps"]
         .as_array()
@@ -128,7 +133,7 @@ async fn status_projections(
 }
 
 /// Poll `DescribeStep` until the step reports one of `states`.
-async fn await_step_state(
+pub(crate) async fn await_step_state(
     case: &str,
     emr: &Emr,
     cluster_id: &str,
@@ -187,7 +192,7 @@ async fn await_running_step(case: &str, emr: &Emr, cluster_id: &str, step_id: &s
 }
 
 /// Poll `DescribeCluster` until the cluster is waiting for work, so a step added to it starts.
-async fn await_waiting_cluster(case: &str, emr: &Emr, cluster_id: &str) {
+pub(crate) async fn await_waiting_cluster(case: &str, emr: &Emr, cluster_id: &str) {
     let deadline = Instant::now() + WAIT_DEADLINE;
     loop {
         let cluster = emr.describe_cluster(cluster_id).await;
