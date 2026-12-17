@@ -2,10 +2,16 @@
 
 //! @op AddEntityOwner
 //!
-//! Adds one owner to a stored entity of one domain, writing it into `crate::state`:
-//! the entity's owners are a SET keyed by `crate::state::owner_key`, so the owner this
-//! call names is recorded exactly once and is reported from then on by
-//! `ListEntityOwners` and `GetDomainUnit`.
+//! Adds one owner to a stored entity of one domain, writing it into `crate::state`: the
+//! principal the request names is resolved to the DataZone user profile behind it —
+//! registered there and then when the domain holds none — and the entity's owners are a
+//! SET keyed by `crate::state::owner_key`, so a principal the entity already has is
+//! refused rather than recorded twice. `ListEntityOwners` and `GetDomainUnit` report the
+//! resolved owner from then on.
+//!
+//! `clientToken` is therefore remembered nowhere: the recorded service refuses a request
+//! naming an owner the entity already has rather than replaying the first answer, so a
+//! repeat is decided by the owner list itself and not by the token it carries.
 //!
 //! ## Shape of an operation
 //!
@@ -152,8 +158,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            caller_user_id, now_ms, owner_from_properties, owner_key, ResourceKind,
-            DOMAIN_STATUS_AVAILABLE, MAX_OWNERS_PER_ENTITY,
+            caller_user_id, now_ms, owner_from_properties, owner_key, OwnerProfileRefusal,
+            ResourceKind, DOMAIN_STATUS_AVAILABLE, MAX_OWNERS_PER_ENTITY,
+            MAX_USER_PROFILES_PER_DOMAIN,
         };
 
         // `entityType` targets an enum SHAPE, whose member set the request walk does
@@ -215,9 +222,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let wanted = owner_from_properties(&input.owner);
-        let wanted_key = owner_key(&wanted);
+        let wanted_properties = owner_from_properties(&input.owner);
         let added_by = caller_user_id();
+        // The entity has to be there, with room for another owner, before the request
+        // registers anything for the principal it names: a call naming no entity of this
+        // domain, or one whose owner list is full, changes nothing at all. The owner keys
+        // come out with it so the guard below reads them without holding the store borrow;
+        // the list they come from is bounded by [`MAX_OWNERS_PER_ENTITY`].
+        let (owner_keys, takes_another_owner): (Vec<String>, bool) = store
+            .owned_entity(
+                &input.domain_identifier,
+                &input.entity_type,
+                &input.entity_identifier,
+            )
+            .map(|entity| {
+                (
+                    entity.owners.iter().map(owner_key).collect(),
+                    entity.takes_another_owner(),
+                )
+            })
+            .ok_or_else(|| {
+                AddEntityOwnerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: ResourceKind::DomainUnit.not_found_message(),
+                })
+            })?;
+        // The store is bounded, so an add loop cannot grow the emulator's heap without
+        // limit; the ceiling is the one `DomainUnit::owners` declares and the refusal is
+        // the error the operation already models.
+        if !takes_another_owner {
+            return Err(AddEntityOwnerErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "this emulator keeps at most {MAX_OWNERS_PER_ENTITY} owners on one entity"
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // An entity's owners are a SET, so a grant naming a principal the entity already
+        // has as an owner is redundant rather than idempotent: it is refused as bad input
+        // instead of recording the owner twice, which is what stops an add loop growing the
+        // list past the owners a reader may report. Asked of the principal as the domain
+        // ALREADY knows it, before anything is registered for it, so a refused call has
+        // written nothing.
+        if store
+            .stored_owner_of(&input.domain_identifier, &wanted_properties)
+            .as_ref()
+            .map(owner_key)
+            .is_some_and(|key| owner_keys.contains(&key))
+        {
+            return Err(AddEntityOwnerErrorModeled::ValidationException(ValidationException {
+                message: crate::state::OWNER_ALREADY_EXISTS_MESSAGE.to_string(),
+            })
+            .into());
+        }
+
+        // An owner is a DataZone USER, reported by the id of its profile, so the principal
+        // the request names is resolved to that profile — and granting ownership to a
+        // principal the domain holds no profile for registers one, which is what lets
+        // `GetUserProfile` read back the identity the grant was just given to.
+        let wanted = match store.owner_with_registered_profile(
+            &input.domain_identifier,
+            &wanted_properties,
+            now,
+        ) {
+            Ok(owner) => owner,
+            Err(OwnerProfileRefusal::UserProfileLimitReached) => {
+                return Err(AddEntityOwnerErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this emulator stores at most {MAX_USER_PROFILES_PER_DOMAIN} user \
+                             profiles in one domain"
+                        ),
+                    },
+                )
+                .into())
+            }
+            Err(OwnerProfileRefusal::DomainGone) => {
+                return Err(AddEntityOwnerErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the DataZone store lost the domain mid-request".to_string(),
+                    },
+                )
+                .into())
+            }
+        };
         let entity = store
             .owned_entity_mut(
                 &input.domain_identifier,
@@ -230,22 +320,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // The model marks this operation `@idempotent` and gives its `clientToken` the
-        // `@idempotencyToken` trait (smithy_query operation="AddEntityOwner"), so an
-        // entity's owners are a SET: a request naming an owner the entity already has
-        // leaves the entity exactly as it is and succeeds, however many times it is
-        // retried and whatever token it carries. `clientToken` therefore needs nothing
-        // remembered — the owner itself is the record of the first request.
-        if entity
-            .owners
-            .iter()
-            .any(|owner| owner_key(owner) == wanted_key)
-        {
-            return Ok(AddEntityOwnerOutput {});
-        }
-        // The store is bounded, so an add loop cannot grow the emulator's heap without
-        // limit; the refusal is the error the operation already models.
-        if entity.owners.len() >= MAX_OWNERS_PER_ENTITY {
+        // The guard above decided the request; this write applies the ceiling the owners
+        // field itself declares, so the list cannot grow past it even if a future caller
+        // reaches this without the check above.
+        if !entity.record_owner(wanted) {
             return Err(AddEntityOwnerErrorModeled::ServiceQuotaExceededException(
                 ServiceQuotaExceededException {
                     message: format!(
@@ -255,8 +333,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        entity.owners.push(wanted);
         // Adding an owner changes the entity, which is what `lastUpdatedAt` reports:
         // "The timestamp at which the domain unit was last updated" (smithy_query
         // query="doc", shape="GetDomainUnitOutput", member="lastUpdatedAt").

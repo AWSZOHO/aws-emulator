@@ -12,12 +12,15 @@
 //!
 //! 1. `ListEntityOwners` reports exactly the owners the named entity currently holds —
 //!    the owner its create recorded, plus every owner `AddEntityOwner` added and none
-//!    `RemoveEntityOwner` took away — each rendered as the `OwnerPropertiesOutput`
-//!    member its kind names (`user` carries `userId`, `group` carries `groupId`), and
-//!    the same set `GetDomainUnit` reports for that entity.
-//! 2. An entity's owners are a SET: the model marks both writes `@idempotent`, so
-//!    adding an owner the entity already has, or removing one it does not have, leaves
-//!    the entity exactly as it was and still succeeds. A user and a group that share an
+//!    `RemoveEntityOwner` took away, in the order the entity records them — each rendered
+//!    as the `OwnerPropertiesOutput` member its kind names (`user` carries `userId`,
+//!    `group` carries `groupId`), and the same set `GetDomainUnit` reports for that
+//!    entity. A `user` owner is reported by the id of the DataZone user profile behind
+//!    the principal the grant named, which `GetUserProfile` resolves for that principal.
+//! 2. An entity's owners are a SET, and both writes name an ownership that must not
+//!    already be in it (for the grant) or must be (for the revoke): a grant naming an
+//!    owner the entity already has, and a revoke naming a principal it does not have, are
+//!    both refused as bad input and change nothing. A user and a group that share an
 //!    identifier are two different owners.
 //! 3. A page holds at most `maxResults` owners in one stable order, and following
 //!    `nextToken` walks the owners exactly once: the pages concatenated are the whole
@@ -105,6 +108,34 @@ async fn root_unit(dz: &Emulator, domain: &str) -> String {
     dz.call("GET", &format!("/v2/domains/{domain}"), None)
         .await
         .s("rootDomainUnitId")
+}
+
+/// The owner as every reader REPORTS it, for an owner a request names.
+///
+/// A `user` owner is reported by the id of the DataZone user profile behind the principal —
+/// read here through `GetUserProfile`, which a grant leaves answering for the identity it
+/// named — and a `group` owner by the identifier itself, there being no group profile in
+/// this store to resolve one to.
+async fn as_reported(dz: &Emulator, domain: &str, owner: &Owner) -> Owner {
+    if owner.kind != "user" {
+        return owner.clone();
+    }
+    let answer = dz
+        .call(
+            "GET",
+            &format!(
+                "/v2/domains/{domain}/user-profiles/{}",
+                owner.id.replace('/', "%2F")
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        answer.status, 200,
+        "owner {owner:?}: the grant must leave GetUserProfile answering for the principal, got {} {:?}",
+        answer.status, answer.body
+    );
+    Owner::user(&answer.s("id"))
 }
 
 /// Create a domain unit under `parent` and answer its id.
@@ -238,7 +269,7 @@ async fn the_listing_reports_exactly_the_owners_the_entity_holds() {
                 "case {:?}: expected 201 adding {owner:?}, got {} {:?}",
                 case.label, added.status, added.body
             );
-            expected.push(owner.clone());
+            expected.push(as_reported(&dz, &domain, owner).await);
         }
 
         let listed = list(&dz, &domain, DOMAIN_UNIT, &unit, "").await;
@@ -248,15 +279,15 @@ async fn the_listing_reports_exactly_the_owners_the_entity_holds() {
             case.label, listed.status, listed.body
         );
         let reported = owners_of(&listed.body);
-        let mut sorted_reported = reported.clone();
-        sorted_reported.sort();
-        let mut sorted_expected = expected.clone();
-        sorted_expected.sort();
+        // The owners come back in the order the entity records them: the creator the unit
+        // was created with first, then each grant as it landed.
         assert_eq!(
-            sorted_reported, sorted_expected,
-            "case {:?}: expected exactly the entity's owners, got {reported:?}",
+            reported, expected,
+            "case {:?}: expected exactly the entity's owners, in the order they were added, got {reported:?}",
             case.label
         );
+        let mut sorted_expected = expected.clone();
+        sorted_expected.sort();
         assert!(
             listed.body.get("nextToken").is_none_or(Value::is_null),
             "case {:?}: {} owners fit in one page, so no nextToken is offered, got {:?}",
@@ -290,7 +321,7 @@ async fn the_listing_reports_exactly_the_owners_the_entity_holds() {
 }
 
 #[tokio::test]
-async fn adding_and_removing_an_owner_is_a_set_operation() {
+async fn a_redundant_grant_and_a_revoke_of_a_non_owner_are_refused() {
     let dz = Emulator::new();
     let domain = dz.available_domain("entity-owners-set-domain").await;
     let root = root_unit(&dz, &domain).await;
@@ -302,56 +333,103 @@ async fn adding_and_removing_an_owner_is_a_set_operation() {
         let unit = create_unit(&dz, &domain, &root, &format!("set unit {index}"), case.label).await;
         let creator = Owner::user(&get_unit(&dz, &domain, &unit).await.s("createdBy"));
 
-        // Adding each owner TWICE records it once: the second call is an accepted
-        // repeat, not a second owner.
-        for owner in &case.owners {
-            for attempt in 1..=2 {
-                let added = add(&dz, &domain, DOMAIN_UNIT, &unit, owner).await;
-                assert_eq!(
-                    added.status, 201,
-                    "case {:?}: expected 201 on add attempt {attempt} for {owner:?}, got {} {:?}",
-                    case.label, added.status, added.body
-                );
-            }
-        }
+        // Adding each owner records it once; the SECOND call names an owner the entity
+        // already has and is refused, rather than recording it again.
         let mut expected = vec![creator.clone()];
-        expected.extend(case.owners.iter().cloned());
-        expected.sort();
-        let mut got = owners_of(&list(&dz, &domain, DOMAIN_UNIT, &unit, "").await.body);
-        got.sort();
+        for owner in &case.owners {
+            let added = add(&dz, &domain, DOMAIN_UNIT, &unit, owner).await;
+            assert_eq!(
+                added.status, 201,
+                "case {:?}: expected 201 adding {owner:?}, got {} {:?}",
+                case.label, added.status, added.body
+            );
+            expected.push(as_reported(&dz, &domain, owner).await);
+            let again = add(&dz, &domain, DOMAIN_UNIT, &unit, owner).await;
+            assert_eq!(
+                (
+                    again.status,
+                    again.error_code.as_str(),
+                    again.s("message").as_str()
+                ),
+                (400, "ValidationException", "Owner already exists"),
+                "case {:?}: expected the modelled refusal re-adding {owner:?}, got {} {:?}",
+                case.label,
+                again.status,
+                again.body
+            );
+        }
+        let got = owners_of(&list(&dz, &domain, DOMAIN_UNIT, &unit, "").await.body);
         assert_eq!(
             got, expected,
             "case {:?}: a repeated add must record each owner exactly once, got {got:?}",
             case.label
         );
 
-        // Removing an owner the entity never had changes nothing, and succeeds.
-        let never_added = Owner::group("never-an-owner-of-this-entity");
-        let removed_absent = remove(&dz, &domain, DOMAIN_UNIT, &unit, &never_added).await;
+        // Removing an owner the entity never had is refused, and changes nothing. Both
+        // forms of "not an owner" are covered: a principal the domain holds no profile for
+        // at all, and one it DOES hold a profile for that this entity does not own.
+        let registered = dz
+            .call(
+                "POST",
+                &format!("/v2/domains/{domain}/user-profiles"),
+                Some(json!({ "userIdentifier": format!("registered.non.owner.{index}") })),
+            )
+            .await;
         assert_eq!(
-            removed_absent.status, 204,
-            "case {:?}: removing an owner the entity never had must succeed, got {} {:?}",
-            case.label, removed_absent.status, removed_absent.body
+            registered.status, 201,
+            "case {:?}: expected 201 registering a user that owns nothing, got {} {:?}",
+            case.label, registered.status, registered.body
         );
-        let mut unchanged = owners_of(&list(&dz, &domain, DOMAIN_UNIT, &unit, "").await.body);
-        unchanged.sort();
+        for not_an_owner in [
+            Owner::group("never-an-owner-of-this-entity"),
+            Owner::user("never-an-owner-of-this-entity"),
+            Owner::user(&format!("registered.non.owner.{index}")),
+            Owner::user(&registered.s("id")),
+        ] {
+            let refused = remove(&dz, &domain, DOMAIN_UNIT, &unit, &not_an_owner).await;
+            assert_eq!(
+                (
+                    refused.status,
+                    refused.error_code.as_str(),
+                    refused.s("message").as_str()
+                ),
+                (
+                    400,
+                    "ValidationException",
+                    "The owner is not present in the list of owners associated with the domain unit."
+                ),
+                "case {:?}: expected the modelled refusal removing {not_an_owner:?}, got {} {:?}",
+                case.label,
+                refused.status,
+                refused.body
+            );
+        }
+        let unchanged = owners_of(&list(&dz, &domain, DOMAIN_UNIT, &unit, "").await.body);
         assert_eq!(
             unchanged, expected,
-            "case {:?}: removing a non-owner must leave the owner set alone, got {unchanged:?}",
+            "case {:?}: a refused remove must leave the owner set alone, got {unchanged:?}",
             case.label
         );
 
-        // Removing each added owner twice leaves the entity with the owner its create
-        // recorded, and only that one.
+        // Removing each added owner leaves the entity with the owner its create recorded,
+        // and the repeat of each remove is refused for the same reason: it is no longer an
+        // owner.
         for owner in &case.owners {
-            for attempt in 1..=2 {
-                let answer = remove(&dz, &domain, DOMAIN_UNIT, &unit, owner).await;
-                assert_eq!(
-                    answer.status, 204,
-                    "case {:?}: expected 204 on remove attempt {attempt} for {owner:?}, got {} {:?}",
-                    case.label, answer.status, answer.body
-                );
-            }
+            let answer = remove(&dz, &domain, DOMAIN_UNIT, &unit, owner).await;
+            assert_eq!(
+                answer.status, 204,
+                "case {:?}: expected 204 removing {owner:?}, got {} {:?}",
+                case.label, answer.status, answer.body
+            );
+            let again = remove(&dz, &domain, DOMAIN_UNIT, &unit, owner).await;
+            assert_eq!(
+                (again.status, again.error_code.as_str()),
+                (400, "ValidationException"),
+                "case {:?}: expected the modelled refusal re-removing {owner:?}, got {} {:?}",
+                case.label,
+                again.status,
+                again.body
+            );
         }
         let left = owners_of(&list(&dz, &domain, DOMAIN_UNIT, &unit, "").await.body);
         assert_eq!(
@@ -360,6 +438,7 @@ async fn adding_and_removing_an_owner_is_a_set_operation() {
             "case {:?}: every added owner was removed, so only the creator is left, got {left:?}",
             case.label
         );
+        // The creator is still the one owner left, and a reader agrees with the listing.
         let mut via_get = owners_of(&get_unit(&dz, &domain, &unit).await.body);
         via_get.sort();
         assert_eq!(
@@ -395,7 +474,7 @@ async fn following_next_token_walks_every_owner_exactly_once() {
             "case \"paging\": expected 201 adding {owner:?}, got {} {:?}",
             added.status, added.body
         );
-        all.push(owner);
+        all.push(as_reported(&dz, &domain, &owner).await);
     }
     all.sort();
     let owner_count = all.len();
@@ -720,8 +799,9 @@ async fn an_owner_cannot_be_added_while_the_domain_is_not_available() {
         accepted.status, accepted.body
     );
     let listed = owners_of(&list(&dz, &available, DOMAIN_UNIT, &root, "").await.body);
+    let reported = as_reported(&dz, &available, &Owner::user("early-owner")).await;
     assert!(
-        listed.contains(&Owner::user("early-owner")),
+        listed.contains(&reported),
         "case \"the available domain\": expected the added owner in the listing, got {listed:?}"
     );
 }

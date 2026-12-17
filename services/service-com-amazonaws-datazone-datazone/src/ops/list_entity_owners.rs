@@ -4,7 +4,7 @@
 //!
 //! Reports the owners of one entity of one domain, read from `crate::state`: the owner
 //! the entity's create recorded, plus every owner `AddEntityOwner` added and none
-//! `RemoveEntityOwner` took away, in one stable (owner key) order, one
+//! `RemoveEntityOwner` took away, in the order the entity records them, one
 //! `maxResults`-sized page at a time.
 //!
 //! ## Shape of an operation
@@ -165,10 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        use crate::state::{
-            decode_page_token, encode_page_token, entity_owner_output, now_ms, owner_key,
-            DomainUnitOwner,
-        };
+        use crate::state::{decode_page_token, encode_page_token, entity_owner_output, now_ms};
 
         // `entityType` targets an enum SHAPE, whose member set the request walk does
         // not check, so the members the model declares are checked here rather than
@@ -213,14 +210,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A token this service never issued satisfies `PaginationToken`'s modelled
         // length, so it is refused HERE — by the handler, after authorization — and not
-        // by the validation stage.
+        // by the validation stage. The token carries how many owners the walk has already
+        // reported, which is where the next page starts.
         let resume_after = match input.next_token.as_deref() {
-            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
-                ListEntityOwnersErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
-                })
-            })?),
-            None => None,
+            Some(token) => decode_page_token(token)
+                .and_then(|cursor| cursor.parse::<usize>().ok())
+                .ok_or_else(|| {
+                    ListEntityOwnersErrorModeled::ValidationException(ValidationException {
+                        message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE.to_string(),
+                    })
+                })?,
+            None => 0,
         };
         let page_size = input
             .max_results
@@ -245,35 +245,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // One stable TOTAL order over the entity's owners — their keys — so a page
-        // resumes exactly after the key the previous page ended on however the owner
-        // set changed in between, which an order depending on when each owner was added
-        // could not promise.
-        let mut owners: Vec<(String, &DomainUnitOwner)> = entity
-            .owners
+        // The owners in the order the entity records them: the owner its create recorded
+        // first, then each `AddEntityOwner` as it landed, which is the order AWS reports
+        // them in. A page therefore resumes after the number of owners already reported —
+        // what the `nextToken` carries — rather than after a sort key, so the first page of
+        // a listing is the oldest ownership and the last is the newest.
+        let owners = &entity.owners;
+        let page: Vec<OwnerPropertiesOutput> = owners
             .iter()
-            .map(|owner| (owner_key(owner), owner))
+            .skip(resume_after)
+            .take(page_size)
+            .map(entity_owner_output)
             .collect();
-        owners.sort_by(|left, right| left.0.cmp(&right.0));
-
-        let mut page: Vec<OwnerPropertiesOutput> = Vec::new();
-        let mut last_reported: Option<&str> = None;
-        let mut next_token = None;
-        let remaining = owners.iter().filter(|(key, _)| {
-            resume_after
-                .as_deref()
-                .is_none_or(|after| key.as_str() > after)
-        });
-        for (key, owner) in remaining {
-            if page.len() == page_size {
-                // Another owner is waiting, so the caller gets the token that resumes
-                // after the last owner this page reported.
-                next_token = last_reported.map(encode_page_token);
-                break;
-            }
-            page.push(entity_owner_output(owner));
-            last_reported = Some(key.as_str());
-        }
+        let reported = resume_after.saturating_add(page.len());
+        // Another owner is waiting, so the caller gets the token that resumes after the
+        // last owner this page reported.
+        let next_token =
+            (reported < owners.len()).then(|| encode_page_token(&reported.to_string()));
 
         Ok(ListEntityOwnersOutput {
             owners: page,

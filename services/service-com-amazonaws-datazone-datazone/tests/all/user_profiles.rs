@@ -259,12 +259,52 @@ fn assert_profile(label: &str, source: &str, answer_body: &Value, case: &Profile
         case.status,
         answer_body.get("status")
     );
+    // `details.iam.principalId` is the IAM principal's own unique id, which identifies the
+    // principal and not the request, so it is asserted by its FORM here (and as a rule of
+    // its own in `crate::entity_owner_profiles`); the rest of the union is what the request
+    // names, and is compared exactly.
+    let mut reported = answer_body.get("details").cloned().unwrap_or(Value::Null);
+    let principal_id = taken_principal_id(&mut reported);
     assert_eq!(
-        answer_body.get("details"),
+        Some(&reported),
         Some(&case.details),
         "case {label:?}: {source} must report the details derived from the request, got {:?}",
         answer_body.get("details")
     );
+    assert_eq!(
+        principal_id.is_some(),
+        case.profile_type == USER_PROFILE_TYPE_IAM,
+        "case {label:?}: {source} reports a principal id for an IAM principal and for no other profile, got {:?}",
+        answer_body.get("details")
+    );
+    if let Some(id) = principal_id {
+        assert!(
+            is_aws_unique_id(&id),
+            "case {label:?}: {source} must report an IAM unique id, got {id:?}"
+        );
+    }
+}
+
+/// Take `details.iam.principalId` out of a reported `UserProfileDetails`, so what is left
+/// is the part of the union the request itself names.
+pub(crate) fn taken_principal_id(details: &mut Value) -> Option<String> {
+    details
+        .get_mut("iam")
+        .and_then(Value::as_object_mut)
+        .and_then(|iam| iam.remove("principalId"))
+        .and_then(|id| id.as_str().map(str::to_string))
+}
+
+/// Whether `candidate` has the form of an AWS unique id, checked independently of how the
+/// service derives one: a four-character type prefix — `AROA` for a role, `AIDA` for a
+/// user, from IAM's "unique identifier prefixes" table — plus 17 more characters of AWS's
+/// uppercase-and-digit alphabet.
+pub(crate) fn is_aws_unique_id(candidate: &str) -> bool {
+    (candidate.starts_with("AROA") || candidate.starts_with("AIDA"))
+        && candidate.chars().count() == 21
+        && candidate
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
 #[tokio::test]
@@ -493,11 +533,17 @@ async fn a_repeated_create_reports_the_same_profile() {
             "session {session:?}: expected 201, got {} {:?}",
             answer.status, answer.body
         );
+        let mut reported = answer.body.get("details").cloned().unwrap_or(Value::Null);
+        let principal_id = taken_principal_id(&mut reported);
         assert_eq!(
-            answer.body.get("details"),
-            Some(&json!({ "iam": { "arn": role, "sessionName": session } })),
+            reported,
+            json!({ "iam": { "arn": role, "sessionName": session } }),
             "session {session:?}: expected the session's own details, got {:?}",
             answer.body.get("details")
+        );
+        assert!(
+            principal_id.as_deref().is_some_and(is_aws_unique_id),
+            "session {session:?}: expected the role's IAM unique id, got {principal_id:?}"
         );
         sessions.push(answer.s("id"));
     }

@@ -3,9 +3,10 @@
 //! @op RemoveEntityOwner
 //!
 //! Takes one owner off a stored entity of one domain, writing `crate::state`: the
-//! entity's owners are a SET keyed by `crate::state::owner_key`, so this call leaves
-//! the entity with every owner but the one it names, as `ListEntityOwners` and
-//! `GetDomainUnit` then report.
+//! principal the request names is resolved to the DataZone user profile behind it and the
+//! entity is left with every owner but that one, as `ListEntityOwners` and `GetDomainUnit`
+//! then report. A principal the entity does not have as an owner is refused rather than
+//! reported as revoked.
 //!
 //! ## Shape of an operation
 //!
@@ -149,6 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             caller_user_id, now_ms, owner_from_properties, owner_key, ResourceKind,
+            OWNER_NOT_PRESENT_MESSAGE,
         };
 
         // `entityType` targets an enum SHAPE, whose member set the request walk does
@@ -188,8 +190,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let unwanted_key = owner_key(&owner_from_properties(&input.owner));
         let removed_by = caller_user_id();
+        // The entity has to be there before the owner it is asked about is resolved: a
+        // call naming no entity of this domain has no owner list to judge the request
+        // against.
+        if store
+            .owned_entity(
+                &input.domain_identifier,
+                &input.entity_type,
+                &input.entity_identifier,
+            )
+            .is_none()
+        {
+            return Err(RemoveEntityOwnerErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::DomainUnit.not_found_message(),
+                },
+            )
+            .into());
+        }
+
+        // An owner is a DataZone USER, recorded by the id of its profile, so the principal
+        // this request names is resolved to that profile the way the grant resolved it.
+        // Nothing is registered here: a principal the domain holds no profile for is no
+        // user of the domain, so it is no owner of any entity in it — the same refusal as a
+        // principal whose profile the owner list does not carry.
+        let unwanted_key = store
+            .stored_owner_of(&input.domain_identifier, &owner_from_properties(&input.owner))
+            .as_ref()
+            .map(owner_key);
         let entity = store
             .owned_entity_mut(
                 &input.domain_identifier,
@@ -204,23 +233,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        // The model marks this operation `@idempotent` and gives its `clientToken` the
-        // `@idempotencyToken` trait (smithy_query operation="RemoveEntityOwner"), so an
-        // entity's owners are a SET: the call leaves the entity without the owner it
-        // names, and a repeat — of this request or of one naming an owner the entity
-        // never had — succeeds while changing nothing.
+        // An entity's owners are a SET: a revoke names an ownership the entity records, so
+        // one naming a principal the list does not carry is refused as bad input rather
+        // than reported as a revoke that happened — a client that heard success would
+        // believe access it never took away had gone.
         let before = entity.owners.len();
-        entity
-            .owners
-            .retain(|owner| owner_key(owner) != unwanted_key);
-        if entity.owners.len() != before {
-            // Removing an owner changes the entity, which is what `lastUpdatedAt`
-            // reports: "The timestamp at which the domain unit was last updated"
-            // (smithy_query query="doc", shape="GetDomainUnitOutput",
-            // member="lastUpdatedAt"). A call that removed nothing leaves it alone.
-            entity.last_updated_by = Some(removed_by);
-            entity.last_updated_at_ms = Some(now);
+        if let Some(unwanted_key) = unwanted_key {
+            entity
+                .owners
+                .retain(|owner| owner_key(owner) != unwanted_key);
         }
+        if entity.owners.len() == before {
+            return Err(
+                RemoveEntityOwnerErrorModeled::ValidationException(ValidationException {
+                    message: OWNER_NOT_PRESENT_MESSAGE.to_string(),
+                })
+                .into(),
+            );
+        }
+        // Removing an owner changes the entity, which is what `lastUpdatedAt` reports:
+        // "The timestamp at which the domain unit was last updated" (smithy_query
+        // query="doc", shape="GetDomainUnitOutput", member="lastUpdatedAt").
+        entity.last_updated_by = Some(removed_by);
+        entity.last_updated_at_ms = Some(now);
 
         Ok(RemoveEntityOwnerOutput {})
     }

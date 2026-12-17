@@ -73,6 +73,14 @@ pub use user_principals::*;
 mod asset_ownership;
 pub use asset_ownership::*;
 
+/// WHO an entity owner is: the DataZone profile an ownership change resolves the principal
+/// it names to, and the unique id an IAM principal's profile reports for that principal. A
+/// concern of its own, so it lives in its own module beside this one; everything it declares
+/// is re-exported here, so a handler reaches it as `crate::state::…` like the rest of the
+/// store.
+mod owner_profiles;
+pub use owner_profiles::*;
+
 /// Time series data points: the points posted for an entity, the series they make up and
 /// the views each is reported with. A concern of its own, so it lives in its own module
 /// beside this one; everything it declares is re-exported here, so a handler reaches it as
@@ -1372,6 +1380,11 @@ pub struct DomainUnit {
     pub parent_domain_unit_id: Option<String>,
     /// The unit's owners, in the order they were added: the principal that created the
     /// unit, until `AddEntityOwner` adds another.
+    ///
+    /// Bounded by [`MAX_OWNERS_PER_ENTITY`] through [`DomainUnit::record_owner`], so an add
+    /// loop cannot grow the emulator's heap without limit — the rule every other
+    /// request-appended collection in this store follows. Write it through that helper
+    /// rather than pushing onto it, so the ceiling lives with the field.
     pub owners: Vec<DomainUnitOwner>,
     pub created_by: String,
     pub created_at_ms: i64,
@@ -1381,6 +1394,30 @@ pub struct DomainUnit {
     /// changed yet, and the instant of the last `UpdateDomainUnit` after that, so a
     /// client can tell a changed unit from an unchanged one by reading it alone.
     pub last_updated_at_ms: Option<i64>,
+}
+
+impl DomainUnit {
+    /// Whether the unit can take another owner: the ceiling [`MAX_OWNERS_PER_ENTITY`] its
+    /// [`Self::owners`] field declares, asked before a write does anything the refusal would
+    /// have to undo.
+    pub fn takes_another_owner(&self) -> bool {
+        self.owners.len() < MAX_OWNERS_PER_ENTITY
+    }
+
+    /// Record `owner` as an owner of this unit, under that ceiling.
+    ///
+    /// `false` when the unit already holds [`MAX_OWNERS_PER_ENTITY`] owners and the owner
+    /// was NOT recorded — the refusal `AddEntityOwner` answers with its modelled
+    /// `ServiceQuotaExceededException`. The bound is applied here, on the type, so an
+    /// owner-mutating operation cannot be written without it.
+    #[must_use]
+    pub fn record_owner(&mut self, owner: DomainUnitOwner) -> bool {
+        if !self.takes_another_owner() {
+            return false;
+        }
+        self.owners.push(owner);
+        true
+    }
 }
 
 /// The stored form of the modelled `DomainUnitOwnerProperties` union, whose members
@@ -1403,13 +1440,13 @@ impl DomainUnitOwner {
     }
 }
 
-/// The key one owner is identified and ordered by.
+/// The key one owner is identified by.
 ///
 /// Injective in `(identifier, kind)` for the reason [`membership_key`] is: the kind tag
 /// is always last and the two tags are distinct, so no two different principals key to
-/// the same string. It is what makes an entity's owners a SET — `AddEntityOwner`
-/// compares owners by it — and gives `ListEntityOwners` one stable total order to
-/// paginate over, independent of the order the owners were added in.
+/// the same string. It is what makes an entity's owners a SET — `AddEntityOwner` and
+/// `RemoveEntityOwner` compare owners by it, after resolving each to the DataZone profile
+/// behind it ([`stored_owner`]).
 pub fn owner_key(owner: &DomainUnitOwner) -> String {
     let (identifier, tag) = owner.parts();
     format!("{identifier}{PRINCIPAL_KEY_SEPARATOR}{tag}")
@@ -2027,7 +2064,8 @@ pub fn created_user_profile_status(profile_type: &str) -> &'static str {
 /// * `iam` — the IAM principal's ARN, which is the identifier when the request named
 ///   one and otherwise the ARN of the principal that `userType` names (a role for
 ///   `IAM_ROLE`/`IAM_ROLE_SESSION`, a user for `IAM_USER` and for a request that names
-///   no type), plus the `sessionName` of a role session. `groupProfileId` links the
+///   no type), the `principalId` that ARN names ([`iam_principal_unique_id`]), plus the
+///   `sessionName` of a role session. `groupProfileId` links the
 ///   profile to a group profile, which only `CreateGroupProfile` makes, so a profile
 ///   created here belongs to none.
 /// * `sso` — the username, which is the identifier when the request named the user by
@@ -2052,10 +2090,11 @@ pub fn user_profile_details(
     }
     let arn = user_profile_principal_arn(user_type, user_identifier);
     UserProfileDetails::Iam(IamUserProfileDetails {
+        // The principal's own unique id, derived from the ARN above
+        // ([`iam_principal_unique_id`]): it identifies the IAM principal this profile is
+        // for, so a caller can correlate the DataZone user with that principal.
+        principal_id: Some(iam_principal_unique_id(&arn)),
         arn: Some(arn),
-        // The principal id is minted by IAM, which this emulator does not stand in
-        // for, so the profile reports none rather than an invented one.
-        principal_id: None,
         session_name: session_name.map(str::to_string),
         group_profile_id: None,
     })

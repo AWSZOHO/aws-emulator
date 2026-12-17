@@ -174,9 +174,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
-            absent_iam_role, caller_region, created_user_profile_status,
-            failed_to_validate_iam_role_message, now_ms, user_profile_details, user_profile_key,
-            user_profile_principal_arn, user_profile_type, UserProfile,
+            absent_iam_role, caller_region, failed_to_validate_iam_role_message, now_ms,
+            user_profile_key, user_profile_principal_arn, user_profile_type,
             MAX_USER_PROFILES_PER_DOMAIN, USER_PROFILE_TYPE_IAM,
         };
 
@@ -272,27 +271,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let profile = UserProfile {
-            id: store.mint_user_profile_id(now),
-            domain_id: input.domain_identifier.clone(),
-            user_identifier: input.user_identifier.clone(),
-            session_name: input.session_name.clone(),
-            profile_type: profile_type.to_string(),
-            status: created_user_profile_status(profile_type).to_string(),
-            details: user_profile_details(
-                profile_type,
-                input.user_type.as_deref(),
-                &input.user_identifier,
-                input.session_name.as_deref(),
-            ),
-        };
-        let output = profile_output(&profile);
-
-        // The domain was resolved under this same lock above, so it is still there; if
-        // it somehow were not, the profile would be dropped while the response said it
-        // had been created, so that impossible case is answered as a server fault
-        // rather than silently.
-        let Some(stored_domain) = store.domains.get_mut(&input.domain_identifier) else {
+        // Stored through the ONE registration this store has
+        // (`crate::state::register_user_profile`), so the profile a create stores and the
+        // profile an ownership grant registers for the same identity are one record. The
+        // domain was resolved under this same lock above, so it is still there; if it
+        // somehow were not, the profile would be dropped while the response said it had
+        // been created, so that impossible case is answered as a server fault rather than
+        // silently.
+        let stored = store.register_user_profile(
+            &input.domain_identifier,
+            &input.user_identifier,
+            input.session_name.as_deref(),
+            input.user_type.as_deref(),
+            now,
+        );
+        let Some(stored) = stored else {
             return Err(CreateUserProfileErrorModeled::InternalServerException(
                 InternalServerException {
                     message: format!(
@@ -303,8 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        stored_domain.user_profiles.insert(key, profile);
-        Ok(output)
+        Ok(profile_output(stored))
     }
 }
 
