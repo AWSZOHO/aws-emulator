@@ -53,7 +53,7 @@ use std::collections::BTreeMap;
 
 use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_address, POLL_INTERVAL, STATUS_DEADLINE, TEST_REGION};
-use crate::published_environment_name::{ok_in, plane_port};
+use crate::published_environment_name::ok_in;
 use crate::reserved_cname_name_invariant::drawn_prefixes_in_regions;
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -247,6 +247,19 @@ fn environment_answering(emulator: &Emulator, address: &str) -> Option<String> {
         .map(|environment| environment.environment_id.clone())
 }
 
+/// The PORT of the authority `authority` — the component of an address of this one
+/// machine that says WHICH socket of it answers there, so a published value and the
+/// socket the whole environment plane is served on are told apart on the thing that
+/// distinguishes them (every one of them names the same loopback host).
+fn port_of(case: &str, what: &str, authority: &str) -> String {
+    authority
+        .rsplit_once(':')
+        .map(|(_host, port)| port.to_string())
+        .unwrap_or_else(|| {
+            panic!("case {case}: expected {what} to carry a port, got {authority:?}")
+        })
+}
+
 /// INVARIANT: whatever prefix a launch takes, in whatever Region, and whatever
 /// the environment is made of, each member it publishes is an address of this
 /// machine that this emulator answers for exactly that environment, and no two of
@@ -316,23 +329,24 @@ async fn every_drawn_launch_publishes_hosts_that_name_it_alone() {
             "case {case}: the launch must have opened the socket the environment plane is served \
              on"
         );
-        let port = plane_port(&emulator, case).to_string();
+        let plane_port = port_of(case, "the environment plane's socket", &authority);
 
         for (member, value) in [("CNAME", &cname), ("EndpointURL", &endpoint)] {
-            // FORM: a bare host, which is what a client dials or states.
+            // FORM: an address a client dials and appends nothing to.
             assert_published_address(case, member, value);
-            // INDEPENDENCE: nothing of WHERE this emulator answers the traffic is
-            // in the value a client is handed.
-            for (what, inside) in [
-                ("the authority this emulator answers at", authority.as_str()),
-                ("the port it answers on", port.as_str()),
-            ] {
-                assert!(
-                    !value.contains(inside),
-                    "case {case}: the published {member} must carry nothing of {what} \
-                     ({inside:?}), got {value:?}"
-                );
-            }
+            // INDEPENDENCE of the socket the WHOLE environment plane is served on:
+            // the value is answered on a socket opened for what it names, so its
+            // port is not the plane's — and it is not the plane address a client
+            // holding only this emulator's own authority reaches the environment
+            // by, which carries that socket and a path naming the Region and the
+            // prefix, or the environment.
+            assert_ne!(
+                port_of(case, member, value),
+                plane_port,
+                "case {case}: the published {member} {value:?} is answered on the socket opened \
+                 for what it names, not on the port the whole environment plane is served on \
+                 ({authority:?})"
+            );
             for (what, address) in [
                 ("the plane address of its name", &plane_address),
                 ("its own plane address", &own_plane_address),
@@ -395,7 +409,7 @@ const SHARED_PREFIX: &str = "pair-invariant-shared-site";
 /// the whole environment plane is served on or anything of the other emulator's
 /// addressing.
 #[tokio::test]
-async fn the_published_pair_carries_nothing_of_the_socket_the_plane_is_served_on() {
+async fn each_emulator_publishes_the_socket_it_answers_the_launch_on() {
     let case = "two emulators";
     let first = Emulator::new();
     let second = Emulator::new();
@@ -453,26 +467,23 @@ async fn the_published_pair_carries_nothing_of_the_socket_the_plane_is_served_on
     let emulators = [&first, &second];
     for (ordinal, (cname, endpoint, environment_id)) in published.iter().enumerate() {
         let authority = authorities[ordinal].as_str();
-        let port = authority
-            .rsplit_once(':')
-            .map(|(_host, port)| port.to_string())
-            .unwrap_or_else(|| panic!("case {case:?}: expected the plane to answer on a port"));
+        let port = port_of(case, "the environment plane's socket", authority);
         // The OTHER emulator's addressing: nothing of it may appear in a value this
         // one publishes, since a client is handed the address of the emulator it
         // asked.
         let other = published[1 - ordinal].clone();
         for (member, value) in [("CNAME", cname), ("EndpointURL", endpoint)] {
             assert_published_address(case, member, value);
-            for (what, inside) in [
-                ("the authority the plane answers at", authority),
-                ("the port the plane answers on", port.as_str()),
-            ] {
-                assert!(
-                    !value.contains(inside),
-                    "case {case:?}: emulator {ordinal}'s published {member} must carry nothing of \
-                     {what} ({inside:?}), got {value:?}"
-                );
-            }
+            // INDEPENDENCE of the socket the WHOLE environment plane is served on:
+            // the value is answered on the socket opened for what it names, so its
+            // port is not the plane's.
+            assert_ne!(
+                port_of(case, member, value),
+                port,
+                "case {case:?}: emulator {ordinal}'s published {member} {value:?} is answered on \
+                 the socket opened for what it names, not on the port its whole environment plane \
+                 is served on ({authority:?})"
+            );
             // Answered by the emulator that published it, for the environment that
             // published it …
             assert_eq!(
