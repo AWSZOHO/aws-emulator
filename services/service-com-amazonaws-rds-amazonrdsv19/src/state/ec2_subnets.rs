@@ -68,6 +68,29 @@ pub fn invalid_subnets_message(requested_subnet_ids: &[String]) -> String {
     )
 }
 
+/// What a request naming a subnet the account holds none of is refused with where the refusal
+/// names ONE subnet: the identifier the request carried, and nothing else of it.
+///
+/// The variable part is that identifier, as the request spelled it; the fixed text around it is
+/// AWS's own. It is the sentence the resources placed in subnets one at a time — a proxy and a
+/// proxy endpoint — refuse an identifier EC2 holds no subnet for with, as against the sentence
+/// a DB subnet group answers for its whole list ([`invalid_subnets_message`]).
+pub fn subnet_does_not_exist_message(subnet_id: &str) -> String {
+    format!("The subnet ID '{subnet_id}' does not exist")
+}
+
+/// WHICH identifier of `subnet_ids` such a refusal names: the LAST one of the request's own
+/// list that `zones` answered it holds no subnet for, and `None` where it holds one for every
+/// identifier — or where the hop was never answered, which is evidence of nothing
+/// ([`SubnetZones::absent`]).
+///
+/// The sentence states ONE subnet, so a request naming several the account does not hold has to
+/// pick one, and recorded behaviour picks the last: the list is walked in the order the request
+/// sent it and the identifier the refusal reports is the last that resolved to nothing.
+pub fn last_absent_subnet(subnet_ids: &[String], zones: &SubnetZones) -> Option<String> {
+    zones.absent(subnet_ids).pop()
+}
+
 /// An AWS SDK client for EC2 over the in-process callback into this same emulator.
 ///
 /// `region` is the request's own signing region, so the question is asked in the Region the

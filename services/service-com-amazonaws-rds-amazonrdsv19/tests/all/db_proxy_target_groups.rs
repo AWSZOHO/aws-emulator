@@ -38,6 +38,9 @@ const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 /// A subnet id of the published form (`subnet-` plus eight hexadecimal characters).
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
 
+/// The second subnet a proxy's placement needs beside it.
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
+
 /// One row of the engine-family table: the proxy created, and the connection pool
 /// settings its target group reports.
 struct EngineFamilyCase {
@@ -96,6 +99,7 @@ pub(crate) async fn create_proxy(router: &MultiServiceRouter, name: &str, engine
                 ("EngineFamily", engine_family),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
                 ("Auth.member.1.AuthScheme", "SECRETS"),
                 ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
@@ -329,7 +333,10 @@ async fn the_target_group_report_refuses_what_names_none_and_changes_nothing() {
             )
             .await,
             400,
-            "InvalidParameterValue",
+            // The bound is the MODEL's, so the request validator in front of this operation
+            // reports it, and the DB proxy API's validator states that class under the
+            // generic request-validation code — see `proxy_request_validation_refusals`.
+            "ValidationError",
         );
         let message = text(&body, "Message");
         assert!(

@@ -47,6 +47,9 @@ const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 /// A subnet id of the published form (`subnet-` plus eight hexadecimal characters).
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
 
+/// The second subnet a proxy's placement needs beside it.
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
+
 /// How long a wait for a condition this suite drives is given before it calls it unobservable.
 /// Generous next to the spans this service owes its transitions in, so a loaded test machine
 /// cannot decide the outcome.
@@ -110,6 +113,7 @@ async fn available_proxy(router: &MultiServiceRouter, name: &str, engine_family:
                 ("EngineFamily", engine_family),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
                 // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
                 // IAM authentication: one authentication setting of the `SECRETS` scheme.
                 ("Auth.member.1.AuthScheme", "SECRETS"),

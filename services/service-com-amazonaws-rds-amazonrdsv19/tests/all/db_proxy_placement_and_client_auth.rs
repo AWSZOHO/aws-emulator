@@ -93,24 +93,24 @@ const PLACEMENT_CASES: &[PlacementCase] = &[
         serves_the_wire: true,
     },
     PlacementCase {
-        case: "a PostgreSQL proxy in one subnet of the first VPC, with no security group of \
+        case: "a PostgreSQL proxy in two subnets of the first VPC, with no security group of \
                its own and two Auth entries, one stating its type and one taking the family \
                default",
         proxy: "emu-proxy-placement-postgres",
         engine_family: "POSTGRESQL",
         vpc: 0,
-        subnets: 1,
+        subnets: 2,
         own_security_groups: 0,
         auth: &[Some("POSTGRES_MD5"), None],
         serves_the_wire: true,
     },
     PlacementCase {
-        case: "a SQL Server proxy in one subnet of the SECOND VPC, with two security groups \
+        case: "a SQL Server proxy in two subnets of the SECOND VPC, with two security groups \
                of its own and an Auth entry taking the family default",
         proxy: "emu-proxy-placement-sqlserver",
         engine_family: "SQLSERVER",
         vpc: 1,
-        subnets: 1,
+        subnets: 2,
         own_security_groups: 2,
         auth: &[None],
         serves_the_wire: false,

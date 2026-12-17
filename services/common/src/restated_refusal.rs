@@ -195,6 +195,18 @@ pub fn served_operation() -> Option<String> {
     SERVED_OPERATION.try_with(String::clone).ok()
 }
 
+/// Serve `served` with `operation` in scope as the operation the request being served was
+/// routed to, so the refusal seam can read it back through [`served_operation`].
+///
+/// For a service whose operation wrapper is its OWN rather than one of this module's — it adds
+/// something else to every response — and which still has to word a framework-level refusal by
+/// the operation the request addressed. The wrapper puts the operation in scope around the
+/// framework's whole walk, exactly as the wrappers above do, so nothing is carried between
+/// requests and the seam reads the operation of the request it is being asked about.
+pub async fn serving<F: std::future::Future>(operation: &str, served: F) -> F::Output {
+    SERVED_OPERATION.scope(operation.to_string(), served).await
+}
+
 /// Record the words a service states for the framework-level refusal of the request being
 /// served, so its restatement can report them once the response exists.
 ///
@@ -467,6 +479,26 @@ mod tests {
                 );
             })
             .await;
+    }
+
+    /// RULE: a service serving through its OWN wrapper puts the operation in scope the same
+    /// way, and the scope ends with the request — so one request's operation is never read for
+    /// another's.
+    #[tokio::test]
+    async fn a_service_wrapper_can_open_the_served_operation_scope_itself() {
+        for operation in ["CreateThing", "DeleteThing"] {
+            let seen = serving(operation, async { served_operation() }).await;
+            assert_eq!(
+                seen.as_deref(),
+                Some(operation),
+                "case {operation:?}: expected the operation in scope, got {seen:?}"
+            );
+        }
+        assert_eq!(
+            served_operation(),
+            None,
+            "expected no operation once the scope has ended"
+        );
     }
 
     /// A restatement is handed the response its service rendered, and may answer with its

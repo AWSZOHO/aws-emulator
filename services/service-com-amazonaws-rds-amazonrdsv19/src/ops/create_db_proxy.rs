@@ -245,6 +245,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A proxy has to be reachable in more than one Availability Zone, so the placement needs
+        // more than one subnet to begin with: the RDS Proxy prerequisites publish "you must have
+        // at least two subnets in different Availability Zones"
+        // (`crate::state::MIN_SUBNETS_PER_DB_PROXY`). The COUNT is a statement about the
+        // request's own parameters — no identifier is at fault and none is resolved — so it is
+        // decided here, ahead of the resolution below, and refused as a parameter combination.
+        if input.vpc_subnet_ids.len() < crate::state::MIN_SUBNETS_PER_DB_PROXY {
+            return Err(CreateDBProxyError::invalid_parameter_combination(
+                crate::state::too_few_proxy_subnets_message(input.vpc_subnet_ids.len()),
+            ));
+        }
+
         // A proxy is placed IN a VPC: it listens in the subnets the request names, and
         // those subnets have to be subnets of ONE VPC for there to be a VPC to place it in.
         // WHICH VPC each subnet belongs to is the fact of the service that owns subnets, so
@@ -253,6 +265,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the one VPC they do share is what the proxy reports. A hop that could not be
         // answered establishes no VPC at all, so it refuses nothing.
         let zones = crate::state::subnet_zones(ctx, &region, &input.vpc_subnet_ids).await;
+        // A subnet is EC2's resource, so whether one EXISTS is EC2's answer, read off those
+        // same records: an identifier it answered it holds no subnet for names no subnet of the
+        // account, and a proxy cannot listen in one. That is the modelled `InvalidSubnet` — "the
+        // requested subnet is invalid" — and the refusal names ONE identifier of the request's
+        // own list (`crate::state::last_absent_subnet`). A hop the owner of subnets never
+        // answered refuses nothing (`crate::state::SubnetZones::absent`): the identifiers are
+        // then unknown rather than absent.
+        if let Some(subnet_id) =
+            crate::state::last_absent_subnet(&input.vpc_subnet_ids, &zones)
+        {
+            return Err(CreateDBProxyErrorModeled::InvalidSubnet(InvalidSubnet {
+                message: Some(crate::state::subnet_does_not_exist_message(&subnet_id)),
+            })
+            .into());
+        }
         let vpcs = zones.vpcs(input.vpc_subnet_ids.iter().map(String::as_str));
         if vpcs.len() > 1 {
             return Err(CreateDBProxyError::invalid_parameter_combination(

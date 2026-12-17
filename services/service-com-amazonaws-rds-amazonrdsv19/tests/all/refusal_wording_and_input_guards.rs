@@ -47,6 +47,9 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
 
+/// The second subnet a proxy's placement needs beside it.
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
+
 // ---------------------------------------------------------------------------
 // 1. The DB security group not-found wordings: mutate path versus read path
 // ---------------------------------------------------------------------------
@@ -143,6 +146,7 @@ async fn a_db_proxy_name_that_resolves_no_proxy_is_quoted_in_the_refusal() {
                 ("EngineFamily", "POSTGRESQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
                 // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
                 // IAM authentication: one authentication setting of the `SECRETS` scheme.
                 ("Auth.member.1.AuthScheme", "SECRETS"),

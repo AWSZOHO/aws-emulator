@@ -61,16 +61,17 @@ struct ProxyCase {
 /// it was created with (`smithy_query(query="shape", shape="EngineFamily")`: `MYSQL |
 /// POSTGRESQL | SQLSERVER` — and only the two whose wire this emulator speaks publish a
 /// listener as their address, so the row set spans both forms of published endpoint), how
-/// many subnets and security groups it was placed in (none through two), and the
+/// many subnets and security groups it was placed in (the two a proxy's placement needs
+/// through three, and no security group through two), and the
 /// `EndpointNetworkType` asked for (`smithy_query(query="shape",
 /// shape="EndpointNetworkType")`: `IPV4 | IPV6 | DUAL`, plus the row that names none and
 /// takes the default).
 const PROXY_CASES: &[ProxyCase] = &[
     ProxyCase {
-        case: "a MySQL proxy in one subnet with no security group",
+        case: "a MySQL proxy in two subnets with no security group",
         proxy: "emu-pxe-mysql",
         engine_family: "MYSQL",
-        subnets: &["subnet-0a1b2c3d"],
+        subnets: &["subnet-0a1b2c3d", "subnet-0e4f5a6b"],
         security_groups: &[],
         endpoint_network_type: None,
     },
@@ -98,9 +99,9 @@ const PROXY_CASES: &[ProxyCase] = &[
 
 /// `CreateDBProxy` for one row.
 ///
-/// The target-group suite's shared `create_proxy` carries one subnet and no security group,
-/// while these rows vary exactly those members and the network type, so the call is built
-/// from the row here.
+/// The target-group suite's shared `create_proxy` carries one pair of subnets and no security
+/// group, while these rows vary exactly those members and the network type, so the call is
+/// built from the row here.
 async fn create_proxy_for(router: &MultiServiceRouter, row: &ProxyCase) {
     let mut params: Vec<(String, String)> = vec![
         ("DBProxyName".to_string(), row.proxy.to_string()),
@@ -427,13 +428,18 @@ async fn the_endpoint_report_refuses_what_names_none_and_changes_nothing() {
             case: "a MaxRecords one below the lowest published bound",
             params: &[("MaxRecords", "19")],
             status: 400,
-            code: "InvalidParameterValue",
+            // A value outside a constraint the MODEL declares is reported by the request
+            // validator in front of this operation, and the DB proxy API's validator states
+            // that class under the generic request-validation code — see
+            // `proxy_request_validation_refusals`. The two rows below are this report's OWN
+            // refusals, which keep the Query API's parameter code.
+            code: "ValidationError",
         },
         RefusalCase {
             case: "a MaxRecords one above the highest published bound",
             params: &[("MaxRecords", "101")],
             status: 400,
-            code: "InvalidParameterValue",
+            code: "ValidationError",
         },
         RefusalCase {
             case: "a Marker this report's codec could not have produced",
@@ -554,6 +560,7 @@ async fn the_default_endpoint_reports_the_state_the_proxy_is_in() {
                 ("EngineFamily", "MYSQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", "subnet-0a1b2c3d"),
+                ("VpcSubnetIds.member.2", "subnet-0e4f5a6b"),
                 ("Auth.member.1.AuthScheme", "SECRETS"),
                 ("Auth.member.1.IAMAuth", "DISABLED"),
             ],

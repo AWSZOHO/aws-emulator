@@ -217,6 +217,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // different VPCs than the associated DB proxy". A hop that could not be answered
         // establishes no VPC at all, so it refuses nothing.
         let zones = crate::state::subnet_zones(ctx, &region, &input.vpc_subnet_ids).await;
+        // The same reading `CreateDBProxy` holds a proxy's placement to: an identifier the owner
+        // of subnets answered it holds no subnet for names no subnet of the account, so there is
+        // nowhere to place this endpoint's network interfaces — the modelled `InvalidSubnet`,
+        // naming one identifier of the request's own list
+        // (`crate::state::last_absent_subnet`). A hop EC2 never answered refuses nothing.
+        if let Some(subnet_id) = crate::state::last_absent_subnet(&input.vpc_subnet_ids, &zones) {
+            return Err(
+                CreateDBProxyEndpointErrorModeled::InvalidSubnet(InvalidSubnet {
+                    message: Some(crate::state::subnet_does_not_exist_message(&subnet_id)),
+                })
+                .into(),
+            );
+        }
         let vpcs = zones.vpcs(input.vpc_subnet_ids.iter().map(String::as_str));
         if vpcs.len() > 1 {
             return Err(CreateDBProxyEndpointError::invalid_parameter_combination(

@@ -300,19 +300,13 @@ async fn a_proxy_reports_the_vpc_and_the_security_groups_it_is_placed_in() {
     }
 
     // The rows differ along what the rule generalises over: whether the create names no
-    // group, one group or several, and over how many subnets of the VPC the proxy listens.
+    // group, one group or several.
     const ROWS: &[Row] = &[
         Row {
             case: "no security group named",
             name: "emu-proxy-placement-default",
             names_groups: &[],
             subnets: 2,
-        },
-        Row {
-            case: "no security group named, one subnet",
-            name: "emu-proxy-placement-default-one-subnet",
-            names_groups: &[],
-            subnets: 1,
         },
         Row {
             case: "one security group named",

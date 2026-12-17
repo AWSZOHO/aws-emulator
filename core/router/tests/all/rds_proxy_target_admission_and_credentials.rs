@@ -10,7 +10,11 @@
 //!   no VPC to place it in, so the create is refused as a parameter combination before
 //!   anything is written — `DescribeDBProxies` then answers `DBProxyNotFoundFault` for that
 //!   name — while a set out of ONE VPC is accepted and the proxy reports that VPC as its
-//!   `VpcId`.
+//!   `VpcId`. A subnet is EC2's resource, so whether one EXISTS is EC2's answer too: an
+//!   identifier it holds no subnet for names no subnet of the account, and the create is
+//!   refused with the modelled `InvalidSubnet` naming one such identifier of the request's own
+//!   list, leaving no proxy attached to a subnet that does not exist. The same reading holds a
+//!   proxy ENDPOINT's placement, the other resource this service places in named subnets.
 //! * A proxy's TARGET REGISTRY is served while the proxy is still coming up: the proxy
 //!   exists from the moment the create answers, so `RegisterDBProxyTargets` and
 //!   `DeregisterDBProxyTargets` are served on a proxy reporting `creating`, and what reports
@@ -44,7 +48,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{element, elements, form_encode, members_of, opt_element};
+use crate::query_wire::{element, elements, form_encode, members_of, opt_element, unescape};
 
 /// The Region every request below is signed for.
 const REGION: &str = "us-west-2";
@@ -73,6 +77,12 @@ const TARGET_HEALTH_REASON_AUTH_FAILURE: &str = "AUTH_FAILURE";
 /// code that refusal carries.
 const SEVERAL_VPCS_PREFIX: &str = "Subnets must belong to only one VPC but found multiple VPCs: ";
 const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
+
+/// The modelled fault a `VpcSubnetIds` entry naming no subnet of the account is refused with —
+/// "the requested subnet is invalid" (`smithy_query(query="operation",
+/// operation="CreateDBProxy,CreateDBProxyEndpoint")` reports `InvalidSubnet`, awsQueryError
+/// code `InvalidSubnet`, HTTP 400).
+const INVALID_SUBNET: &str = "InvalidSubnet";
 
 /// How often a poll looks again, and how long it keeps looking: the transitions this suite
 /// waits for are owed by the CLOCK, so every wait is for the condition under a deadline
@@ -485,13 +495,8 @@ async fn a_proxy_subnet_set_spanning_several_vpcs_is_refused_and_creates_nothing
 
     // The rows differ along what the rule generalises over: how many subnets the request
     // names, how many VPCs they lie in, WHERE in the list the subnet of another VPC sits,
-    // and whether the one-VPC case names one subnet or several.
+    // and whether the one-VPC case names the fewest subnets a proxy takes or more.
     const ROWS: &[Row] = &[
-        Row {
-            case: "one subnet of one VPC",
-            picks: &[(0, 0)],
-            vpcs: 1,
-        },
         Row {
             case: "two subnets of one VPC",
             picks: &[(0, 0), (0, 1)],
@@ -582,6 +587,162 @@ async fn a_proxy_subnet_set_spanning_several_vpcs_is_refused_and_creates_nothing
             "case {:?}: expected DBProxyNotFoundFault for the refused name, got {code:?} in \
              {read}",
             row.case
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_cannot_be_placed_in_a_subnet_ec2_does_not_hold() {
+    let router = build_router();
+    let network = ec2_vpc(&router, 30, 2).await;
+    let role = create_role(&router, "emu-xsvc-proxy-subnets", &document_allowing_nothing()).await;
+
+    /// One row: the subnets a create names, and the identifier the refusal must name — `None`
+    /// where every identifier is one EC2 minted, which the create is served for.
+    struct Row {
+        case: String,
+        subnets: Vec<String>,
+        unheld: Option<String>,
+    }
+
+    // The forms an identifier EC2 holds no subnet for takes, both of the published subnet id
+    // forms (`subnet-` and 8 or 17 lowercase hexadecimal characters), so the rule is about
+    // whether EC2 HOLDS the subnet and not about the shape of the value.
+    let forms = [
+        ("EC2's 17-hex id form", "subnet-0f1e2d3c4b5a69780"),
+        ("EC2's older 8-hex id form", "subnet-1a2b3c4d"),
+    ];
+    let mut rows: Vec<Row> = vec![
+        Row {
+            case: "the two subnets a proxy's placement needs, both minted by EC2".to_string(),
+            subnets: network.subnets.clone(),
+            unheld: None,
+        },
+    ];
+    // …and WHERE in the list the identifier nobody minted sits: the whole list, after a subnet
+    // that does resolve, and before one.
+    for (form, unheld) in forms {
+        rows.push(Row {
+            case: format!("two subnets EC2 does not hold, in {form}"),
+            subnets: vec![unheld.to_string(), unheld.to_string()],
+            unheld: Some(unheld.to_string()),
+        });
+        rows.push(Row {
+            case: format!("the LAST of two subnets, in {form}"),
+            subnets: vec![network.subnets[0].clone(), unheld.to_string()],
+            unheld: Some(unheld.to_string()),
+        });
+        rows.push(Row {
+            case: format!("the FIRST of two subnets, in {form}"),
+            subnets: vec![unheld.to_string(), network.subnets[1].clone()],
+            unheld: Some(unheld.to_string()),
+        });
+    }
+    // The sentence names ONE subnet, so a request naming several the account does not hold picks
+    // one: the LAST of the request's own list that resolved to nothing, whichever order the two
+    // forms arrive in.
+    rows.push(Row {
+        case: "two subnets EC2 does not hold, the 17-hex one last".to_string(),
+        subnets: vec![forms[1].1.to_string(), forms[0].1.to_string()],
+        unheld: Some(forms[0].1.to_string()),
+    });
+    rows.push(Row {
+        case: "two subnets EC2 does not hold, the 8-hex one last".to_string(),
+        subnets: vec![forms[0].1.to_string(), forms[1].1.to_string()],
+        unheld: Some(forms[1].1.to_string()),
+    });
+    rows.push(Row {
+        case: "a subnet EC2 holds between two it does not".to_string(),
+        subnets: vec![
+            forms[0].1.to_string(),
+            network.subnets[0].clone(),
+            forms[1].1.to_string(),
+        ],
+        unheld: Some(forms[1].1.to_string()),
+    });
+
+    for (index, row) in rows.iter().enumerate() {
+        let name = format!("emu-xsvc-subnet-proxy-{index}");
+        let (status, body) = create_proxy(&router, &name, &row.subnets, &role, None).await;
+        let Some(unheld) = row.unheld.as_deref() else {
+            assert_eq!(
+                status, 200,
+                "case {:?}: a set EC2 holds every subnet of must be accepted, got {status} with \
+                 {body}",
+                row.case
+            );
+            continue;
+        };
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected the create to be refused, got {status} with {body}",
+            row.case
+        );
+        let code = element(&body, "Code");
+        assert_eq!(
+            code, INVALID_SUBNET,
+            "case {:?}: expected the error code {INVALID_SUBNET}, got {code:?} in {body}",
+            row.case
+        );
+        let message = unescape(&element(&body, "Message"));
+        let expected = format!("The subnet ID '{unheld}' does not exist");
+        assert_eq!(
+            message, expected,
+            "case {:?}: expected {expected:?}, got {message:?}",
+            row.case
+        );
+        // Nothing was written: the refused name resolves no proxy, so no proxy of this account
+        // is attached to a subnet that does not exist.
+        let (status, read) = rds(&router, "DescribeDBProxies", &[("DBProxyName", &name)]).await;
+        assert_eq!(
+            status, 404,
+            "case {:?}: expected the refused name to resolve no proxy, got {status} with {read}",
+            row.case
+        );
+    }
+
+    // The same reading holds the PROXY ENDPOINT's placement, which is the other resource this
+    // service places in named subnets one at a time.
+    let placed = create_proxy(
+        &router,
+        "emu-xsvc-subnet-endpoint-proxy",
+        &network.subnets,
+        &role,
+        None,
+    )
+    .await;
+    assert_eq!(
+        placed.0, 200,
+        "setup: the proxy the endpoint rows are created on must be served, got {} with {}",
+        placed.0, placed.1
+    );
+    for (form, unheld) in forms {
+        let case = format!("a proxy endpoint in a subnet EC2 does not hold, in {form}");
+        let (status, body) = rds(
+            &router,
+            "CreateDBProxyEndpoint",
+            &[
+                ("DBProxyName", "emu-xsvc-subnet-endpoint-proxy"),
+                ("DBProxyEndpointName", "emu-xsvc-subnet-endpoint"),
+                ("VpcSubnetIds.member.1", network.subnets[0].as_str()),
+                ("VpcSubnetIds.member.2", unheld),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the endpoint create to be refused, got {status} with {body}"
+        );
+        let code = element(&body, "Code");
+        assert_eq!(
+            code, INVALID_SUBNET,
+            "case {case:?}: expected the error code {INVALID_SUBNET}, got {code:?} in {body}"
+        );
+        let message = unescape(&element(&body, "Message"));
+        let expected = format!("The subnet ID '{unheld}' does not exist");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
 }

@@ -37,6 +37,9 @@ const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 /// The subnet a created proxy listens in.
 const PROXY_SUBNET_ID: &str = "subnet-0a1b2c3d";
 
+/// The second subnet a proxy's placement needs beside it.
+const SECOND_PROXY_SUBNET_ID: &str = "subnet-0e4f5a6b";
+
 /// How many callers race on one identifier. Several widths, because the rule is one-of-N
 /// for every N and not just for the pair.
 const WIDTHS: [usize; 3] = [2, 3, 5];
@@ -127,6 +130,7 @@ const RACES: &[Race] = &[
             ("EngineFamily", "MYSQL"),
             ("RoleArn", PROXY_ROLE_ARN),
             ("VpcSubnetIds.member.1", PROXY_SUBNET_ID),
+            ("VpcSubnetIds.member.2", SECOND_PROXY_SUBNET_ID),
             ("Auth.member.1.AuthScheme", "SECRETS"),
             ("Auth.member.1.IAMAuth", "DISABLED"),
         ],

@@ -94,6 +94,7 @@ async fn a_settled_proxy(router: &MultiServiceRouter, case: &str, proxy: &str, f
                 ("EngineFamily", family),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNETS[0]),
+                ("VpcSubnetIds.member.2", SUBNETS[1]),
                 // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
                 // IAM authentication: one authentication setting of the `SECRETS` scheme.
                 ("Auth.member.1.AuthScheme", "SECRETS"),

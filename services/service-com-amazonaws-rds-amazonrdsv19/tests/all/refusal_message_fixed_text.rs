@@ -85,6 +85,9 @@ const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 /// A subnet id of the published form (`subnet-` plus eight hexadecimal characters).
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
 
+/// The second subnet a proxy's placement needs beside it.
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
+
 /// `CreateDBInstance` with its three required members plus `extra`, waiting out the
 /// transition the create owes so the instance is `available` when a row uses it.
 async fn create_available_instance(
@@ -158,6 +161,7 @@ async fn create_proxy_call(
             ("EngineFamily", engine_family),
             ("RoleArn", PROXY_ROLE_ARN),
             ("VpcSubnetIds.member.1", SUBNET_ID),
+            ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
             // What `DefaultAuthScheme` requires of a create that asks for no end-to-end IAM
             // authentication: one authentication setting of the `SECRETS` scheme.
             ("Auth.member.1.AuthScheme", "SECRETS"),

@@ -70,6 +70,9 @@ const SECRET_ARN: &str =
 /// A subnet id of the published form (`subnet-` plus eight hexadecimal characters).
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
 
+/// The second subnet a proxy's placement needs beside it.
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
+
 /// The API versions a client sends in each service's query body.
 const IAM_API_VERSION: &str = "2010-05-08";
 const STS_API_VERSION: &str = "2011-06-15";
@@ -387,6 +390,7 @@ async fn available_proxy_with(
         ("EngineFamily", "MYSQL"),
         ("RoleArn", PROXY_ROLE_ARN),
         ("VpcSubnetIds.member.1", SUBNET_ID),
+        ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
         ("RequireTLS", if require_tls { "true" } else { "false" }),
         ("Auth.member.1.AuthScheme", "SECRETS"),
         ("Auth.member.1.SecretArn", secret_arn),

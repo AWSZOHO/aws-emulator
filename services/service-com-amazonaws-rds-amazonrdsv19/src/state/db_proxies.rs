@@ -597,6 +597,28 @@ pub fn unreadable_secret_description(secret_arn: &str) -> String {
     )
 }
 
+/// The fewest subnets a DB proxy can be placed in.
+///
+/// A proxy has to be reachable in more than one Availability Zone, which is why the RDS Proxy
+/// prerequisites publish "you must have at least two subnets in different Availability Zones"
+/// for the VPC a proxy is created in: a set naming fewer is a placement the service does not
+/// accept, whichever subnets they are.
+pub const MIN_SUBNETS_PER_DB_PROXY: usize = 2;
+
+/// What `CreateDBProxy` refuses a `VpcSubnetIds` set holding fewer than
+/// [`MIN_SUBNETS_PER_DB_PROXY`] subnets with.
+///
+/// Amazon RDS reads the set as the request's own parameters rather than as a subnet fault — the
+/// identifiers are not resolved at all, so none of them is at fault — so the refusal is the
+/// Query API's `InvalidParameterCombination`. The variable parts of the sentence are the
+/// minimum and the number of subnets the request named; the fixed text, its plural form over a
+/// count of one included, is AWS's own.
+pub fn too_few_proxy_subnets_message(named: usize) -> String {
+    format!(
+        "Minimum {MIN_SUBNETS_PER_DB_PROXY} subnets are needed but found only {named} subnets"
+    )
+}
+
 /// What `CreateDBProxy` refuses a `VpcSubnetIds` set whose subnets lie in more than one VPC
 /// with.
 ///

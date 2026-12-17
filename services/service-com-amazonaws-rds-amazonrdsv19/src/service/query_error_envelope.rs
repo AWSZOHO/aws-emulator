@@ -101,6 +101,19 @@ pub fn with_request_id(mut resp: RtResponse) -> RtResponse {
     resp
 }
 
+/// The operation a request is routed to, as this service's routing table names it — the
+/// `Action` an awsQuery envelope carries — or the empty name where no key could be read.
+///
+/// Put in scope around the framework's walk by [`RequestIdEnvelopeOperation::run`], which is
+/// the only place that knows both the request and the operation serving it.
+fn served_operation_name(svc: &dyn Service, req: &RtRequest) -> String {
+    svc.definition()
+        .protocol()
+        .routing_key(req)
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
 /// Serves a modelled operation through the framework exactly as the routing table would,
 /// then adds the envelope's `<RequestId>` to the response.
 ///
@@ -197,7 +210,19 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
             }
             match self.operation_for(svc, req) {
                 Some(op) => {
-                    let resp = with_request_id(op.run(svc, req, ctx).await);
+                    // The operation this request was routed to, in scope for the whole of the
+                    // framework's walk: the refusal seam this service words a boundary refusal
+                    // through is handed the violations alone, and WHICH error code a value
+                    // outside a declared constraint is refused under is a fact of the
+                    // operation that carried it (see
+                    // [`crate::service::request_validation_codes`]). The scope ends with this
+                    // request, so nothing is carried into the next one.
+                    let served = served_operation_name(svc, req);
+                    let resp = ::service_common::restated_refusal::serving(
+                        &served,
+                        async { with_request_id(op.run(svc, req, ctx).await) },
+                    )
+                    .await;
                     // Every lifecycle change the call just recorded is also an event on the
                     // account's default bus, which Amazon RDS publishes with no opt-in. It
                     // is handed over HERE, after the response the caller gets has been

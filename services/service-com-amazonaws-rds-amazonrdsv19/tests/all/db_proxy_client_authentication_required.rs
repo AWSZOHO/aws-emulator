@@ -26,8 +26,10 @@ use crate::db_instances::{call, emulator, expect_error, expect_ok, text};
 /// An IAM role ARN of the form `CreateDBProxy$RoleArn` takes.
 const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 
-/// A subnet id of the form `CreateDBProxy$VpcSubnetIds` takes.
+/// A subnet id of the form `CreateDBProxy$VpcSubnetIds` takes, and a second one: a proxy is
+/// placed in at least two subnets.
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
 
 /// A Secrets Manager secret ARN of the form `UserAuthConfig$SecretArn` takes.
 const SECRET_ARN: &str = "arn:aws:secretsmanager:us-west-2:000000000000:secret:emu-proxy-auth";
@@ -53,6 +55,7 @@ async fn create_proxy(
         ("EngineFamily", engine_family),
         ("RoleArn", PROXY_ROLE_ARN),
         ("VpcSubnetIds.member.1", SUBNET_ID),
+        ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
     ];
     params.extend_from_slice(auth);
     call(router, "CreateDBProxy", &params).await

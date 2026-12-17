@@ -53,8 +53,10 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
 /// credentials with.
 const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 
-/// A subnet id of the published form (`subnet-` plus eight hexadecimal characters).
+/// A subnet id of the published form (`subnet-` plus eight hexadecimal characters), and the
+/// second one a proxy's placement needs beside it.
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
 
 /// The secret one proxy's `Auth` entry names as the credential it logs in with
 /// (`UserAuthConfig$SecretArn`). Nothing holds it: what the rows assert is that the handler read
@@ -353,6 +355,7 @@ async fn given_proxy(
         ("EngineFamily", engine_family),
         ("RoleArn", PROXY_ROLE_ARN),
         ("VpcSubnetIds.member.1", SUBNET_ID),
+        ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
     ];
     if let Some(secret_arn) = secret_arn {
         params.push(("Auth.member.1.AuthScheme", "SECRETS"));

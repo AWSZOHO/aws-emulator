@@ -42,6 +42,9 @@ const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 /// A subnet id of the published form (`subnet-` plus eight hexadecimal characters).
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
 
+/// The second subnet a proxy's placement needs beside it.
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
+
 /// A second region, so a row can show that a delete acts on the proxies of the region the
 /// request was signed for and on no other (RDS is regional).
 const OTHER_REGION: &str = "eu-west-1";
@@ -149,6 +152,7 @@ async fn create_proxy_in(
         ("EngineFamily", engine_family),
         ("RoleArn", PROXY_ROLE_ARN),
         ("VpcSubnetIds.member.1", SUBNET_ID),
+        ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
         // What `DefaultAuthScheme` requires of a create that asks for no end-to-end IAM
         // authentication: one authentication setting of the `SECRETS` scheme.
         ("Auth.member.1.AuthScheme", "SECRETS"),
@@ -487,6 +491,7 @@ async fn a_retired_proxy_frees_its_name_and_takes_what_it_held_with_it() {
                 ("EngineFamily", "POSTGRESQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
                 ("Auth.member.1.AuthScheme", "SECRETS"),
                 ("Auth.member.1.IAMAuth", "DISABLED"),
             ],

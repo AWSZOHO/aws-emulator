@@ -53,8 +53,10 @@ const ACCOUNT: &str = "000000000000";
 /// An IAM role ARN of the form `CreateDBProxy$RoleArn` takes.
 const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 
-/// A subnet id of the published form (`subnet-` plus eight hexadecimal characters).
+/// A subnet id of the published form (`subnet-` plus eight hexadecimal characters), and a
+/// second one: a proxy is placed in at least two subnets.
 const SUBNET_ID: &str = "subnet-0a1b2c3d";
+const SECOND_SUBNET_ID: &str = "subnet-0e4f5a6b";
 
 /// An Amazon Redshift namespace ARN, the kind of target `CreateIntegration$TargetArn` takes.
 const REDSHIFT_TARGET_ARN: &str = "arn:aws:redshift-serverless:us-west-2:000000000000:namespace/zero-etl";
@@ -1594,6 +1596,7 @@ async fn proxy_targets_are_registered_reported_and_deregistered() {
                 ("EngineFamily", "MYSQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
                 ("Auth.member.1.UserName", "appuser"),
                 ("Auth.member.1.AuthScheme", "SECRETS"),
             ],
@@ -1914,6 +1917,7 @@ async fn the_proxy_target_operations_keep_their_not_found_faults_apart() {
                 ("EngineFamily", "POSTGRESQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
                 // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
                 // IAM authentication: one authentication setting of the `SECRETS` scheme.
                 ("Auth.member.1.AuthScheme", "SECRETS"),
@@ -1932,6 +1936,7 @@ async fn the_proxy_target_operations_keep_their_not_found_faults_apart() {
                 ("EngineFamily", "POSTGRESQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("VpcSubnetIds.member.2", SECOND_SUBNET_ID),
                 ("Auth.member.1.AuthScheme", "SECRETS"),
                 ("Auth.member.1.IAMAuth", "DISABLED"),
             ],

@@ -96,7 +96,8 @@ const PROXY_CASES: &[ProxyCase] = &[
     },
 ];
 
-/// `CreateDBProxy` for one row, in one subnet and with no security group of its own.
+/// `CreateDBProxy` for one row, in the two subnets a proxy's placement needs and with no
+/// security group of its own.
 async fn create_proxy(router: &MultiServiceRouter, row: &ProxyCase) {
     expect_ok(
         row.case,
@@ -108,6 +109,7 @@ async fn create_proxy(router: &MultiServiceRouter, row: &ProxyCase) {
                 ("EngineFamily", row.engine_family),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", "subnet-0a1b2c3d"),
+                ("VpcSubnetIds.member.2", "subnet-0e4f5a6b"),
                 // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
                 // IAM authentication: one authentication setting of the `SECRETS` scheme.
                 ("Auth.member.1.AuthScheme", "SECRETS"),

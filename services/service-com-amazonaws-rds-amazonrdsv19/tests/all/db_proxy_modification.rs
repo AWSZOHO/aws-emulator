@@ -671,7 +671,12 @@ async fn a_modification_the_proxy_cannot_take_is_refused_and_changes_nothing() {
         )
         .await,
         400,
-        "InvalidParameterValue",
+        // The count is the MODEL's `@length` on `UserAuthConfigList`, so the request
+        // validator in front of this operation reports it, and the DB proxy API's validator
+        // states that class under the generic request-validation code — see
+        // `proxy_request_validation_refusals`. The refusals above are the handler's own,
+        // which keep the Query API's parameter code.
+        "ValidationError",
     );
     let bounded = read_proxy(
         &router,

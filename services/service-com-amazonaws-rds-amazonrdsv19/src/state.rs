@@ -263,7 +263,8 @@ pub use db_proxies::{
     db_proxy_not_found_message, db_proxy_state_name, db_proxy_unsupported_state_message,
     default_connection_pool_config, endpoint_network_type_needs_ipv6, max_above_idle_message,
     merged_connection_pool_config, not_a_dual_stack_subnet_message,
-    subnets_span_several_vpcs_message, unreadable_secret_description, user_auth_config_to_info,
+    subnets_span_several_vpcs_message, too_few_proxy_subnets_message,
+    unreadable_secret_description, user_auth_config_to_info,
     DbProxyRecord, DbProxyTargetGroupRecord,
     DbProxyTargetRecord, PoolConfigRejection, ProxyTargetKey, ProxyTargetRow, RegisteredDatabase,
     DB_PROXY_TARGET_ALREADY_REGISTERED_MESSAGE, AUTH_REQUIRED_WITHOUT_END_TO_END_IAM_MESSAGE,
@@ -271,7 +272,7 @@ pub use db_proxies::{
     DEFAULT_CONNECTION_BORROW_TIMEOUT, DEFAULT_DB_PROXY_TARGET_GROUP,
     DEFAULT_IDLE_CLIENT_TIMEOUT, DEFAULT_MAX_CONNECTIONS_PERCENT,
     DEFAULT_MAX_CONNECTIONS_PERCENT_SQLSERVER, DEFAULT_TARGET_GROUP_RENAME_MESSAGE,
-    DB_PROXY_ACTIVE_STATE_NAME,
+    DB_PROXY_ACTIVE_STATE_NAME, MIN_SUBNETS_PER_DB_PROXY,
     DB_PROXY_QUOTA_PER_REGION, DB_PROXY_STATUS_AVAILABLE, DB_PROXY_STATUS_CREATING,
     DB_PROXY_STATUS_DELETING, DB_PROXY_STATUS_MODIFYING, DB_PROXY_TARGET_QUOTA_PER_PROXY,
     ENGINE_FAMILY_MYSQL, ENGINE_FAMILY_POSTGRESQL, ENGINE_FAMILY_SQLSERVER,
@@ -549,7 +550,10 @@ pub use data_plane::{
     rewind_cluster_storage, wire_session::SessionTarget,
     DbEngineEndpoint, EndpointRole, EngineEndpointPlan, EngineWire, ServedEndpoint,
 };
-pub use ec2_subnets::{invalid_subnets_message, subnet_zones, SubnetZones};
+pub use ec2_subnets::{
+    invalid_subnets_message, last_absent_subnet, subnet_does_not_exist_message, subnet_zones,
+    SubnetZones,
+};
 pub use default_subnet_group::{default_vpc_network, DefaultSubnetGroupNetwork};
 pub use ec2_security_groups::{
     default_vpc_security_group, invalid_security_group_message, unresolved_vpc_security_groups,

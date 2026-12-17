@@ -90,7 +90,9 @@ pub mod management_events;
 pub mod missing_parameter;
 pub mod query_error_envelope;
 pub mod recorded_response_members;
+pub mod request_validation_codes;
 pub mod service_worded_members;
+pub mod stated_enum_value_sets;
 pub mod unresolved_reference;
 pub mod validator_enforced_members;
 
@@ -125,15 +127,18 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// A refusal produced by the rules the MODEL declares, restated the way this service's
 /// Query API states it, or `None` when there was nothing to state.
 ///
-/// The CODE is this service's for the whole class. The class is every rule a member can
+/// The CODE is the one the OPERATION the request addressed answers this class under
+/// ([`request_validation_codes`]): the Query API's published parameter code for all but the DB
+/// proxy operations, whose own validating front door states a broken constraint under the
+/// generic request-validation code. The class is every rule a member can
 /// declare — a numeric range, a length, a pattern, an enumerated value set, uniqueness, and
-/// the `@required` trait a request did not satisfy — because one code covers them all: each
-/// is a parameter whose value the request did not supply acceptably. That makes one refusal
-/// of one class whichever layer finds it: the operations whose page size is a modelled
-/// `@range` are refused exactly as the ones that carry the same bound in prose and check it
-/// in the handler, and a `@required` member the codec found absent while reading the body is
-/// refused as a parameter rather than as a body this front door could not read — which is
-/// what the other query code names, and is a different claim about the request.
+/// the `@required` trait a request did not satisfy — because one code covers them all within
+/// one operation: each is a parameter whose value the request did not supply acceptably. That
+/// makes one refusal of one class whichever layer finds it: the operations whose page size is a
+/// modelled `@range` are refused exactly as the ones that carry the same bound in prose and
+/// check it in the handler, and a `@required` member the codec found absent while reading the
+/// body is refused as a parameter rather than as a body this front door could not read — which
+/// is what the other query code names, and is a different claim about the request.
 ///
 /// The SENTENCE follows what the request DID. A parameter it did not carry is refused by
 /// naming the parameter it has to supply ([`missing_parameter`]): there is no value to report
@@ -147,6 +152,12 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// A FEW members are the exception: the service publishes its own sentence for the domain of
 /// the member, and its own code for it, and both are what a client dispatching on the refusal
 /// reads. Those are held in [`service_worded_members`], which is asked first.
+///
+/// The code the CLAUSE travels with is not this service's for every operation: the DB proxy
+/// operations are validated by a front door of their own, which states a broken constraint
+/// under the generic request-validation code instead. Which operation a refusal belongs to is
+/// read off the request being served ([`request_validation_codes`]), and the clause itself is
+/// the same either way.
 ///
 /// One rendering inside that clause is NOT the framework's: a `@pattern` requirement is
 /// quoted as the expression the service ADVERTISES rather than as the model writes it, which
@@ -166,12 +177,16 @@ fn invalid_parameter_value(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let message = match missing_parameter::message(violations) {
-        Some(absent) => absent,
-        None => constraint_envelope(refusal)?,
-    };
+    if let Some(absent) = missing_parameter::message(violations) {
+        return Some(Refused {
+            code: INVALID_PARAMETER_VALUE.to_string(),
+            message: absent,
+        });
+    }
+    let message = constraint_envelope(refusal)?;
+    let served = ::service_common::restated_refusal::served_operation();
     Some(Refused {
-        code: INVALID_PARAMETER_VALUE.to_string(),
+        code: request_validation_codes::code(served.as_deref()).to_string(),
         message,
     })
 }
@@ -180,11 +195,16 @@ fn invalid_parameter_value(refusal: &Refusal) -> Option<Refused> {
 /// envelope over the framework's own clauses, with the `@pattern` quoting above applied.
 ///
 /// Only the MESSAGE is taken from the shared statement — the CODE it travels with is the one
-/// its own protocol publishes, and this service's Query API publishes
-/// [`INVALID_PARAMETER_VALUE`] for the whole class ([`invalid_parameter_value`] says why).
+/// the operation the request addressed answers that class under
+/// ([`request_validation_codes`]).
+///
+/// One rendering inside the clause is this service's own: the ORDER an enumerated type's value
+/// set is listed in, which for a few types is neither the model's declaration order nor a sort
+/// of it ([`stated_enum_value_sets`]). The violations are restated in that order before the
+/// shared rendering runs, so the clause is built in one place either way.
 fn constraint_envelope(refusal: &Refusal) -> Option<String> {
     ::service_common::validation_message::aws_validation_refusal_with(
-        refusal,
+        &stated_enum_value_sets::in_stated_order(refusal),
         ::service_common::validation::unanchored,
     )
     .map(|stated| stated.message)
@@ -317,10 +337,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this service state
         // it the way this service states it. The one class reworded here is a request the
         // model's own rules refused — a value outside a declared constraint, or a
-        // `@required` member it did not carry — which carries this service's own
-        // `InvalidParameterValue` code, and its own sentence for a parameter the request
-        // left out (see [`invalid_parameter_value`]); every other refusal keeps the
-        // framework's wording.
+        // `@required` member it did not carry — which carries the error code the operation
+        // the request addressed answers that class under, and this service's own sentence for
+        // a parameter the request left out (see [`invalid_parameter_value`]); every other
+        // refusal keeps the framework's wording.
         invalid_parameter_value(refusal)
     }
 

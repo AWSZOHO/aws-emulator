@@ -648,8 +648,10 @@ async fn an_absent_identifier_is_refused_for_every_source_type_that_resolves_one
 /// An IAM role ARN of the form `CreateDBProxy$RoleArn` takes.
 const PROXY_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/rds-proxy";
 
-/// A VPC subnet id of the form `CreateDBProxy$VpcSubnetIds` takes.
+/// A VPC subnet id of the form `CreateDBProxy$VpcSubnetIds` takes, and the second one a
+/// proxy's placement needs beside it.
 const PROXY_SUBNET_ID: &str = "subnet-0a1b2c3d";
+const SECOND_PROXY_SUBNET_ID: &str = "subnet-0e4f5a6b";
 
 #[tokio::test]
 async fn a_db_proxy_source_is_resolved_against_the_stored_proxies() {
@@ -665,6 +667,7 @@ async fn a_db_proxy_source_is_resolved_against_the_stored_proxies() {
                 ("EngineFamily", "MYSQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", PROXY_SUBNET_ID),
+                ("VpcSubnetIds.member.2", SECOND_PROXY_SUBNET_ID),
                 ("Auth.member.1.UserName", "appuser"),
                 ("Auth.member.1.AuthScheme", "SECRETS"),
             ],

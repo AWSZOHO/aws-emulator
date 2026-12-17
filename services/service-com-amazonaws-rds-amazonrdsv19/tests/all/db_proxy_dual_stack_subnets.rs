@@ -295,10 +295,10 @@ async fn an_ipv6_capable_proxy_needs_every_subnet_to_carry_an_ipv6_block() {
         ),
         (
             Placement {
-                case: "IPV6 over one subnet that carries no block",
+                case: "IPV6 where the subnets carrying no block are named in reverse order",
                 proxy: "emu-dual-single",
                 engine_family: "MYSQL",
-                subnets: vec![net.ipv4_only[1].clone()],
+                subnets: vec![net.ipv4_only[1].clone(), net.ipv4_only[0].clone()],
                 network_type: Some("IPV6"),
             },
             net.ipv4_only[1].clone(),

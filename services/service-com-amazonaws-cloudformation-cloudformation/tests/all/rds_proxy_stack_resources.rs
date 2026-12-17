@@ -20,6 +20,11 @@
 //! the Amazon RDS calls as a client's SDK makes them — so what is asserted is what a client
 //! that deploys an RDS Proxy by template and then calls `DescribeDBProxyTargetGroups`
 //! observes.
+//!
+//! Each template declares the NETWORK its proxy is placed in — an `AWS::EC2::VPC` and the
+//! subnets in it, named by `Ref` — because the subnets a proxy listens in are Amazon EC2's
+//! resources and Amazon RDS resolves every `VpcSubnetIds` entry there: an identifier EC2 holds
+//! no subnet for is refused with its modelled `InvalidSubnet`.
 
 use service_com_amazonaws_cloudformation_cloudformation::state::status;
 use smithy_server_runtime::MultiServiceRouter;
@@ -162,6 +167,22 @@ async fn a_proxy_a_stack_declares_exists_in_rds_once_the_stack_reports_it_create
             stack_name: "rds-proxy-mysql",
             template: concat!(
                 "Resources:\n",
+                "  Vpc:\n",
+                "    Type: AWS::EC2::VPC\n",
+                "    Properties:\n",
+                "      CidrBlock: 10.0.0.0/16\n",
+                "  SubA:\n",
+                "    Type: AWS::EC2::Subnet\n",
+                "    Properties:\n",
+                "      VpcId: !Ref Vpc\n",
+                "      CidrBlock: 10.0.1.0/24\n",
+                "      AvailabilityZone: !Select [0, !GetAZs \"\"]\n",
+                "  SubB:\n",
+                "    Type: AWS::EC2::Subnet\n",
+                "    Properties:\n",
+                "      VpcId: !Ref Vpc\n",
+                "      CidrBlock: 10.0.2.0/24\n",
+                "      AvailabilityZone: !Select [1, !GetAZs \"\"]\n",
                 "  Database:\n",
                 "    Type: AWS::RDS::DBInstance\n",
                 "    Properties:\n",
@@ -175,9 +196,11 @@ async fn a_proxy_a_stack_declares_exists_in_rds_once_the_stack_reports_it_create
                 "      EngineFamily: MYSQL\n",
                 "      RequireTLS: false\n",
                 "      RoleArn: arn:aws:iam::000000000000:role/cfn-probe-rds-proxy\n",
+                // The subnets a proxy is placed in are Amazon EC2's resources, and Amazon RDS
+                // resolves every one of them there, so the declaration names the stack's own.
                 "      VpcSubnetIds:\n",
-                "        - subnet-0123456789abcdef0\n",
-                "        - subnet-0fedcba987654321f\n",
+                "        - !Ref SubA\n",
+                "        - !Ref SubB\n",
                 "      VpcSecurityGroupIds:\n",
                 "        - sg-0123456789abcdef0\n",
                 "      Auth:\n",
@@ -214,6 +237,13 @@ async fn a_proxy_a_stack_declares_exists_in_rds_once_the_stack_reports_it_create
                    pool settings of its own, in JSON",
             stack_name: "rdsproxypostgres",
             template: r#"{"Resources":{
+                   "Vpc":{"Type":"AWS::EC2::VPC","Properties":{"CidrBlock":"10.1.0.0/16"}},
+                   "SubnetA":{"Type":"AWS::EC2::Subnet","Properties":{
+                     "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.1.1.0/24",
+                     "AvailabilityZone":{"Fn::Select":[0,{"Fn::GetAZs":""}]}}},
+                   "SubnetB":{"Type":"AWS::EC2::Subnet","Properties":{
+                     "VpcId":{"Ref":"Vpc"},"CidrBlock":"10.1.2.0/24",
+                     "AvailabilityZone":{"Fn::Select":[1,{"Fn::GetAZs":""}]}}},
                    "First":{"Type":"AWS::RDS::DBInstance","Properties":{
                      "DBInstanceIdentifier":"cfn-probe-proxy-pg-one",
                      "Engine":"postgres","DBInstanceClass":"db.t3.small"}},
@@ -224,7 +254,7 @@ async fn a_proxy_a_stack_declares_exists_in_rds_once_the_stack_reports_it_create
                      "EngineFamily":"POSTGRESQL","RequireTLS":true,
                      "IdleClientTimeout":900,"DebugLogging":false,
                      "RoleArn":"arn:aws:iam::000000000000:role/cfn-probe-rds-proxy",
-                     "VpcSubnetIds":["subnet-0123456789abcdef0"],
+                     "VpcSubnetIds":[{"Ref":"SubnetA"},{"Ref":"SubnetB"}],
                      "Auth":[{"AuthScheme":"SECRETS","IAMAuth":"DISABLED",
                        "SecretArn":"arn:aws:secretsmanager:us-east-1:000000000000:secret:pg"}],
                      "Tags":[{"Key":"env","Value":"probe"}]}},
@@ -269,6 +299,22 @@ async fn a_proxy_a_stack_declares_exists_in_rds_once_the_stack_reports_it_create
             stack_name: "rds-proxy-sqlserver",
             template: concat!(
                 "Resources:\n",
+                "  Vpc:\n",
+                "    Type: AWS::EC2::VPC\n",
+                "    Properties:\n",
+                "      CidrBlock: 10.2.0.0/16\n",
+                "  Subnet:\n",
+                "    Type: AWS::EC2::Subnet\n",
+                "    Properties:\n",
+                "      VpcId: !Ref Vpc\n",
+                "      CidrBlock: 10.2.1.0/24\n",
+                "      AvailabilityZone: !Select [0, !GetAZs \"\"]\n",
+                "  SubnetTwo:\n",
+                "    Type: AWS::EC2::Subnet\n",
+                "    Properties:\n",
+                "      VpcId: !Ref Vpc\n",
+                "      CidrBlock: 10.2.2.0/24\n",
+                "      AvailabilityZone: !Select [1, !GetAZs \"\"]\n",
                 "  Proxy:\n",
                 "    Type: AWS::RDS::DBProxy\n",
                 "    Properties:\n",
@@ -277,7 +323,8 @@ async fn a_proxy_a_stack_declares_exists_in_rds_once_the_stack_reports_it_create
                 "      RequireTLS: true\n",
                 "      RoleArn: arn:aws:iam::000000000000:role/cfn-probe-rds-proxy\n",
                 "      VpcSubnetIds:\n",
-                "        - subnet-0123456789abcdef0\n",
+                "        - !Ref Subnet\n",
+                "        - !Ref SubnetTwo\n",
                 // `AWS::RDS::DBProxy` declares `Auth`, which Amazon RDS requires of a proxy
                 // created with no end-to-end IAM authentication of its own.
                 "      Auth:\n",
@@ -526,6 +573,22 @@ async fn a_target_group_registers_a_database_the_stack_did_not_create() {
 
     let template = concat!(
         "Resources:\n",
+        "  Vpc:\n",
+        "    Type: AWS::EC2::VPC\n",
+        "    Properties:\n",
+        "      CidrBlock: 10.3.0.0/16\n",
+        "  Subnet:\n",
+        "    Type: AWS::EC2::Subnet\n",
+        "    Properties:\n",
+        "      VpcId: !Ref Vpc\n",
+        "      CidrBlock: 10.3.1.0/24\n",
+        "      AvailabilityZone: !Select [0, !GetAZs \"\"]\n",
+        "  SubnetTwo:\n",
+        "    Type: AWS::EC2::Subnet\n",
+        "    Properties:\n",
+        "      VpcId: !Ref Vpc\n",
+        "      CidrBlock: 10.3.2.0/24\n",
+        "      AvailabilityZone: !Select [1, !GetAZs \"\"]\n",
         "  Proxy:\n",
         "    Type: AWS::RDS::DBProxy\n",
         "    Properties:\n",
@@ -533,7 +596,8 @@ async fn a_target_group_registers_a_database_the_stack_did_not_create() {
         "      EngineFamily: MYSQL\n",
         "      RoleArn: arn:aws:iam::000000000000:role/cfn-probe-rds-proxy\n",
         "      VpcSubnetIds:\n",
-        "        - subnet-0123456789abcdef0\n",
+        "        - !Ref Subnet\n",
+        "        - !Ref SubnetTwo\n",
         // `AWS::RDS::DBProxy` declares `Auth`, which Amazon RDS requires of a proxy created
         // with no end-to-end IAM authentication of its own.
         "      Auth:\n",
@@ -608,6 +672,22 @@ async fn deleting_a_stack_deletes_the_proxy_and_the_registrations_it_created() {
     // the database behind it.
     let template = concat!(
         "Resources:\n",
+        "  Vpc:\n",
+        "    Type: AWS::EC2::VPC\n",
+        "    Properties:\n",
+        "      CidrBlock: 10.4.0.0/16\n",
+        "  Subnet:\n",
+        "    Type: AWS::EC2::Subnet\n",
+        "    Properties:\n",
+        "      VpcId: !Ref Vpc\n",
+        "      CidrBlock: 10.4.1.0/24\n",
+        "      AvailabilityZone: !Select [0, !GetAZs \"\"]\n",
+        "  SubnetTwo:\n",
+        "    Type: AWS::EC2::Subnet\n",
+        "    Properties:\n",
+        "      VpcId: !Ref Vpc\n",
+        "      CidrBlock: 10.4.2.0/24\n",
+        "      AvailabilityZone: !Select [1, !GetAZs \"\"]\n",
         "  Database:\n",
         "    Type: AWS::RDS::DBInstance\n",
         "    Properties:\n",
@@ -621,7 +701,8 @@ async fn deleting_a_stack_deletes_the_proxy_and_the_registrations_it_created() {
         "      EngineFamily: MYSQL\n",
         "      RoleArn: arn:aws:iam::000000000000:role/cfn-probe-rds-proxy\n",
         "      VpcSubnetIds:\n",
-        "        - subnet-0123456789abcdef0\n",
+        "        - !Ref Subnet\n",
+        "        - !Ref SubnetTwo\n",
         // `AWS::RDS::DBProxy` declares `Auth`, which Amazon RDS requires of a proxy created
         // with no end-to-end IAM authentication of its own.
         "      Auth:\n",
