@@ -400,14 +400,13 @@ async fn a_transactional_action_list_outside_its_cap_states_the_member_and_the_b
             &router,
             case,
             operation,
-            json!({"TransactItems": Value::Array(actions.clone())}),
+            json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
+        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         assert_eq!(
             stated, expected,
-            "case {case:?} ({operation}): expected the member, the bound and the quoted list, \
-             got {stated:?}"
+            "case {case:?} ({operation}): expected the member and the bound, got {stated:?}"
         );
         // What the emulator COUNTED about the request does not reach the clause: the walk's
         // own summary of the collection above all.

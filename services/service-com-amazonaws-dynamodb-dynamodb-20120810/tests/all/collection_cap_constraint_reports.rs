@@ -17,9 +17,9 @@
 //! It states nothing the emulator computed
 //! about the request: not the element count, not a byte total, not the operation
 //! that refused it. What it DOES state of the collection follows the member: the batched
-//! WRITE's own request map and the two transactional action lists are quoted back as the
-//! object rendering this service states a refused structure value in, while the batched
-//! read's key list and every EMPTY collection state the member and the bound alone.
+//! WRITE's own request map is quoted back as the object rendering this service states a
+//! refused structure value in, while the two transactional action lists, the batched read's
+//! key list and every EMPTY collection state the member and the bound alone.
 //! At the bound the request is
 //! not refused as a constraint violation at all.
 //!
@@ -175,13 +175,13 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             "a transactional read one past the 100-action cap",
             "TransactGetItems",
             json!({"TransactItems": transact_gets(101)}),
-            crate::transact_items_cap_refusal::expected_cap_message(&transact_gets(101)),
+            report("TransactItems", &at_most(100)),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": transact_puts(101)}),
-            crate::transact_items_cap_refusal::expected_cap_message(&transact_puts(101)),
+            report("TransactItems", &at_most(100)),
         ),
         (
             "an empty transactional read, one below the same member's minimum",
