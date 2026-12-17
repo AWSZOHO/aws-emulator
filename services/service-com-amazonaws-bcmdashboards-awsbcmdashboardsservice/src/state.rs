@@ -2398,9 +2398,9 @@ const MIN_PAGE_SIZE: i32 = 1;
 /// Worded through [`crate::service::validation::refused`], the one seam this service words a
 /// boundary constraint refusal with, so a declared range applied HERE reads exactly as the
 /// same range applied by the boundary walk: the counted envelope, the clause, the member path,
-/// the requirement sentence and the valueless form this service states a range violation in
-/// stay single-homed and cannot drift between the two layers. A caller therefore cannot tell
-/// which layer applied the range.
+/// the requirement sentence and the value half quoting the number submitted stay single-homed
+/// and cannot drift between the two layers. A caller therefore cannot tell which layer applied
+/// the range.
 fn numeric_range_message(path: &str, kind: ViolationKind, submitted: i32) -> String {
     let violation = Violation {
         path: path.to_string(),

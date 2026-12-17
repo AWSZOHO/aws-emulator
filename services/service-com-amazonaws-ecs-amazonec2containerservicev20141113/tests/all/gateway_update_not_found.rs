@@ -4,30 +4,35 @@
 //! to end over the shared wire harness in [`crate::ecs_wire`].
 //!
 //! The rule under test: a `gateway` reference in one of the two forms the member documents that
-//! resolves to no gateway of this account is refused by the UPDATE with the conflated refusal
-//! this surface publishes for a reference it will not act on — the modelled
-//! `AccessDeniedException` (`smithy_query(query="operation",operation="UpdateGateway")`, which
-//! declares the shape), answered in the 400 class this surface answers one in rather than at the
-//! shape's own `@httpError`, carrying the ONE sentence that covers both a caller that may not
-//! act on the gateway and a gateway that is not there. The update therefore tells a caller
-//! nothing about what another account holds, exactly as this surface's read and its delete of an
-//! unheld reference do; the ABSENCE itself is worded as a gateway that is not found only by the
-//! operations recorded answering it.
+//! resolves to no gateway of this account is refused by the UPDATE as the gateway that is not
+//! there — the modelled `GatewayNotFoundException`
+//! (`smithy_query(query="operation",operation="UpdateGateway")`, which declares the shape as a
+//! client error at HTTP 400: "The specified gateway wasn't found. Check that the gateway name or
+//! ARN is correct and that the gateway exists in your account and Region") — carrying the one
+//! sentence this surface words that class with, which names the reference the request carried
+//! and nothing else. It is the same answer this surface's delete of a gateway it has already
+//! deleted and its two listings give, so every operation that resolves a `gateway` and declares
+//! the class agrees about an absent one.
 //!
 //! The table spans the ways a WELL-FORMED reference resolves nothing — a name this account never
 //! held, a name at the boundary of the name rule, a name whose gateway it held and deleted, and
-//! each of the two in the ARN form — and the rows differ in the reference alone, so the one
-//! sentence is shown to name none of them. The contrast rows send the same condition through the
-//! sibling read and delete, which answer the same refusal.
+//! each of the two in the ARN form — CROSSED with what else the request asks for, since the
+//! refusal is the LOOKUP's and not any member's: an update naming the role, one naming a
+//! configuration, one naming each of the two `propagateTags` the enum publishes, and one naming
+//! deletion protection. The contrast rows send the same condition through the sibling read,
+//! which still answers the conflated refusal this surface publishes for a reference it will not
+//! act on, so the update is shown to answer the class its own model declares for an absence.
 //!
 //! Every case goes through the same front door a client uses, so nothing reaches into the state
 //! struct, and the suite closes by showing the refused updates wrote nothing and that the
 //! gateway the account DOES hold still takes an update.
 
-use serde_json::json;
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::ecs_wire::{gateway_arn_of, ok, poll_until, refusal, service, string};
+use crate::ecs_wire::{
+    gateway_arn_of, ok, poll_until, refusal, service, string, with_members,
+};
 use crate::express_gateway_services::infrastructure_role;
 
 /// The gateway this account holds throughout, and the one it creates and deletes so a reference
@@ -35,9 +40,17 @@ use crate::express_gateway_services::infrastructure_role;
 const HELD: &str = "edge";
 const RETIRED: &str = "retired";
 
-/// The refusal this surface publishes for a reference it will not act on — the UPDATE, the READ
-/// and a delete of a reference this account never held alike: ONE sentence conflating "you may
-/// not" with "there is none".
+/// The class the model declares for a `gateway` the request names that is not there, and the
+/// one sentence this surface words it with: the fixed text with the reference the request
+/// carried after it.
+const GATEWAY_NOT_FOUND: &str = "GatewayNotFoundException";
+fn gateway_not_found(reference: &str) -> String {
+    format!("Gateway not found: {reference}")
+}
+
+/// The refusal this surface publishes for a reference it will not act on — the READ and a
+/// delete of a reference this account never held: ONE sentence conflating "you may not" with
+/// "there is none".
 const ACCESS_DENIED: &str = "AccessDeniedException";
 const REFERENCE_DENIED: &str = "You are not authorized to perform this operation on the \
                                 specified gateway, or it does not exist.";
@@ -94,8 +107,40 @@ fn unresolved(held: &str, retired: &str) -> Vec<(String, String)> {
     ]
 }
 
+/// What else an update asks for, beside the gateway it names: every member the request takes,
+/// each on its own, so the refusal is shown to be the LOOKUP's rather than any member's.
+///
+/// `propagateTags` carries each of the two values the model publishes for it
+/// (`smithy_query(query="shape",shape="PropagateGatewayTags")` gives `GATEWAY NONE`), so a value
+/// the enum admits is shown to be accepted and then to find no gateway to apply it to.
+fn requests() -> Vec<(&'static str, Value)> {
+    vec![
+        ("asking for nothing else", json!({})),
+        (
+            "naming the infrastructure role",
+            json!({ "infrastructureRoleArn": infrastructure_role() }),
+        ),
+        (
+            "naming a configuration",
+            json!({ "configuration": { "hostSharedAlb": { "httpDesync": "defensive" } } }),
+        ),
+        (
+            "propagating the gateway's tags",
+            json!({ "propagateTags": "GATEWAY" }),
+        ),
+        (
+            "propagating no tags",
+            json!({ "propagateTags": "NONE" }),
+        ),
+        (
+            "turning deletion protection on",
+            json!({ "deletionProtection": true }),
+        ),
+    ]
+}
+
 #[tokio::test]
-async fn an_update_of_a_gateway_that_is_not_there_is_refused_as_a_reference_denied() {
+async fn an_update_of_a_gateway_that_is_not_there_is_refused_as_a_gateway_not_found() {
     let case = "a gateway the update cannot resolve";
     let router = service();
     let held = create_gateway(&router, HELD, case).await;
@@ -109,29 +154,28 @@ async fn an_update_of_a_gateway_that_is_not_there_is_refused_as_a_reference_deni
     .await;
 
     for (row, reference) in unresolved(&held, &retired) {
-        // The rows differ in the reference alone; what the update asks for is the same request
-        // body throughout, carrying the role and the configuration an update names.
-        let (code, message) = refusal(
-            &router,
-            "UpdateGateway",
-            json!({
-                "gateway": reference,
-                "infrastructureRoleArn": infrastructure_role(),
-                "configuration": { "hostSharedAlb": { "httpDesync": "defensive" } },
-            }),
-            &row,
-        )
-        .await;
-        assert_eq!(
-            (code.as_str(), message.as_str()),
-            (ACCESS_DENIED, REFERENCE_DENIED),
-            "case {row:?}: expected the update of {reference:?} to be refused as a reference this \
-             surface will not act on, got {code} with {message:?}"
-        );
+        // Each reference is sent with every shape of update the operation takes: the gateway the
+        // reference resolves is what refuses, so what else the request asks for cannot change
+        // the answer — including a `propagateTags` the enum publishes, which is accepted as a
+        // value and then has no gateway to be applied to.
+        for (asking, extra) in requests() {
+            let row = format!("{row}, {asking}");
+            let mut request = json!({ "gateway": reference });
+            with_members(&mut request, extra);
+            let (code, message) = refusal(&router, "UpdateGateway", request, &row).await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (GATEWAY_NOT_FOUND, gateway_not_found(&reference).as_str()),
+                "case {row:?}: expected the update of {reference:?} to be refused as the gateway \
+                 that is not there, got {code} with {message:?}"
+            );
+        }
     }
 
-    // The same condition on the sibling operations is the same refusal, so the update answers
-    // what the surface answers rather than a class of its own.
+    // The READ of the same condition still answers the refusal this surface publishes for a
+    // reference it will not act on, and the delete of a reference this account never held with
+    // it: the update answers the class its own model declares for an absence, and that is a
+    // choice recorded per operation rather than one class for the whole surface.
     for operation in ["DescribeGateway", "DeleteGateway"] {
         let row = format!("a gateway nothing holds on {operation}");
         let (code, message) = refusal(

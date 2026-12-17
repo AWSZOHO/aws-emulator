@@ -332,10 +332,10 @@ pub const GATEWAY_LISTENER_MESSAGE: &str = "The gateway supports only HTTPS at p
 /// back to when it is acting on several gateways at once. WHICH operations answer that class,
 /// rather than the conflated refusal this surface also publishes
 /// ([`GATEWAY_REFERENCE_DENIED_MESSAGE`]), is recorded per operation: the two LISTINGS whose
-/// model declares the class answer it for any reference they resolve nothing for, and the
-/// DELETE answers it for a gateway this account held and has already deleted, telling that
-/// apart from one it never held. The UPDATE, like the read, answers the conflated refusal
-/// instead.
+/// model declares the class answer it for any reference they resolve nothing for, the DELETE
+/// answers it for a gateway this account held and has already deleted, telling that apart from
+/// one it never held, and the UPDATE answers it for any reference it resolves no gateway of
+/// this account for. The read answers the conflated refusal instead.
 pub fn gateway_not_found_message(reference: &str) -> String {
     format!("Gateway not found: {}", reference.trim())
 }
@@ -346,8 +346,8 @@ pub fn gateway_not_found_message(reference: &str) -> String {
 /// ONE sentence covering both a caller that may not act on the gateway and a gateway that is
 /// not there, so a refused call tells a caller nothing about what another account holds and a
 /// caller cannot probe for gateways it cannot see. RECORDED behaviour of this surface — what a
-/// read, an UPDATE and a delete of a reference this account resolves nothing for are each
-/// answered with — and the same sentence it refuses an association of a gateway with a cluster
+/// read and a delete of a reference this account never held are each answered with — and the
+/// same sentence it refuses an association of a gateway with a cluster
 /// with ([`crate::service::refusal_wording::gateways`]), which is why it is stated once here.
 /// The operations recorded answering the absence ITSELF word it as the gateway not being found
 /// ([`gateway_not_found_message`]).
