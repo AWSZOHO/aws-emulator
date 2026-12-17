@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ssmquicksetup_quicksetup::state::{
-    quick_setup_type_entry, type_version_order, QUICK_SETUP_TYPE_CATALOG,
+    quick_setup_type_entry, type_version_order, QUICK_SETUP_TYPE_CATALOG, TYPE_VERSION_LATEST,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -130,20 +130,20 @@ async fn published(router: &MultiServiceRouter) -> Vec<(String, String)> {
 /// shape="QuickSetupTypeOutput")` declares neither an enum nor a pattern), so the
 /// published response is their only authority.
 const PUBLISHED_CATALOG: &[(&str, &str)] = &[
-    ("AWSQuickSetupType-CFGCPacks", "3.0"),
-    ("AWSQuickSetupType-CFGRecording", "3.1"),
+    ("AWSQuickSetupType-CFGCPacks", "3.1"),
+    ("AWSQuickSetupType-CFGRecording", "3.3"),
     ("AWSQuickSetupType-CWASetup", "1.3"),
-    ("AWSQuickSetupType-DHMC", "2.1"),
+    ("AWSQuickSetupType-DHMC", "2.2"),
     ("AWSQuickSetupType-DevOpsGuru", "3.0"),
-    ("AWSQuickSetupType-Distributor", "4.1"),
+    ("AWSQuickSetupType-Distributor", "4.3"),
     ("AWSQuickSetupType-JITNA", "1.1"),
-    ("AWSQuickSetupType-PatchPolicy", "2.6"),
-    ("AWSQuickSetupType-ResourceExplorer", "2.2"),
+    ("AWSQuickSetupType-PatchPolicy", "2.7"),
+    ("AWSQuickSetupType-ResourceExplorer", "2.3"),
     ("AWSQuickSetupType-SSM", "3.0"),
-    ("AWSQuickSetupType-SSMChangeMgr", "2.2"),
-    ("AWSQuickSetupType-SSMHostMgmt", "5.1"),
+    ("AWSQuickSetupType-SSMChangeMgr", "2.3"),
+    ("AWSQuickSetupType-SSMHostMgmt", "5.3"),
     ("AWSQuickSetupType-SSMOpsCenter", "1.6"),
-    ("AWSQuickSetupType-Scheduler", "4.0"),
+    ("AWSQuickSetupType-Scheduler", "4.2"),
 ];
 
 /// The discovery call publishes exactly the catalog the service offers: every type it
@@ -283,6 +283,105 @@ async fn every_published_type_can_be_created_at_the_version_the_catalog_advertis
             stored.get("TypeVersion").and_then(Value::as_str),
             Some(version.as_str()),
             "case {case}: expected the version the catalog advertises, got {stored:?}"
+        );
+    }
+}
+
+/// The version one minor past `version`: a version no type can publish, because
+/// [`PUBLISHED_CATALOG`] names each type's NEWEST, so nothing above it is published.
+fn one_minor_past(case: &str, version: &str) -> String {
+    let (major, minor) = type_version_order(version)
+        .unwrap_or_else(|| panic!("case {case}: {version:?} must be a numbered version"));
+    format!("{major}.{}", minor + 1)
+}
+
+/// The newest version the catalog publishes for a type is the one end of its accepted
+/// `TypeVersion` set: the modelled `LATEST` alias resolves to exactly that version, and a
+/// version one minor past it is published by nothing and refused.
+///
+/// Driven per published type from [`PUBLISHED_CATALOG`] — the written-out data rather
+/// than whatever the catalog table happens to hold — so a type whose history stopped
+/// short of its newest published revision fails here twice over: the alias would resolve
+/// to the superseded version, and the newest one would be refused as unpublished.
+#[tokio::test]
+async fn the_newest_published_version_of_each_type_bounds_what_a_definition_may_name() {
+    for &(type_, newest) in PUBLISHED_CATALOG {
+        let case = format!("{type_} at {newest}");
+        // One emulator per type, so no case observes another's writes.
+        let router = emulator();
+        let parameters = super::type_parameter_fixtures::with_required_parameters(
+            type_,
+            json!({
+                "TargetOrganizationalUnits": "ou-1",
+                "TargetRegions": REGION,
+            }),
+        );
+        let definition = |named: &str| {
+            json!({
+                "Name": "catalog",
+                "ConfigurationDefinitions": [{
+                    "Type": type_,
+                    "TypeVersion": named,
+                    "Parameters": parameters,
+                }],
+            })
+        };
+
+        // The alias names whichever version this type publishes as its newest.
+        let (status, answer) = call(
+            &router,
+            "POST",
+            "/configurationManager",
+            Some(&definition(TYPE_VERSION_LATEST)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: a definition naming the modelled version alias must be accepted, got \
+             {status} / {answer:?}"
+        );
+        let manager_arn = answer
+            .get("ManagerArn")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: expected a ManagerArn, got {answer:?}"))
+            .to_string();
+        let (status, read) = call(
+            &router,
+            "GET",
+            &format!("/configurationManager/{}", label(&manager_arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: GetConfigurationManager must succeed, got {status} / {read:?}"
+        );
+        let stored = read
+            .get("ConfigurationDefinitions")
+            .and_then(Value::as_array)
+            .and_then(|definitions| definitions.first())
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case}: expected one stored definition, got {read:?}"));
+        assert_eq!(
+            stored.get("TypeVersion").and_then(Value::as_str),
+            Some(newest),
+            "case {case}: the modelled alias must resolve to the newest published version \
+             {newest:?}, got {stored:?}"
+        );
+
+        // One minor past that newest version is published by nothing.
+        let past = one_minor_past(&case, newest);
+        let (status, answer) = call(
+            &router,
+            "POST",
+            "/configurationManager",
+            Some(&definition(&past)),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case}: {past:?} is past every version {type_} publishes and must be \
+             refused, got {status} / {answer:?}"
         );
     }
 }

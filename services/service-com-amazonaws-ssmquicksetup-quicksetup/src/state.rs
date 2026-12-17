@@ -485,6 +485,13 @@ impl QuickSetupTypeEntry {
 /// version history of that type's template ([`QuickSetupTypeEntry::versions`]), the
 /// newest of which it publishes as that type's `LatestVersion` and against which
 /// [`resolve_type_version`] resolves every member that names a configuration version.
+/// Because those two readings share one list, an entry whose history stops short of
+/// the newest revision the service ships for that type would both under-report
+/// `LatestVersion` and refuse a version the service does publish: a history's highest
+/// element is always that type's newest published version. The versions are catalog
+/// data, versioned out of band from the model (which fixes none of them), so what
+/// `ListQuickSetupTypes` answers for this service is their only authority — and they
+/// advance per type, one type's history gaining a revision while the others stand.
 ///
 /// It is the authority for the PARAMETERS a definition of a type must provide as well
 /// ([`QuickSetupTypeEntry::required_parameters`]): each entry carries the entries its
@@ -494,13 +501,13 @@ pub const QUICK_SETUP_TYPE_CATALOG: &[QuickSetupTypeEntry] = &[
     // Conformance Packs
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-CFGCPacks",
-        versions: &["1.0", "1.1", "3.0"],
+        versions: &["1.0", "1.1", "3.0", "3.1"],
         required_parameters: &[RequiredParameter { key: "CPackNames", when: RequiredWhen::Always }],
     },
     // Config Recording
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-CFGRecording",
-        versions: &["1.0", "1.1", "1.2", "3.1"],
+        versions: &["1.0", "1.1", "1.2", "3.1", "3.3"],
         // Its table marks every entry of its own `(Optional)`.
         required_parameters: &[],
     },
@@ -515,7 +522,7 @@ pub const QUICK_SETUP_TYPE_CATALOG: &[QuickSetupTypeEntry] = &[
     // Default Host Management Configuration
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-DHMC",
-        versions: &["1.0", "1.1", "2.1"],
+        versions: &["1.0", "1.1", "2.1", "2.2"],
         required_parameters: &[RequiredParameter {
             key: PARAMETER_TARGET_ORGANIZATIONAL_UNITS,
             when: RequiredWhen::Always,
@@ -531,7 +538,7 @@ pub const QUICK_SETUP_TYPE_CATALOG: &[QuickSetupTypeEntry] = &[
     // Distributor
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-Distributor",
-        versions: &["1.0", "1.1", "4.1"],
+        versions: &["1.0", "1.1", "4.1", "4.3"],
         required_parameters: &[
             RequiredParameter { key: "PackagesToInstall", when: RequiredWhen::Always },
             RequiredParameter { key: "TargetTagKey", when: TARGET_TYPE_IS_TAGS },
@@ -550,7 +557,7 @@ pub const QUICK_SETUP_TYPE_CATALOG: &[QuickSetupTypeEntry] = &[
     // Patch Policy
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-PatchPolicy",
-        versions: &["1.0", "1.1", "2.0", "2.6"],
+        versions: &["1.0", "1.1", "2.0", "2.6", "2.7"],
         required_parameters: &[
             RequiredParameter { key: "PatchPolicyName", when: RequiredWhen::Always },
             RequiredParameter { key: "SelectedPatchBaselines", when: RequiredWhen::Always },
@@ -562,7 +569,7 @@ pub const QUICK_SETUP_TYPE_CATALOG: &[QuickSetupTypeEntry] = &[
     // Resource Explorer
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-ResourceExplorer",
-        versions: &["1.0", "1.1", "2.2"],
+        versions: &["1.0", "1.1", "2.2", "2.3"],
         required_parameters: &[
             RequiredParameter { key: "SelectedAggregatorRegion", when: RequiredWhen::Always },
             RequiredParameter { key: "ReplaceExistingAggregator", when: RequiredWhen::Always },
@@ -583,7 +590,7 @@ pub const QUICK_SETUP_TYPE_CATALOG: &[QuickSetupTypeEntry] = &[
     // Change Manager
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-SSMChangeMgr",
-        versions: &["1.0", "1.1", "2.2"],
+        versions: &["1.0", "1.1", "2.2", "2.3"],
         required_parameters: &[
             RequiredParameter { key: "DelegatedAccountId", when: RequiredWhen::Always },
             RequiredParameter { key: "JobFunction", when: RequiredWhen::Always },
@@ -596,7 +603,7 @@ pub const QUICK_SETUP_TYPE_CATALOG: &[QuickSetupTypeEntry] = &[
     // Host Management
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-SSMHostMgmt",
-        versions: &["1.0", "1.1", "2.0", "5.1"],
+        versions: &["1.0", "1.1", "2.0", "5.1", "5.3"],
         // Its table marks every entry of its own `(Optional)` — including the three
         // targeting keys the Distributor and Patch Policy tables mark `(Required)`.
         required_parameters: &[],
@@ -616,7 +623,7 @@ pub const QUICK_SETUP_TYPE_CATALOG: &[QuickSetupTypeEntry] = &[
     // Resource Scheduler
     QuickSetupTypeEntry {
         type_: "AWSQuickSetupType-Scheduler",
-        versions: &["1.0", "2.0", "4.0"],
+        versions: &["1.0", "2.0", "4.0", "4.2"],
         required_parameters: &[
             RequiredParameter { key: "TargetTagKey", when: RequiredWhen::Always },
             RequiredParameter { key: "TargetTagValue", when: RequiredWhen::Always },
