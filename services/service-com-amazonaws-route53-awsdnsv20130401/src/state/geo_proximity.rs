@@ -63,6 +63,12 @@ const MAX_BIAS: f64 = 99.0;
 /// point is invented for them — a Region this table does not hold is one this service cannot
 /// place, which is the same position a querier it cannot place is in.
 ///
+/// Every OTHER Region this service names carries a point here. Which Region names it names is
+/// the service's own model — the Region enums `ResourceRecordSetRegion`, `VPCRegion` and
+/// `CloudWatchRegion`
+/// (`smithy_query(query="shape",shape="ResourceRecordSetRegion,VPCRegion,CloudWatchRegion")`)
+/// — so a Region those enums gain is placed here too, rather than left unplaceable.
+///
 /// What matters about the table is that a lookup in it is a FUNCTION of the Region code, and
 /// that two Regions far apart on the globe are far apart in it, never that a particular row
 /// carries a particular decimal.
@@ -109,6 +115,7 @@ const REGION_LOCATIONS: &[(&str, f64, f64)] = &[
     ("mx-central-1", 20.59, -100.39), // Central Mexico
     // South America.
     ("sa-east-1", -23.55, -46.63), // São Paulo
+    ("sa-west-1", -33.45, -70.67), // Santiago
     // United States.
     ("us-east-1", 39.04, -77.49),  // Northern Virginia
     ("us-east-2", 39.96, -83.00),  // Ohio
@@ -267,7 +274,54 @@ pub fn nearest_member<'a>(
 mod tests {
     use super::*;
 
-    use crate::ops::types::shared_types::{Coordinates, GeoProximityLocation};
+    use crate::ops::types::shared_types::{
+        Coordinates, GeoProximityLocation, CLOUD_WATCH_REGION_VALUES,
+        RESOURCE_RECORD_SET_REGION_VALUES, V_P_C_REGION_VALUES,
+    };
+
+    /// Every Region this service names, as its model enumerates them:
+    /// `ResourceRecordSetRegion` (the Region a latency record set routes to), `VPCRegion` and
+    /// `CloudWatchRegion`
+    /// (`smithy_query(query="shape",shape="ResourceRecordSetRegion,VPCRegion,CloudWatchRegion")`).
+    const MODELLED_REGION_SETS: &[&[&str]] = &[
+        RESOURCE_RECORD_SET_REGION_VALUES,
+        V_P_C_REGION_VALUES,
+        CLOUD_WATCH_REGION_VALUES,
+    ];
+
+    /// The prefix each Region name carries whose geographic location is published nowhere: the
+    /// GovCloud Regions and the isolated ones, which [`REGION_LOCATIONS`] holds no point for.
+    const UNPUBLISHED_REGION_PREFIXES: &[&str] = &["us-gov-", "us-iso", "eu-iso"];
+
+    /// RULE: every Region this service's model names is placed at a point of the globe, except
+    /// those of the partitions whose Region locations are published nowhere — so a geoproximity
+    /// location naming a Region is measured from, whichever Region the model names.
+    #[test]
+    fn every_modelled_region_whose_location_is_published_is_placed() {
+        for region in MODELLED_REGION_SETS.iter().copied().flatten().copied() {
+            let published = !UNPUBLISHED_REGION_PREFIXES
+                .iter()
+                .any(|prefix| region.starts_with(prefix));
+            let placed = region_place(region);
+            assert_eq!(
+                placed.is_some(),
+                published,
+                "case {region:?}: expected {}, got {placed:?}",
+                match published {
+                    true => "a place",
+                    false => "no place",
+                }
+            );
+            let Some(place) = placed else {
+                continue;
+            };
+            assert!(
+                (-90.0..=90.0).contains(&place.latitude)
+                    && (-180.0..=180.0).contains(&place.longitude),
+                "case {region:?}: expected a point of the globe, got {place:?}"
+            );
+        }
+    }
 
     /// A geoproximity record set stating `location`.
     fn with(location: GeoProximityLocation) -> ResourceRecordSet {

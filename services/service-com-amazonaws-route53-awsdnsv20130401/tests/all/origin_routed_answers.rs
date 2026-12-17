@@ -190,6 +190,20 @@ const PUBLISHED: &[Sibling] = &[
                   </GeoProximityLocation>",
         address: "192.0.2.71",
     },
+    // A group across the South Atlantic, stated in the Regions of two different continents: a
+    // querier on either side is nearest the member on its own side.
+    Sibling {
+        name: "atlantic.routed.example.com",
+        identifier: "chile",
+        routing: "<GeoProximityLocation><AWSRegion>sa-west-1</AWSRegion></GeoProximityLocation>",
+        address: "192.0.2.80",
+    },
+    Sibling {
+        name: "atlantic.routed.example.com",
+        identifier: "ireland",
+        routing: "<GeoProximityLocation><AWSRegion>eu-west-1</AWSRegion></GeoProximityLocation>",
+        address: "192.0.2.81",
+    },
 ];
 
 /// The TTL every record set this suite publishes is held for.
@@ -595,8 +609,8 @@ async fn a_geolocation_group_is_answered_by_the_client_subnet_the_query_states()
 /// stated — with each member's bias expanding or shrinking how far its place reaches.
 ///
 /// The rows span the three forms of a geoproximity location, the Region the querier sits in
-/// (three of them, each nearest a different member), and a bias wide enough to carry a far
-/// location past a near one.
+/// (several of them, each nearest a different member), the Regions the members themselves name
+/// (on four continents), and a bias wide enough to carry a far location past a near one.
 #[tokio::test]
 async fn a_geoproximity_group_is_answered_by_the_place_nearest_the_querier() {
     let (engine, hosts) = published_zone().await;
@@ -663,6 +677,18 @@ async fn a_geoproximity_group_is_answered_by_the_place_nearest_the_querier() {
             "stretched.routed.example.com",
             "us-west-2",
             "192.0.2.71",
+        ),
+        (
+            "a querier on the continent one member's Region sits on",
+            "atlantic.routed.example.com",
+            "sa-east-1",
+            "192.0.2.80",
+        ),
+        (
+            "a querier beside the other member's Region",
+            "atlantic.routed.example.com",
+            "eu-west-2",
+            "192.0.2.81",
         ),
     ];
     for (case, name, region, expected) in rows {
