@@ -4,6 +4,9 @@
 //! Counts the tokens of an `InvokeModel` or `Converse` request body with the
 //! single tokenizer in [`crate::state`], so the count this operation reports and
 //! the one `Converse` reports in `usage.inputTokens` agree for identical input.
+//! The count is served only where the `modelId` names a foundation model whose
+//! tokenizer Amazon Bedrock counts with
+//! (`crate::state::...::resolve_model_for_count_tokens`).
 //!
 //! ## Shape of an operation
 //!
@@ -185,36 +188,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // @readonly: this operation only reports, so it takes the lock to resolve
         // the model and writes nothing. An identifier the service cannot
         // interpret is a 400, one naming a model or resource that is not
-        // available here a 404 (see
-        // `crate::state::resolve_model_for_inference`).
-        let supports_count_tokens = match state.lock().resolve_model_for_inference(&input.model_id) {
-            Ok(model) => model.supports_count_tokens,
-            Err(rejection) => {
-                return Err(match rejection {
-                    crate::state::ModelRejection::Invalid(message) => {
-                        CountTokensErrorModeled::ValidationException(ValidationException {
-                            message: Some(message),
-                        })
-                    }
-                    crate::state::ModelRejection::NotFound(message) => {
-                        CountTokensErrorModeled::ResourceNotFoundException(
-                            ResourceNotFoundException {
-                                message: Some(message),
-                            },
-                        )
-                    }
+        // available here a 404, and one naming something this operation counts no
+        // tokens for — a model whose tokenizer is not published for counting, or
+        // an inference profile rather than the foundation model itself — a 400
+        // carrying the capability sentence (see
+        // `crate::state::resolve_model_for_count_tokens`).
+        if let Err(rejection) = state.lock().resolve_model_for_count_tokens(&input.model_id) {
+            return Err(match rejection {
+                crate::state::ModelRejection::Invalid(message) => {
+                    CountTokensErrorModeled::ValidationException(ValidationException {
+                        message: Some(message),
+                    })
                 }
-                .into())
+                crate::state::ModelRejection::NotFound(message) => {
+                    CountTokensErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                        message: Some(message),
+                    })
+                }
             }
-        };
-        // The count is the MODEL's own tokenizer's, so the operation is served
-        // only for a model AWS publishes it for (`CountTokens` "Supported
-        // models"); for any other model the service refuses the count instead of
-        // answering one computed with a different tokenizer.
-        if !supports_count_tokens {
-            return Err(CountTokensErrorModeled::ValidationException(ValidationException {
-                message: Some("The provided model doesn't support counting tokens.".to_string()),
-            })
             .into());
         }
 

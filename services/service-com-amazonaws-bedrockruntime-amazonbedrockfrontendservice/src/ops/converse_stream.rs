@@ -475,11 +475,12 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             &MessageStopEvent::SCHEMA,
         )?;
         // The turn's accounting, in the envelope `Converse` reports the same turn's in:
-        // the modelled counts through the schema, and the server-side tool work the wire
-        // reports beside them written over the serialized payload, because no generated
-        // event shape can carry it (`crate::state::server_tool_usage`). Both surfaces
-        // read that rule from the one module, so neither can report a turn's usage the
-        // other would not.
+        // the modelled counts through the schema, and the members the wire reports beside
+        // them — the server-side tool work, and the second spelling of the two
+        // prompt-cache counts — written over the serialized payload, because no generated
+        // event shape can carry them (`crate::state::server_tool_usage`,
+        // `crate::state::usage_cache_counts`). Both surfaces read those rules from the one
+        // module each, so neither can report a turn's usage the other would not.
         let metadata = frame_padded_event_with(
             protocol,
             "metadata",
@@ -499,6 +500,7 @@ impl<Eng: Send + Sync + 'static> ConverseStream<Eng> {
             |payload| {
                 if let Some(usage) = payload.get_mut("usage") {
                     crate::state::server_tool_usage::report(usage);
+                    crate::state::usage_cache_counts::report(usage);
                 }
             },
         )

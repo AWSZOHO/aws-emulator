@@ -213,22 +213,34 @@ struct UsageRow {
     caches: bool,
 }
 
-/// The members `TokenUsage` declares: the three `@required` counts every turn reports, and
-/// the three that report the prompt cache. Source:
+/// The members `TokenUsage` declares that are COUNTS: the three `@required` ones and the
+/// two counting the prompt cache, all reported on every turn — a turn that engaged no
+/// cache read and wrote no token of one, which is zero rather than unknown. Source:
 /// `smithy_query(query="shape", shape="TokenUsage")`.
-const REQUIRED_USAGE_MEMBERS: &[&str] = &["inputTokens", "outputTokens", "totalTokens"];
-const CACHE_USAGE_MEMBERS: &[&str] = &[
+const REQUIRED_USAGE_MEMBERS: &[&str] = &[
+    "inputTokens",
+    "outputTokens",
+    "totalTokens",
     "cacheReadInputTokens",
     "cacheWriteInputTokens",
-    "cacheDetails",
 ];
 
-/// The member the live wire carries in that envelope which the model declares NOWHERE:
-/// the server-side tool work the service performed for the turn, reported on every served
-/// turn (`crate::...::state::server_tool_usage`). Recorded behaviour only — the checked-in
-/// model has no such shape — which is why it is listed beside the shape's own members
-/// rather than among them.
-const WIRE_USAGE_MEMBERS: &[&str] = &["serverToolUsage"];
+/// The member of the same shape that is no count but the BREAKDOWN of what one call wrote
+/// to the cache, per time to live — so it is reported for a turn that engaged the cache and
+/// left off a turn that engaged none.
+const CACHE_USAGE_MEMBERS: &[&str] = &["cacheDetails"];
+
+/// The members the live wire carries in that envelope which the model declares NOWHERE: the
+/// server-side tool work the service performed for the turn
+/// (`crate::...::state::server_tool_usage`), and the second spelling of the two
+/// prompt-cache counts (`crate::...::state::usage_cache_counts`), both reported on every
+/// served turn. Recorded behaviour only — the checked-in model has no such members — which
+/// is why they are listed beside the shape's own rather than among them.
+const WIRE_USAGE_MEMBERS: &[&str] = &[
+    "serverToolUsage",
+    "cacheReadInputTokenCount",
+    "cacheWriteInputTokenCount",
+];
 
 /// The table: rows differ along what the turn DOES — plain text, a system prompt, a turn
 /// obliged to request a tool, a turn the generation cap cuts off, and a turn carrying a
@@ -297,11 +309,11 @@ fn usage_rows() -> Vec<UsageRow> {
 }
 
 /// RULE: a `Converse` response's usage envelope carries exactly the members its wire
-/// carries — the three required counts of the modelled `TokenUsage` on every turn whatever
-/// it did, the cache members only on a turn that engaged the prompt cache, and the
-/// server-side tool work the live wire reports beside them on every turn — and no member
-/// outside that set, so a client reading the envelope finds every count it promises and
-/// nothing it does not carry.
+/// carries — every COUNT the modelled `TokenUsage` declares on every turn whatever it did,
+/// the prompt-cache counts among them and zero where the turn engaged no cache, the
+/// `cacheDetails` breakdown only on a turn that engaged it, and the members the live wire
+/// reports beside them on every turn — and no member outside that set, so a client reading
+/// the envelope finds every count it promises and nothing it does not carry.
 #[tokio::test]
 async fn a_converse_turn_reports_exactly_the_members_the_usage_shape_declares() {
     let router = emulator();
@@ -347,6 +359,37 @@ async fn a_converse_turn_reports_exactly_the_members_the_usage_shape_declares() 
                 usage.get(member).is_some(),
                 "case {case:?}: expected {member} to be reported on every turn, got {usage}"
             );
+        }
+        // The two spellings of one count are one count: each wire-named one restates the
+        // modelled member beside it, so no client can read two different numbers for the
+        // tokens this turn read from, or wrote to, the cache.
+        for (counted, modelled) in [
+            ("cacheReadInputTokenCount", "cacheReadInputTokens"),
+            ("cacheWriteInputTokenCount", "cacheWriteInputTokens"),
+        ] {
+            assert_eq!(
+                usage.get(counted).and_then(Value::as_i64),
+                usage.get(modelled).and_then(Value::as_i64),
+                "case {case:?}: expected {counted} to restate {modelled}, got {usage}"
+            );
+        }
+        // What those counts SAY: a turn that engaged no prompt cache billed no token to
+        // it, so both counts are zero; a turn that marked a cacheable prefix billed the
+        // prefix it put there.
+        let cached: i64 = ["cacheReadInputTokens", "cacheWriteInputTokens"]
+            .iter()
+            .filter_map(|member| usage.get(member).and_then(Value::as_i64))
+            .sum();
+        match row.caches {
+            false => assert_eq!(
+                cached, 0,
+                "case {case:?}: expected no token billed to the cache, got {usage}"
+            ),
+            true => assert!(
+                cached > 0,
+                "case {case:?}: expected the cached prefix to be billed to the cache, got \
+                 {usage}"
+            ),
         }
         let declared: Vec<&str> = REQUIRED_USAGE_MEMBERS
             .iter()

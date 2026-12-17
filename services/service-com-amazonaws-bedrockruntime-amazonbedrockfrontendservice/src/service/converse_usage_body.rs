@@ -17,9 +17,14 @@
 //!   `crate::state::server_tool_usage`, which the streaming surface's `metadata` event
 //!   reads the same rule from, so the two surfaces cannot report one turn's usage
 //!   differently.
+//! * `cacheReadInputTokenCount` and `cacheWriteInputTokenCount` — this turn's two
+//!   prompt-cache counts under the second pair of names the wire reports them with,
+//!   restating the modelled `cacheReadInputTokens` / `cacheWriteInputTokens` of the same
+//!   envelope (`crate::state::usage_cache_counts`), which the streaming surface reads too.
 //!
-//! Nothing here invents work: the member reports what this service did, and this
-//! emulator's Converse turn invokes no server-side tool of its own, so it reports none.
+//! Nothing here invents work or a count: the server-tool member reports what this service
+//! did, and this emulator's Converse turn invokes no server-side tool of its own, so it
+//! reports none; each cache count is read off the modelled member beside it.
 //!
 //! # Where it is applied
 //!
@@ -43,7 +48,7 @@
 use ::aws_smithy_runtime_api::http::Response as RtResponse;
 use ::service_common::success_body_members::{raw_value, with_rewritten_success_body, RawObject};
 
-use crate::state::server_tool_usage;
+use crate::state::{server_tool_usage, usage_cache_counts};
 
 /// The operation whose answer this rule owns, as the routing table names it.
 const CONVERSE: &str = "Converse";
@@ -56,14 +61,18 @@ const USAGE_MEMBER: &str = "usage";
 /// for, and one that already carries what this rule writes.
 ///
 /// The USAGE envelope alone is decoded, and what goes in it is decided by the one writer
-/// of the rule ([`server_tool_usage::report`]) rather than a second time here; every
-/// member outside it stays the bytes the renderer wrote.
+/// of each rule ([`server_tool_usage::report`], [`usage_cache_counts::report`]) rather
+/// than a second time here; every member outside it stays the bytes the renderer wrote.
 #[must_use]
 pub(super) fn served_success_body(body: &[u8]) -> Option<Vec<u8>> {
     let mut object: RawObject = ::serde_json::from_slice(body).ok()?;
     let carried = object.get(USAGE_MEMBER).copied()?;
     let mut reported: ::serde_json::Value = ::serde_json::from_str(carried.get()).ok()?;
-    if !server_tool_usage::report(&mut reported) {
+    // Each rule writes what it owns, and the answer is rewritten when ANY of them wrote:
+    // one rule having nothing left to add is not a reason to drop another's member.
+    let served_tools = server_tool_usage::report(&mut reported);
+    let cache_counts = usage_cache_counts::report(&mut reported);
+    if !served_tools && !cache_counts {
         return None;
     }
     // Written before the enclosing object is written to, so the new bytes outlive the
@@ -159,6 +168,8 @@ mod tests {
             (
                 "already served",
                 r#"{"usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2,
+                   "cacheReadInputTokens":0,"cacheWriteInputTokens":0,
+                   "cacheReadInputTokenCount":0,"cacheWriteInputTokenCount":0,
                    "serverToolUsage":{}}}"#,
             ),
             (

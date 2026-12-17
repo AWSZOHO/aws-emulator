@@ -161,6 +161,11 @@ pub mod stop_reason;
 /// which the model does not declare — read by both conversation surfaces.
 pub mod server_tool_usage;
 
+/// The prompt-cache counters a served Converse-API turn reports in its usage envelope
+/// under the second pair of names the wire carries them with, which the model does not
+/// declare — read by both conversation surfaces.
+pub mod usage_cache_counts;
+
 /// Every refusal both invoke surfaces make, in the order they make them — including the
 /// format a guardrail-enabled invocation's own body has to be in.
 mod invoke_validation;
@@ -473,6 +478,47 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
                 .is_some_and(|profile| profile.routes_through_inference_profile),
             ModelIdentifier::AccountResource => false,
         }
+    }
+
+    /// Resolve a `modelId` for a call that COUNTS the tokens of an input for the
+    /// model it names, without invoking it.
+    ///
+    /// Everything [`Self::resolve_model_for_inference`] decides — which model the
+    /// identifier names, and that a model past its end of life serves nothing —
+    /// plus the one rule `CountTokens` owns: the count it answers is the
+    /// TOKENIZER's of the model it is counting for, so the operation is served
+    /// only where the identifier names a foundation model whose tokenizer Amazon
+    /// Bedrock runs, and every other resolvable identifier is refused with
+    /// [`COUNT_TOKENS_UNSUPPORTED_MESSAGE`] (`ValidationException`, 400). Two
+    /// things make an identifier one of those:
+    ///
+    /// * the FOUNDATION MODEL itself has to be named, since this operation's
+    ///   `modelId` is "the unique identifier or ARN of the foundation model to use
+    ///   for token counting" (`smithy_query(query="operation",
+    ///   operation="CountTokens")`, whose member targets
+    ///   `FoundationModelVersionIdentifier` where the inference operations take
+    ///   `ConversationalModelId`) — an identifier that names the model through an
+    ///   inference profile names a routing resource, which has no tokenizer of its
+    ///   own;
+    /// * the model named has to be one whose tokenizer is published for counting
+    ///   ([`ModelEntry::supports_count_tokens`]).
+    ///
+    /// The refusal is the model-capability one in both cases: the request named
+    /// something the service counts no tokens for, which is what that sentence
+    /// says, and it is NOT the identifier-resolution refusal, since the identifier
+    /// is a perfectly good one for an inference call.
+    pub fn resolve_model_for_count_tokens(
+        &self,
+        model_id: &str,
+    ) -> Result<&ModelEntry, ModelRejection> {
+        let named_through_profile = self.names_inference_profile(model_id);
+        let entry = self.resolve_model_for_inference(model_id)?;
+        if named_through_profile || !entry.supports_count_tokens {
+            return Err(ModelRejection::Invalid(
+                COUNT_TOKENS_UNSUPPORTED_MESSAGE.to_string(),
+            ));
+        }
+        Ok(entry)
     }
 
     /// The next async-invoke id: 12 lowercase alphanumeric characters, as the
@@ -1022,6 +1068,17 @@ pub const CONVERSE_STREAM_UNSUPPORTED_MODEL_MESSAGE: &str =
 /// ("Model lifecycle" in the Amazon Bedrock User Guide).
 pub const END_OF_LIFE_MESSAGE: &str = "This model version has reached the end of its life. \
                                        Please refer to the AWS documentation for more details.";
+
+/// `CountTokens`' fixed message for a request naming something it counts no tokens for:
+/// a model whose tokenizer is not published for counting, and an identifier that names
+/// its model through an inference profile rather than as the foundation model whose
+/// tokenizer the count would be made with
+/// ([`ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState::resolve_model_for_count_tokens`]).
+///
+/// ENTIRELY fixed text for this error class: nothing of the request or of the emulator's
+/// state is in it, so it is answered exactly as written.
+pub const COUNT_TOKENS_UNSUPPORTED_MESSAGE: &str =
+    "The provided model doesn't support counting tokens.";
 
 /// Why a `modelId` cannot be served, as the modelled error the refusing
 /// operation answers with. See
@@ -2916,36 +2973,35 @@ impl ConverseTurn {
     /// The modelled `TokenUsage` for this turn: the counts actually served, with
     /// `totalTokens` their sum.
     ///
-    /// A turn that engaged the prompt cache reports the two cache counters too,
-    /// and `totalTokens` closes over all four: the prefix tokens are billed as
-    /// a cache write on the call that cached them and as a cache read on the
-    /// call that matched them, never a second time as `inputTokens`.
+    /// Every COUNT the shape declares is reported on every turn, the two cache
+    /// counters included: each is a number of tokens billed to the prompt cache,
+    /// and a turn that engaged no cache billed none of them — which is zero, not
+    /// "unknown". Reporting them unconditionally is what lets a client read the
+    /// cache effectiveness of any turn without first asking whether the turn
+    /// cached anything, and `totalTokens` closes over all four: the prefix
+    /// tokens are billed as a cache write on the call that cached them and as a
+    /// cache read on the call that matched them, never a second time as
+    /// `inputTokens`.
     ///
-    /// Only the members the shape declares are reported: `Converse` and
-    /// `ConverseStream` bind the same `TokenUsage`, so both report exactly
-    /// these counts.
+    /// `cacheDetails` is not a count but the BREAKDOWN of what one call wrote,
+    /// per time to live, so it is reported for a turn that engaged the cache and
+    /// left off a turn that engaged none.
+    ///
+    /// `Converse` and `ConverseStream` bind the same `TokenUsage`, so both
+    /// report exactly these counts.
     pub fn usage(&self) -> TokenUsage {
-        let cached_tokens = self
-            .cache
-            .as_ref()
-            .map(|cache| cache.read_tokens.saturating_add(cache.write_tokens))
-            .unwrap_or_default();
+        let read_tokens = self.cache.as_ref().map_or(0, |cache| cache.read_tokens);
+        let write_tokens = self.cache.as_ref().map_or(0, |cache| cache.write_tokens);
         TokenUsage {
             input_tokens: token_count_i32(self.input_tokens),
             output_tokens: token_count_i32(self.output_tokens),
             total_tokens: token_count_i32(
                 self.input_tokens
                     .saturating_add(self.output_tokens)
-                    .saturating_add(cached_tokens),
+                    .saturating_add(read_tokens.saturating_add(write_tokens)),
             ),
-            cache_read_input_tokens: self
-                .cache
-                .as_ref()
-                .map(|cache| token_count_i32(cache.read_tokens)),
-            cache_write_input_tokens: self
-                .cache
-                .as_ref()
-                .map(|cache| token_count_i32(cache.write_tokens)),
+            cache_read_input_tokens: Some(token_count_i32(read_tokens)),
+            cache_write_input_tokens: Some(token_count_i32(write_tokens)),
             cache_details: self
                 .cache
                 .as_ref()
@@ -4649,18 +4705,20 @@ pub fn invoke_model_response_body(
 /// The token accounting Amazon Nova reports, in the shape its response envelope
 /// and its `metadata` streaming event both carry.
 ///
-/// Nova reports its prompt-cache accounting on every invocation. A cache
-/// checkpoint is marked with the Converse API's `cachePoint` block, which this
-/// body envelope does not carry, so no token of an `InvokeModel` body was read
-/// from or written to a cache.
+/// Nova reports its prompt-cache accounting on every invocation, under the same
+/// two names the Converse API's usage envelope carries them with, so the two
+/// counts are written by the one module that states those names
+/// ([`usage_cache_counts`]). A cache checkpoint is marked with the Converse
+/// API's `cachePoint` block, which this body envelope does not carry, so no
+/// token of an `InvokeModel` body was read from or written to a cache.
 fn nova_usage(input_tokens: u32, output_tokens: u32) -> serde_json::Value {
-    serde_json::json!({
+    let mut usage = serde_json::json!({
         "inputTokens": input_tokens,
         "outputTokens": output_tokens,
         "totalTokens": input_tokens.saturating_add(output_tokens),
-        "cacheReadInputTokenCount": 0,
-        "cacheWriteInputTokenCount": 0,
-    })
+    });
+    usage_cache_counts::report(&mut usage);
+    usage
 }
 
 // ---------------------------------------------------------------------------

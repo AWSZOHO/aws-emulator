@@ -192,7 +192,7 @@ async fn the_reported_work_is_the_only_member_added_to_a_served_answer() {
     let router = emulator();
     let model_id = "amazon.nova-lite-v1:0";
 
-    // The envelope's membership: the shape's own members plus the one the wire adds, and
+    // The envelope's membership: the shape's own members plus the ones the wire adds, and
     // nothing else.
     let declared = [
         "inputTokens",
@@ -201,6 +201,8 @@ async fn the_reported_work_is_the_only_member_added_to_a_served_answer() {
         "cacheReadInputTokens",
         "cacheWriteInputTokens",
         "cacheDetails",
+        "cacheReadInputTokenCount",
+        "cacheWriteInputTokenCount",
         SERVER_TOOL_USAGE_MEMBER,
     ];
     for (case, row_model, request) in rows() {

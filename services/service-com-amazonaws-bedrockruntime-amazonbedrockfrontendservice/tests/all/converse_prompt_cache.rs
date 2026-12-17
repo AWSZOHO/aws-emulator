@@ -72,7 +72,8 @@ struct Usage {
     input: i64,
     output: i64,
     total: i64,
-    /// `None` when the answer reports no cache counter at all.
+    /// Reported on every turn — zero where the turn engaged no cache — so `None` is an
+    /// answer that dropped the counter rather than one that cached nothing.
     read: Option<i64>,
     write: Option<i64>,
     details: Value,
@@ -559,9 +560,9 @@ async fn a_call_extending_a_cached_prefix_writes_only_the_new_section() {
     assert_total_closed(case, &usage);
 }
 
-/// RULE: a request that marks no cacheable prefix engages no cache, so it
-/// reports no cache counters at all and `usage.totalTokens` is its input and
-/// output counts.
+/// RULE: a request that marks no cacheable prefix engages no cache, so both its
+/// cache counters are reported as the zero tokens it billed to the cache and
+/// `usage.totalTokens` is its input and output counts.
 #[tokio::test]
 async fn a_turn_that_marks_no_prefix_reports_no_cache_counters() {
     let router = emulator();
@@ -602,12 +603,14 @@ async fn a_turn_that_marks_no_prefix_reports_no_cache_counters() {
     for (case, request) in rows {
         let usage = converse(&router, case, MODEL, &request).await;
         assert_eq!(
-            usage.read, None,
-            "case {case:?}: expected no cacheReadInputTokens, got {usage:?}"
+            usage.read,
+            Some(0),
+            "case {case:?}: expected no token read from the cache, got {usage:?}"
         );
         assert_eq!(
-            usage.write, None,
-            "case {case:?}: expected no cacheWriteInputTokens, got {usage:?}"
+            usage.write,
+            Some(0),
+            "case {case:?}: expected no token written to the cache, got {usage:?}"
         );
         assert!(
             usage.details.is_null(),
