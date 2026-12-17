@@ -41,10 +41,22 @@
 //!   the framework's own reads would have raised, one per pass, and nothing here decides for
 //!   itself whether a member is required.
 //!
-//! The values [`Supplying`] hands back are never used: the walk is run for the PATHS it
-//! collects and its built input is dropped. That is also why a placeholder cannot make a
-//! request pass — this walk refuses nothing and serves nothing; the service's own refusal
-//! path reads the request again through the framework's unmodified sequence.
+//! The values [`Supplying`] hands back are never used by the absence passes: that walk is
+//! run for the PATHS it collects and its built input is dropped. That is also why a
+//! placeholder cannot make a request pass — this walk refuses nothing and serves nothing; the
+//! service's own refusal path reads the request again through the framework's unmodified
+//! sequence.
+//!
+//! # The request that breaks one rule of each kind
+//!
+//! Absence is found while a request is READ and a value outside a declared bound while the
+//! BUILT input is walked, so a request that omits a required member has no built input at all
+//! and its out-of-bounds values are never looked for: the refusal states the absence alone,
+//! and the caller that fixes it is refused again for a value that was already outside its
+//! bound. [`stating_every_violation`] closes that with the same placeholders — the request is
+//! read once more with every omitted member supplied, so the walk reaches the values the
+//! caller DID send, and what it finds at a supplied position is dropped as the placeholder's
+//! own rather than the caller's.
 //!
 //! # Where a service wires it in
 //!
@@ -73,13 +85,13 @@ use std::collections::HashSet;
 
 use aws_smithy_runtime_api::http::Request as RtRequest;
 use aws_smithy_runtime_api::http::Response as RtResponse;
-use aws_smithy_schema::serde::{SerdeError, ShapeDeserializer};
+use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeDeserializer};
 use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
 use aws_smithy_schema_server::ProtocolError;
 use aws_smithy_types::{BigDecimal, BigInteger, Blob, DateTime, Document};
 use smithy_server_runtime::{
-    BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
+    BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation,
     OperationContext, Refusal, ServerHttpProtocol, Service,
 };
 
@@ -201,24 +213,38 @@ struct Pass {
 /// One pass over `req`, supplying the members `supplied` names, or `None` when the protocol
 /// could not read the request at all.
 ///
-/// Holds nothing of the request when it returns: the deserializer and the input it built are
-/// both dropped here, which is what lets the caller await between passes.
+/// The ONLY thing about the operation is the read, which travels as
+/// [`crate::validation::ReadInput`] — the function pointer that module already instantiates
+/// for this input type ([`crate::validation::read_input`] says why one per type is the
+/// budget). So the pass itself is one body for every operation of every service rather than
+/// one per operation, which is what keeps a binary linking every service of this workspace
+/// from carrying this walk once per wrapped operation.
 fn one_pass<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
     supplied: &[String],
 ) -> Option<Pass> {
-    let mut inner = protocol.deserialize_input(req, O::INPUT_SCHEMA).ok()?;
-    let walk = Walk {
-        supplied: supplied.iter().cloned().collect(),
-        unions: RefCell::new(Vec::new()),
-        positions: Cell::new(0),
-    };
-    let read = {
-        let mut reading = Reading::root(&mut *inner, &walk);
-        <O::Input as DeserializableStruct>::deserialize(&mut reading)
-    };
-    drop(inner);
+    one_pass_read(
+        crate::validation::read_input::<O::Input>,
+        O::INPUT_SCHEMA,
+        protocol,
+        req,
+        supplied,
+    )
+}
+
+/// [`one_pass`] with the read handed over, so nothing in this body is about the input type.
+///
+/// Holds nothing of the request when it returns: the deserializer and the input it built are
+/// both dropped here, which is what lets the caller await between passes.
+fn one_pass_read(
+    read: crate::validation::ReadInput,
+    schema: &Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    supplied: &[String],
+) -> Option<Pass> {
+    let (walk, read) = one_reading(read, schema, protocol, req, supplied)?;
     let missing = match read {
         Err(SerdeError::MissingMember { member_name }) => Some(member_name),
         _ => None,
@@ -228,6 +254,40 @@ fn one_pass<O: Operation>(
         unions: walk.unions.into_inner(),
         positions: walk.positions.get(),
     })
+}
+
+/// What one read of a request through [`Reading`] yields: what the walk recorded about the
+/// positions it passed through, and what the read itself returned — the built input, or the
+/// failure the read stopped at.
+type OneReading = (Walk, Result<Box<dyn SerializableStruct>, SerdeError>);
+
+/// ONE read of `req` through [`Reading`], with a placeholder supplied at every member
+/// `supplied` names: what the walk recorded about the positions it passed through, and what
+/// the read itself returned.
+///
+/// `None` when the protocol could not hand the request over as a readable body at all, which
+/// is the framework's own failure and states nothing about a member. The deserializer is
+/// dropped before this returns; the input the read built is not, so a caller that validates
+/// it can.
+fn one_reading(
+    read: crate::validation::ReadInput,
+    schema: &Schema,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    supplied: &[String],
+) -> Option<OneReading> {
+    let mut inner = protocol.deserialize_input(req, schema).ok()?;
+    let walk = Walk {
+        supplied: supplied.iter().cloned().collect(),
+        unions: RefCell::new(Vec::new()),
+        positions: Cell::new(0),
+    };
+    let read = {
+        let mut reading = Reading::root(&mut *inner, &walk);
+        read(&mut reading)
+    };
+    drop(inner);
+    Some((walk, read))
 }
 
 /// `violations` with EVERY omitted required member stated, where the read could only
@@ -243,6 +303,92 @@ pub fn stating_every_absence(violations: Vec<Violation>, omitted: &[String]) -> 
         return violations;
     }
     omitted.iter().map(|path| absence(path.clone())).collect()
+}
+
+/// `violations` with every omitted required member stated AND every VALUE constraint the
+/// same request broke — the two classes a read that stopped at the first absence cannot
+/// report together.
+///
+/// Why both halves need one walk: absence is raised while the request is READ and a value
+/// outside a bound is found while the BUILT input is walked, so a request that omits a
+/// required member leaves no built input at all and its value violations are never looked
+/// for — the refusal states the absence alone, the caller fixes that member, re-sends, and
+/// is refused again for a value that was already outside its bound. Here the request is read
+/// once more with every omitted member supplied ([`Supplying`], the same placeholders the
+/// absence passes use), so the walk reaches the values the caller DID send: what it finds at
+/// a supplied position is a fact about the placeholder rather than about the request and is
+/// dropped, and everything else is stated beside the absences.
+///
+/// A no-op unless the framework's walk reported exactly the one absence a stopped read
+/// produces: a value outside a constraint, several violations, or a request neither walk
+/// could read keeps the framework's own violations exactly as they were reported. The order
+/// the clauses are stated in stays the caller's ([`crate::validation_message`] words them),
+/// and the list is bounded by [`crate::validation::MAX_VIOLATIONS`], the same count the
+/// framework's own walk stops collecting at.
+#[must_use]
+pub fn stating_every_violation<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    violations: Vec<Violation>,
+    omitted: &[String],
+) -> Vec<Violation> {
+    if omitted.is_empty() || !states_one_absence(&violations) {
+        return violations;
+    }
+    // Only the READ is per operation, and it is the one `crate::validation` already
+    // instantiates for this input type, so stating both classes costs no second body per
+    // operation (`crate::validation::read_input` says why that matters).
+    stated_in_full(
+        protocol,
+        req,
+        O::INPUT_SCHEMA,
+        crate::validation::read_input::<O::Input>,
+        omitted,
+    )
+}
+
+/// [`stating_every_violation`]'s answer: a clause's worth for every member `omitted` names,
+/// then the value constraints the request broke, bounded the way the framework's own walk
+/// bounds one refusal.
+fn stated_in_full(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    schema: &Schema,
+    read: crate::validation::ReadInput,
+    omitted: &[String],
+) -> Vec<Violation> {
+    let mut stated: Vec<Violation> = omitted.iter().map(|path| absence(path.clone())).collect();
+    stated.extend(values_outside_constraints(
+        protocol, req, schema, read, omitted,
+    ));
+    stated.truncate(crate::validation::MAX_VIOLATIONS);
+    stated
+}
+
+/// Every VALUE the request carried that is outside its member's declared constraints, found
+/// by reading the request with the members `omitted` names supplied so the read completes.
+///
+/// A violation AT or UNDER a supplied position is dropped: the value there is the
+/// placeholder's, not the caller's, and that member is already stated as the absence it is.
+/// One pass, so what this costs is one more read of the same request — the same bound the
+/// absence passes are held to, and paid only by a request that already broke a requirement.
+fn values_outside_constraints(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    schema: &Schema,
+    read: crate::validation::ReadInput,
+    omitted: &[String],
+) -> Vec<Violation> {
+    let Some((_, read)) = one_reading(read, schema, protocol, req, omitted) else {
+        return Vec::new();
+    };
+    let Ok(built) = read else {
+        return Vec::new();
+    };
+    crate::validation::violations_of_built_input(&*built, schema)
+        .into_iter()
+        .filter(|violation| !supplied_already(&violation.path, omitted))
+        .collect()
 }
 
 /// Whether a walk over the request could add anything to `violations`.

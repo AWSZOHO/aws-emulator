@@ -21,10 +21,11 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. This service uses it: every request is checked for the `@required`
-//!   members its body left out BEFORE the operation runs, because the generated
-//!   deserializer stops at the first one and AWS states them all (see
-//!   [`validation::AbsentMemberGate`]). A request that left none out reaches the
+//!   correctly. This service uses it: every request is checked for the rules its
+//!   body broke BEFORE the operation runs — the `@required` members it left out
+//!   and the values it sent outside their bounds — because the generated
+//!   deserializer stops at the first absence and AWS states them all (see
+//!   [`validation::ConstraintGate`]). A request that broke none reaches the
 //!   generated handler untouched.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran; delegated to [`validation::refused`], which states the
@@ -85,20 +86,20 @@ fn claims_modeled_path(parts: &http::request::Parts, path_segments: &[&str]) -> 
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// States every `@required` member a `PutActionInteractions` request left out, before
-    /// the handler runs; see [`validation::AbsentMemberGate`]. Held on the service because
-    /// [`Service::override_operation`] hands back a borrow of `&self`.
-    put_action_interactions_gate: validation::AbsentMemberGate<
+    /// States every member a `PutActionInteractions` request broke a rule about — absent or
+    /// outside its bounds — before the handler runs; see [`validation::ConstraintGate`]. Held
+    /// on the service because [`Service::override_operation`] hands back a borrow of `&self`.
+    put_action_interactions_gate: validation::ConstraintGate<
         crate::ops::put_action_interactions::PutActionInteractions<Eng>,
     >,
     /// The same gate for `PutActions`.
-    put_actions_gate: validation::AbsentMemberGate<crate::ops::put_actions::PutActions<Eng>>,
+    put_actions_gate: validation::ConstraintGate<crate::ops::put_actions::PutActions<Eng>>,
     /// The same gate for `PutEvents`.
-    put_events_gate: validation::AbsentMemberGate<crate::ops::put_events::PutEvents<Eng>>,
+    put_events_gate: validation::ConstraintGate<crate::ops::put_events::PutEvents<Eng>>,
     /// The same gate for `PutItems`.
-    put_items_gate: validation::AbsentMemberGate<crate::ops::put_items::PutItems<Eng>>,
+    put_items_gate: validation::ConstraintGate<crate::ops::put_items::PutItems<Eng>>,
     /// The same gate for `PutUsers`.
-    put_users_gate: validation::AbsentMemberGate<crate::ops::put_users::PutUsers<Eng>>,
+    put_users_gate: validation::ConstraintGate<crate::ops::put_users::PutUsers<Eng>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -108,11 +109,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            put_action_interactions_gate: validation::AbsentMemberGate::new(),
-            put_actions_gate: validation::AbsentMemberGate::new(),
-            put_events_gate: validation::AbsentMemberGate::new(),
-            put_items_gate: validation::AbsentMemberGate::new(),
-            put_users_gate: validation::AbsentMemberGate::new(),
+            put_action_interactions_gate: validation::ConstraintGate::new(),
+            put_actions_gate: validation::ConstraintGate::new(),
+            put_events_gate: validation::ConstraintGate::new(),
+            put_items_gate: validation::ConstraintGate::new(),
+            put_users_gate: validation::ConstraintGate::new(),
         }
     }
 }
@@ -151,13 +152,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Every request this service routes is checked for the `@required` members its
-        // body left out before the operation runs: absence is found while READING a
-        // request and the generated deserializer stops at the first member it cannot
-        // fill, so the refusal seam would see one absent member however many were
-        // omitted. The gate states them all and hands a request that left none out to
-        // the generated handler. Which operation a request names is the model's own
-        // routing key, so no route table is restated here.
+        // Every request this service routes is checked for the rules its body broke before
+        // the operation runs: absence is found while READING a request and a value outside a
+        // bound while walking what that read built, and the generated deserializer stops at
+        // the first member it cannot fill, so the refusal seam would see one broken rule
+        // however many the request broke. The gate states them all and hands a request that
+        // broke none to the generated handler. Which operation a request names is the model's
+        // own routing key, so no route table is restated here.
         match self.definition().protocol().routing_key(req).ok()? {
             "PutActionInteractions" => Some(&self.put_action_interactions_gate),
             "PutActions" => Some(&self.put_actions_gate),

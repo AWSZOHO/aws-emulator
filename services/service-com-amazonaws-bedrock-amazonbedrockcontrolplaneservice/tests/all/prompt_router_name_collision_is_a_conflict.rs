@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! `CreatePromptRouter` for a `promptRouterName` the account and region already holds.
+//!
+//! The rule, asserted over a SET of inputs rather than over one recorded request: a name
+//! another router of this account and region already holds is a CONFLICT with that router,
+//! so the create is refused 400 `ConflictException` — the class the operation models for a
+//! conflict, beside the `ValidationException` it models for a value the service cannot read
+//! — in the sentence that names the name asked for and the id of the router holding it, and,
+//! being a refusal, it writes nothing: the router holding the name keeps every member it was
+//! created with, exactly one router of the account carries the name, the refused request's
+//! `clientRequestToken` is not recorded, and the next create under a free name is admitted
+//! and readable.
+//!
+//! `promptRouterName` is documented "The name must be unique within your Amazon Web
+//! Services account in the current region" and is modelled `PromptRouterName`, length
+//! 1..64, pattern `^([0-9a-zA-Z][ _-]?)+$`
+//! (`smithy_query(query="operation",operation="CreatePromptRouter")`,
+//! `smithy_query(query="shape",shape="PromptRouterName")`), so the rows below span that
+//! shape: the shortest admitted name, names carrying each separator the pattern admits,
+//! and a name at the published maximum length. They also span the SHAPE OF THE SECOND
+//! REQUEST — a different routing criteria, extra optional members, a `clientRequestToken`,
+//! and a body identical to the first — because the name is what the refusal turns on.
+//!
+//! The requests go through `crate::support` — the ONE harness every suite in this crate
+//! drives the emulator with.
+
+use serde_json::{json, Value};
+
+use crate::support::{emulator, job_id_of, label, Emulator};
+
+/// Foundation-model ARNs `PromptRouterTargetModel$modelArn` admits
+/// (`smithy_query(query="shape",shape="PromptRouterTargetModel")`: the member targets
+/// `PromptRouterTargetModelArn`, whose pattern admits
+/// `arn:aws:bedrock:<region>::foundation-model/<vendor>.<model>[:<n>]`).
+const MODEL_ARNS: &[&str] = &[
+    "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-pro-v1:0",
+    "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-lite-v1:0",
+    "arn:aws:bedrock:us-west-2::foundation-model/meta.llama3-1-8b-instruct-v1:0",
+];
+
+/// The sentence Amazon Bedrock answers for a name another prompt router already holds. The
+/// fixed text is `A router named `, ` already exists: ` and `.`; the variable parts are the
+/// name THE REQUEST asked for and the id of the router that HOLDS it, read out of that
+/// router's own ARN.
+fn already_exists(prompt_router_name: &str, held_by_id: &str) -> String {
+    format!("A router named {prompt_router_name} already exists: {held_by_id}.")
+}
+
+/// A create body with only the required members, at a routing criteria the service accepts.
+fn create_body(name: &str, quality_difference: f64) -> Value {
+    json!({
+        "promptRouterName": name,
+        "models": [{ "modelArn": MODEL_ARNS[0] }],
+        "fallbackModel": { "modelArn": MODEL_ARNS[1] },
+        "routingCriteria": { "responseQualityDifference": quality_difference },
+    })
+}
+
+async fn create(emu: &Emulator, body: Value) -> crate::support::Reply {
+    emu.call("POST", "/prompt-routers", Some(body)).await
+}
+
+async fn get(emu: &Emulator, arn: &str) -> crate::support::Reply {
+    emu.call("GET", &format!("/prompt-routers/{}", label(arn)), None)
+        .await
+}
+
+/// Every summary `ListPromptRouters` reports for the routers this account created
+/// (`type=custom`, the other member of `PromptRouterType`).
+async fn custom_summaries(emu: &Emulator) -> Vec<Value> {
+    let reply = emu
+        .call("GET", "/prompt-routers?type=custom", None)
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "ListPromptRouters(type=custom) must answer 200, got {} {:?}",
+        reply.status, reply.body
+    );
+    reply
+        .get("promptRouterSummaries")
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "promptRouterSummaries must be a present array, got {:?}",
+                reply.body
+            )
+        })
+        .clone()
+}
+
+/// How a row's SECOND create differs from the first, beside carrying the same name.
+enum SecondRequest {
+    /// Another routing criteria the service accepts.
+    OtherCriteria,
+    /// The optional members a create may carry beside the required ones.
+    WithOptionalMembers,
+    /// An `@idempotencyToken` — which a REFUSED create must not record, so the same token
+    /// under a free name still mints a router of its own.
+    WithToken(&'static str),
+    /// Byte for byte what the first create carried: without a token there is nothing to
+    /// replay, so this is a duplicate name like any other.
+    Identical,
+}
+
+struct Row {
+    /// The name both creates carry. Owned, so a row can state a name at the published
+    /// maximum length without writing 64 characters out.
+    name: String,
+    /// The criteria the FIRST create stored, which the refusal must leave in place.
+    first_quality: f64,
+    second: SecondRequest,
+}
+
+#[tokio::test]
+async fn a_name_another_router_holds_is_refused_as_the_conflict_it_is() {
+    let rows = [
+        Row {
+            // The shortest name `PromptRouterName` admits (length 1..64).
+            name: "a".to_string(),
+            first_quality: 0.0,
+            second: SecondRequest::OtherCriteria,
+        },
+        Row {
+            // The space the pattern admits between alphanumerics.
+            name: "collision router".to_string(),
+            first_quality: 10.0,
+            second: SecondRequest::WithOptionalMembers,
+        },
+        Row {
+            // The other two separators the pattern admits, and digits.
+            name: "collision_router-2".to_string(),
+            first_quality: 55.0,
+            second: SecondRequest::WithToken("CollisionToken2"),
+        },
+        Row {
+            // The published maximum length.
+            name: "p".repeat(64),
+            first_quality: 100.0,
+            second: SecondRequest::Identical,
+        },
+    ];
+
+    let emu = emulator();
+    for (index, row) in rows.iter().enumerate() {
+        let case = format!("promptRouterName={:?}", row.name);
+
+        let first = create(&emu, create_body(&row.name, row.first_quality)).await;
+        assert_eq!(
+            first.status, 200,
+            "case {case}: the first create must be admitted, got {} {:?}",
+            first.status, first.body
+        );
+        let arn = first.text("promptRouterArn");
+        let before = get(&emu, &arn).await;
+        assert_eq!(
+            before.status, 200,
+            "case {case}: the created router must be readable, got {} {:?}",
+            before.status, before.body
+        );
+
+        let mut body = create_body(&row.name, row.first_quality);
+        match row.second {
+            SecondRequest::OtherCriteria => {
+                body["routingCriteria"] = json!({ "responseQualityDifference": 20.0 });
+            }
+            SecondRequest::WithOptionalMembers => {
+                body["description"] = json!("a second router under a taken name");
+                body["tags"] = json!([{ "key": "team", "value": "search" }]);
+                body["models"] = json!([
+                    { "modelArn": MODEL_ARNS[1] },
+                    { "modelArn": MODEL_ARNS[2] },
+                ]);
+            }
+            SecondRequest::WithToken(token) => {
+                body["clientRequestToken"] = json!(token);
+            }
+            SecondRequest::Identical => {}
+        }
+
+        let refused = create(&emu, body).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case}: a create for a name another router holds must be refused, got {} \
+             {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("ConflictException"),
+            "case {case}: a taken name conflicts with the router holding it, so it is \
+             reported as ConflictException, got {:?}",
+            refused.error
+        );
+        let expected = already_exists(&row.name, &job_id_of(&arn));
+        let stated = refused
+            .body
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert_eq!(
+            stated, expected,
+            "case {case}: expected the message {expected:?}, got {:?}",
+            refused.body
+        );
+
+        // The refusal wrote nothing: the router holding the name reports exactly what it
+        // was created with, member for member.
+        let after = get(&emu, &arn).await;
+        assert_eq!(
+            after.body, before.body,
+            "case {case}: the refused create must leave the router it collided with \
+             untouched, it was {:?} and is now {:?}",
+            before.body, after.body
+        );
+
+        // And the account carries exactly ONE router under the name.
+        let named: Vec<Value> = custom_summaries(&emu)
+            .await
+            .into_iter()
+            .filter(|summary| {
+                summary.get("promptRouterName").and_then(Value::as_str) == Some(row.name.as_str())
+            })
+            .collect();
+        assert_eq!(
+            named.len(),
+            1,
+            "case {case}: exactly one router of the account carries the name, the listing \
+             reported {named:?}"
+        );
+        assert_eq!(
+            named[0].get("routingCriteria").cloned().unwrap_or(Value::Null),
+            json!({ "responseQualityDifference": row.first_quality }),
+            "case {case}: the listed router keeps the criteria its create stored, got {:?}",
+            named[0].get("routingCriteria")
+        );
+        assert_eq!(
+            named[0].get("promptRouterArn").and_then(Value::as_str),
+            Some(arn.as_str()),
+            "case {case}: the one router under the name is the one the first create minted, \
+             got {:?}",
+            named[0].get("promptRouterArn")
+        );
+
+        // A free name still creates normally — and when the refused request carried a
+        // token, that token minted nothing, so it is free to mint here.
+        let fresh_name = format!("fresh router {index}");
+        let mut fresh = create_body(&fresh_name, 5.0);
+        if let SecondRequest::WithToken(token) = row.second {
+            fresh["clientRequestToken"] = json!(token);
+        }
+        let minted = create(&emu, fresh).await;
+        assert_eq!(
+            minted.status, 200,
+            "case {case}: a create under the free name {fresh_name:?} must be admitted, got \
+             {} {:?}",
+            minted.status, minted.body
+        );
+        let fresh_arn = minted.text("promptRouterArn");
+        assert_ne!(
+            fresh_arn, arn,
+            "case {case}: the create under {fresh_name:?} must mint a router of its own"
+        );
+        let read = get(&emu, &fresh_arn).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case}: the router minted under {fresh_name:?} must be readable, got {} {:?}",
+            read.status, read.body
+        );
+        assert_eq!(
+            read.body.get("promptRouterName").and_then(Value::as_str),
+            Some(fresh_name.as_str()),
+            "case {case}: the read reports the name its create carried, got {:?}",
+            read.body
+        );
+    }
+}

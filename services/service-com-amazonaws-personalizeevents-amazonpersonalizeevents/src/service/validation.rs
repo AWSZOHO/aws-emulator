@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! How this service states a request the framework refused before any handler ran, and
-//! the gate that finds EVERY member such a request left out rather than only the first.
+//! the gate that finds EVERY member such a request broke a rule about rather than only the
+//! first.
 //!
 //! The framework hands a refusal over structurally — one [`Violation`] per rule the
 //! request broke, carrying the path it sits at, what it failed and what it held — and
@@ -27,16 +28,18 @@
 //!   number of clauses that follow.
 //!
 //! Only the last of those needs more than the framework's own refusal: absence is found
-//! while READING a request, and the generated deserializer stops at the first `@required`
-//! member it cannot fill (`missing_member` in the generated `deserialize`), so a request
-//! that left two members out reaches the refusal seam describing one — which is handed the
-//! violations alone and so cannot find the rest. [`AbsentMemberGate`] is what closes that:
-//! before the operation runs it asks the tree's own re-reading walk
-//! ([`service_common::unstated_members`]) for every member the request left unstated, at
-//! every depth of the body, and hands a request hiding nothing behind the first absence
-//! straight to the generated handler. Which members a shape requires and how a position is
-//! spelled are the generated deserializer's throughout: nothing of the model is restated
-//! here.
+//! while READING a request and a value outside a bound while the BUILT input is walked, and
+//! the generated deserializer stops at the first `@required` member it cannot fill
+//! (`missing_member` in the generated `deserialize`), so a request that left two members out
+//! — or that left one out AND carried a value outside its bound — reaches the refusal seam
+//! describing one of them, which is handed the violations alone and so cannot find the rest.
+//! [`ConstraintGate`] is what closes that: before the operation runs it asks the tree's own
+//! re-reading walk ([`service_common::unstated_members`]) for every member the request left
+//! unstated, at every depth of the body, and for every value the request DID send that is
+//! outside its member's constraints, and hands a request hiding nothing behind the first
+//! absence straight to the generated handler. Which members a shape requires, which values a
+//! constraint admits and how a position is spelled are the generated deserializer's and the
+//! framework's walk's throughout: nothing of the model is restated here.
 //!
 //! One reading of a request is this service's own: a member the body states with JSON
 //! `null` states no value for it, so the request is read as the one that leaves that member
@@ -92,23 +95,26 @@ fn in_member_path_order(violations: &[Violation]) -> Vec<Violation> {
     ordered
 }
 
-/// Every `@required` member `req` leaves unstated about `O`'s input — at every depth of the
-/// body, not only at its own members — as the violations a refusal is stated over, and
-/// `None` for a request the framework's own sequence already states in full.
+/// Every rule `req` breaks about `O`'s input — each `@required` member it leaves unstated,
+/// at every depth of the body, and each value it DOES send that is outside its member's
+/// constraints — as the violations a refusal is stated over, and `None` for a request the
+/// framework's own sequence already states in full.
 ///
-/// Nothing here decides which members are required or how a position is spelled. The
-/// violations are collected by the tree's one collecting half of a pre-handler refusal
-/// ([`service_common::validation::refusing_violations`]), which drives the framework's own
-/// machinery, so this gate cannot find a different set from the walk that follows it; and
-/// where a read that stopped at the FIRST absent member may be hiding the rest, the tree's
-/// one re-reading walk is asked for them ([`service_common::unstated_members`]), which
-/// drives the operation's OWN generated deserializer, supplying a placeholder for every
-/// member an earlier pass reported, and is bounded in passes and in positions by that crate.
+/// Nothing here decides which members are required, which values a constraint admits or how
+/// a position is spelled. The violations are collected by the tree's one collecting half of
+/// a pre-handler refusal ([`service_common::validation::refusing_violations`]), which drives
+/// the framework's own machinery, so this gate cannot find a different set from the walk that
+/// follows it; and where a read that stopped at the FIRST absent member may be hiding the
+/// rest — the members behind it, and every value constraint the walk over a built input never
+/// got to run — the tree's one re-reading walk is asked for them
+/// ([`service_common::unstated_members`]), which drives the operation's OWN generated
+/// deserializer and the framework's own constraint walk over what that read builds, and is
+/// bounded in passes and in positions by that crate.
 ///
-/// A request with one absence is answered by the framework's own refusal, worded by
+/// A request breaking ONE rule is answered by the framework's own refusal, worded by
 /// [`refused`] through [`Service::override_refusal`] — the same answer, so only a request
-/// hiding members behind the first is refused here.
-async fn unstated_required_members<O: Operation>(
+/// hiding violations behind the first is refused here.
+async fn every_violated_member<O: Operation>(
     protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Option<Vec<Violation>> {
@@ -117,9 +123,13 @@ async fn unstated_required_members<O: Operation>(
         return None;
     }
     let unstated = service_common::unstated_members::unstated_members::<O>(protocol, req).await;
-    let stated =
-        service_common::unstated_members::stating_every_absence(violations, &unstated.omitted);
-    // One absence is what the framework reports for itself; more than one is what only the
+    let stated = service_common::unstated_members::stating_every_violation::<O>(
+        protocol,
+        req,
+        violations,
+        &unstated.omitted,
+    );
+    // One violation is what the framework reports for itself; more than one is what only the
     // walk above can state.
     (stated.len() > 1).then_some(stated)
 }
@@ -130,29 +140,31 @@ async fn unstated_required_members<O: Operation>(
 /// telemetry row below, which is recorded beside the response rather than read off it.
 const REFUSAL_STATUS: u16 = 400;
 
-/// States every `@required` member of `O` the request left unstated, before `O`'s handler
-/// runs, and hands a request that left none out to the generated handler untouched.
+/// States every member of `O` the request violated a rule about — absent or out of bounds —
+/// before `O`'s handler runs, and hands a request that broke no rule to the generated handler
+/// untouched.
 ///
-/// Why it exists: absence is found while READING the request, and the generated
-/// deserializer returns at the FIRST required member it cannot fill, so the refusal seam
-/// sees one absent member however many the request omitted — and a caller told about one
-/// of two missing members fixes one and is refused again. The members behind the first are
-/// found by the tree's own re-reading walk ([`unstated_required_members`]), which the
-/// refusal-wording seam cannot ask for because it is handed the violations alone.
+/// Why it exists: absence is found while READING the request and a value outside a bound
+/// while the BUILT input is walked, and the generated deserializer returns at the FIRST
+/// required member it cannot fill, so the refusal seam sees one absent member however many
+/// the request omitted and however many of its values are outside their bounds — and a caller
+/// told about one of two broken rules fixes it and is refused again. Everything behind that
+/// first absence is found by the tree's own re-reading walk ([`every_violated_member`]),
+/// which the refusal-wording seam cannot ask for because it is handed the violations alone.
 ///
 /// Nothing about the WORDS is decided here: the violations it states go through the same
 /// [`refused`] this service words every boundary refusal with, and the response is
 /// rendered by the service's own pre-dispatch envelope
 /// ([`smithy_server_runtime::ErasedServiceDefinition::refusal_response`]), so a refusal
 /// stated here and one the framework's own walk states are the same answer.
-pub(crate) struct AbsentMemberGate<O> {
-    /// The operation whose required members are checked; its `NAME`, `Input` and
+pub(crate) struct ConstraintGate<O> {
+    /// The operation whose input rules are checked; its `NAME`, `Input` and
     /// `INPUT_SCHEMA` are all that is used, so no instance of it is held — the generated
     /// routing table owns the one instance built from the shared engine.
     operation: PhantomData<fn() -> O>,
 }
 
-impl<O> AbsentMemberGate<O> {
+impl<O> ConstraintGate<O> {
     pub(crate) const fn new() -> Self {
         Self {
             operation: PhantomData,
@@ -160,7 +172,7 @@ impl<O> AbsentMemberGate<O> {
     }
 }
 
-impl<O: Operation> ErasedOperation for AbsentMemberGate<O> {
+impl<O: Operation> ErasedOperation for ConstraintGate<O> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -175,24 +187,24 @@ impl<O: Operation> ErasedOperation for AbsentMemberGate<O> {
             // operation that serves it, which is the same request either way.
             let unstated = service_common::stated_nulls::with_nulls_unstated(req);
             let req = unstated.as_ref().unwrap_or(req);
-            if let Some(absent) = unstated_required_members::<O>(protocol, req).await {
-                if let Some(stated) = refused(&Refusal::Invalid(absent.clone())) {
+            if let Some(broken) = every_violated_member::<O>(protocol, req).await {
+                if let Some(stated) = refused(&Refusal::Invalid(broken.clone())) {
                     tracing::debug!(
                         operation = O::NAME,
-                        violations = absent.len(),
-                        "refused a request that left required members out"
+                        violations = broken.len(),
+                        "refused a request that broke several of the input's rules"
                     );
                     // The row the framework sequence would have recorded for this request,
                     // so a refused one is not a hole in the telemetry series.
                     record_refusal::<O>(ctx, started.elapsed(), &stated.code);
                     return svc.definition().refusal_response(
-                        ProtocolError::Invalid(absent),
+                        ProtocolError::Invalid(broken),
                         Some(stated),
                         req,
                     );
                 }
             }
-            // Nothing hidden behind a first absence: the generated handler serves the
+            // Nothing hidden behind a first violation: the generated handler serves the
             // request, which runs the whole framework sequence (deserialize, validate,
             // handle, serialize) plus its telemetry over the same bytes — and words any
             // refusal, of a value or of a single absent member, through this service's own

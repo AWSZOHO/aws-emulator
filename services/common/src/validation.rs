@@ -1292,6 +1292,22 @@ pub(crate) fn read_input<T: DeserializableStruct + SerializableStruct + 'static>
         .map(|built| Box::new(built) as Box<dyn SerializableStruct>)
 }
 
+/// Every constraint violation of ONE built input, each value echo restored to the bytes the
+/// caller sent — the walk [`refusing_violations`] runs, over an input the CALLER built rather
+/// than over one this module reads.
+///
+/// For the sibling walk that re-reads a request with the members an earlier read stopped at
+/// supplied ([`crate::unstated_members`]): what such a read builds carries the VALUE
+/// constraints the stopped read never reached, and they have to come from the same
+/// `constraints::validate` over the built input as every other refusal of this crate, so one
+/// request cannot be judged by two walks.
+///
+/// Nothing here is about the input TYPE — the input is read through `SerializableStruct` —
+/// so this is one body for every operation of every service.
+pub(crate) fn violations_of_built_input(input: &dyn SerializableStruct, schema: &Schema) -> Vec<Violation> {
+    refusing_of_built_input(input, schema, Echoes::Submitted).violations
+}
+
 /// [`refusing_or_unreadable`] with the read handed over as `read`, so nothing in this body is
 /// about the input type ([`read_input`] says why).
 fn refusing_or_unreadable_read(

@@ -679,9 +679,25 @@ async fn a_length_bound_is_stated_without_the_value() {
 /// RULE: a request that breaks several rules at once states one clause per violated
 /// constraint, counted and ordered by the member each names — whether the members were
 /// absent, out of bounds, or a mix of the two.
+///
+/// The rows differ along what the rule generalises over: the operation, which kinds of rule
+/// one request broke together (two absences, two values, an absence and a value), the
+/// constraint class of the value half (pattern, each length bound), how many clauses one
+/// request states, and the depth the broken members sit at (an input's own member, a member
+/// of a nested record, two records of one list).
 #[tokio::test]
 async fn several_broken_rules_are_stated_as_several_counted_clauses() {
     let emulator = Emulator::new();
+
+    // `trackingId` is `@length 1..256`, so one character past its maximum is out of bounds
+    // while every other member of the request is absent.
+    let over_long_tracking_id = "t".repeat(257);
+    // `users` is `@length 1..10`, so eleven records are one past its maximum.
+    let eleven_users = Value::Array(
+        (0..11)
+            .map(|index| json!({ "userId": format!("user-{index}") }))
+            .collect(),
+    );
 
     // (case, route, body, the clauses expected, in the order expected)
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
@@ -711,6 +727,80 @@ async fn several_broken_rules_are_stated_as_several_counted_clauses() {
             "/users",
             json!({}),
             vec![absent_clause("datasetArn"), absent_clause("users")],
+        ),
+        // A mix of the two: an absent member and a value the same request sent outside its
+        // bounds. Each row would be refused for the absence alone if the absence ended the
+        // check, so each pins that the value half is stated beside it.
+        (
+            "an absent datasetArn and an empty items list",
+            "/items",
+            json!({ "items": [] }),
+            vec![absent_clause("datasetArn"), min_length_clause("items", 1)],
+        ),
+        (
+            "a datasetArn outside its pattern and an absent items list",
+            "/items",
+            json!({ "datasetArn": "nope" }),
+            vec![pattern_clause("datasetArn"), absent_clause("items")],
+        ),
+        (
+            "an absent sessionId and an empty trackingId",
+            "/events",
+            json!({
+                "trackingId": "",
+                "eventList": [{ "eventType": "click", "sentAt": 1_764_000_000.0 }],
+            }),
+            vec![
+                absent_clause("sessionId"),
+                min_length_clause("trackingId", 1),
+            ],
+        ),
+        (
+            "an absent eventList, an absent sessionId and an empty trackingId",
+            "/events",
+            json!({ "trackingId": "" }),
+            vec![
+                absent_clause("eventList"),
+                absent_clause("sessionId"),
+                min_length_clause("trackingId", 1),
+            ],
+        ),
+        (
+            "an absent actionInteractions list and a trackingId past its maximum",
+            "/action-interactions",
+            json!({ "trackingId": over_long_tracking_id }),
+            vec![
+                absent_clause("actionInteractions"),
+                max_length_clause("trackingId", 256),
+            ],
+        ),
+        (
+            "an absent datasetArn and eleven users, one past the collection maximum",
+            "/users",
+            json!({ "users": eleven_users }),
+            vec![
+                absent_clause("datasetArn"),
+                max_length_clause("users", 10),
+            ],
+        ),
+        // The same mix with the halves at different depths of one body.
+        (
+            "a datasetArn outside its pattern and a record carrying no itemId",
+            "/items",
+            json!({ "datasetArn": "nope", "items": [{}] }),
+            vec![
+                pattern_clause("datasetArn"),
+                absent_clause("items.1.member.itemId"),
+            ],
+        ),
+        (
+            "a record whose itemId is empty beside one carrying none",
+            "/items",
+            json!({ "datasetArn": ITEMS_DATASET, "items": [{ "itemId": "" }, {}] }),
+            vec![
+                min_length_clause("items.1.member.itemId", 1),
+                absent_clause("items.2.member.itemId"),
+            ],
         ),
     ];
 
