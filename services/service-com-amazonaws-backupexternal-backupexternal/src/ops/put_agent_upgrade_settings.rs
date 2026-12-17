@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutAgentUpgradeSettings
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutAgentUpgradeSettings`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutAgentUpgradeSettings::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Configures the daily auto-upgrade window of ONE appliance, and persists it on that
+//! appliance's stored record ([`crate::state::AgentUpgradeSettings`]), so
+//! `GetAgentUpgradeSettings` reports what this call last stored.
 //!
 //! ## Shape of an operation
 //!
@@ -82,9 +77,26 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupexternal-backupex
 // here — hence the `PutAgentUpgradeSettingsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.backupexternal#PutAgentUpgradeSettings")]
+// `ResourceNotFoundException`, `ConflictException`, `ValidationException` and
+// `InternalServerException` are widened in through `extra_errors`: this MODEL declares the
+// service's common errors on the SERVICE shape rather than on each operation, so an
+// operation reaches the ones it answers that way (the shapes live in
+// `types/shared_types.rs`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.backupexternal#PutAgentUpgradeSettings",
+    extra_errors = [
+        "ResourceNotFoundException",
+        "ConflictException",
+        "ValidationException",
+        "InternalServerException"
+    ]
+)]
 #[derive(Debug)]
 pub enum PutAgentUpgradeSettingsErrorModeled {
+    ResourceNotFoundException(ResourceNotFoundException),
+    ConflictException(ConflictException),
+    ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -138,18 +150,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutAgentUpgradeSettings` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutAgentUpgradeSettingsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutAgentUpgradeSettings"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PutAgentUpgradeSettingsError::from(
+                PutAgentUpgradeSettingsErrorModeled::InternalServerException(store_unavailable()),
+            )
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::service_common::clock::now(&*self.engine);
+
+        // The window is judged before the appliance is resolved, because a request that
+        // describes no admissible window is wrong whatever appliance it names.
+        let window = validate_window(
+            input.enable_auto_upgrade,
+            input.start_hour_utc,
+            input.end_hour_utc,
+        )
+        .map_err(PutAgentUpgradeSettingsErrorModeled::ValidationException)?;
+
+        let mut store = state.lock();
+        let Some(appliance) = store.appliance_mut(&region, &input.appliance_arn) else {
+            return Err(PutAgentUpgradeSettingsErrorModeled::ResourceNotFoundException(
+                appliance_not_found(&input.appliance_arn),
+            )
+            .into());
+        };
+        // The status the clock already owes this appliance is materialised before the
+        // request is judged against it, so a deletion whose span has passed is seen as the
+        // deletion it is.
+        appliance.settle(now);
+
+        // An appliance that is on its way out, or already gone, holds no configuration a
+        // caller can change: the request conflicts with the state it stands in, exactly as
+        // any other change to a stored appliance does.
+        if appliance.is_leaving() {
+            return Err(PutAgentUpgradeSettingsErrorModeled::ConflictException(
+                appliance_state_conflict(
+                    &appliance.arn,
+                    &appliance.management_status,
+                    "agent upgrade settings can be configured only before it is deleted",
+                ),
+            )
+            .into());
+        }
+
+        appliance.agent_upgrade = window;
+        Ok(PutAgentUpgradeSettingsOutput {})
     }
+}
+
+/// The settings an accepted request asks for, or the `ValidationException` that refuses it.
+///
+/// The rules are the ones this operation documents: a request that enables auto-upgrade
+/// must carry BOTH hours of the daily window, and that window must be at least one hour
+/// long, which it is exactly when the two hours differ (wrap-around is admitted, so a
+/// window may open later in the day than it closes). A request that disables auto-upgrade
+/// configures no window at all, because the hours of such a request "are ignored".
+///
+/// Each hour's modelled `@range(0..23)` is already refused at the request boundary, so a
+/// value reaching here is a legal hour of day.
+fn validate_window(
+    enable_auto_upgrade: bool,
+    start_hour_utc: Option<i32>,
+    end_hour_utc: Option<i32>,
+) -> Result<crate::state::AgentUpgradeSettings, ValidationException> {
+    if enable_auto_upgrade {
+        match (start_hour_utc, end_hour_utc) {
+            (Some(start), Some(end)) if start == end => {
+                return Err(invalid_parameter(
+                    "StartHourUtc and EndHourUtc must",
+                    "differ, because the daily upgrade window must be at least one hour long",
+                ));
+            }
+            (Some(_), Some(_)) => {}
+            (None, None) => {
+                return Err(invalid_parameter(
+                    "StartHourUtc and EndHourUtc are",
+                    "required when EnableAutoUpgrade is true",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(invalid_parameter(
+                    "StartHourUtc is",
+                    "required when EnableAutoUpgrade is true",
+                ));
+            }
+            (Some(_), None) => {
+                return Err(invalid_parameter(
+                    "EndHourUtc is",
+                    "required when EnableAutoUpgrade is true",
+                ));
+            }
+        }
+    }
+    Ok(crate::state::AgentUpgradeSettings::configured(
+        enable_auto_upgrade,
+        start_hour_utc,
+        end_hour_utc,
+    ))
 }

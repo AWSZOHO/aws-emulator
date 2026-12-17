@@ -20,7 +20,7 @@ use ::service_common::page_tokens::{scope_digest, PageTokenKey};
 use crate::ops::types::{
     ApplianceListMember, ApplianceNetworkConfigurationForCreate,
     ApplianceNetworkConfigurationForGetAppliance, ApplianceNetworkConfigurationForUpdate,
-    GetApplianceOutput,
+    GetAgentUpgradeSettingsOutput, GetApplianceOutput,
 };
 
 /// The ARN namespace (and SigV4 signing name) of this service, as the model's
@@ -316,6 +316,59 @@ impl ApplianceNetworkConfig {
     }
 }
 
+/// The daily auto-upgrade window configured for one appliance, as stored.
+///
+/// `PutAgentUpgradeSettings` replaces this record whole (the operation is `@idempotent`
+/// and binds a `PUT` to the appliance's settings) and `GetAgentUpgradeSettings` reports
+/// it, so a configure and a read cannot disagree about whether auto-upgrade is on or about
+/// the window it runs in. No window is held while auto-upgrade is off, because the
+/// operation documents that "If EnableAutoUpgrade=false, StartHourUtc and EndHourUtc are
+/// ignored".
+#[derive(Debug, Clone, Default)]
+pub struct AgentUpgradeSettings {
+    /// `EnableAutoUpgrade`. An appliance nobody has configured upgrades no agent
+    /// automatically, which is the `Default`.
+    pub enabled: bool,
+    /// `StartHourUtc`, the hour of day in UTC the window opens at, held only while
+    /// [`AgentUpgradeSettings::enabled`].
+    pub start_hour_utc: Option<i32>,
+    /// `EndHourUtc`, the hour of day in UTC the window closes at, held only while
+    /// [`AgentUpgradeSettings::enabled`].
+    pub end_hour_utc: Option<i32>,
+}
+
+impl AgentUpgradeSettings {
+    /// The settings an accepted `PutAgentUpgradeSettings` leaves behind: the window the
+    /// request carries while it enables auto-upgrade, and no window at all while it
+    /// disables it.
+    #[must_use]
+    pub fn configured(
+        enabled: bool,
+        start_hour_utc: Option<i32>,
+        end_hour_utc: Option<i32>,
+    ) -> Self {
+        if enabled {
+            Self {
+                enabled,
+                start_hour_utc,
+                end_hour_utc,
+            }
+        } else {
+            Self::default()
+        }
+    }
+
+    /// This record as `GetAgentUpgradeSettings`'s answer.
+    #[must_use]
+    pub fn get_output(&self) -> GetAgentUpgradeSettingsOutput {
+        GetAgentUpgradeSettingsOutput {
+            enable_auto_upgrade: self.enabled,
+            start_hour_utc: self.start_hour_utc,
+            end_hour_utc: self.end_hour_utc,
+        }
+    }
+}
+
 /// A management-status transition the clock owes an appliance.
 #[derive(Debug, Clone)]
 pub struct PendingTransition {
@@ -401,6 +454,9 @@ pub struct Appliance {
     /// `Tags`, keyed by tag key — a key identifies at most one tag, so the map is the
     /// store rather than a list.
     pub tags: BTreeMap<String, String>,
+    /// The appliance's daily auto-upgrade settings, as `PutAgentUpgradeSettings` last set
+    /// them and `GetAgentUpgradeSettings` reports them.
+    pub agent_upgrade: AgentUpgradeSettings,
 }
 
 impl Appliance {
@@ -447,6 +503,10 @@ impl Appliance {
                     .unwrap_or(now_at),
             },
             tags,
+            // Auto-upgrade is configured per appliance by `PutAgentUpgradeSettings`, and
+            // a create configures none: a new appliance upgrades no agent automatically
+            // until a caller asks for it.
+            agent_upgrade: AgentUpgradeSettings::default(),
         }
     }
 
@@ -564,9 +624,9 @@ impl Appliance {
             notifications: None,
             created_at: timestamp(self.created_at),
             deleted_at: self.deleted_at.map(timestamp),
-            // Patching is the agent's business (`GetAgentUpgradeSettings`,
-            // `PutAgentUpgradeSettings`), which this slice does not serve, so no appliance
-            // has been patched.
+            // `PatchedAt` is the instant an agent upgrade last ran on the appliance.
+            // Configuring the daily window (`PutAgentUpgradeSettings`) runs none, and no
+            // other operation of this slice upgrades an agent, so none has run.
             patched_at: None,
             // The software version is what a running appliance's agent reports, and no
             // agent has reported one.
@@ -618,6 +678,17 @@ impl ComAmazonawsBackupexternalBackupexternalState {
         for appliance in self.appliances.values_mut() {
             appliance.settle(now);
         }
+    }
+
+    /// The appliance `arn` names in `region`, or `None` when this emulator holds no such
+    /// appliance there: the read for an operation that reports something the clock owes
+    /// the appliance nothing about.
+    #[must_use]
+    pub fn appliance(&self, region: &str, arn: &str) -> Option<&Appliance> {
+        if !arn_is_in_region(arn, region) {
+            return None;
+        }
+        self.appliances.get(arn)
     }
 
     /// The appliance `arn` names in `region`, with every transition the clock owes it
