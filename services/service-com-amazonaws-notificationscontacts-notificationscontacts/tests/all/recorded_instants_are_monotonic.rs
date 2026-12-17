@@ -400,3 +400,250 @@ async fn a_refused_send_records_nothing_and_leaves_the_instant_timeline_alone() 
         recorded - clock
     );
 }
+
+/// The same rule over EVERY refusal this service answers, not just the two `SendActivationCode`
+/// has: a call this service refuses persists no change, so it draws nothing from the store's
+/// recording accessors — the record set, the generator the ids and activation codes come from,
+/// and the instant timeline a recorded `creationTime`/`updateTime` is stamped from are all
+/// exactly as the refusal found them — and the next change the service records is therefore
+/// still stamped on the real clock however many refusals preceded it.
+///
+/// The rows span what the rule generalises over: WHICH refusal the call earns (the modelled 404
+/// for an ARN no record uses, the 400 for an input the shape refuses, the 402 for a create past
+/// the published quota), WHICH operation answers it (`GetEmailContact`, `DeleteEmailContact`,
+/// `ActivateEmailContact`, `CreateEmailContact`, `SendActivationCode` for a deleted contact) and
+/// how MANY times the caller repeats it ([`REFUSALS`]).
+mod every_refusal_records_nothing {
+    use serde_json::{json, Value};
+    use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
+        self, MAX_EMAIL_CONTACTS,
+    };
+
+    use crate::email_contacts::{
+        activate, as_millis, create, create_ok, delete, emulator, error_code, get, get_ok,
+        send_code, unknown_arn, Emulator,
+    };
+
+    use super::{store_debug, MONOTONIC_LEAD_MILLIS, REFUSALS};
+
+    /// A well-formed activation code — 7 lowercase alphanumerics — so an activation row is
+    /// refused for the ARN or the absent token and never for the code's shape.
+    const WELL_FORMED_CODE: &str = "a1b2c3d";
+
+    /// Which refused call a row repeats.
+    #[derive(Debug, Clone, Copy)]
+    enum Refusal {
+        /// `SendActivationCode` for a contact that was created and then deleted.
+        SendToADeletedContact,
+        /// `GetEmailContact` for an ARN no record uses.
+        GetAnUnknownArn,
+        /// `DeleteEmailContact` for an ARN no record uses.
+        DeleteAnUnknownArn,
+        /// `ActivateEmailContact` for an ARN no record uses.
+        ActivateAnUnknownArn,
+        /// `ActivateEmailContact` for a contact no send has issued a code for.
+        ActivateAContactWithNoToken,
+        /// `CreateEmailContact` with an address the modelled pattern refuses.
+        CreateWithAMalformedAddress,
+        /// `CreateEmailContact` with the store already at the published quota.
+        CreateAtTheQuota,
+    }
+
+    /// One row: a refusal with the status and error shape this service answers it with
+    /// (`smithy_query(query="operation",operation="SendActivationCode")` and its siblings).
+    #[derive(Debug, Clone, Copy)]
+    struct Row {
+        refusal: Refusal,
+        status: u16,
+        error: &'static str,
+    }
+
+    /// What one row's refusal addresses, built before the repetitions begin.
+    struct Fixture {
+        /// Inactive, with no activation token — the contact an activation row addresses.
+        untokened: String,
+        /// The ARN a row's refusal names, where it names one.
+        addressed: String,
+        /// The contacts a quota row filled the store with, one of which is deleted to make
+        /// room for the probe create below.
+        fillers: Vec<String>,
+    }
+
+    /// Build the fixture `row` repeats its refusal against.
+    async fn setup(em: &Emulator, case: &str, row: Row) -> Fixture {
+        let untokened = create_ok(em, "untokened", "untokened@example.com").await;
+        let mut fillers: Vec<String> = Vec::new();
+        let addressed = match row.refusal {
+            Refusal::SendToADeletedContact => {
+                let doomed = create_ok(em, "doomed", "doomed@example.com").await;
+                let (status, body) = delete(em, &doomed).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: the fixture delete must answer 200, got {status} / {body:?}"
+                );
+                doomed
+            }
+            Refusal::GetAnUnknownArn => unknown_arn('q'),
+            Refusal::DeleteAnUnknownArn => unknown_arn('5'),
+            Refusal::ActivateAnUnknownArn => unknown_arn('z'),
+            Refusal::ActivateAContactWithNoToken => untokened.clone(),
+            Refusal::CreateWithAMalformedAddress => String::new(),
+            Refusal::CreateAtTheQuota => {
+                // The fixture already holds one contact; fill the rest of the quota.
+                for index in 0..MAX_EMAIL_CONTACTS.saturating_sub(1) {
+                    fillers.push(
+                        create_ok(em, &format!("filler{index}"), &format!("f{index}@example.com"))
+                            .await,
+                    );
+                }
+                String::new()
+            }
+        };
+        Fixture {
+            untokened,
+            addressed,
+            fillers,
+        }
+    }
+
+    /// Make the row's refused call once.
+    async fn refused_call(em: &Emulator, row: Row, fixture: &Fixture) -> (u16, Value) {
+        match row.refusal {
+            Refusal::SendToADeletedContact => send_code(em, &fixture.addressed).await,
+            Refusal::GetAnUnknownArn => get(em, &fixture.addressed).await,
+            Refusal::DeleteAnUnknownArn => delete(em, &fixture.addressed).await,
+            Refusal::ActivateAnUnknownArn | Refusal::ActivateAContactWithNoToken => {
+                activate(em, &fixture.addressed, WELL_FORMED_CODE).await
+            }
+            // `emailAddress` carries `^(.+)@(.+)$`, which this address does not satisfy.
+            Refusal::CreateWithAMalformedAddress => {
+                create(
+                    em,
+                    &json!({ "name": "malformed", "emailAddress": "no-at-sign.example" }),
+                )
+                .await
+            }
+            Refusal::CreateAtTheQuota => {
+                create(
+                    em,
+                    &json!({
+                        "name": "past-the-quota",
+                        "emailAddress": "past-the-quota@example.com",
+                    }),
+                )
+                .await
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_call_records_nothing_and_leaves_the_instant_timeline_alone() {
+        let rows = [
+            Row {
+                refusal: Refusal::SendToADeletedContact,
+                status: 404,
+                error: "ResourceNotFoundException",
+            },
+            Row {
+                refusal: Refusal::GetAnUnknownArn,
+                status: 404,
+                error: "ResourceNotFoundException",
+            },
+            Row {
+                refusal: Refusal::DeleteAnUnknownArn,
+                status: 404,
+                error: "ResourceNotFoundException",
+            },
+            Row {
+                refusal: Refusal::ActivateAnUnknownArn,
+                status: 404,
+                error: "ResourceNotFoundException",
+            },
+            Row {
+                refusal: Refusal::ActivateAContactWithNoToken,
+                status: 404,
+                error: "ResourceNotFoundException",
+            },
+            Row {
+                refusal: Refusal::CreateWithAMalformedAddress,
+                status: 400,
+                error: "ValidationException",
+            },
+            Row {
+                refusal: Refusal::CreateAtTheQuota,
+                status: 402,
+                error: "ServiceQuotaExceededException",
+            },
+        ];
+
+        for row in rows {
+            let case = format!("{:?}", row.refusal);
+            let em = emulator();
+            let fixture = setup(&em, &case, row).await;
+
+            let before = store_debug(&em);
+            for attempt in 1..=REFUSALS {
+                let (status, body) = refused_call(&em, row, &fixture).await;
+                assert_eq!(
+                    status, row.status,
+                    "case {case:?}: refusal {attempt} must answer {}, got {status} / {body:?}",
+                    row.status
+                );
+                assert_eq!(
+                    error_code(&body),
+                    row.error,
+                    "case {case:?}: refusal {attempt} must report {}, got {body:?}",
+                    row.error
+                );
+            }
+            assert_eq!(
+                before,
+                store_debug(&em),
+                "case {case:?}: {REFUSALS} refused calls persist nothing, so the store must read \
+                 exactly as it did before them"
+            );
+
+            // The record the refusals addressed still reads back as itself, so the comparison
+            // above is over a store that really holds it.
+            let read = get_ok(&em, &fixture.untokened).await;
+            assert_eq!(
+                read["arn"].as_str(),
+                Some(fixture.untokened.as_str()),
+                "case {case:?}: the fixture contact must still read back after the refusals, got \
+                 {read:?}"
+            );
+
+            // A store at its quota refuses a create, so the quota row frees one of its own
+            // filler slots first — after the snapshot comparison, so what it records is its own.
+            if let Some(filler) = fixture.fillers.first() {
+                let (status, body) = delete(&em, filler).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: deleting the filler must answer 200, got {status} / {body:?}"
+                );
+            }
+
+            // So the timeline the refusals left alone is still the clock's: the instants the
+            // next create RECORDS are not past a clock reading taken after it.
+            let probe = create_ok(&em, "probe", "probe@example.com").await;
+            let clock = state::now_epoch_millis();
+            let contact = get_ok(&em, &probe).await;
+            let created = as_millis(&contact, "creationTime");
+            let updated = as_millis(&contact, "updateTime");
+            assert_eq!(
+                created, updated,
+                "case {case:?}: nothing has changed the probe contact since its creation, so \
+                 both instants must be the one stamp; got creationTime {created} and updateTime \
+                 {updated}"
+            );
+            assert!(
+                created <= clock + MONOTONIC_LEAD_MILLIS,
+                "case {case:?}: the recorded creationTime must still be stamped on the clock \
+                 after {REFUSALS} refusals, within the {MONOTONIC_LEAD_MILLIS}ms lead a burst of \
+                 recorded writes may carry; got {created} against the clock reading {clock}, \
+                 which is {} ms ahead",
+                created - clock
+            );
+        }
+    }
+}

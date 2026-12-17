@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The PAIRING an origin access control an origin names has to satisfy: the control's
-//! `OriginAccessControlOriginType` against the kind of origin it is attached to.
+//! `OriginAccessControlOriginType` against the kind of origin it is attached to, and the
+//! `SigningBehavior` it carries against what that kind of origin takes.
 //!
 //! `OriginAccessControlConfig$OriginAccessControlOriginType` is "the type of origin that this
 //! origin access control is for", and every value of it names ONE service
@@ -43,6 +44,15 @@
 //! are refusals of the same modelled class, the first and this one answering
 //! `IllegalOriginAccessConfiguration` (HTTP 400).
 //!
+//! A kind of origin whose service states which signing behaviours a control over it may carry
+//! is held to that too, read off the same address: `SigningBehavior` `always-amz-auth` "is only
+//! valid with Lambda-Web origins", so a control on a Lambda WEB FUNCTION endpoint's origin
+//! carries that behaviour and no other — a control that signs such an origin any other way is
+//! refused at the same call, with its own sentence
+//! ([`LAMBDA_WEB_SIGNING_BEHAVIOR_MESSAGE`]). Which KIND of a service's planes an address
+//! answers with is read from the same published record as the service itself, since one signing
+//! name covers both a Lambda function URL and a web function endpoint.
+//!
 //! The read takes and releases this service's own store lock inside the call, with no guard of
 //! the caller's held — the shape [`holds_origin_access_identity`] keeps — and the published
 //! address records are read under it, which is the order those records document (they are taken
@@ -50,9 +60,18 @@
 
 use super::*;
 
-/// The `DomainName` of the first origin of `config` whose origin access control is of ANOTHER
-/// kind than the origin itself, or `None` when every attached control matches the origin it
-/// fronts.
+/// The sentence `IllegalOriginAccessConfiguration` carries for the first origin of `config`
+/// whose origin access control the origin's own kind does not admit, or `None` when every
+/// attached control is one its origin admits.
+///
+/// Two readings, in this order, both of them about the KIND of origin the control fronts:
+///
+/// * the control's `OriginAccessControlOriginType` against the kind the origin IS
+///   ([`ILLEGAL_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPE_MESSAGE`]);
+/// * for a kind of origin whose service documents which signing behaviours a control over it
+///   may carry, that behaviour — today the one such kind, a Lambda WEB FUNCTION endpoint,
+///   whose control takes `always-amz-auth` and nothing else
+///   ([`LAMBDA_WEB_SIGNING_BEHAVIOR_MESSAGE`]).
 ///
 /// Read against the STORED control, so the type compared is the one that control holds now: an
 /// id that resolves to no control is not this rule's refusal but
@@ -62,10 +81,10 @@ use super::*;
 /// with everything. A type this emulator cannot place is not judged either, and neither is an
 /// address a multi-tenant template has not resolved yet, so a control is refused only where the
 /// pairing is KNOWN to be wrong.
-pub fn mismatched_origin_access_control<Eng: Send + Sync + 'static>(
+pub fn origin_access_control_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     config: &DistributionConfig,
-) -> Option<String> {
+) -> Option<&'static str> {
     let published = ::service_common::published_data_planes::PublishedPlanes::of(engine);
     let state = service_state(engine)?;
     let store = state.lock();
@@ -82,7 +101,7 @@ pub fn mismatched_origin_access_control<Eng: Send + Sync + 'static>(
         // its kind, so only its address is read.
         if let Some(bucket) = origin_configured_as_an_s3_bucket(origin) {
             if bucket != (origin_type == crate::service::origin_access::S3_ORIGIN_TYPE) {
-                return Some(origin.domain_name.clone());
+                return Some(ILLEGAL_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPE_MESSAGE);
             }
         }
         // A TEMPLATED address is no address yet: the members of a multi-tenant
@@ -97,19 +116,37 @@ pub fn mismatched_origin_access_control<Eng: Send + Sync + 'static>(
         if !parameter_references(&origin.domain_name).is_empty() {
             return None;
         }
-        // Which service answers at the address this origin is reached at, for an address this
-        // emulator published one of its own resource's data planes at.
-        let answering = published.as_ref().and_then(|published| {
-            published.answering_service(crate::service::origin_access::origin_authority(
-                &origin.domain_name,
-            ))
-        });
+        // Which service answers at the address this origin is reached at, and WHICH KIND of
+        // that service's planes, for an address this emulator published one of its own
+        // resource's data planes at.
+        let authority = crate::service::origin_access::origin_authority(&origin.domain_name);
+        let answering = published
+            .as_ref()
+            .and_then(|published| published.answering_service(authority));
         let fronts_this_origin = crate::service::origin_access::addresses_an_origin_of_type(
             origin_type,
             &origin.domain_name,
             answering.as_deref(),
         )?;
-        (!fronts_this_origin).then(|| origin.domain_name.clone())
+        if !fronts_this_origin {
+            return Some(ILLEGAL_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPE_MESSAGE);
+        }
+        // The control is the kind this origin's service is for; what remains is whether the
+        // SIGNING BEHAVIOUR it carries is one this KIND of the service's origins takes.
+        let plane_kind = published
+            .as_ref()
+            .and_then(|published| published.answering_plane_kind(authority));
+        let signs_with_amazon_authentication = control.config.signing_behavior
+            == crate::service::origin_access::AMAZON_AUTHENTICATION_SIGNING_BEHAVIOR;
+        if !signs_with_amazon_authentication
+            && crate::service::origin_access::addresses_a_lambda_web_origin(
+                &origin.domain_name,
+                plane_kind.as_deref(),
+            )
+        {
+            return Some(LAMBDA_WEB_SIGNING_BEHAVIOR_MESSAGE);
+        }
+        None
     })
 }
 
@@ -136,17 +173,19 @@ fn origin_configured_as_an_s3_bucket(origin: &Origin) -> Option<bool> {
 }
 
 /// The modelled `IllegalOriginAccessConfiguration` (HTTP 400) for a configuration whose origin
-/// names a control of another kind than the origin itself.
+/// names a control its own kind does not admit, carrying `message` — one of the two sentences
+/// [`origin_access_control_refusal`] answers with.
 ///
 /// The sibling refusal of the same code for an origin naming both access mechanisms
 /// ([`illegal_origin_access_configuration`]), and worded the same way: the sentence states the
 /// condition the configuration broke, which is a property of the PAIRING rather than of any
 /// value in it, so neither the control's id, nor its type, nor the origin's domain name belongs
 /// in the text.
-pub fn illegal_origin_access_control_origin_type()
--> crate::ops::types::IllegalOriginAccessConfiguration {
+pub fn illegal_origin_access_control_pairing(
+    message: &str,
+) -> crate::ops::types::IllegalOriginAccessConfiguration {
     crate::ops::types::IllegalOriginAccessConfiguration {
-        message: Some(ILLEGAL_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPE_MESSAGE.to_string()),
+        message: Some(message.to_string()),
     }
 }
 
@@ -161,3 +200,13 @@ pub fn illegal_origin_access_control_origin_type()
 /// is any part of it.
 pub const ILLEGAL_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPE_MESSAGE: &str =
     "Illegal configuration: The origin type and OAC origin type differ";
+
+/// The sentence `IllegalOriginAccessConfiguration` carries for a control on a Lambda WEB
+/// FUNCTION origin whose `SigningBehavior` is not the one such an origin takes, on the wire.
+///
+/// The WIRE text, like [`ILLEGAL_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPE_MESSAGE`] beside it: it
+/// states the CONDITION the configuration broke — the kind of origin and the behaviour its
+/// control has to carry — and names nothing out of the request, so neither the control's id,
+/// nor the behaviour it did carry, nor the origin's domain name is any part of it.
+pub const LAMBDA_WEB_SIGNING_BEHAVIOR_MESSAGE: &str =
+    "Illegal configuration: Lambda-Web origins require always-amz-auth signing behavior.";

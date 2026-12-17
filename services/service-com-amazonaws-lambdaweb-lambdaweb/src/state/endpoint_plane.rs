@@ -31,6 +31,13 @@
 //! through `engine.listeners()`, so this plane binds the interface the operator chose
 //! (loopback unless they asked otherwise) and never names an address of its own.
 //!
+//! WHAT answers at that address is recorded where any service of this emulator can read it
+//! (`service_common::published_data_planes`), for as long as the port is open: a `host:port`
+//! is an address nobody can read a service off, so a service handed this endpoint's
+//! `domainName` by a client resolves it through that record. The record names this service's
+//! signing name and the KIND of plane it is ([`PLANE_KIND`]), because the signing name covers
+//! more than one kind of `lambda` plane.
+//!
 //! What the address answers, in this order:
 //!
 //! * a request for an endpoint this store no longer holds, or one that is not yet (or no
@@ -180,12 +187,26 @@ const SIGNATURE_ELEMENT: &str = "Signature";
 /// elsewhere.
 const SIGNING_NAME: &str = "lambda";
 
+/// WHICH KIND of `lambda` plane an endpoint's address answers with, recorded beside the
+/// signing name because that name covers more than one kind of plane: a web function endpoint
+/// and a Lambda function URL are both signed as `lambda`, and a reader deciding what may front
+/// one — CloudFront, whose origin access controls admit one signing behaviour on a web
+/// function origin and another on a function URL — has to tell the two apart off an address
+/// nothing else can read a service, let alone a kind, off of.
+const PLANE_KIND: &str = ::service_common::published_data_planes::LAMBDA_WEB_ENDPOINT_PLANE;
+
 /// One endpoint's data-plane listener: the address it answers on, and the handle that keeps
 /// it open.
 pub struct EndpointPlane {
     /// The `host:port` a client dials, which is what the endpoint reports as its
     /// `domainName`.
     authority: String,
+    /// The engine-wide record of WHAT answers at [`EndpointPlane::authority`], held for as
+    /// long as this plane is: a `host:port` is an address nobody can read a service off, so an
+    /// in-process client handed this endpoint's `domainName` resolves it through that record.
+    /// Never read: it is held because dropping it withdraws the address, exactly as dropping
+    /// the listener closes the port. `None` on an engine that vends no such records.
+    _announced: Option<::service_common::published_data_planes::AnnouncedPlane>,
     /// The listener itself. Never read: it is held because dropping it closes the port.
     _listener: ResourceListener,
 }
@@ -250,11 +271,20 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     // down with it.
     let opened = ::tokio::spawn(async move { listeners.tcp_plaintext(handler).await.ok() }).await;
     let listener = opened.ok().flatten()?;
+    // The core's OWN reading of the address a client dials, which names the loopback
+    // interface for a wildcard bind — where `host()` would report `0.0.0.0`, an
+    // address no client dials.
+    let authority = listener.authority();
+    // An address nobody can read the service off — it is a `host:port`, not an endpoint
+    // hostname — so the one record of WHAT answers there is the engine-wide one, written here
+    // and withdrawn when the port closes. The KIND is recorded with it ([`PLANE_KIND`]),
+    // because this service's signing name alone does not say which kind of `lambda` plane an
+    // address serves.
+    let announced = ::service_common::published_data_planes::PublishedPlanes::of(engine)
+        .map(|planes| planes.announcing_plane_kind(&authority, SIGNING_NAME, PLANE_KIND));
     Some(EndpointPlane {
-        // The core's OWN reading of the address a client dials, which names the loopback
-        // interface for a wildcard bind — where `host()` would report `0.0.0.0`, an
-        // address no client dials.
-        authority: listener.authority(),
+        authority,
+        _announced: announced,
         _listener: listener,
     })
 }

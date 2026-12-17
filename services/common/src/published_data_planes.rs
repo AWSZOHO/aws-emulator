@@ -43,13 +43,34 @@ use std::collections::BTreeMap;
 ///
 /// Held once per engine. The key is the `host:port` authority a client dials, lower-cased so
 /// a client that wrote an IPv6 literal or a name in another case resolves the same record;
-/// the value is the SigV4 signing name of the service that opened the listener, which is the
-/// credential scope a request to it is signed with and the key this emulator's front door
-/// routes one by.
+/// the value is what answers there ([`Answering`]).
 #[derive(Debug, Default)]
 pub struct PublishedDataPlanes {
-    answering: BTreeMap<String, String>,
+    answering: BTreeMap<String, Answering>,
 }
+
+/// What answers at ONE published address.
+#[derive(Debug, Clone)]
+struct Answering {
+    /// The SigV4 signing name of the service that opened the listener, which is the
+    /// credential scope a request to it is signed with and the key this emulator's front door
+    /// routes one by.
+    signing_name: String,
+    /// WHICH KIND of plane of that service answers there, for a signing name that covers more
+    /// than one kind — a Lambda function URL and a Lambda web function endpoint are both
+    /// signed as `lambda`, and a reader deciding what may front one has to tell them apart.
+    /// `None` for a service whose addresses need no such distinction, which is every
+    /// publisher that records the signing name alone.
+    plane_kind: Option<String>,
+}
+
+/// The plane kind a LAMBDA WEB FUNCTION endpoint's address is published under: the kind of
+/// `lambda` plane that is a web function endpoint, as distinct from a function URL.
+///
+/// Named here, beside the register, because the service that publishes such an address and the
+/// services that resolve it are different crates and have to agree on one spelling. The
+/// spelling is the service's own name as a host label wears it.
+pub const LAMBDA_WEB_ENDPOINT_PLANE: &str = "lambda-web";
 
 /// A handle on one engine's [`PublishedDataPlanes`].
 ///
@@ -89,10 +110,25 @@ impl PublishedPlanes {
     /// address a client dials. Recording the same authority again replaces the record, which
     /// is what a port the operating system has handed out a second time needs.
     pub fn publish(&self, authority: &str, signing_name: &str) {
-        self.0
-            .lock()
-            .answering
-            .insert(key(authority), signing_name.to_string());
+        self.record(authority, signing_name, None);
+    }
+
+    /// Record that `signing_name`'s service answers at `authority` with a plane of the kind
+    /// `plane_kind` — the same write [`PublishedPlanes::publish`] makes, for a service whose
+    /// signing name covers more than one kind of plane (see [`Answering::plane_kind`]).
+    pub fn publish_plane_kind(&self, authority: &str, signing_name: &str, plane_kind: &str) {
+        self.record(authority, signing_name, Some(plane_kind));
+    }
+
+    /// The one write both publishing calls make.
+    fn record(&self, authority: &str, signing_name: &str, plane_kind: Option<&str>) {
+        self.0.lock().answering.insert(
+            key(authority),
+            Answering {
+                signing_name: signing_name.to_string(),
+                plane_kind: plane_kind.map(ToString::to_string),
+            },
+        );
     }
 
     /// Forget `authority`: the listener behind it is closed, so nothing answers there any
@@ -105,7 +141,24 @@ impl PublishedPlanes {
     /// this emulator has published nothing at.
     #[must_use]
     pub fn answering_service(&self, authority: &str) -> Option<String> {
-        self.0.lock().answering.get(&key(authority)).cloned()
+        self.0
+            .lock()
+            .answering
+            .get(&key(authority))
+            .map(|answering| answering.signing_name.clone())
+    }
+
+    /// WHICH KIND of its service's plane answers at `authority`, for an address published with
+    /// one ([`PublishedPlanes::publish_plane_kind`]) — and `None` for an address published
+    /// without one, or published by nothing at all, so a reader that cannot place the kind
+    /// reads no kind rather than guessing at one.
+    #[must_use]
+    pub fn answering_plane_kind(&self, authority: &str) -> Option<String> {
+        self.0
+            .lock()
+            .answering
+            .get(&key(authority))
+            .and_then(|answering| answering.plane_kind.clone())
     }
 }
 
@@ -121,6 +174,22 @@ impl PublishedPlanes {
     #[must_use]
     pub fn announcing(&self, authority: &str, signing_name: &str) -> AnnouncedPlane {
         self.publish(authority, signing_name);
+        AnnouncedPlane {
+            planes: self.clone(),
+            authority: authority.to_string(),
+        }
+    }
+
+    /// The same held record [`PublishedPlanes::announcing`] takes, naming WHICH KIND of the
+    /// service's planes answers there ([`PublishedPlanes::publish_plane_kind`]).
+    #[must_use]
+    pub fn announcing_plane_kind(
+        &self,
+        authority: &str,
+        signing_name: &str,
+        plane_kind: &str,
+    ) -> AnnouncedPlane {
+        self.publish_plane_kind(authority, signing_name, plane_kind);
         AnnouncedPlane {
             planes: self.clone(),
             authority: authority.to_string(),
@@ -209,6 +278,93 @@ mod tests {
         assert_eq!(
             answered, None,
             "case \"an address whose listener is closed\": expected nothing, got {answered:?}"
+        );
+    }
+
+    /// RULE: an address published with a PLANE KIND resolves to that kind as well as to its
+    /// service, and an address published without one resolves to no kind at all — so a reader
+    /// telling two kinds of one service's planes apart reads a kind only where one was
+    /// recorded.
+    ///
+    /// The rows span what the reading generalises over: an address published with a kind, one
+    /// published by the same service without a kind, the case a client writes an address in,
+    /// an address republished from one form to the other (both directions), and an address
+    /// nothing published.
+    #[test]
+    fn a_published_address_resolves_to_the_kind_of_plane_it_was_published_as() {
+        let engine = ::engine::InMemoryEngine::new();
+        let planes = PublishedPlanes::of(&engine).expect("the engine vends the records");
+        planes.publish_plane_kind("endpoint-a.localhost:38001", "lambda", LAMBDA_WEB_ENDPOINT_PLANE);
+        planes.publish("127.0.0.1:38002", "lambda");
+        let rows: &[(&str, &str, Option<&str>, Option<&str>)] = &[
+            (
+                "an address published as a web function endpoint",
+                "endpoint-a.localhost:38001",
+                Some("lambda"),
+                Some(LAMBDA_WEB_ENDPOINT_PLANE),
+            ),
+            (
+                "the same address in another case",
+                "ENDPOINT-A.LOCALHOST:38001",
+                Some("lambda"),
+                Some(LAMBDA_WEB_ENDPOINT_PLANE),
+            ),
+            (
+                "an address of the same service published with no kind",
+                "127.0.0.1:38002",
+                Some("lambda"),
+                None,
+            ),
+            ("an address nothing published", "127.0.0.1:38003", None, None),
+        ];
+        for (case, authority, service, kind) in rows {
+            let answered = planes.answering_service(authority);
+            assert_eq!(
+                answered.as_deref(),
+                *service,
+                "case {case:?}: expected {service:?}, got {answered:?}"
+            );
+            let answered = planes.answering_plane_kind(authority);
+            assert_eq!(
+                answered.as_deref(),
+                *kind,
+                "case {case:?}: expected the plane kind {kind:?}, got {answered:?}"
+            );
+        }
+
+        // Republished the other way round, in both directions: the LAST record is what answers,
+        // so a port the operating system handed to another plane carries that plane's kind and
+        // no leftover of the one before it.
+        planes.publish("endpoint-a.localhost:38001", "lambda");
+        let answered = planes.answering_plane_kind("endpoint-a.localhost:38001");
+        assert_eq!(
+            answered, None,
+            "case \"an address republished with no kind\": expected no kind, got {answered:?}"
+        );
+        planes.publish_plane_kind("127.0.0.1:38002", "lambda", LAMBDA_WEB_ENDPOINT_PLANE);
+        let answered = planes.answering_plane_kind("127.0.0.1:38002");
+        assert_eq!(
+            answered.as_deref(),
+            Some(LAMBDA_WEB_ENDPOINT_PLANE),
+            "case \"an address republished with a kind\": expected the kind, got {answered:?}"
+        );
+
+        // Held as an announced record, the kind lives exactly as long as the record does.
+        let held = planes.announcing_plane_kind(
+            "127.0.0.1:38004",
+            "lambda",
+            LAMBDA_WEB_ENDPOINT_PLANE,
+        );
+        assert_eq!(
+            planes.answering_plane_kind("127.0.0.1:38004").as_deref(),
+            Some(LAMBDA_WEB_ENDPOINT_PLANE),
+            "case \"an announced endpoint plane\": expected the kind while the record is held"
+        );
+        drop(held);
+        let answered = planes.answering_plane_kind("127.0.0.1:38004");
+        assert_eq!(
+            answered, None,
+            "case \"a withdrawn endpoint plane\": expected no kind, got {answered:?}"
         );
     }
 

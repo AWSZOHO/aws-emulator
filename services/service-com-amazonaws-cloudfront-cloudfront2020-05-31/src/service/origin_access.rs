@@ -89,7 +89,25 @@ pub const SERVICE_PRINCIPAL: &str = "cloudfront.amazonaws.com";
 /// origin requests with Amazon authentication headers"), which differ only in whether the
 /// viewer's own `Authorization` is forwarded beside the signature — a header this emulator
 /// never forwards.
-const SIGNS_EVERY_REQUEST: [&str; 2] = ["always", "always-amz-auth"];
+const SIGNS_EVERY_REQUEST: [&str; 2] = ["always", AMAZON_AUTHENTICATION_SIGNING_BEHAVIOR];
+
+/// The `SigningBehavior` that signs every origin request "with Amazon authentication headers"
+/// and forwards the viewer's own `Authorization` beside the signature.
+///
+/// The model states where it may be used in so many words: "this value is only valid with
+/// Lambda-Web origins" — so it is also the one behaviour such an origin's control carries,
+/// which is what [`crate::state::origin_access_control_refusal`] holds a configuration to.
+pub(crate) const AMAZON_AUTHENTICATION_SIGNING_BEHAVIOR: &str = "always-amz-auth";
+
+/// The KIND of `lambda` origin that is a Lambda WEB FUNCTION endpoint rather than a function
+/// URL, as a host label and as a published plane record spell it.
+///
+/// Both kinds belong to the one service the `lambda` origin type names, so neither the type
+/// nor the signing name separates them; this label is what does, and it is the same spelling on
+/// either side of the hand-off because the register both are recorded in names it
+/// (`service_common::published_data_planes`).
+pub(crate) const LAMBDA_WEB_ORIGIN_LABEL: &str =
+    ::service_common::published_data_planes::LAMBDA_WEB_ENDPOINT_PLANE;
 
 /// The `SigningBehavior` under which CloudFront signs an origin request only "if the viewer
 /// request doesn't contain the `Authorization` header".
@@ -484,6 +502,39 @@ pub(crate) fn addresses_an_origin_of_type(
 fn names_the_services_endpoint(label: &str, signing_name: &str) -> bool {
     names_endpoint(label, signing_name)
         || (signing_name == S3_ORIGIN_TYPE && names_endpoint(label, S3_DIRECTORY_BUCKET_LABEL))
+}
+
+/// Whether `domain_name` addresses a Lambda WEB FUNCTION endpoint — the kind of `lambda` origin
+/// whose control CloudFront admits only one signing behaviour on
+/// ([`AMAZON_AUTHENTICATION_SIGNING_BEHAVIOR`]) — and `false` for every address whose kind this
+/// emulator cannot place, so the narrower rule is applied only where the kind is KNOWN.
+///
+/// The same two spellings [`addresses_an_origin_of_type`] reads, narrowed from the service to
+/// the kind of its plane: the KIND recorded for an address this emulator published a web
+/// function endpoint's own data plane at (`answering_plane_kind`, which is what a client on this
+/// machine is handed as that endpoint's `domainName`), and the LABEL
+/// [`LAMBDA_WEB_ORIGIN_LABEL`] a host form carries — in the reserved local addressing a plane
+/// served at this emulator's shared endpoint is announced under ([`announced_plane_label`]), or
+/// among the host's own addressing labels.
+pub(crate) fn addresses_a_lambda_web_origin(
+    domain_name: &str,
+    answering_plane_kind: Option<&str>,
+) -> bool {
+    if answering_plane_kind == Some(LAMBDA_WEB_ORIGIN_LABEL) {
+        return true;
+    }
+    if announced_plane_label(domain_name)
+        .is_some_and(|plane| names_endpoint(plane, LAMBDA_WEB_ORIGIN_LABEL))
+    {
+        return true;
+    }
+    // Read as a HOSTNAME or not at all, for the reason [`of_origin_access_control`] gives.
+    let Some(host) = dns_host(&host_of(domain_name)) else {
+        return false;
+    };
+    addressing_labels(&host)
+        .iter()
+        .any(|label| names_endpoint(label, LAMBDA_WEB_ORIGIN_LABEL))
 }
 
 /// The label Amazon S3 publishes a DIRECTORY bucket's endpoint under —

@@ -504,21 +504,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         // An origin access control signs the origin request CloudFront makes to the ONE
-        // service its origin type names, so a control may front only an origin of that kind:
-        // a configuration attaching one to an origin addressed at another service is refused
-        // before a distribution — or the socket its edge would be served on — exists. Read
-        // with no store guard held, because resolving the kind of an origin addressed at a
-        // data plane this emulator published consults the records of what answers there
-        // (`crate::state::mismatched_origin_access_control`).
-        if crate::state::mismatched_origin_access_control(
-            &*self.engine,
-            &input.distribution_config,
-        )
-        .is_some()
+        // service its origin type names, so a control may front only an origin of that kind,
+        // and only in a way that kind of origin takes: a configuration attaching one to an
+        // origin addressed at another service — or signing a Lambda-Web origin any way but
+        // with Amazon authentication headers — is refused before a distribution, or the socket
+        // its edge would be served on, exists. Read with no store guard held, because
+        // resolving the kind of an origin addressed at a data plane this emulator published
+        // consults the records of what answers there
+        // (`crate::state::origin_access_control_refusal`).
+        if let Some(message) =
+            crate::state::origin_access_control_refusal(&*self.engine, &input.distribution_config)
         {
             return Err(create_refusal(
                 crate::state::CreateRefusal::IllegalOriginAccessConfiguration(
-                    crate::state::ILLEGAL_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPE_MESSAGE.to_string(),
+                    message.to_string(),
                 ),
             ));
         }

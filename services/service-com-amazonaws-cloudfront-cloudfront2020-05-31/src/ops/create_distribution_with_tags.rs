@@ -482,12 +482,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        if crate::state::mismatched_origin_access_control(&*self.engine, &distribution_config)
-            .is_some()
+        if let Some(message) =
+            crate::state::origin_access_control_refusal(&*self.engine, &distribution_config)
         {
             return Err(create_refusal(
                 crate::state::CreateRefusal::IllegalOriginAccessConfiguration(
-                    crate::state::ILLEGAL_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPE_MESSAGE.to_string(),
+                    message.to_string(),
                 ),
             ));
         }
