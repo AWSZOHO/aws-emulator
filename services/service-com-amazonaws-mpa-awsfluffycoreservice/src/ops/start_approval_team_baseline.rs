@@ -2,9 +2,14 @@
 
 //! @op StartApprovalTeamBaseline
 //! Starts a BASELINE SESSION for an ACTIVE approval team's approvers and records it in
-//! [`crate::state`], where `GetSession` reads it back. This is the one operation of this
-//! model that mints a session, so it is the one place a [`crate::state::Session`] comes
-//! into being.
+//! [`crate::state`], where `GetSession` reads it back. THREE operations of this model put
+//! a request to a team's approvers and so start a session — this one, `UpdateApprovalTeam`
+//! and `StartActiveApprovalTeamDeletion` ([`crate::state::SessionKind`] enumerates them) —
+//! and all three record it through the one path
+//! [`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::start_session`], which builds
+//! the record in the one place a [`crate::state::Session`] comes into being
+//! ([`crate::state::Session::for_team`]). A rule that holds for every session of this
+//! service therefore belongs on that path rather than in any one of the three handlers.
 //!
 //! A value that is not a well-formed MPA approval-team ARN is refused with
 //! `ValidationException` (400) and the constraint violation reported for that member
@@ -327,9 +332,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The one path every session of this service is recorded through
         // (`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::start_session`), so
-        // the baseline session and the update session `UpdateApprovalTeam` starts differ
-        // only in their kind and their approvers — and a session that cannot be built
-        // writes nothing, so this refusal leaves the store as it was.
+        // the baseline session, the update session `UpdateApprovalTeam` starts and the
+        // deletion session `StartActiveApprovalTeamDeletion` starts differ only in their
+        // kind and their approvers — and a session that cannot be built writes nothing, so
+        // this refusal leaves the store as it was.
         let Some(arn) = state.start_session(
             crate::state::SessionKind::Baseline,
             &team,
