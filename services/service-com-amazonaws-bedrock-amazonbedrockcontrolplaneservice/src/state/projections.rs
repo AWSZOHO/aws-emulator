@@ -410,25 +410,31 @@ pub fn automated_reasoning_policy_test_case(
 /// [`automated_reasoning_policy_test_case`], so a result carries exactly the test a read of
 /// that test reports.
 ///
-/// `testFindings`, `aggregatedTestFindingsResult` and `testRunResult` are reported only
-/// once something has checked the test's content against the policy's logic. Nothing in
-/// this emulator does, so a run reports its lifecycle — the status it holds and when it
-/// last changed — and none of the three: every one of them is an OPTIONAL member
+/// `testFindings`, `aggregatedTestFindingsResult` and `testRunResult` are what the run
+/// REACHED, so they are reported once the run has completed and not before: a run the clock
+/// still owes its completion has reached nothing yet, and every one of the three is an
+/// OPTIONAL member
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyTestResult")`), so a result
-/// that carries no finding is one the shape admits, and inventing a finding or a verdict
-/// here would report an outcome no check produced.
+/// that carries no finding yet is one the shape admits. What a completed run reports —
+/// including why it reports the finding it does — is [`automated_reasoning_policy_check`],
+/// and the run passed when what it reached is the result the stored test expects.
 #[must_use]
 pub fn automated_reasoning_policy_test_result(
     run: &AutomatedReasoningPolicyTestRunRecord,
     test_case: &AutomatedReasoningPolicyTestCaseRecord,
 ) -> AutomatedReasoningPolicyTestResult {
+    let check = (run.status == TEST_RUN_STATUS_COMPLETED).then(automated_reasoning_policy_check);
     AutomatedReasoningPolicyTestResult {
         test_case: automated_reasoning_policy_test_case(test_case),
         policy_arn: run.policy_arn.clone(),
         test_run_status: run.status.to_string(),
-        test_findings: None,
-        test_run_result: None,
-        aggregated_test_findings_result: None,
+        test_findings: check.as_ref().map(|check| check.findings.clone()),
+        test_run_result: check.as_ref().map(|check| {
+            check
+                .test_run_result(&test_case.expected_aggregated_findings_result)
+                .to_string()
+        }),
+        aggregated_test_findings_result: check.as_ref().map(|check| check.result.to_string()),
         updated_at: date_time(run.updated_at),
     }
 }

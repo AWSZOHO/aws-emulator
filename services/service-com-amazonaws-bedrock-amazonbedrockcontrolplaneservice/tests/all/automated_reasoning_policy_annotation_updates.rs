@@ -16,6 +16,10 @@
 //!    and the instant of the write, and a read of the same pair reports all three again.
 //!    The rows span set sizes 0, 1, 2, 7 and the modelled maximum of 10, replacements in
 //!    both directions and a replacement by the same content.
+//!
+//!    A build workflow holds the EMPTY set until a write puts corrections on it, whatever
+//!    `sourceContent` its start carried, so every row below reaches the set it replaces
+//!    through a write of its own.
 //! 2. **`lastUpdatedAnnotationSetHash` is the concurrency token**: a write whose hash is not
 //!    the hash of the set the workflow currently holds is refused 400 `ConflictException`
 //!    with this service's wording, and persists NOTHING — the rows span a hash that was
@@ -47,8 +51,8 @@ const WORKFLOW_NOT_FOUND_MESSAGE: &str = "Build WorkflowExecution not found";
 
 /// The `ConflictException` message a write held against a hash that is not the stored set's
 /// is refused with — fixed text, carrying neither the pair it addressed nor either hash.
-const STALE_HASH_MESSAGE: &str = "Provided annotation set hash does not match the current \
-                                  annotation set hash.";
+const STALE_HASH_MESSAGE: &str = "Conflict with updating annotations: The expected annotation \
+                                  set hash is different from existing one.";
 
 /// A `buildWorkflowId` nothing has minted that is still one the member's pattern admits
 /// (`^[a-f0-9]{8}-?[a-f0-9]{4}-?4[a-f0-9]{3}-?[89ab][a-f0-9]{3}-?[a-f0-9]{12}$`), so a
@@ -80,10 +84,11 @@ async fn policy(emu: &Emulator, name: &str) -> String {
     created.text("policyArn")
 }
 
-/// Start a `REFINE_POLICY` build carrying `annotations` as its repair content, and hand back
-/// the `buildWorkflowId` it minted — the one form of `sourceContent` that carries an
-/// annotation set (`AutomatedReasoningPolicyBuildWorkflowRepairContent$annotations`).
-async fn start(emu: &Emulator, policy_arn: &str, annotations: &[Value]) -> String {
+/// Start a `REFINE_POLICY` build and hand back the `buildWorkflowId` it minted. Its repair
+/// content carries the empty annotation list the member's `@length(min: 0)` admits
+/// (`AutomatedReasoningPolicyBuildWorkflowRepairContent$annotations`), since what a start
+/// carries is what the build is run on rather than the set a read of it reports.
+async fn start(emu: &Emulator, policy_arn: &str) -> String {
     let path = format!(
         "/automated-reasoning-policies/{}/build-workflows/REFINE_POLICY/start",
         label(policy_arn)
@@ -93,7 +98,7 @@ async fn start(emu: &Emulator, policy_arn: &str, annotations: &[Value]) -> Strin
             "POST",
             &path,
             Some(json!({
-                "workflowContent": { "policyRepairAssets": { "annotations": annotations } },
+                "workflowContent": { "policyRepairAssets": { "annotations": [] } },
             })),
         )
         .await;
@@ -103,6 +108,36 @@ async fn start(emu: &Emulator, policy_arn: &str, annotations: &[Value]) -> Strin
         started.status, started.body
     );
     started.text("buildWorkflowId")
+}
+
+/// Put `annotations` on a freshly started workflow's set — the write every row reaches the
+/// set it then replaces through — and hand back the hash that write answered.
+async fn seed(emu: &Emulator, policy_arn: &str, id: &str, annotations: &[Value]) -> String {
+    let token = current_hash(emu, policy_arn, id).await;
+    if annotations.is_empty() {
+        return token;
+    }
+    let written = update_annotations(emu, policy_arn, id, annotations, &token).await;
+    assert_eq!(
+        written.status, 200,
+        "the write that puts a set on a workflow must answer 200, got {} {:?}",
+        written.status, written.body
+    );
+    written.text("annotationSetHash")
+}
+
+/// Whether two annotation lists hold the same corrections.
+///
+/// The digest a set is reported under is taken over its corrections in the order the union
+/// declares them rather than the order they were written in, so two lists holding the same
+/// corrections report one hash. No row below permutes two corrections of the SAME kind,
+/// which is the one case the written order is kept in.
+fn same_set(left: &[Value], right: &[Value]) -> bool {
+    let mut left: Vec<String> = left.iter().map(Value::to_string).collect();
+    let mut right: Vec<String> = right.iter().map(Value::to_string).collect();
+    left.sort();
+    right.sort();
+    left == right
 }
 
 /// `GetAutomatedReasoningPolicyAnnotations`: the pair travels as path labels and the request
@@ -252,8 +287,8 @@ async fn an_update_replaces_the_whole_annotation_set() {
         // One policy per row: a policy a workflow is still building admits no second start,
         // so each row's workflow is a workflow of its own policy.
         let policy_arn = policy(&emu, &format!("updated policy {index}")).await;
-        let id = start(&emu, &policy_arn, &started_with).await;
-        let token = current_hash(&emu, &policy_arn, &id).await;
+        let id = start(&emu, &policy_arn).await;
+        let token = seed(&emu, &policy_arn, &id, &started_with).await;
 
         let before = wall_clock_seconds();
         let updated = update_annotations(&emu, &policy_arn, &id, &submitted, &token).await;
@@ -316,10 +351,10 @@ async fn an_update_replaces_the_whole_annotation_set() {
             read.get("updatedAt")
         );
 
-        // The hash follows the CONTENT: a row that submitted the set the start carried
-        // reports the hash that set was already reported with, and one that submitted other
-        // content reports another hash.
-        let unchanged_content = Value::Array(submitted) == Value::Array(started_with);
+        // The hash follows the CONTENT: a row that submitted the corrections the set it
+        // replaced already held reports the hash that set was already reported with, and one
+        // that submitted other corrections reports another hash.
+        let unchanged_content = same_set(&submitted, &started_with);
         assert_eq!(
             written_hash == token,
             unchanged_content,
@@ -337,12 +372,13 @@ async fn a_write_against_a_hash_the_set_does_not_hold_is_refused() {
     // The policy whose set every row is held against, plus a second policy whose own set is
     // what one row's token is the hash of.
     let policy_arn = policy(&emu, "concurrent policy").await;
-    let id = start(&emu, &policy_arn, &assorted[4..5]).await;
+    let id = start(&emu, &policy_arn).await;
     let other_arn = policy(&emu, "other hashed policy").await;
-    let other_id = start(&emu, &other_arn, &rule_annotations(3)).await;
+    let other_id = start(&emu, &other_arn).await;
+    seed(&emu, &other_arn, &other_id, &rule_annotations(3)).await;
 
     // The token that was current BEFORE a write, which that write makes stale.
-    let stale = current_hash(&emu, &policy_arn, &id).await;
+    let stale = seed(&emu, &policy_arn, &id, &assorted[4..5]).await;
     let settled = assorted[..2].to_vec();
     let accepted = update_annotations(&emu, &policy_arn, &id, &settled, &stale).await;
     assert_eq!(
@@ -429,8 +465,8 @@ async fn the_hash_an_update_answers_is_the_next_updates_token() {
 
     let emu = emulator();
     let policy_arn = policy(&emu, "chained policy").await;
-    let id = start(&emu, &policy_arn, &rule_annotations(1)).await;
-    let mut token = current_hash(&emu, &policy_arn, &id).await;
+    let id = start(&emu, &policy_arn).await;
+    let mut token = seed(&emu, &policy_arn, &id, &rule_annotations(1)).await;
 
     for (case, annotations) in walk {
         let updated = update_annotations(&emu, &policy_arn, &id, &annotations, &token).await;
@@ -461,12 +497,12 @@ async fn an_update_is_addressed_by_its_policy_and_its_workflow() {
     let emu = emulator();
     let assorted = assorted_annotations();
     let policy_arn = policy(&emu, "addressed update policy").await;
-    let id = start(&emu, &policy_arn, &assorted[4..5]).await;
+    let id = start(&emu, &policy_arn).await;
     let other_arn = policy(&emu, "other update policy").await;
-    let other_id = start(&emu, &other_arn, &rule_annotations(2)).await;
+    let other_id = start(&emu, &other_arn).await;
 
-    let token = current_hash(&emu, &policy_arn, &id).await;
-    let other_token = current_hash(&emu, &other_arn, &other_id).await;
+    let token = seed(&emu, &policy_arn, &id, &assorted[4..5]).await;
+    let other_token = seed(&emu, &other_arn, &other_id, &rule_annotations(2)).await;
 
     // Every row is a pair naming no stored annotation set, with the sentence the half that
     // is missing is reported in. Each carries the token the ADDRESSED policy's set is under,
@@ -521,7 +557,7 @@ async fn an_update_is_addressed_by_its_policy_and_its_workflow() {
     }
 
     // A write to one pair is a write to THAT pair: the other policy's workflow still carries
-    // the set its own start recorded, under the token it was already under.
+    // the set its own write put on it, under the token it was already under.
     let written = update_annotations(&emu, &policy_arn, &id, &rule_annotations(3), &token).await;
     assert_eq!(
         written.status, 200,
@@ -532,7 +568,7 @@ async fn an_update_is_addressed_by_its_policy_and_its_workflow() {
     assert_eq!(
         other_read.get("annotations"),
         Value::Array(rule_annotations(2)),
-        "another policy's workflow must keep the set its own start recorded, got {:?}",
+        "another policy's workflow must keep the set its own write put on it, got {:?}",
         other_read.get("annotations")
     );
     assert_eq!(

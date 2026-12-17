@@ -397,16 +397,20 @@ pub struct AutomatedReasoningPolicyBuildWorkflowRecord {
     /// with the hash of the set ([`annotation_set_hash`]) and
     /// `UpdateAutomatedReasoningPolicyAnnotations` replaces whole.
     ///
-    /// The annotations a start carried, or the EMPTY set when it carried none —
-    /// `AutomatedReasoningPolicyAnnotationList` is `@length(min: 0, max: 10)`
+    /// The annotations the last write to this set left, and the EMPTY set until one has
+    /// been made — `AutomatedReasoningPolicyAnnotationList` is `@length(min: 0, max: 10)`
     /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyAnnotationList")`), so a
-    /// workflow nothing has annotated holds a set the shape admits rather than no set.
+    /// workflow nothing has annotated holds a set the shape admits rather than no set. The
+    /// `sourceContent` a start carries is what that build is RUN ON rather than a write to
+    /// this set, so a freshly started workflow carries no corrections however that content
+    /// was spelled (RECORDED: a repair started from an annotated source reports the empty
+    /// set).
     ///
     /// The hash is NOT held beside the set: it is a function of the set's content alone, so
     /// deriving it on each read is what keeps the two from ever disagreeing.
     pub annotations: Vec<AutomatedReasoningPolicyAnnotation>,
-    /// When [`Self::annotations`] was last written — the instant the start recorded them,
-    /// until a write to the set replaces them.
+    /// When [`Self::annotations`] was last written — the instant the start recorded the
+    /// empty set, until a write to the set replaces them.
     ///
     /// Beside the set rather than taken from [`Self::updated_at`], because the workflow's
     /// own clock moves that instant on every status transition while the annotations stay
@@ -734,16 +738,15 @@ pub const AUTOMATED_REASONING_POLICY_DEFINITION_HASH_CONFLICT: &str =
 /// `lastUpdatedAnnotationSetHash` is not the hash of the set that workflow currently holds
 /// is refused with.
 ///
-/// Worded from this service's own recorded hash-token refusal
-/// ([`AUTOMATED_REASONING_POLICY_DEFINITION_HASH_CONFLICT`]), which is the same error class
-/// one resource over: Amazon Bedrock states that the hash the request PROVIDED is not the one
-/// the resource holds, in a wholly fixed sentence carrying neither the policy ARN, nor the
-/// workflow id, nor either hash — so an optimistic-concurrency client matches it to decide
-/// "re-read the annotations and retry". No recording of THIS refusal's own wording is
-/// available here, so the sentence follows that sibling with the token this request carries
-/// named in the words the member names it with.
+/// RECORDED behaviour, and worded as this service words its other hash-token conflict
+/// ([`AUTOMATED_REASONING_POLICY_BUILD_WORKFLOW_CONFLICT`], the same error class one resource
+/// over): Amazon Bedrock states the write that conflicts and then that the hash the request
+/// EXPECTED is not the one the resource holds — a wholly fixed sentence carrying neither the
+/// policy ARN, nor the workflow id, nor either hash, so an optimistic-concurrency client
+/// matches it to decide "re-read the annotations and retry".
 pub const AUTOMATED_REASONING_POLICY_ANNOTATION_SET_HASH_CONFLICT: &str =
-    "Provided annotation set hash does not match the current annotation set hash.";
+    "Conflict with updating annotations: The expected annotation set hash is different from \
+     existing one.";
 
 /// The `ResourceInUseException` message a request to start a test workflow for a build
 /// workflow whose tests are still running is refused with.

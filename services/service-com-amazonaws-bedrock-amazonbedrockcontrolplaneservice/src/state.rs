@@ -111,8 +111,8 @@
 //! `PREPROCESSING`, `BUILDING`, `TESTING` and then `COMPLETED` — is owed at, or the instant
 //! `CANCELLED` is owed once a cancel has asked for it. Each of those records also holds the
 //! ANNOTATION SET of its workflow — the corrections to the policy's rules, variables and
-//! types the start carried, which `ops/update_automated_reasoning_policy_annotations.rs`
-//! replaces and `ops/get_automated_reasoning_policy_annotations.rs` reads back with the hash
+//! types `ops/update_automated_reasoning_policy_annotations.rs`
+//! writes and `ops/get_automated_reasoning_policy_annotations.rs` reads back with the hash
 //! of that set ([`annotations`]) — so the annotations the last write carried are the
 //! annotations every later read of that workflow reports.
 //!
@@ -333,6 +333,12 @@ mod automated_reasoning_policies;
 /// rendering and the `annotationSetHash` that rendering is digested into.
 mod annotations;
 pub use annotations::*;
+
+/// The CHECK a run of an Automated Reasoning policy test performs: what a completed run
+/// reports as its findings and the result they aggregate to, and the verdict the test's own
+/// expected result decides.
+mod policy_check;
+pub use policy_check::*;
 
 /// What a build-workflow start's `clientRequestToken` is bound to: the start it accepted,
 /// and the digest of the request it accepted it under.

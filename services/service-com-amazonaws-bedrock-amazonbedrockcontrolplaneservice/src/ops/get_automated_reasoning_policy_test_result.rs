@@ -4,9 +4,12 @@
 //!
 //! Reports the run of ONE stored test against ONE build workflow of its policy, as
 //! `StartAutomatedReasoningPolicyTestWorkflow` scheduled it in [`crate::state`]: the test
-//! itself, the status the run holds and when it last changed. A read reports the status the
-//! run holds at the instant it is asked, so the completion the clock already made due is
-//! materialised first and two reads after that instant report ONE instant.
+//! itself, the status the run holds, when it last changed and — once the run has completed —
+//! what it reached: the findings, the result they aggregate to and whether the run passed the
+//! result the test expects ([`crate::state::automated_reasoning_policy_check`], which states
+//! what this emulator can decide about a test's content and what it cannot). A read reports
+//! the status the run holds at the instant it is asked, so the completion the clock already
+//! made due is materialised first and two reads after that instant report ONE instant.
 //!
 //! A policy, a build workflow or a test this account holds none of is refused with
 //! `ResourceNotFoundException`, as is a pair that no test workflow has run that test

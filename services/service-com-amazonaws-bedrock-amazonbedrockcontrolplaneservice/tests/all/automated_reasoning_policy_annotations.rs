@@ -1,29 +1,40 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The ANNOTATION SET of an Automated Reasoning policy build workflow end-to-end:
-//! `StartAutomatedReasoningPolicyBuildWorkflow` records the corrections a build carries and
+//! `StartAutomatedReasoningPolicyBuildWorkflow` creates the workflow,
+//! `UpdateAutomatedReasoningPolicyAnnotations` writes corrections onto it and
 //! `GetAutomatedReasoningPolicyAnnotations` reads them back, over the same
 //! `MultiServiceRouter` the emulator boots.
 //!
 //! The rules under test, each asserted over a SET of inputs rather than over one recorded
 //! request:
 //!
-//! 1. **The set round-trips**: a read reports the policy the workflow builds, the name that
-//!    policy was created with, the workflow's own id, the annotations the start carried —
-//!    member for member, in the order they were sent — a hash one
-//!    `AutomatedReasoningPolicyHash` admits and the instant the set was written. The rows
-//!    span every form `sourceContent` takes (documents, the fidelity report's documents,
-//!    the iterative refinement's documents, a policy definition only, and repair
-//!    annotations), every member `AutomatedReasoningPolicyAnnotation` admits, and set sizes
-//!    0, 1, 2, 7 and the modelled maximum of 10.
-//! 2. **The hash is a function of the SET**: two workflows started with the same
-//!    annotations report ONE hash, and any change to the set — a different annotation, a
-//!    different value inside one, the same annotations in another order, one more
-//!    annotation — reports a different one.
-//! 3. **A read reports, it does not write**: two reads of one workflow, and a read taken
+//! 1. **A started workflow carries NO corrections**: whatever `sourceContent` the start
+//!    carried — documents, a fidelity report's documents, an iterative refinement's
+//!    documents, a policy definition, or repair assets carrying annotations — the read
+//!    reports the empty set, the hash of the empty set and the instant the workflow was
+//!    started, beside the policy it builds, that policy's name and the workflow's own id.
+//!    The `sourceContent` is what the build is RUN ON; the set is what writes to it leave.
+//! 2. **The hash IS the digest of the canonical set**: `annotationSetHash` is the SHA-512 of
+//!    the canonical document of each correction — the whole union, every member the model
+//!    declares and the ones the correction does not ask for as `null` — the documents
+//!    separated by a comma and in the order the union declares them, so the empty set
+//!    hashes to the SHA-512 of the empty input. Each row re-derives the digest beside the
+//!    emulator rather than quoting one. The empty-set anchor is checkable from the digest
+//!    alone; the rest of the rendering is what the wire corpus `simparity-wire-aws-v1`
+//!    publishes — the annotation reads and writes of
+//!    `bedrock-automated-reasoning-import-build-assets-and-annotations` and
+//!    `bedrock-reasoning-policy-refine-annotations` replay against Amazon Bedrock's own
+//!    digests of their one- and two-correction sets — so these rows pin the rendering this
+//!    crate must keep, and the corpus is what says it is Amazon Bedrock's.
+//! 3. **The hash is a function of the SET**: two workflows holding the same corrections
+//!    report ONE hash, whichever order they were written in, and any change to the
+//!    corrections — a different one, a different value inside one, one more — reports a
+//!    different hash.
+//! 4. **A read reports, it does not write**: two reads of one workflow, and a read taken
 //!    after the build has moved on through its progression, report the same set, the same
 //!    hash and the same instant.
-//! 4. **The set is addressed by the policy AND the workflow**: an ARN naming no policy of
+//! 5. **The set is addressed by the policy AND the workflow**: an ARN naming no policy of
 //!    this account, an id nothing started, and one policy's workflow id under another
 //!    policy are each refused `ResourceNotFoundException` with this service's wording for
 //!    the half that is missing.
@@ -37,6 +48,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha512};
 
 use crate::support::{
     age_build_workflow, emulator, label, wall_clock_seconds, Emulator, Reply, ACCOUNT, REGION,
@@ -66,6 +78,26 @@ const UNMINTED_WORKFLOW_ID: &str = "00000000-0000-4000-8000-000000000000";
 /// its build, so a read taken later in the progression is a read of a workflow whose own
 /// `updatedAt` has moved while its annotations have not.
 const ONE_STAGE: Duration = Duration::from_secs(4);
+
+/// The members `AutomatedReasoningPolicyAnnotation` declares, in the order the model
+/// declares them
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyAnnotation")`) — the order
+/// rule 2 re-derives a digest over, written out here rather than read off the emulator.
+const ANNOTATION_MEMBERS: [&str; 13] = [
+    "addType",
+    "updateType",
+    "deleteType",
+    "addVariable",
+    "updateVariable",
+    "deleteVariable",
+    "addRule",
+    "updateRule",
+    "deleteRule",
+    "addRuleFromNaturalLanguage",
+    "updateFromRulesFeedback",
+    "updateFromScenarioFeedback",
+    "ingestContent",
+];
 
 /// Create a policy and hand back the `policyArn` it minted.
 async fn policy(emu: &Emulator, name: &str) -> String {
@@ -112,6 +144,55 @@ async fn get_annotations(emu: &Emulator, policy_arn: &str, build_workflow_id: &s
         None,
     )
     .await
+}
+
+/// Write `annotations` onto a workflow's set through
+/// `UpdateAutomatedReasoningPolicyAnnotations`, held against the hash the set currently
+/// carries, and hand back the hash that write answered.
+async fn write_annotations(
+    emu: &Emulator,
+    policy_arn: &str,
+    build_workflow_id: &str,
+    annotations: &[Value],
+) -> String {
+    let token = get_annotations(emu, policy_arn, build_workflow_id)
+        .await
+        .text("annotationSetHash");
+    let written = emu
+        .call(
+            "PATCH",
+            &format!(
+                "/automated-reasoning-policies/{}/build-workflows/{build_workflow_id}/annotations",
+                label(policy_arn)
+            ),
+            Some(json!({
+                "annotations": annotations,
+                "lastUpdatedAnnotationSetHash": token,
+            })),
+        )
+        .await;
+    assert_eq!(
+        written.status, 200,
+        "UpdateAutomatedReasoningPolicyAnnotations must answer 200, got {} {:?}",
+        written.status, written.body
+    );
+    written.text("annotationSetHash")
+}
+
+/// A policy with a workflow of its own, with `annotations` written onto that workflow's set.
+async fn annotated_workflow(emu: &Emulator, name: &str, annotations: &[Value]) -> (String, String) {
+    let policy_arn = policy(emu, name).await;
+    let id = start(
+        emu,
+        &policy_arn,
+        "REFINE_POLICY",
+        repair_source(&[]),
+    )
+    .await;
+    if !annotations.is_empty() {
+        write_annotations(emu, &policy_arn, &id, annotations).await;
+    }
+    (policy_arn, id)
 }
 
 /// One source document, as `AutomatedReasoningPolicyBuildWorkflowDocument` spells it.
@@ -213,20 +294,19 @@ fn rule_annotations(count: usize) -> Vec<Value> {
         .collect()
 }
 
-/// The rows rule 1 and rule 2 are asserted over: a case name, the `buildWorkflowType` the
-/// start names, its `sourceContent`, and the annotation set a read of that workflow must
-/// report.
-fn rows() -> Vec<(&'static str, &'static str, Value, Vec<Value>)> {
+/// The rows rule 1 is asserted over: a case name, the `buildWorkflowType` the start names
+/// and its `sourceContent` — every form that member takes, including the one that carries
+/// corrections.
+fn source_rows() -> Vec<(&'static str, &'static str, Value)> {
     let every = every_annotation();
     vec![
         (
-            "a document ingestion start carries no annotations",
+            "a document ingestion start",
             "INGEST_CONTENT",
             json!({ "workflowContent": { "documents": [document("returns.txt", "txt")] } }),
-            Vec::new(),
         ),
         (
-            "a fidelity report start carries no annotations",
+            "a fidelity report start",
             "GENERATE_FIDELITY_REPORT",
             json!({
                 "workflowContent": {
@@ -235,10 +315,9 @@ fn rows() -> Vec<(&'static str, &'static str, Value, Vec<Value>)> {
                     },
                 },
             }),
-            Vec::new(),
         ),
         (
-            "an iterative refinement start carries no annotations",
+            "an iterative refinement start",
             "ITERATIVELY_REFINE_POLICY",
             json!({
                 "workflowContent": {
@@ -248,7 +327,6 @@ fn rows() -> Vec<(&'static str, &'static str, Value, Vec<Value>)> {
                     },
                 },
             }),
-            Vec::new(),
         ),
         (
             "a start carrying only the policy definition it begins from",
@@ -261,43 +339,26 @@ fn rows() -> Vec<(&'static str, &'static str, Value, Vec<Value>)> {
                     "rules": [],
                 },
             }),
-            Vec::new(),
         ),
         (
             "a repair carrying the empty set the list's minimum admits",
             "REFINE_POLICY",
             repair_source(&[]),
-            Vec::new(),
         ),
         (
-            "a repair carrying one annotation",
+            "a repair carrying one correction",
             "REFINE_POLICY",
             repair_source(&every[8..9]),
-            every[8..9].to_vec(),
         ),
         (
-            "a repair carrying two annotations",
+            "a repair carrying two corrections",
             "REFINE_POLICY",
             repair_source(&every[8..10]),
-            every[8..10].to_vec(),
         ),
         (
-            "a repair carrying the first seven members of the union",
-            "RESOLVE_POLICY_AMBIGUITIES",
-            repair_source(&every[..7]),
-            every[..7].to_vec(),
-        ),
-        (
-            "a repair carrying the last six members of the union",
-            "REFINE_POLICY",
-            repair_source(&every[7..]),
-            every[7..].to_vec(),
-        ),
-        (
-            "a repair carrying the ten annotations the list's maximum admits",
+            "a repair carrying the ten corrections the list's maximum admits",
             "GENERATE_POLICY_SCENARIOS",
             repair_source(&rule_annotations(10)),
-            rule_annotations(10),
         ),
     ]
 }
@@ -311,10 +372,36 @@ fn is_policy_hash(hash: &str) -> bool {
             .all(|digit| digit.is_ascii_digit() || digit.is_ascii_lowercase())
 }
 
+/// The canonical document of ONE correction, assembled here rather than read off the
+/// emulator: the whole union in the model's declaration order, `member` carrying `body` and
+/// every other member `null`.
+fn canonical_annotation(member: &str, body: &str) -> String {
+    let members: Vec<String> = ANNOTATION_MEMBERS
+        .iter()
+        .map(|name| {
+            if *name == member {
+                format!("\"{name}\":{body}")
+            } else {
+                format!("\"{name}\":null")
+            }
+        })
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
+/// The digest a set of canonical documents must be reported under: the SHA-512 of the
+/// documents, separated by a comma, in the order [`ANNOTATION_MEMBERS`] declares the
+/// corrections — so the EMPTY set is the SHA-512 of no bytes at all.
+fn expected_hash(documents: &[String]) -> String {
+    hex::encode(Sha512::digest(documents.join(",").as_bytes()))
+}
+
 #[tokio::test]
-async fn a_started_build_workflows_annotation_set_reads_back() {
+async fn a_started_build_workflow_carries_no_annotations() {
     let emu = emulator();
-    for (index, (case, workflow_type, source, expected)) in rows().into_iter().enumerate() {
+    // The digest of the empty set, re-derived here: no correction, so no bytes.
+    let empty_hash = expected_hash(&[]);
+    for (index, (case, workflow_type, source)) in source_rows().into_iter().enumerate() {
         // One policy per row: a policy a workflow is still building admits no second
         // start, so each row's workflow is a workflow of its own policy.
         let name = format!("annotated policy {index}");
@@ -350,15 +437,15 @@ async fn a_started_build_workflows_annotation_set_reads_back() {
         );
         assert_eq!(
             read.get("annotations"),
-            Value::Array(expected.clone()),
-            "case {case:?}: the read must report the annotations the start carried, got {:?}",
+            Value::Array(Vec::new()),
+            "case {case:?}: a started workflow must carry no corrections, got {:?}",
             read.get("annotations")
         );
-
-        let hash = read.text("annotationSetHash");
-        assert!(
-            is_policy_hash(&hash),
-            "case {case:?}: annotationSetHash must be 128 digits of [0-9a-z], got {hash:?}"
+        assert_eq!(
+            read.text("annotationSetHash"),
+            empty_hash,
+            "case {case:?}: the empty set must report the digest of no bytes, got {:?}",
+            read.get("annotationSetHash")
         );
 
         // `updatedAt` is modelled `@timestampFormat("date-time")`, so `instant` refuses
@@ -373,42 +460,99 @@ async fn a_started_build_workflows_annotation_set_reads_back() {
 }
 
 #[tokio::test]
-async fn the_annotation_set_hash_follows_the_set() {
-    let every = every_annotation();
-    // Rows that differ ONLY in their annotation set, so what the hash answers can depend on
-    // nothing else. The two rows sharing a set name it in the same words.
-    let sets: Vec<(&str, Vec<Value>)> = vec![
-        ("the empty set", Vec::new()),
-        ("one rule deletion", every[8..9].to_vec()),
-        ("one rule deletion, again", every[8..9].to_vec()),
-        ("two annotations", every[8..10].to_vec()),
+async fn the_annotation_set_hash_is_the_digest_of_the_canonical_set() {
+    // Each row: the corrections written onto a workflow, and the canonical documents of
+    // those corrections written out here — the bodies member for member in the order the
+    // model declares them, an absent optional member as `null`
+    // (`smithy_query(query="shape",shape="AutomatedReasoningPolicyAnnotation")`).
+    let add_variable = json!({
+        "addVariable": {
+            "name": "lateCheckout",
+            "type": "BOOL",
+            "description": "Whether the guest asked for a late checkout.",
+        },
+    });
+    let add_variable_document = canonical_annotation(
+        "addVariable",
+        "{\"name\":\"lateCheckout\",\"type\":\"BOOL\",\
+          \"description\":\"Whether the guest asked for a late checkout.\"}",
+    );
+    let delete_rule = json!({ "deleteRule": { "ruleId": "STAY00000001" } });
+    let delete_rule_document = canonical_annotation("deleteRule", "{\"ruleId\":\"STAY00000001\"}");
+    let update_variable = json!({ "updateVariable": { "name": "lateCheckout" } });
+    let update_variable_document = canonical_annotation(
+        "updateVariable",
+        "{\"name\":\"lateCheckout\",\"newName\":null,\"description\":null}",
+    );
+    let update_type = json!({
+        "updateType": {
+            "name": "Order status",
+            "values": [{ "deleteTypeValue": { "value": "placed" } }],
+        },
+    });
+    let update_type_document = canonical_annotation(
+        "updateType",
+        "{\"name\":\"Order status\",\"newName\":null,\"description\":null,\"values\":[\
+          {\"addTypeValue\":null,\"updateTypeValue\":null,\
+           \"deleteTypeValue\":{\"value\":\"placed\"}}]}",
+    );
+
+    let rows: Vec<(&str, Vec<Value>, Vec<String>)> = vec![
+        ("the empty set", Vec::new(), Vec::new()),
         (
-            "the same two annotations in the other order",
-            vec![every[9].clone(), every[8].clone()],
+            "one variable addition",
+            vec![add_variable.clone()],
+            vec![add_variable_document.clone()],
         ),
         (
-            "one of those two annotations with a different value",
-            vec![json!({ "deleteRule": { "ruleId": "R00000000003" } })],
+            "one rule deletion",
+            vec![delete_rule.clone()],
+            vec![delete_rule_document.clone()],
         ),
-        ("three annotations", every[7..10].to_vec()),
-        ("ten annotations", rule_annotations(10)),
+        (
+            "a rule deletion and a variable addition, written in that order",
+            vec![delete_rule.clone(), add_variable.clone()],
+            // The digest's order is the union's own, so the variable addition comes first
+            // however the two were written.
+            vec![add_variable_document.clone(), delete_rule_document.clone()],
+        ),
+        (
+            "the same two corrections written the other way round",
+            vec![add_variable.clone(), delete_rule.clone()],
+            vec![add_variable_document.clone(), delete_rule_document.clone()],
+        ),
+        (
+            "a correction whose optional members were left out",
+            vec![update_variable],
+            vec![update_variable_document],
+        ),
+        (
+            "a correction carrying a nested type-value correction",
+            vec![update_type],
+            vec![update_type_document],
+        ),
+        (
+            "three corrections of three kinds",
+            vec![
+                delete_rule.clone(),
+                add_variable.clone(),
+                json!({ "ingestContent": { "content": "Late checkouts are chargeable." } }),
+            ],
+            vec![
+                add_variable_document,
+                delete_rule_document,
+                canonical_annotation(
+                    "ingestContent",
+                    "{\"content\":\"Late checkouts are chargeable.\"}",
+                ),
+            ],
+        ),
     ];
 
     let emu = emulator();
-    // The hash each set was reported with, keyed by the set itself: a set seen twice must
-    // answer with the hash it answered with the first time, and two different sets must
-    // never answer with one hash.
-    let mut by_set: BTreeMap<String, String> = BTreeMap::new();
-    let mut by_hash: BTreeMap<String, String> = BTreeMap::new();
-    for (index, (case, annotations)) in sets.into_iter().enumerate() {
-        let policy_arn = policy(&emu, &format!("hashed policy {index}")).await;
-        let id = start(
-            &emu,
-            &policy_arn,
-            "REFINE_POLICY",
-            repair_source(&annotations),
-        )
-        .await;
+    for (index, (case, annotations, documents)) in rows.into_iter().enumerate() {
+        let (policy_arn, id) =
+            annotated_workflow(&emu, &format!("digested policy {index}"), &annotations).await;
         let read = get_annotations(&emu, &policy_arn, &id).await;
         assert_eq!(
             read.status, 200,
@@ -416,19 +560,72 @@ async fn the_annotation_set_hash_follows_the_set() {
             read.status, read.body
         );
         let hash = read.text("annotationSetHash");
-        let set = Value::Array(annotations).to_string();
+        assert!(
+            is_policy_hash(&hash),
+            "case {case:?}: annotationSetHash must be 128 digits of [0-9a-z], got {hash:?}"
+        );
+        assert_eq!(
+            hash,
+            expected_hash(&documents),
+            "case {case:?}: the hash must be the digest of the canonical set, got {hash:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_annotation_set_hash_follows_the_set() {
+    let every = every_annotation();
+    // Rows that differ ONLY in their corrections, so what the hash answers can depend on
+    // nothing else. Rows holding the SAME corrections name that set in the same words.
+    let sets: Vec<(&str, Vec<Value>)> = vec![
+        ("the empty set", Vec::new()),
+        ("one rule deletion", every[8..9].to_vec()),
+        ("one rule deletion, again", every[8..9].to_vec()),
+        ("two corrections", every[8..10].to_vec()),
+        (
+            "two corrections, written the other way round",
+            vec![every[9].clone(), every[8].clone()],
+        ),
+        (
+            "one of those two corrections with a different value",
+            vec![json!({ "deleteRule": { "ruleId": "R00000000003" } })],
+        ),
+        ("three corrections", every[7..10].to_vec()),
+        ("ten corrections", rule_annotations(10)),
+    ];
+
+    let emu = emulator();
+    // The hash each set was reported with, keyed by the CORRECTIONS it holds rather than by
+    // the order they were written in: a set seen twice must answer with the hash it answered
+    // with the first time, and two sets of different corrections must never answer with one
+    // hash.
+    let mut by_set: BTreeMap<String, String> = BTreeMap::new();
+    let mut by_hash: BTreeMap<String, String> = BTreeMap::new();
+    for (index, (case, annotations)) in sets.into_iter().enumerate() {
+        let (policy_arn, id) =
+            annotated_workflow(&emu, &format!("hashed policy {index}"), &annotations).await;
+        let read = get_annotations(&emu, &policy_arn, &id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case:?}: the read must answer 200, got {} {:?}",
+            read.status, read.body
+        );
+        let hash = read.text("annotationSetHash");
+        let mut corrections: Vec<String> = annotations.iter().map(Value::to_string).collect();
+        corrections.sort();
+        let set = corrections.join(",");
 
         if let Some(seen) = by_set.get(&set) {
             assert_eq!(
                 &hash, seen,
-                "case {case:?}: one annotation set must report one hash, got {hash:?} after \
+                "case {case:?}: one set of corrections must report one hash, got {hash:?} after \
                  {seen:?}"
             );
         }
         if let Some(other) = by_hash.get(&hash) {
             assert_eq!(
                 other, &set,
-                "case {case:?}: two different annotation sets must not report one hash \
+                "case {case:?}: two different sets of corrections must not report one hash \
                  ({hash:?} is also {other})"
             );
         }
@@ -442,19 +639,13 @@ async fn reading_an_annotation_set_changes_nothing() {
     let every = every_annotation();
     let rows: Vec<(&str, Vec<Value>)> = vec![
         ("the empty set", Vec::new()),
-        ("a set of seven annotations", every[..7].to_vec()),
+        ("a set of seven corrections", every[..7].to_vec()),
     ];
 
     let emu = emulator();
     for (index, (case, annotations)) in rows.into_iter().enumerate() {
-        let policy_arn = policy(&emu, &format!("reread policy {index}")).await;
-        let id = start(
-            &emu,
-            &policy_arn,
-            "REFINE_POLICY",
-            repair_source(&annotations),
-        )
-        .await;
+        let (policy_arn, id) =
+            annotated_workflow(&emu, &format!("reread policy {index}"), &annotations).await;
 
         let first = get_annotations(&emu, &policy_arn, &id).await;
         let second = get_annotations(&emu, &policy_arn, &id).await;
@@ -466,7 +657,7 @@ async fn reading_an_annotation_set_changes_nothing() {
         );
 
         // The workflow's own clock moves its status on while the annotations stay as they
-        // were written, so the set a later read reports is still the set the start carried.
+        // were written, so the set a later read reports is still the set that was written.
         age_build_workflow(&emu, &policy_arn, &id, ONE_STAGE);
         let later = get_annotations(&emu, &policy_arn, &id).await;
         assert_eq!(
@@ -483,13 +674,7 @@ async fn an_annotation_set_is_addressed_by_its_policy_and_its_workflow() {
     let emu = emulator();
     let policy_arn = policy(&emu, "addressed policy").await;
     let other_arn = policy(&emu, "other policy").await;
-    let id = start(
-        &emu,
-        &policy_arn,
-        "REFINE_POLICY",
-        repair_source(&every_annotation()[8..9]),
-    )
-    .await;
+    let id = start(&emu, &policy_arn, "REFINE_POLICY", repair_source(&[])).await;
 
     // Every row is a pair naming no stored annotation set, with the sentence the half that
     // is missing is reported in.
