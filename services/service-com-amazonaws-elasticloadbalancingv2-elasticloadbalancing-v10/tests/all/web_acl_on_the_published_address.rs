@@ -36,10 +36,23 @@
 //! each with its own web ACL and its own destination, so what decides a request is the address it
 //! was dialled at.
 //!
+//! A third table runs the chain a customer runs, in order and whole: read `DNSName`, hand that
+//! value to this machine's RESOLVER, open a connection to the interface and port it answered with,
+//! and send.
+//! The resolution is the step a client takes first and the one a published host nothing on this
+//! machine resolves fails at — the tables above take only the port out of the published value, so a
+//! value whose host no client can resolve still passes them, and the suite that does resolve one
+//! (`published_authority_resolves_and_serves`) has no web ACL in front of the address. The rule is
+//! the same rule: a request that reached the load balancer by resolving the value it published is
+//! decided by the web ACL bound to it and leaves its record, so none of the three — the published
+//! value, the edge in front of it and the destination behind it — can be right while another is
+//! not.
+//!
 //! The wire harness, the WAF and CloudWatch Logs resources and the reader of a destination come
 //! from `web_acl_log_records_per_request`; the dial (`alb_desync_mitigation_and_forwarded_for`),
-//! the move to `active` (`alb_data_plane::settle`) and the reading of "an address a client can
-//! dial" (`load_balancer_dns_name_form`) are the crate's own. Nothing here restates them.
+//! the resolution (`published_authority_resolves_and_serves`), the move to `active`
+//! (`alb_data_plane::settle`) and the readings of a published value
+//! (`load_balancer_dns_name_form`) are the crate's own. Nothing here restates them.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -49,7 +62,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::alb_data_plane::{body_of, create_load_balancer, settle};
 use crate::alb_desync_mitigation_and_forwarded_for::raw_exchange;
-use crate::load_balancer_dns_name_form::is_reachable_authority;
+use crate::load_balancer_dns_name_form::{is_reachable_authority, published_host};
+use crate::published_authority_resolves_and_serves::resolved_loopback_port;
 use crate::web_acl_enforcement::BLOCK_STATUS;
 use crate::web_acl_log_records_per_request::{
     create_listener, emulator_with_waf_and_logs, log_destination, log_to, record_for, records_in,
@@ -503,6 +517,113 @@ const CROSSED: &[Crossed] = &[
         },
     },
 ];
+
+/// The requests the resolved address is sent, spanning the two decisions the web ACL reaches,
+/// which of the group's rules reached the first of them, the method and body of the request, a
+/// query string beside the path, and a request carrying no inspected header at all. Each row asks
+/// for a path of its own, so no record of this table can stand in for another's.
+const RESOLVED: &[Row] = &[
+    Row {
+        case: "a GET to the resolved address that a rule of the group blocks",
+        method: "GET",
+        path: "/resolved/blocked",
+        query: "",
+        probe: Some(BLOCKED_PROBE),
+        body: "",
+        decision: Decision::BlockedByTheGroup(BLOCKED_PROBE),
+    },
+    Row {
+        case: "a GET to the resolved address no rule matches",
+        method: "GET",
+        path: "/resolved/allowed",
+        query: "pass=yes",
+        probe: Some(UNMATCHED_PROBE),
+        body: "",
+        decision: Decision::AllowedByDefault,
+    },
+    Row {
+        case: "a POST to the resolved address blocked by the group's second rule",
+        method: "POST",
+        path: "/resolved/second",
+        query: "",
+        probe: Some(SECOND_BLOCKED_PROBE),
+        body: "{\"sent\":true}",
+        decision: Decision::BlockedByTheGroup(SECOND_BLOCKED_PROBE),
+    },
+    Row {
+        case: "a POST to the resolved address carrying no inspected header at all",
+        method: "POST",
+        path: "/resolved/bare",
+        query: "",
+        probe: None,
+        body: "hello",
+        decision: Decision::AllowedByDefault,
+    },
+];
+
+/// RULE: see the module docs — the whole chain a customer runs over a protected load balancer. The
+/// value it published is handed to this machine's resolver, the connection is opened to what the
+/// resolver answered, and what answers there is the web ACL's decision about that request, with one
+/// record per request in the destination its logging configuration names.
+#[tokio::test]
+async fn the_resolved_published_authority_is_decided_by_the_web_acl_and_logged() {
+    let (router, engine) = emulator_with_waf_and_logs();
+    let protected = protect(
+        &router,
+        &engine,
+        "waf-resolved-alb",
+        &[BLOCKED_PROBE, SECOND_BLOCKED_PROBE],
+    )
+    .await;
+
+    // The NAME this load balancer is given is a value of its own, kept beside the address and
+    // answered by this emulator's own resolvers alone — nothing on the machine a client outside
+    // this process runs on answers it, so a published value carrying it is an address that client
+    // cannot act on.
+    let name_beside_it = published_host(&engine, &protected.dns_name);
+    assert_ne!(
+        protected.dns_name, name_beside_it,
+        "expected the address this load balancer is served at and the name it is given to be two \
+         values, both read as {:?}",
+        protected.dns_name
+    );
+
+    // The step a client takes BEFORE it sends anything: the whole published authority, handed to
+    // this machine's resolver, every answer held to the interface the core binds its listeners on
+    // and to the port the authority names ([`resolved_loopback_port`]) — which is exactly the
+    // address the rows below are then exchanged on, since the dial opens that interface on that
+    // port. A published value naming a host nothing on this machine resolves fails here, before
+    // any request is written.
+    resolved_loopback_port("the published authority", &protected.dns_name).await;
+
+    // One request at a time: after the nth exchange the destination holds n records and no more.
+    for (index, row) in RESOLVED.iter().enumerate() {
+        dial(row.case, &protected, row).await;
+        let want = index + 1;
+        let records = records_in(&router, row.case, &protected.destination_group, want).await;
+        assert_eq!(
+            records.len(),
+            want,
+            "case {:?}: {want} requests sent to the resolved address are {want} records, got \
+             {records:?}",
+            row.case
+        );
+    }
+
+    // And every record is the record of its own request, naming the decision that request was
+    // given and the rule group entry that reached it.
+    let records = records_in(
+        &router,
+        "every request sent to the resolved address",
+        &protected.destination_group,
+        RESOLVED.len(),
+    )
+    .await;
+    for row in RESOLVED {
+        let record = record_for(row.case, &records, row.path);
+        assert_record(row.case, &protected, row, record);
+    }
+}
 
 /// RULE: the same rule read over the ADDRESS instead of the request — a request is decided by the
 /// web ACL bound to the load balancer whose published address it was dialled at, and its record

@@ -135,7 +135,11 @@ async fn described_address(
 /// core binds its listeners on unless the operator names another address, on the port the
 /// authority itself names. So the port answered here is the port of this emulator's own socket,
 /// and dialling it is dialling the address the resolver gave.
-async fn resolved_loopback_port(case: &str, published: &str) -> u16 {
+///
+/// `pub(crate)` so a suite that drives the SAME step in front of something else — the web ACL a
+/// published address is protected by (`crate::web_acl_on_the_published_address`) — resolves a
+/// published value exactly the way this one does, rather than writing a second reading of it.
+pub(crate) async fn resolved_loopback_port(case: &str, published: &str) -> u16 {
     let answered = tokio::time::timeout(BUDGET, tokio::net::lookup_host(published))
         .await
         .unwrap_or_else(|_| panic!("case {case:?}: resolving {published:?} did not finish"))
