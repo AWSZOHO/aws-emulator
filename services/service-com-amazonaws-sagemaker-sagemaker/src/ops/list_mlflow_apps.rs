@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMlflowApps
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMlflowApps`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMlflowApps::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the MLflow apps this account holds in `crate::state`, filtered by
+//! the members the request carries (status, MLflow version, the creation-time bounds, the
+//! account-default status and the Domain an app is the default for), sorted by the
+//! requested key and order, and paged by `MaxResults`/`NextToken`. Every summary carries
+//! the same stored values `DescribeMlflowApp` replays — the `MlflowVersion` included — so
+//! the listing and the read agree. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -140,6 +137,19 @@ impl<Eng> ListMlflowApps<Eng> {
     }
 }
 
+/// `MaxResults`' default for this listing, applied when the caller sends none. The member
+/// documents no default of its own ("The maximum number of MLflow Apps to list."), so this
+/// is the default every listing of this service applies, with [`crate::state::MAX_PAGE_SIZE`]
+/// capping the page above it.
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
+/// `SortMlflowAppBy`'s non-default members, matched by name so the sort key is never
+/// chosen by comparing a bare literal. The accepted value SET is the generated
+/// [`SORT_MLFLOW_APP_BY_VALUES`], so a refusal stays in step with the model.
+const SORT_BY_NAME: &str = "Name";
+/// See [`SORT_BY_NAME`].
+const SORT_BY_STATUS: &str = "Status";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListMlflowApps<Eng>
 {
@@ -157,18 +167,200 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMlflowApps` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMlflowAppsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMlflowApps"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // Every accepted set is the generated member list of the modelled enum, so a
+        // refusal cannot drift from the model. The two filters are enums too: a value
+        // outside one selects nothing at AWS, so it is refused rather than answered with a
+        // page the filter never applied to.
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_BY);
+        if !SORT_MLFLOW_APP_BY_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                SORT_MLFLOW_APP_BY_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        if let Some(refusal) = input
+            .status
+            .as_deref()
+            .and_then(|status| {
+                crate::service::validation::enum_member_refusal(
+                    "Status",
+                    status,
+                    MLFLOW_APP_STATUS_VALUES,
+                )
+            })
+            .or_else(|| {
+                input.account_default_status.as_deref().and_then(|status| {
+                    crate::service::validation::enum_member_refusal(
+                        "AccountDefaultStatus",
+                        status,
+                        ACCOUNT_DEFAULT_STATUS_VALUES,
+                    )
+                })
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+
+        // Both creation-time bounds are inclusive, as the member docs state them ("only
+        // list MLflow Apps created after a specific date and time" taken on the instant
+        // itself), so a bound copied out of a prior response's `CreationTime` still selects
+        // the app carrying it.
+        let created_after = input.created_after.map(crate::state::timestamp_key);
+        let created_before = input.created_before.map(crate::state::timestamp_key);
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // The only write this reporting call makes: the status moves the clock already
+        // owed. Each was due at the app's stored instant whether or not anybody listed the
+        // apps, so no caller's read changes what a later one sees.
+        let mut settled: Vec<String> = Vec::new();
+        for app in store.mlflow_apps.values_mut() {
+            if app.settle_status(now) {
+                settled.push(app.arn.clone());
+            }
+        }
+        for arn in &settled {
+            // Each transition is a state change, so it leaves the same record a create
+            // does rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+
+        // The summaries are built here, so the store guard is released before the response
+        // is. Each one carries the values the record holds — the same ones
+        // `DescribeMlflowApp` replays — rather than anything this call computed.
+        let mut listed: Vec<(::std::time::SystemTime, String, MlflowAppSummary)> = store
+            .mlflow_apps
+            .values()
+            .filter(|app| {
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|status| app.status == status)
+            })
+            .filter(|app| {
+                input
+                    .mlflow_version
+                    .as_deref()
+                    .is_none_or(|version| app.mlflow_version == version)
+            })
+            .filter(|app| {
+                // "Filter for MLflow Apps with the specified AccountDefaultStatus": an app
+                // that declared none carries no such status, so no value of the filter
+                // selects it.
+                input.account_default_status.as_deref().is_none_or(|status| {
+                    app.account_default_status.as_deref() == Some(status)
+                })
+            })
+            .filter(|app| {
+                // "Filter for MLflow Apps with the specified default SageMaker Domain ID":
+                // the app is selected when that Domain is one of the Domains it is the
+                // default for.
+                input.default_for_domain_id.as_deref().is_none_or(|domain| {
+                    app.default_domain_id_list
+                        .as_deref()
+                        .is_some_and(|domains| domains.iter().any(|held| held == domain))
+                })
+            })
+            .filter(|app| {
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(app.creation_time));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+            })
+            .map(|app| {
+                (
+                    app.creation_time,
+                    app.arn.clone(),
+                    MlflowAppSummary {
+                        arn: Some(app.arn.clone()),
+                        name: Some(app.name.clone()),
+                        status: Some(app.status.clone()),
+                        creation_time: Some(crate::state::timestamp(app.creation_time)),
+                        last_modified_time: Some(crate::state::timestamp(app.last_modified_time)),
+                        // The MLflow release the app runs, as the record holds it: the
+                        // listing reports the very value the describe does, so a client
+                        // filtering by version reads back what it filtered on.
+                        mlflow_version: Some(app.mlflow_version.clone()),
+                    },
+                )
+            })
+            .collect();
+        drop(store);
+
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays the app's own ARN
+        // ascending in both directions, so two apps sharing a sort key keep one order
+        // whichever way the page is sorted — and a `NextToken` resolved against a freshly
+        // computed result set lands on the same boundary.
+        listed.sort_by(|left, right| {
+            let by_key = match sort_by {
+                SORT_BY_NAME => left.2.name.cmp(&right.2.name),
+                SORT_BY_STATUS => left.2.status.cmp(&right.2.status),
+                // The only remaining member is `CreationTime`, this listing's documented
+                // default order key.
+                _ => left.0.cmp(&right.0),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.1.cmp(&right.1))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|arn| listed.iter().position(|app| app.1 == arn))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+        let start = start.min(listed.len());
+
+        // `MaxResults` caps the page, and so does the service's own ceiling: one call can
+        // never serialise the whole store. The token below is emitted whenever anything is
+        // left, so a paginating client walks the full result set exactly once either way.
+        let page_size = input
+            .max_results
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, crate::state::MAX_PAGE_SIZE)
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(listed.len());
+
+        let next_token = match listed.get(end.saturating_sub(1)) {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end > start && end < listed.len() => {
+                Some(crate::state::encode_page_token(&last.1))
+            }
+            _ => None,
+        };
+
+        Ok(ListMlflowAppsOutput {
+            // The member reports what the account holds, so a store with nothing matching
+            // reports the EMPTY list rather than a missing member.
+            summaries: Some(
+                listed
+                    .drain(start..end)
+                    .map(|(_, _, summary)| summary)
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

@@ -122,13 +122,13 @@ struct Row {
 }
 
 /// RULE: `UpdateAction` replaces the description and the status the request carries,
-/// replaces the whole property map when it carries `Properties` ("the new list of
-/// properties. Overwrites the current property list" — smithy_query
-/// doc=UpdateActionRequest$Properties), then drops the keys `PropertiesToRemove` names.
+/// MERGES the keys `Properties` states into the stored property map, then drops the keys
+/// `PropertiesToRemove` names — so a key the request mentions in neither member survives
+/// the update.
 #[tokio::test]
 async fn update_action_applies_the_members_the_request_carries() {
     // Rows differ along which members the update carries, the direction of the property
-    // change (add, replace, prune, no-op), the entry count — including the modelled upper
+    // change (add, overwrite, prune, no-op), the entry count — including the modelled upper
     // bound of 30 — and the `ActionStatus` member sent.
     let thirty = properties_of(30);
     let rows = vec![
@@ -173,10 +173,10 @@ async fn update_action_applies_the_members_the_request_carries() {
             }),
         },
         Row {
-            case: "properties-overwrite-rather-than-merge",
+            case: "supplied-properties-merge-into-the-stored-ones",
             created: json!({ "Properties": { "a": "1", "b": "2" } }),
             update: json!({ "Properties": { "c": "3" } }),
-            expected: json!({ "Properties": { "c": "3" } }),
+            expected: json!({ "Properties": { "a": "1", "b": "2", "c": "3" } }),
         },
         Row {
             case: "properties-to-remove-prunes-a-subset",
@@ -185,10 +185,10 @@ async fn update_action_applies_the_members_the_request_carries() {
             expected: json!({ "Properties": { "a": "1", "c": "3" } }),
         },
         Row {
-            case: "the-overwrite-happens-before-the-removal",
+            case: "the-merge-happens-before-the-removal",
             created: json!({ "Properties": { "a": "1" } }),
             update: json!({ "Properties": { "x": "9", "y": "8" }, "PropertiesToRemove": ["x"] }),
-            expected: json!({ "Properties": { "y": "8" } }),
+            expected: json!({ "Properties": { "a": "1", "y": "8" } }),
         },
         Row {
             case: "removing-from-an-action-that-holds-no-properties-leaves-it-empty",
@@ -198,7 +198,7 @@ async fn update_action_applies_the_members_the_request_carries() {
         },
         Row {
             case: "properties-at-the-modelled-maximum-entry-count",
-            created: json!({ "Properties": { "a": "1" } }),
+            created: json!({}),
             update: json!({ "Properties": thirty.clone() }),
             expected: json!({ "Properties": thirty.clone() }),
         },
@@ -675,9 +675,9 @@ async fn updating_a_configuration_that_does_not_exist_is_refused() {
             // `ResourceLimitExceeded` alone), so the refusal is the validation channel.
             "ValidationException",
             format!(
-                "Could not find notebook instance lifecycle configuration \
-                 \"arn:aws:sagemaker:us-east-1:{ACCOUNT}:notebook-instance-lifecycle-config/\
-                 absent\"."
+                "Unable to update Notebook Instance Lifecycle Config \
+                 'arn:aws:sagemaker:us-east-1:{ACCOUNT}:notebook-instance-lifecycle-config/\
+                 absent'. (Details: Notebook Instance Lifecycle Config does not exist)"
             ),
         ),
     ];

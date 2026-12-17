@@ -11,7 +11,7 @@
 //! The tests assert RULES over a TABLE of inputs rather than one recorded call: the ARN
 //! form for every region and name shape; the create/describe round trip for every
 //! optional member; name-or-ARN resolution; the modelled `ResourceNotFound` for every
-//! reader and mutator of an absent context; and the documented overwrite/remove
+//! reader and mutator of an absent context; and the merge/remove
 //! semantics of `UpdateContext`'s `Properties` and `PropertiesToRemove`.
 
 use std::collections::BTreeMap;
@@ -496,15 +496,14 @@ type UpdateCase = (
     Option<&'static str>,
 );
 
-/// RULE: `UpdateContext` replaces the description when the request carries one, replaces
-/// the whole property map when it carries `Properties` ("the new list of properties.
-/// Overwrites the current property list" — smithy_query doc=UpdateContextRequest$Properties),
-/// then drops the keys named in `PropertiesToRemove`, and moves `LastModifiedTime` while
-/// leaving `CreationTime` where the create put it.
+/// RULE: `UpdateContext` replaces the description when the request carries one, MERGES the
+/// keys `Properties` states into the stored property map, then drops the keys named in
+/// `PropertiesToRemove` — so a key the request mentions in neither member survives — and
+/// moves `LastModifiedTime` while leaving `CreationTime` where the create put it.
 #[tokio::test]
-async fn update_context_overwrites_the_properties_and_removes_the_listed_keys() {
+async fn update_context_merges_the_properties_and_removes_the_listed_keys() {
     // Rows differ along which editing members the request carries, the direction of the
-    // property change (grow, shrink, replace, no-op) and the count — including the
+    // property change (grow, shrink, overwrite, no-op) and the count — including the
     // modelled upper bound of 30 entries.
     let thirty = properties(30);
     let cases: Vec<UpdateCase> = vec![
@@ -516,10 +515,10 @@ async fn update_context_overwrites_the_properties_and_removes_the_listed_keys() 
             Some("an edited description"),
         ),
         (
-            "properties-replace-the-whole-map",
+            "supplied-properties-merge-into-the-stored-map",
             json!({ "key0": "value0", "key1": "value1" }),
-            json!({ "Properties": { "fresh": "1" } }),
-            Some(json!({ "fresh": "1" })),
+            json!({ "Properties": { "fresh": "1", "key1": "rewritten" } }),
+            Some(json!({ "key0": "value0", "key1": "rewritten", "fresh": "1" })),
             Some("the original description"),
         ),
         (
@@ -551,10 +550,10 @@ async fn update_context_overwrites_the_properties_and_removes_the_listed_keys() 
             Some("the original description"),
         ),
         (
-            "the-overwrite-happens-before-the-removal",
+            "the-merge-happens-before-the-removal",
             json!({ "key0": "value0" }),
             json!({ "Properties": { "a": "1", "b": "2" }, "PropertiesToRemove": ["a"] }),
-            Some(json!({ "b": "2" })),
+            Some(json!({ "key0": "value0", "b": "2" })),
             Some("the original description"),
         ),
         (

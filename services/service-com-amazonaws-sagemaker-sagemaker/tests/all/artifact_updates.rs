@@ -8,7 +8,7 @@
 //! what these tests exercise is what a real SDK client gets.
 //!
 //! The tests assert RULES over a TABLE of inputs rather than one recorded call: the
-//! members an update applies (name, `Properties` replacing the stored map, then
+//! members an update applies (name, `Properties` merging into the stored map, then
 //! `PropertiesToRemove` pruning it) read back through `DescribeArtifact`; the
 //! `LastModifiedTime` a mutation moves; the modelled `ResourceNotFound` for an ARN
 //! nothing holds, a deleted artifact's among them; and the refusals that leave the
@@ -189,7 +189,7 @@ async fn update_artifact_applies_the_members_the_request_carries_and_leaves_the_
 
     let long_name = name_of_len(120);
     // Rows differ along what the rule generalises over: which members the update carries,
-    // the shape of the property map it sends (absent, empty, replacing, pruned, 30 entries
+    // the shape of the property map it sends (absent, empty, merging, pruned, 30 entries
     // — the modelled maximum), whether a pruned key is even present, and the length of
     // the new name.
     let rows = vec![
@@ -208,11 +208,11 @@ async fn update_artifact_applies_the_members_the_request_carries_and_leaves_the_
             expected_properties: json!({}),
         },
         Applied {
-            case: "properties-overwrite-rather-than-merge",
+            case: "supplied-properties-merge-into-the-stored-ones",
             created_properties: Some(json!({ "stage": "raw", "keep": "yes" })),
             update: json!({ "Properties": { "stage": "curated" } }),
-            expected_name: "properties-overwrite-rather-than-merge".to_string(),
-            expected_properties: json!({ "stage": "curated" }),
+            expected_name: "supplied-properties-merge-into-the-stored-ones".to_string(),
+            expected_properties: json!({ "stage": "curated", "keep": "yes" }),
         },
         Applied {
             case: "properties-to-remove-prunes-a-subset",
@@ -222,11 +222,11 @@ async fn update_artifact_applies_the_members_the_request_carries_and_leaves_the_
             expected_properties: json!({ "a": "1", "c": "3" }),
         },
         Applied {
-            case: "properties-to-remove-applies-to-the-new-map",
+            case: "properties-to-remove-applies-to-the-merged-map",
             created_properties: Some(json!({ "a": "1" })),
             update: json!({ "Properties": { "x": "9", "y": "8" }, "PropertiesToRemove": ["x"] }),
-            expected_name: "properties-to-remove-applies-to-the-new-map".to_string(),
-            expected_properties: json!({ "y": "8" }),
+            expected_name: "properties-to-remove-applies-to-the-merged-map".to_string(),
+            expected_properties: json!({ "a": "1", "y": "8" }),
         },
         Applied {
             case: "properties-to-remove-of-a-key-not-present",
@@ -243,15 +243,15 @@ async fn update_artifact_applies_the_members_the_request_carries_and_leaves_the_
             expected_properties: json!({}),
         },
         Applied {
-            case: "properties-replaced-by-the-empty-map",
+            case: "an-empty-property-map-changes-nothing",
             created_properties: Some(json!({ "a": "1" })),
             update: json!({ "Properties": {} }),
-            expected_name: "properties-replaced-by-the-empty-map".to_string(),
-            expected_properties: json!({}),
+            expected_name: "an-empty-property-map-changes-nothing".to_string(),
+            expected_properties: json!({ "a": "1" }),
         },
         Applied {
             case: "properties-at-the-modelled-maximum-entry-count",
-            created_properties: Some(json!({ "a": "1" })),
+            created_properties: None,
             update: json!({ "Properties": properties_of(30) }),
             expected_name: "properties-at-the-modelled-maximum-entry-count".to_string(),
             expected_properties: properties_of(30),
@@ -261,7 +261,7 @@ async fn update_artifact_applies_the_members_the_request_carries_and_leaves_the_
             created_properties: Some(json!({ "a": "1" })),
             update: json!({ "ArtifactName": "renamed-and-repropertied", "Properties": { "b": "2" } }),
             expected_name: "renamed-and-repropertied".to_string(),
-            expected_properties: json!({ "b": "2" }),
+            expected_properties: json!({ "a": "1", "b": "2" }),
         },
         Applied {
             case: "no-member-beyond-the-arn",

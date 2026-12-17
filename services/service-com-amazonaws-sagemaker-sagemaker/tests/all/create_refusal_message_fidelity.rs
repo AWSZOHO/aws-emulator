@@ -597,22 +597,30 @@ async fn an_unresolvable_reference_quotes_the_identifier_the_request_submitted()
         );
     }
 
-    // The SAME rule on the other create that resolves these two hosting references, so
-    // the sentence is pinned per RULE rather than per operation. Rows differ along the
-    // reference member (`InputConfig.ModelName`, `InputConfig.Endpoints[].EndpointName`),
-    // the job type, and the identifier's shape.
+    // The SAME inner sentence on the other create that resolves these two hosting
+    // references: the identifier is quoted the same way whichever operation resolves it.
+    // The recommender reaches its model reference through a describe-model preflight, so
+    // the model rows carry that preflight's wrapper around the inner sentence while the
+    // endpoint row does not. Rows differ along the reference member
+    // (`InputConfig.ModelName`, `InputConfig.Endpoints[].EndpointName`), the job type, and
+    // the identifier's shape.
     let job_rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "recommendations-job-missing-model",
             "Default",
             json!({ "ModelName": "absent-ranker" }),
-            "Could not find model \"absent-ranker\".".to_string(),
+            "Failed to describe model due to validation failure with following error: \
+             Could not find model \"absent-ranker\"."
+                .to_string(),
         ),
         (
             "recommendations-job-missing-model-at-the-modelled-maximum",
             "Advanced",
             json!({ "ModelName": long_name }),
-            format!("Could not find model \"{long_name}\"."),
+            format!(
+                "Failed to describe model due to validation failure with following error: \
+                 Could not find model \"{long_name}\"."
+            ),
         ),
         (
             "recommendations-job-missing-endpoint",

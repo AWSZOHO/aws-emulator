@@ -1494,6 +1494,11 @@ pub use lineage_context::*;
 pub mod lineage_group;
 pub use lineage_group::*;
 
+/// How every lineage entity's update applies its `Properties` / `PropertiesToRemove`
+/// pair: see `state/lineage_properties.rs`.
+pub mod lineage_properties;
+pub use lineage_properties::*;
+
 /// The lineage-GRAPH slice — one lineage entity as a VERTEX of the graph the associations
 /// join: see `state/lineage_vertex.rs`.
 pub mod lineage_vertex;
@@ -2740,19 +2745,76 @@ pub const NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_QUOTA: usize = 1_000;
 pub const NOTEBOOK_LIFECYCLE_CONFIG_ARN_KIND: &str = "notebook-instance-lifecycle-config";
 
 /// How this service states a notebook instance lifecycle configuration name no record is
-/// stored under: the `Could not find <kind> "<arn>".` sentence this family refuses a
-/// missing resource with, over the ARN the requested name resolves to in the Region the
-/// request signed for.
+/// stored under: the describe this family reports every such failure through, naming the
+/// ARN the requested name resolves to in the Region the request signed for in SINGLE
+/// quotes, then the `(Details: …)` clause that states WHICH describe failure it was — the
+/// configuration is not there.
 ///
-/// Stated once so the reader and the update that resolve the same name — neither of which
+/// Stated once so the reader and the delete that resolve the same name — neither of which
 /// models a not-found error of its own, so both refuse with a `ValidationException` — word
-/// the one fact the same way.
+/// the one fact the same way, and so a caller discriminating "the configuration is gone"
+/// from any other describe failure reads the same clause whichever call it made. The call
+/// that CHANGES such a configuration states the same fact about its own action
+/// ([`notebook_instance_lifecycle_config_not_updated`]).
 pub fn notebook_instance_lifecycle_config_not_found(region: &str, name: &str) -> String {
-    format!(
-        "Could not find notebook instance lifecycle configuration \"{}\".",
-        resource_arn(region, NOTEBOOK_LIFECYCLE_CONFIG_ARN_KIND, name)
+    notebook_instance_lifecycle_config_missing(
+        NOTEBOOK_LIFECYCLE_CONFIG_DESCRIBE,
+        region,
+        name,
+        DETAILS_CLOSED_BY_A_PERIOD,
     )
 }
+
+/// How `UpdateNotebookInstanceLifecycleConfig` states the same fact: the ACTION a refusal
+/// names is the call's own, so the change that could not be made reports the change rather
+/// than a describe nobody asked for.
+///
+/// The `(Details: …)` clause of this one carries NO closing period, as recorded SageMaker
+/// responses word it on this path — the only difference from the describe's sentence.
+pub fn notebook_instance_lifecycle_config_not_updated(region: &str, name: &str) -> String {
+    notebook_instance_lifecycle_config_missing(
+        NOTEBOOK_LIFECYCLE_CONFIG_UPDATE,
+        region,
+        name,
+        DETAILS_CLOSED_BARE,
+    )
+}
+
+/// The one sentence behind both wordings above: the action that could not be completed,
+/// the configuration's ARN in single quotes, and the `(Details: …)` clause naming the
+/// configuration as absent.
+fn notebook_instance_lifecycle_config_missing(
+    action: &str,
+    region: &str,
+    name: &str,
+    details_closing: &str,
+) -> String {
+    format!(
+        "Unable to {action} {subject} '{arn}'. (Details: {subject} does not \
+         exist{details_closing})",
+        subject = NOTEBOOK_LIFECYCLE_CONFIG_SUBJECT,
+        arn = resource_arn(region, NOTEBOOK_LIFECYCLE_CONFIG_ARN_KIND, name)
+    )
+}
+
+/// The action a read of a notebook instance lifecycle configuration could not complete, as
+/// its refusal names it: the describe every reporting call of this family reports through.
+const NOTEBOOK_LIFECYCLE_CONFIG_DESCRIBE: &str = "describe";
+
+/// The action the CHANGE of one could not complete, as its own refusal names it.
+const NOTEBOOK_LIFECYCLE_CONFIG_UPDATE: &str = "update";
+
+/// The `(Details: …)` clause closed by a period, as the describe wording spells it.
+const DETAILS_CLOSED_BY_A_PERIOD: &str = ".";
+
+/// The `(Details: …)` clause closed by nothing at all, as the update wording spells it.
+const DETAILS_CLOSED_BARE: &str = "";
+
+/// How this service NAMES a notebook instance lifecycle configuration in the sentence
+/// above: the resource as the service spells it in that refusal, used for both the subject
+/// of the describe and the subject of the `(Details: …)` clause so the one resource is
+/// named the one way.
+const NOTEBOOK_LIFECYCLE_CONFIG_SUBJECT: &str = "Notebook Instance Lifecycle Config";
 
 /// A notebook instance lifecycle configuration created by
 /// `CreateNotebookInstanceLifecycleConfig`, as `DescribeNotebookInstanceLifecycleConfig`
@@ -4099,6 +4161,18 @@ pub fn could_not_find(kind: &str, identifier: &str) -> String {
 
 /// The kind label [`could_not_find`] names a model by.
 pub const MODEL_KIND_LABEL: &str = "model";
+
+/// How an operation that reaches its model reference through a DESCRIBE-MODEL preflight
+/// states that the describe failed: the preflight's own sentence, then the failure the
+/// describe answered ([`could_not_find`] over [`MODEL_KIND_LABEL`]).
+///
+/// The wrapper is what distinguishes a refusal raised while resolving the model from one
+/// the operation's own input validation raised, so a caller — or an operator reading a
+/// log — can tell which stage rejected the request. Operations that resolve a model
+/// reference directly answer the inner sentence alone.
+pub fn failed_to_describe_model(inner: &str) -> String {
+    format!("Failed to describe model due to validation failure with following error: {inner}")
+}
 
 /// The kind label [`could_not_find`] names an endpoint configuration by.
 pub const ENDPOINT_CONFIG_KIND_LABEL: &str = "endpoint configuration";

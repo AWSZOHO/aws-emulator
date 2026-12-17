@@ -9,7 +9,9 @@
 //!
 //! The RULE these tests assert, over a TABLE of inputs rather than one recorded call: an
 //! update APPLIES the members its request carries to the stored resource and leaves every
-//! other stored value alone, so the matching `Describe*` — and the `ListTrialComponents`
+//! other stored value alone — except `UpdateTrialComponent`'s `Status`, which the update
+//! SETS rather than patches, so an update carrying none leaves the component with no
+//! status — so the matching `Describe*` — and the `ListTrialComponents`
 //! projection that reads the same record — reports the updated values, and the resource's
 //! `LastModifiedTime`/`LastModifiedBy` move with the call. A name no resource is stored
 //! under is refused with the modelled `ResourceNotFound` and writes nothing.
@@ -402,8 +404,10 @@ async fn update_trial_applies_the_display_name_and_leaves_the_rest() {
     }
 }
 
-/// RULE: `UpdateTrialComponent` replaces the status, the display name and the two instants
-/// the request carries, UPSERTS the entries its keyed collections carry ("existing input
+/// RULE: `UpdateTrialComponent` replaces the display name and the two instants the request
+/// carries, SETS the component's status to the one the request states (see
+/// `update_trial_component_status_is_set_not_patched` for the update that states none),
+/// UPSERTS the entries its keyed collections carry ("existing input
 /// artifacts are replaced if the trial component is updated with an identical input
 /// artifact key" — smithy_query doc=UpdateTrialComponentRequest$InputArtifacts) and then
 /// drops the keys its removal lists name.
@@ -517,16 +521,17 @@ async fn update_trial_component_applies_each_member_the_request_carries() {
             expected: json!({ "StartTime": 1_700_000_500.0, "EndTime": 1_700_007_200.0 }),
         },
         Row {
-            case: "an-update-carrying-no-editable-member-changes-no-value",
+            case: "an-update-carrying-no-editable-member-changes-no-patched-value",
+            // No `Status` is seeded here: `Status` is the one member this update SETS
+            // rather than patches, so an update carrying none clears it — the rule
+            // `update_trial_component_status_is_set_not_patched` asserts.
             created: json!({
                 "DisplayName": "Initial",
-                "Status": { "PrimaryStatus": "InProgress" },
                 "Parameters": { "epochs": { "NumberValue": 10.0 } },
             }),
             update: json!({}),
             expected: json!({
                 "DisplayName": "Initial",
-                "Status": { "PrimaryStatus": "InProgress" },
                 "Parameters": { "epochs": { "NumberValue": 10.0 } },
             }),
         },
@@ -918,6 +923,104 @@ async fn an_update_cannot_grow_a_component_collection_past_its_modelled_maximum(
                 .map(Map::len),
             Some(*maximum),
             "case {case:?}: {member} must still hold {maximum} entries, got {described:?}"
+        );
+    }
+}
+
+/// RULE: `UpdateTrialComponent`'s `Status` is SET by the update rather than patched by it —
+/// "the new status of the component" is the status the component has after the call — so an
+/// update that states a status replaces the stored one whole, and an update that states
+/// none leaves the component with no status at all, which the reader then reports by
+/// omitting the member. The other optional members (`DisplayName`, `StartTime`, `EndTime`)
+/// are patched: an absent one leaves the stored value as it was.
+#[tokio::test]
+async fn update_trial_component_status_is_set_not_patched() {
+    // Rows differ along what the rule generalises over: the status the create stored (a
+    // primary status alone, one with a message, none at all), the status the update states
+    // (one with a message, one without, none), and the other members the update carries
+    // beside it — which must be unaffected either way.
+    let cases: Vec<(&str, Value, Value, Option<Value>)> = vec![
+        (
+            "an-update-without-status-clears-the-stored-one",
+            json!({ "Status": { "PrimaryStatus": "InProgress" } }),
+            json!({ "Parameters": { "epochs": { "NumberValue": 3.0 } } }),
+            None,
+        ),
+        (
+            "an-update-without-status-clears-a-status-carrying-a-message",
+            json!({ "Status": { "PrimaryStatus": "InProgress", "Message": "running" } }),
+            json!({ "OutputArtifacts": { "model": { "Value": "s3://bucket/model" } } }),
+            None,
+        ),
+        (
+            "an-update-carrying-nothing-at-all-clears-it-too",
+            json!({ "Status": { "PrimaryStatus": "Stopping" } }),
+            json!({}),
+            None,
+        ),
+        (
+            "an-update-that-states-a-status-sets-it",
+            json!({ "Status": { "PrimaryStatus": "InProgress" } }),
+            json!({ "Status": { "PrimaryStatus": "Completed", "Message": "finished cleanly" } }),
+            Some(json!({ "PrimaryStatus": "Completed", "Message": "finished cleanly" })),
+        ),
+        (
+            "a-status-replaces-the-stored-one-whole",
+            json!({ "Status": { "PrimaryStatus": "InProgress", "Message": "running" } }),
+            json!({ "Status": { "PrimaryStatus": "Failed" } }),
+            Some(json!({ "PrimaryStatus": "Failed" })),
+        ),
+        (
+            "a-component-created-without-a-status-still-has-none",
+            json!({}),
+            json!({ "DisplayName": "Renamed" }),
+            None,
+        ),
+        (
+            "a-component-created-without-a-status-takes-the-one-an-update-states",
+            json!({}),
+            json!({ "Status": { "PrimaryStatus": "InProgress" } }),
+            Some(json!({ "PrimaryStatus": "InProgress" })),
+        ),
+    ];
+
+    for (case, created, update, expected_status) in &cases {
+        let emulator = Emulator::new();
+        let mut body = json!({ "TrialComponentName": case, "DisplayName": "Initial" });
+        for (key, value) in created.as_object().expect("an object of members") {
+            body[key] = value.clone();
+        }
+        emulator.ok("CreateTrialComponent", &body).await;
+
+        let mut request = update
+            .as_object()
+            .expect("every row's update body is an object")
+            .clone();
+        request.insert("TrialComponentName".to_string(), json!(case));
+        emulator
+            .ok("UpdateTrialComponent", &Value::Object(request))
+            .await;
+
+        let described = emulator
+            .ok(
+                "DescribeTrialComponent",
+                &json!({ "TrialComponentName": case }),
+            )
+            .await;
+        assert_eq!(
+            described.get("Status"),
+            expected_status.as_ref(),
+            "case {case:?}: the Status after the update, got {described:?}"
+        );
+        // A member the update patches rather than sets is untouched by all of this.
+        let expected_display_name = update
+            .get("DisplayName")
+            .and_then(Value::as_str)
+            .unwrap_or("Initial");
+        assert_eq!(
+            described.get("DisplayName").and_then(Value::as_str),
+            Some(expected_display_name),
+            "case {case:?}: DisplayName is patched, not cleared, got {described:?}"
         );
     }
 }

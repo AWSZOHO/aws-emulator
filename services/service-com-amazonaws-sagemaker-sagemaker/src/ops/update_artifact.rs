@@ -208,23 +208,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found());
         };
 
+        // The last refusal, decided BEFORE any member is applied so a refused update leaves
+        // the stored artifact exactly as it was: the map the artifact would end up HOLDING
+        // is bounded, because a merge the modelled per-request bound alone would let a
+        // caller repeat without end ([`crate::state::property_update_refusal`]).
+        if let Some(refusal) = crate::state::property_update_refusal(
+            &artifact.properties,
+            input.properties.as_ref(),
+            crate::state::ARTIFACT_ENTITY,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         if let Some(name) = input.artifact_name {
             artifact.name = Some(name);
         }
-        // `Properties` is documented as "the new list of properties. Overwrites the current
-        // property list" (smithy_query doc=UpdateArtifactRequest$Properties), so a supplied
-        // map REPLACES the stored one rather than merging into it — and `PropertiesToRemove`
-        // is then applied to whatever map is in force, which is how a caller drops keys
-        // without restating the ones it keeps. A key named by both is therefore removed,
-        // with no order to guess at.
-        if let Some(properties) = input.properties {
-            artifact.properties = properties.into_iter().collect();
-        }
-        if let Some(to_remove) = input.properties_to_remove {
-            for key in to_remove {
-                artifact.properties.remove(&key);
-            }
-        }
+        // `Properties` and `PropertiesToRemove` stand side by side in one request, so the
+        // supplied map states the keys this call is WRITING rather than the artifact's
+        // whole property list: supplied keys are inserted or overwritten, named keys are
+        // removed, and a key the request mentions in neither member is left exactly as it
+        // was. One rule for every lineage entity
+        // ([`crate::state::apply_property_update`]).
+        crate::state::apply_property_update(
+            &mut artifact.properties,
+            input.properties,
+            input.properties_to_remove,
+        );
         // This call is a mutation, so the artifact's `LastModifiedTime` moves to now even
         // when the request carried no member that changed a value.
         artifact.last_modified_time = ::std::time::SystemTime::now();

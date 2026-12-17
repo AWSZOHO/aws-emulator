@@ -2,7 +2,7 @@
 
 //! @op UpdateAction
 //! IMPLEMENTED: applies the members the request carries to the action stored in
-//! `crate::state` — the description, the status, the property map it overwrites and the
+//! `crate::state` — the description, the status, the property keys it writes and the
 //! keys it prunes — moves its `LastModifiedTime`, and refuses an `ActionName` nothing is
 //! stored under with the modelled `ResourceNotFound`. This is the ONLY file to touch for
 //! this operation.
@@ -10,7 +10,7 @@
 //! The modelled `ConflictException` is UNREACHABLE here by design, not by omission: it
 //! reports a conflict in modifying a SageMaker entity, and nothing this emulator stores
 //! makes an action non-modifiable (no managed or service-owned actions are minted), while
-//! `Properties` overwriting the map before `PropertiesToRemove` prunes it leaves no
+//! `Properties` being merged into the map before `PropertiesToRemove` prunes it leaves no
 //! contradictory request to arbitrate. An operation whose model declares an error it never
 //! raises is correct; the variant stays on the generated enum for when such an action
 //! exists.
@@ -177,6 +177,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Every refusal is decided BEFORE any member is applied, so a refused update leaves
+        // the stored action exactly as it was: the map the action would end up HOLDING is
+        // bounded, because a merge the modelled per-request bound alone would let a caller
+        // repeat without end ([`crate::state::property_update_refusal`]).
+        if let Some(refusal) = crate::state::property_update_refusal(
+            &action.properties,
+            input.properties.as_ref(),
+            crate::state::ACTION_ENTITY,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+
         // Only the members the request CARRIES are applied: an absent member leaves the
         // stored value exactly as it was.
         if let Some(description) = input.description {
@@ -188,20 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(status) = input.status {
             action.status = Some(status);
         }
-        // `Properties` is documented as "the new list of properties. Overwrites the current
-        // property list" (smithy_query doc=UpdateActionRequest$Properties), so a supplied
-        // map REPLACES the stored one rather than merging into it — and `PropertiesToRemove`
-        // is then applied to whatever map is in force, which is how a caller drops keys
-        // without restating the ones it keeps. A key named by both is therefore removed,
-        // with no order to guess at.
-        if let Some(properties) = input.properties {
-            action.properties = properties.into_iter().collect();
-        }
-        if let Some(to_remove) = input.properties_to_remove {
-            for key in to_remove {
-                action.properties.remove(&key);
-            }
-        }
+        // `Properties` and `PropertiesToRemove` stand side by side in one request, so the
+        // supplied map states the keys this call is WRITING rather than the action's whole
+        // property list: supplied keys are inserted or overwritten, named keys are
+        // removed, and a key the request mentions in neither member is left exactly as it
+        // was. One rule for every lineage entity
+        // ([`crate::state::apply_property_update`]).
+        crate::state::apply_property_update(
+            &mut action.properties,
+            input.properties,
+            input.properties_to_remove,
+        );
         // This call is a mutation, so the action's `LastModifiedTime` moves to now even
         // when the request carried no member that changed a value.
         action.last_modified_time = ::std::time::SystemTime::now();

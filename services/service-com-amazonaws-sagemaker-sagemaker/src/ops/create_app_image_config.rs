@@ -159,6 +159,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
 
         let mut store = state.lock();
+        // The `DefaultUid`/`DefaultGid` pair an app image's file system may be mounted
+        // under is a documented rule the modelled ranges cannot express, so it is read
+        // here, before anything is stored: a configuration AWS would never hold is refused
+        // rather than persisted ([`crate::service::validation`]).
+        if let Some(refusal) = crate::service::validation::app_image_file_system_refusal(
+            input.kernel_gateway_image_config.as_ref(),
+            input.jupyter_lab_app_image_config.as_ref(),
+            input.code_editor_app_image_config.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         // `AppImageConfigName` is documented "unique to your account", so a name already
         // taken is refused and the stored record left exactly as it was — never
         // overwritten, which would hand back a 200 for a configuration the caller did not

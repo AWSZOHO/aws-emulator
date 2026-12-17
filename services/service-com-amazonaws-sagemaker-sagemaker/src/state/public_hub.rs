@@ -113,14 +113,19 @@ pub fn referenced_public_content_arn(content: &HubContent) -> Option<String> {
 
 /// The catalogue entry the public hub publishes for `model`, and the key the hub-content
 /// store holds it under — or `None` when `hub_name` is not the hub Amazon Web Services
-/// publishes, or when `min_version` is a floor above the published version.
+/// publishes.
 ///
-/// The published version is [`HUB_CONTENT_FIRST_VERSION`]: the catalogue entry this
-/// emulator publishes has had no later revision, so a reference to it resolves to the
-/// first released revision of the model. A caller that insists on a HIGHER version
-/// (`MinVersion`, "the minimum version of the hub content to reference") therefore names
-/// a version the catalogue does not publish, which resolves to nothing — the same answer
-/// a floor above every stored version of a private content gets.
+/// The published version is the revision the request ADDRESSES: [`HUB_CONTENT_FIRST_VERSION`]
+/// for a request that states no floor, and the floor itself for one that states a higher
+/// `MinVersion` ("the minimum version of the hub content to reference"). Amazon's catalogue
+/// publishes many revisions of a public model and this emulator holds no copy of it, so the
+/// revision it materialises is the one the caller asked for rather than a single revision
+/// every caller has to accept: a floor no entry satisfies would otherwise refuse every
+/// reference to a public model whose published revisions have moved past `1.0.0`.
+///
+/// The version is rendered from the floor's own dotted COMPONENTS rather than from its
+/// text, so what is published is a `HubContentVersion` whatever spelling the floor arrived
+/// in.
 ///
 /// The entry is `Available` the instant it is published: nothing is imported, so the clock
 /// owes it no transition.
@@ -132,10 +137,15 @@ pub fn public_hub_publication(
     min_version: Option<(u32, u32, u32)>,
     now: SystemTime,
 ) -> Option<(HubContentKey, HubContent)> {
-    let version = HUB_CONTENT_FIRST_VERSION;
-    if !is_public_hub(hub_name) || min_version.is_some_and(|floor| version_key(version) < floor) {
+    if !is_public_hub(hub_name) {
         return None;
     }
+    let version = match min_version.filter(|floor| *floor > version_key(HUB_CONTENT_FIRST_VERSION))
+    {
+        Some((major, minor, patch)) => format!("{major}.{minor}.{patch}"),
+        None => HUB_CONTENT_FIRST_VERSION.to_string(),
+    };
+    let version = version.as_str();
     let document = public_hub_model_document(model, version);
     Some((
         HubContentKey {
@@ -250,21 +260,28 @@ mod tests {
         }
     }
 
-    /// RULE: a `MinVersion` floor above the published version resolves to nothing, and one
-    /// at or below it resolves to the published entry.
+    /// RULE: the published catalogue materialises the revision the request ADDRESSES — the
+    /// first released one when the request states no floor, and the floor itself when it
+    /// states a higher one — so no `MinVersion` a reference states resolves to nothing.
     #[test]
-    fn a_floor_above_the_published_version_publishes_nothing() {
-        // Rows: no floor, floors below / at / above the published first revision, and a
-        // floor whose dotted components order differently from its text.
-        let cases: [(&str, Option<&str>, bool); 6] = [
-            ("no-floor", None, true),
-            ("floor-below", Some("0.0.1"), true),
-            ("floor-at", Some(HUB_CONTENT_FIRST_VERSION), true),
-            ("floor-above", Some("1.0.1"), false),
-            ("floor-far-above", Some("9999.9999.9999"), false),
-            ("floor-ordered-by-components", Some("1.10.0"), false),
+    fn the_published_revision_is_the_one_the_request_addresses() {
+        // Rows: no floor, floors below / at / above the first released revision, a floor
+        // whose dotted components order differently from its text, and the greatest floor
+        // the member's `^\d{1,4}.\d{1,4}.\d{1,4}$` form spells.
+        let cases: [(&str, Option<&str>, &str); 7] = [
+            ("no-floor", None, HUB_CONTENT_FIRST_VERSION),
+            ("floor-below", Some("0.0.1"), HUB_CONTENT_FIRST_VERSION),
+            (
+                "floor-at",
+                Some(HUB_CONTENT_FIRST_VERSION),
+                HUB_CONTENT_FIRST_VERSION,
+            ),
+            ("floor-just-above", Some("1.0.1"), "1.0.1"),
+            ("floor-far-above", Some("9999.9999.9999"), "9999.9999.9999"),
+            ("floor-ordered-by-components", Some("1.10.0"), "1.10.0"),
+            ("floor-a-whole-major-above", Some("2.0.0"), "2.0.0"),
         ];
-        for (case, floor, published) in cases {
+        for (case, floor, expected) in cases {
             let publication = public_hub_publication(
                 "us-west-2",
                 PUBLIC_HUB_NAME,
@@ -272,11 +289,22 @@ mod tests {
                 floor.map(version_key),
                 SystemTime::UNIX_EPOCH,
             );
+            let (key, content) = publication.unwrap_or_else(|| {
+                panic!("case {case}: a floor of {floor:?} must still publish an entry")
+            });
             assert_eq!(
-                publication.is_some(),
-                published,
-                "case {case}: expected published={published} for floor {floor:?}, \
-                 got {publication:?}"
+                (content.version.as_str(), key.version_text.as_str()),
+                (expected, expected),
+                "case {case}: expected the entry at {expected}, got {content:?}"
+            );
+            assert_eq!(
+                key.version,
+                version_key(expected),
+                "case {case}: the store key orders by the published components, got {key:?}"
+            );
+            assert!(
+                content.arn.ends_with(&format!("/{expected}")),
+                "case {case}: the entry's ARN names the published revision, got {content:?}"
             );
         }
     }

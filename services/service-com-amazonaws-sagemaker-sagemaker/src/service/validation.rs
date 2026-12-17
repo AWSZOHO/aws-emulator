@@ -804,6 +804,76 @@ pub(crate) fn enum_member_refusal(
     })
 }
 
+/// The `DefaultUid`/`DefaultGid` pairs an app image's file system configuration may carry.
+///
+/// Both members are modelled as integers in `@range 0..65535` with defaults 1000 and 100
+/// (`smithy_query(query="shape",shape="FileSystemConfig")`), so the PAIRING is not
+/// expressible in the model: the documented rule (API_FileSystemConfig) admits only the
+/// default pair and the root pair, every other combination naming a POSIX identity the
+/// image cannot mount the user's home directory under.
+const ALLOWED_UID_GID_PAIRS: [(i32, i32); 2] = [(1000, 100), (0, 0)];
+
+/// The `DefaultUid` an app image's file system configuration carries when the request
+/// states none: the member's own modelled `@default`.
+const DEFAULT_UID: i32 = ALLOWED_UID_GID_PAIRS[0].0;
+
+/// The `DefaultGid` an app image's file system configuration carries when the request
+/// states none: the member's own modelled `@default`.
+const DEFAULT_GID: i32 = ALLOWED_UID_GID_PAIRS[0].1;
+
+/// How this service states a `FileSystemConfig` whose `DefaultUid`/`DefaultGid` pair it
+/// does not admit, or `None` for a pair it does.
+///
+/// The rule is a property of the SHAPE rather than of one operation, so every operation
+/// carrying a `FileSystemConfig` — inside any of the three app configurations
+/// `CreateAppImageConfig` and `UpdateAppImageConfig` take — refuses the same pair here
+/// rather than wording it twice. A member the request leaves out carries the default the
+/// model declares for it, which is what the stored configuration would then mount under,
+/// so the pair is read — and named — with those defaults filled in.
+pub(crate) fn file_system_config_refusal(
+    config: &crate::ops::types::FileSystemConfig,
+) -> Option<String> {
+    let uid = config.default_uid.unwrap_or(DEFAULT_UID);
+    let gid = config.default_gid.unwrap_or(DEFAULT_GID);
+    (!ALLOWED_UID_GID_PAIRS.contains(&(uid, gid))).then(|| {
+        format!(
+            "DefaultUid and DefaultGid have disallowed values [{uid}, {gid}], allowed \
+             values are [{}], and [{}].",
+            pair_as_stated(ALLOWED_UID_GID_PAIRS[0]),
+            pair_as_stated(ALLOWED_UID_GID_PAIRS[1]),
+        )
+    })
+}
+
+/// One admissible pair as the refusal above LISTS it: the two values comma-separated with
+/// no space, which is how the sentence states the pairs it allows (the offending pair it
+/// echoes carries the space).
+fn pair_as_stated((uid, gid): (i32, i32)) -> String {
+    format!("{uid},{gid}")
+}
+
+/// How this service states the first `FileSystemConfig` among an app image configuration's
+/// three app configurations whose `DefaultUid`/`DefaultGid` pair it does not admit, or
+/// `None` when every configuration the request carries is acceptable.
+///
+/// The three members (`KernelGatewayImageConfig`, `JupyterLabAppImageConfig`,
+/// `CodeEditorAppImageConfig`) each carry the same `FileSystemConfig` shape, so one call
+/// reads the rule over whichever of them a request states.
+pub(crate) fn app_image_file_system_refusal(
+    kernel_gateway: Option<&crate::ops::types::KernelGatewayImageConfig>,
+    jupyter_lab: Option<&crate::ops::types::JupyterLabAppImageConfig>,
+    code_editor: Option<&crate::ops::types::CodeEditorAppImageConfig>,
+) -> Option<String> {
+    [
+        kernel_gateway.and_then(|config| config.file_system_config.as_ref()),
+        jupyter_lab.and_then(|config| config.file_system_config.as_ref()),
+        code_editor.and_then(|config| config.file_system_config.as_ref()),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(file_system_config_refusal)
+}
+
 /// The `ValidationException` envelope around one clause this service stated itself.
 ///
 /// Spelled exactly as [`aws_smithy_schema_server::envelope`] spells a single-violation

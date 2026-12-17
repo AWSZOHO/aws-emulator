@@ -2,7 +2,8 @@
 
 //! Every lineage slice of this service's state under one name: the action
 //! ([`super::lineage_action`]), the context ([`super::lineage_context`]), the lineage
-//! group ([`super::lineage_group`]) and the associations that join those entities
+//! group ([`super::lineage_group`]), the property update every lineage entity's update
+//! applies ([`super::lineage_properties`]) and the associations that join those entities
 //! ([`super::lineage_association`], which also holds the entity kinds an association end
 //! can name) and the entity resolution a vertex of that graph is read through
 //! ([`super::lineage_vertex`]).
@@ -15,4 +16,5 @@ pub use super::lineage_action::*;
 pub use super::lineage_association::*;
 pub use super::lineage_context::*;
 pub use super::lineage_group::*;
+pub use super::lineage_properties::*;
 pub use super::lineage_vertex::*;

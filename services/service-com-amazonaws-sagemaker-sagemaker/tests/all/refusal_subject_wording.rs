@@ -262,11 +262,12 @@ async fn a_tag_refusal_words_the_owning_resource_familys_sentence() {
             kind: "notebook-instance-lifecycle-config",
             name: "absent-lifecycle-config",
             quoted: false,
-            entity: "notebook instance lifecycle configuration",
+            entity: "Notebook Instance Lifecycle Config",
             sentence: Some(|resource_arn| {
                 format!(
-                    "Could not find notebook instance lifecycle configuration \
-                     \"{resource_arn}\"."
+                    "Unable to describe Notebook Instance Lifecycle Config \
+                     '{resource_arn}'. (Details: Notebook Instance Lifecycle Config does \
+                     not exist.)"
                 )
             }),
         },

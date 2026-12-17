@@ -2,8 +2,9 @@
 
 //! @op UpdateTrialComponent
 //! IMPLEMENTED: applies the members the request carries to the trial component stored in
-//! `crate::state` — the display name, the status, the start and end instants, and the
-//! three keyed collections the request upserts into and prunes — moves its
+//! `crate::state` — the display name, the start and end instants, and the three keyed
+//! collections the request upserts into and prunes — SETS the component's status to the
+//! one the request states, which an update that states none clears, moves its
 //! `LastModifiedTime`/`LastModifiedBy`, and refuses a `TrialComponentName` nothing is
 //! stored under with the modelled `ResourceNotFound`. This is the ONLY file to touch for
 //! this operation.
@@ -296,11 +297,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(display_name) = input.display_name {
             component.display_name = display_name;
         }
-        // "The NEW status of the component": a supplied status replaces the stored one
-        // whole, both of its members with it, rather than being merged into it.
-        if let Some(status) = input.status {
-            component.status = Some(status);
-        }
+        // `Status` is the one member this update SETS rather than patches: "the new status
+        // of the component" is the status the component has after the call, so an update
+        // that states none leaves the component with no status at all and the reader then
+        // reports no `Status` member. (`DisplayName`, `StartTime` and `EndTime` are
+        // patched: an absent one leaves the stored value as it was.) A supplied status
+        // replaces the stored one whole, both of its members with it, rather than being
+        // merged into it.
+        component.status = input.status;
         if let Some(start_time) = input.start_time {
             component.start_time = Some(start_time);
         }

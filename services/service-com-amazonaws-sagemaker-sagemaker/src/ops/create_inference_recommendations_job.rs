@@ -253,9 +253,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // necessarily a name in this account and Region.
         if let Some(model_name) = &input.input_config.model_name {
             if !store.models.contains_key(model_name) {
-                return Err(refuse(crate::state::could_not_find(
-                    crate::state::MODEL_KIND_LABEL,
-                    model_name,
+                // The model reference is resolved by DESCRIBING the model, so the refusal
+                // is that describe's failure rather than this operation's own input
+                // validation: the inner sentence states what the describe could not find
+                // and the wrapper states which stage asked for it.
+                return Err(refuse(crate::state::failed_to_describe_model(
+                    &crate::state::could_not_find(crate::state::MODEL_KIND_LABEL, model_name),
                 )));
             }
         }

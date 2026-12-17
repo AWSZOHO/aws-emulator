@@ -45,8 +45,10 @@ const OTHER_HUB: &str = "OtherPublicHub";
 /// A hub of that namespace that neither AWS publishes nor the store holds anything for.
 const UNPUBLISHED_HUB: &str = "UnpublishedHub";
 
-/// The version the published catalogue entry of a public model carries: the first released
-/// revision ([`state::HUB_CONTENT_FIRST_VERSION`]).
+/// The version the published catalogue entry of a public model carries when the request
+/// states no `MinVersion` floor: the first released revision
+/// ([`state::HUB_CONTENT_FIRST_VERSION`]). A request that states a HIGHER floor is
+/// published at that floor instead.
 const PUBLISHED_VERSION: &str = state::HUB_CONTENT_FIRST_VERSION;
 
 /// The private hub every case adds its references to.
@@ -286,9 +288,11 @@ async fn unresolvable_hub_or_source_is_refused_and_records_nothing() {
     // ARN, both forms of the modelled `HubNameOrArn`), the source's hub (one of the `aws`
     // namespace that AWS does not publish and the store holds nothing for), the source's
     // name, a source stored under another `HubContentType` (the seeded notebook is a
-    // `Notebook`, and only a `Model` can be referenced), a `MinVersion` above every
-    // version of the source, and both at once — which is refused for the SOURCE, because
-    // that is what the service resolves first.
+    // `Notebook`, and only a `Model` can be referenced), a `MinVersion` above every stored
+    // version of a source hub the service does not publish, and both at once — which is
+    // refused for the SOURCE, because that is what the service resolves first. (A floor
+    // over the hub AWS DOES publish resolves at that floor instead, which
+    // `a_public_reference_resolves_at_the_min_version_it_asks_for` asserts.)
     let source_missing = "Requested source ARN does not exist.".to_string();
     let cases: Vec<(&str, Value, String)> = vec![
         (
@@ -349,7 +353,7 @@ async fn unresolvable_hub_or_source_is_refused_and_records_nothing() {
             "min-version-above-every-stored-version",
             reference_request(
                 PRIVATE_HUB,
-                &public_arn(PUBLIC_HUB, "alpha-model"),
+                &public_arn(OTHER_HUB, "alpha-model"),
                 json!({ "MinVersion": "9.0.0" }),
             ),
             source_missing.clone(),
@@ -666,23 +670,27 @@ async fn a_model_of_the_public_hub_resolves_with_nothing_seeded() {
     }
 }
 
-/// RULE: a reference resolves to the GREATEST version of the public model at or above
-/// `MinVersion`, so a floor at or below the published version resolves it and a floor above
-/// it resolves nothing at all.
+/// RULE: a reference to a model the public hub publishes resolves at the revision the
+/// request ADDRESSES — the first released one when it states no `MinVersion`, and the floor
+/// itself when it states a higher one — so the reference is created, read back and listed
+/// at that revision whatever floor the request states.
 #[tokio::test]
-async fn a_min_version_above_the_published_version_is_refused() {
-    // Rows differ along where the floor cuts: absent, below, exactly at, just above and far
-    // above the published version.
-    let cases: [(&str, Option<&str>, bool); 5] = [
-        ("no-floor", None, true),
-        ("floor-below", Some("0.0.1"), true),
-        ("floor-at", Some(PUBLISHED_VERSION), true),
-        ("floor-just-above", Some("1.0.1"), false),
-        ("floor-far-above", Some("2.0.0"), false),
+async fn a_public_reference_resolves_at_the_min_version_it_asks_for() {
+    // Rows differ along where the floor cuts: absent, below, exactly at, just above, a
+    // whole major above, and a floor whose dotted components order differently from its
+    // text (`1.10.0` is ABOVE `1.9.0`).
+    let cases: [(&str, Option<&str>, &str); 6] = [
+        ("no-floor", None, PUBLISHED_VERSION),
+        ("floor-below", Some("0.0.1"), PUBLISHED_VERSION),
+        ("floor-at", Some(PUBLISHED_VERSION), PUBLISHED_VERSION),
+        ("floor-just-above", Some("1.0.1"), "1.0.1"),
+        ("floor-a-major-above", Some("2.0.0"), "2.0.0"),
+        ("floor-ordered-by-components", Some("1.10.0"), "1.10.0"),
     ];
 
-    for (case, floor, resolves) in cases {
+    for (case, floor, expected_version) in cases {
         let emulator = emulator_with_private_hub().await;
+        let source = public_arn(PUBLIC_HUB, "autogluon-classification-ensemble");
         let mut extra = json!({ "HubContentName": "floored-ref" });
         if let Some(min) = floor {
             extra["MinVersion"] = json!(min);
@@ -690,54 +698,30 @@ async fn a_min_version_above_the_published_version_is_refused() {
         let (status, body) = emulator
             .call(
                 "CreateHubContentReference",
-                &reference_request(
-                    PRIVATE_HUB,
-                    &public_arn(PUBLIC_HUB, "autogluon-classification-ensemble"),
-                    extra,
-                ),
+                &reference_request(PRIVATE_HUB, &source, extra),
             )
             .await;
 
-        if resolves {
-            assert_eq!(
-                status, 200,
-                "case {case}: a floor the published version satisfies must be created, \
-                 got {status} {body}"
-            );
-            assert_eq!(
-                str_field(&body, "HubContentArn"),
-                reference_content_arn(PRIVATE_HUB, "floored-ref"),
-                "case {case}: the ARN of the reference content, got {body:?}"
-            );
-            assert_eq!(
-                str_field(
-                    &listed_reference(&emulator, PRIVATE_HUB, "floored-ref", case).await,
-                    "HubContentVersion"
-                ),
-                PUBLISHED_VERSION,
-                "case {case}: the resolved version, got {body:?}"
-            );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {case}: a floor above every published version must be refused, \
-                 got {status} {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "ValidationException",
-                "case {case}: error code, got {body:?}"
-            );
-            assert_eq!(
-                message(&body),
-                "Requested source ARN does not exist.",
-                "case {case}: refusal message, got {body:?}"
-            );
-            assert!(
-                listed_references(&emulator, PRIVATE_HUB).await.is_empty(),
-                "case {case}: a refused call must record nothing"
-            );
-        }
+        assert_eq!(
+            status, 200,
+            "case {case}: a reference to a published model must be created, got {status} {body}"
+        );
+        assert_eq!(
+            str_field(&body, "HubContentArn"),
+            reference_content_arn(PRIVATE_HUB, "floored-ref"),
+            "case {case}: the ARN of the reference content, got {body:?}"
+        );
+        let row = listed_reference(&emulator, PRIVATE_HUB, "floored-ref", case).await;
+        assert_eq!(
+            str_field(&row, "HubContentVersion"),
+            expected_version,
+            "case {case}: the resolved version, got {row:?}"
+        );
+        assert_eq!(
+            str_field(&row, "SageMakerPublicHubContentArn"),
+            format!("{source}/{expected_version}"),
+            "case {case}: the source the reference points at, got {row:?}"
+        );
     }
 }
 

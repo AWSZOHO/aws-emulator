@@ -143,6 +143,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
 
         let mut store = state.lock();
+        // The `DefaultUid`/`DefaultGid` pair an app image's file system may be mounted
+        // under is a documented rule the modelled ranges cannot express, so it is read
+        // BEFORE anything is applied: a pair AWS would never hold is refused and the
+        // stored configuration is left exactly as it was
+        // ([`crate::service::validation`]).
+        if let Some(refusal) = crate::service::validation::app_image_file_system_refusal(
+            input.kernel_gateway_image_config.as_ref(),
+            input.jupyter_lab_app_image_config.as_ref(),
+            input.code_editor_app_image_config.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
         let Some(config) = store.app_image_configs.get_mut(&input.app_image_config_name) else {
             // An update of a configuration that was never created, or that has been
             // deleted, is refused and creates nothing as a side effect:

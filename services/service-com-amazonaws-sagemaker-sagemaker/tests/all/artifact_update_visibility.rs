@@ -177,7 +177,7 @@ async fn an_update_is_visible_through_every_reader_of_the_artifact() {
     let shortest_name = name_of_len(1);
     // Rows differ along what the rule generalises over: which members the update carries,
     // the length of the new name (the published minimum and maximum among them), and the
-    // size and shape of the property map (absent, emptied, replaced, pruned, and the
+    // size and shape of the property map (absent, merged, pruned, and the
     // modelled maximum entry count).
     let rows = vec![
         Row {
@@ -202,15 +202,15 @@ async fn an_update_is_visible_through_every_reader_of_the_artifact() {
             expected_properties: json!({}),
         },
         Row {
-            case: "rename-beside-replaced-properties",
+            case: "rename-beside-merged-properties",
             created_properties: Some(json!({ "stage": "raw", "keep": "yes" })),
             update: json!({ "ArtifactName": "renamed-and-repropertied", "Properties": { "stage": "curated" } }),
             expected_name: "renamed-and-repropertied".to_string(),
-            expected_properties: json!({ "stage": "curated" }),
+            expected_properties: json!({ "stage": "curated", "keep": "yes" }),
         },
         Row {
             case: "rename-beside-the-modelled-maximum-property-count",
-            created_properties: Some(json!({ "stage": "raw" })),
+            created_properties: None,
             update: json!({ "ArtifactName": "renamed-with-thirty", "Properties": properties_of(30) }),
             expected_name: "renamed-with-thirty".to_string(),
             expected_properties: properties_of(30),
@@ -227,7 +227,7 @@ async fn an_update_is_visible_through_every_reader_of_the_artifact() {
             created_properties: Some(json!({ "a": "1" })),
             update: json!({ "Properties": { "b": "2" } }),
             expected_name: "subject".to_string(),
-            expected_properties: json!({ "b": "2" }),
+            expected_properties: json!({ "a": "1", "b": "2" }),
         },
         Row {
             case: "no-member-beyond-the-arn",

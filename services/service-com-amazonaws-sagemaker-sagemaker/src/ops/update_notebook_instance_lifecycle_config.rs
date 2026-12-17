@@ -156,10 +156,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // deleted, is refused and creates nothing as a side effect:
             // `CreateNotebookInstanceLifecycleConfig` is the only call that mints one.
             // This operation models no not-found error, so the refusal is the 400
-            // `ValidationException` channel, worded by the one sentence the reader of the
-            // same name gives.
+            // `ValidationException` channel, worded by this family's one sentence about
+            // the action THIS call could not complete.
             return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::notebook_instance_lifecycle_config_not_found(
+                crate::state::notebook_instance_lifecycle_config_not_updated(
                     &crate::state::request_region(ctx),
                     &input.notebook_instance_lifecycle_config_name,
                 ),
