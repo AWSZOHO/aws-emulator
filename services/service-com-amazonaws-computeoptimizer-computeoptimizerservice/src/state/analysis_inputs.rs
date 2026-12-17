@@ -47,8 +47,6 @@ pub struct AnalysisInputs {
     /// [`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::preferences`] holds them —
     /// the records this service's ONE preference resolution walks.
     preferences: BTreeMap<PreferenceKey, PreferenceRecord>,
-    /// The Auto Scaling group analyses this store was built with, in analysis order.
-    auto_scaling_group_analyses: Vec<AnalyzedAutoScalingGroup>,
     /// The findings-catalog rows this store holds, in catalog order.
     analysed_resources: Vec<AnalysedResource>,
     /// The idle resource analyses this store was built with, in record order.
@@ -62,7 +60,6 @@ impl AnalysisInputs {
         Self {
             enrollment: store.enrollment.clone(),
             preferences: store.preferences.clone(),
-            auto_scaling_group_analyses: store.auto_scaling_group_analyses.clone(),
             analysed_resources: store.analysed_resources.clone(),
             idle_recommendations: store
                 .idle_recommendations
@@ -146,16 +143,6 @@ impl AnalysisInputs {
             &self.idle_recommendations,
         )
         .iter()
-    }
-
-    /// The Auto Scaling groups whose analysis a caller can read, in analysis order
-    /// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::visible_auto_scaling_group_analyses`],
-    /// the same gate).
-    pub fn visible_auto_scaling_group_analyses(&self) -> &[AnalyzedAutoScalingGroup] {
-        visible_if(
-            self.enrollment.analysis_visible(),
-            &self.auto_scaling_group_analyses,
-        )
     }
 }
 

@@ -80,6 +80,10 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
     register_analysed_volumes(&engine);
     record_analysed_instances(&engine, &analysed_instance_inventory());
     record_licensed_instances(&engine, &licensed_instance_inventory());
+    // The account's own Auto Scaling groups, in the store that owns them: a group
+    // recommendation is computed over the groups Amazon EC2 Auto Scaling holds, so the account
+    // has to own one before Compute Optimizer can analyse it.
+    register_analysed_auto_scaling_groups(&engine);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
@@ -120,6 +124,80 @@ pub(crate) fn emulator_with_volume_inventory() -> (MultiServiceRouter, Arc<engin
     ));
     (router, engine)
 }
+
+/// Compute Optimizer, Amazon EC2 Auto Scaling, Amazon EC2 and CloudWatch over ONE engine, with
+/// NO Auto Scaling group of the account's own: the emulator a suite needs to CREATE a group
+/// over Auto Scaling's own wire and publish the utilization its recommendation is computed
+/// from.
+///
+/// Every other emulator here starts with the account's analysed groups already in the Auto
+/// Scaling store ([`register_analysed_auto_scaling_groups`]); this one starts with none, so a
+/// suite can drive the whole path from "the account owns no Auto Scaling group" to "it owns
+/// this one".
+pub(crate) fn emulator_with_auto_scaling_inventory(
+) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(
+        service_com_amazonaws_autoscaling_autoscaling_2011_01_01::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_ec2_amazonec2::EmulatedService::new(Arc::clone(&engine)),
+    );
+    router.register_service(
+        service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    (router, engine)
+}
+
+/// One Amazon EC2 Auto Scaling call at the endpoint of `region`: an `awsQuery` `POST /` whose
+/// body carries the `Action`, the API `Version` and the request's parameters, as an SDK sends
+/// one. That service answers XML, so the body comes back as the document text.
+pub(crate) async fn call_auto_scaling(
+    router: &MultiServiceRouter,
+    region: &str,
+    action: &str,
+    params: &[(String, String)],
+) -> (u16, String) {
+    let mut body = format!("Action={action}&Version={AUTO_SCALING_API_VERSION}");
+    for (name, value) in params {
+        body.push('&');
+        body.push_str(name);
+        body.push('=');
+        body.push_str(&form_encode(value));
+    }
+    let request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://autoscaling.{region}.amazonaws.com/"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        // The SigV4 credential scope is what routes a request to its service, and the region
+        // it names is the regional endpoint the request addressed.
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 \
+                 Credential=AKIDEXAMPLE/20260101/{region}/autoscaling/aws4_request, \
+                 SignedHeaders=host, Signature=not-verified"
+            ),
+        )
+        .body(Bytes::from(body))
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    (
+        status,
+        String::from_utf8_lossy(response.body()).into_owned(),
+    )
+}
+
+/// The Amazon EC2 Auto Scaling API version a client sends in an `awsQuery` body.
+const AUTO_SCALING_API_VERSION: &str = "2011-01-01";
 
 /// One Amazon EC2 call at the endpoint of `region`: an `ec2Query` `POST /` whose body carries
 /// the `Action`, the API `Version` and the request's parameters, as an SDK sends one. EC2
@@ -169,18 +247,29 @@ const EC2_API_VERSION: &str = "2016-11-15";
 ///
 /// The ONE reader the suites that drive another emulated service over a query protocol share:
 /// those services answer XML, and what a suite needs out of the answer is one element — the id
-/// a create minted, the identifier a describe reports back.
+/// a create minted, the identifier a describe reports back. Where a suite needs EVERY element
+/// of one tag — the instance ids a group reports, say — it reads them through
+/// [`elements`], which is the same reader over the whole document.
 pub(crate) fn element(document: &str, tag: &str) -> String {
+    elements(document, tag).into_iter().next().unwrap_or_default()
+}
+
+/// The text of EVERY `<tag>` element of an `awsQuery` or `ec2Query` response document, in
+/// document order ([`element`] is this reader's first answer).
+pub(crate) fn elements(document: &str, tag: &str) -> Vec<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
-    let Some(start) = document.find(&open).map(|at| at + open.len()) else {
-        return String::new();
-    };
-    let rest = &document[start..];
-    let Some(end) = rest.find(&close) else {
-        return String::new();
-    };
-    rest[..end].to_string()
+    let mut found: Vec<String> = Vec::new();
+    let mut rest = document;
+    while let Some(start) = rest.find(&open).map(|at| at + open.len()) {
+        rest = &rest[start..];
+        let Some(end) = rest.find(&close) else {
+            break;
+        };
+        found.push(rest[..end].to_string());
+        rest = &rest[end + close.len()..];
+    }
+    found
 }
 
 /// Compute Optimizer, Amazon ECS and CloudWatch over ONE engine: the emulator a suite needs
@@ -545,6 +634,9 @@ pub(crate) fn emulator_with_analysed_services_and_engine(
     register_analysed_volumes(&engine);
     record_analysed_instances(&engine, &analysed_instance_inventory());
     record_licensed_instances(&engine, &licensed_instance_inventory());
+    // The account's own Auto Scaling groups, in the store that owns them ([`emulator_with_engine`]
+    // says why).
+    register_analysed_auto_scaling_groups(&engine);
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
@@ -2130,7 +2222,7 @@ const PUBLISHED_RATE_SERIES: &[(&str, &str, &str)] = &[
 /// How long before now the utilization of an analysed instance is published: inside every
 /// look-back period a preference can put in force, so what the analysis reads does not depend
 /// on which period a suite set.
-const PUBLISHED_AT_SECS_AGO: f64 = 3_600.0;
+pub(crate) const PUBLISHED_AT_SECS_AGO: f64 = 3_600.0;
 
 /// One Amazon EC2 instance of the account, as a suite declares it: the instance Amazon EC2
 /// holds and the utilization published for it, which is everything a recommendation for it is
@@ -2284,7 +2376,7 @@ pub(crate) fn record_analysed_instances(
 /// because that is what a series observed over a window carries. An average BELOW half the peak
 /// cannot be written as two readings that way, so a spec states one at or above it. A COUNT
 /// series is published as the total its rate comes to over the period one datapoint covers.
-fn publish_instance_utilization(
+pub(crate) fn publish_instance_utilization(
     engine: &Arc<engine::InMemoryEngine>,
     instance: &AnalysedInstanceSpec,
     at_secs: f64,
@@ -2724,5 +2816,270 @@ pub(crate) fn record_licensed_instances(
             });
         application.components.insert(resource_arn, component);
     }
+}
+
+// ---------------------------------------------------------------------------
+// The account's own Auto Scaling groups.
+//
+// A Compute Optimizer Auto Scaling group recommendation is computed over the groups AMAZON EC2
+// AUTO SCALING holds for the account, the Amazon EC2 catalog's figures for the instance types
+// they launch and the utilization published for the instances they run — so a suite that reads
+// one holds the group in the store that OWNS it, exactly as the analysed instances, volumes,
+// databases and functions of this crate's other suites are held by the services that own them.
+// ---------------------------------------------------------------------------
+
+/// One Auto Scaling group of the account's own inventory: its name, its own id (the identifier
+/// segment of the ARN Amazon EC2 Auto Scaling mints), its size parameters, the instance types a
+/// mixed launch source names and the instances it holds.
+pub(crate) struct AnalysedGroupSpec {
+    /// The group's name.
+    pub name: &'static str,
+    /// The group's own id.
+    pub group_id: &'static str,
+    /// Its minimum, desired and maximum size.
+    pub sizes: (i32, i32, i32),
+    /// The instance types the overrides of a mixed instances policy name, empty for a group
+    /// that launches from a single source.
+    pub mixed_instance_types: &'static [&'static str],
+    /// The instances the group holds, by Amazon EC2 instance id: the instances whose published
+    /// utilization is the workload the group was observed running.
+    pub members: &'static [&'static str],
+}
+
+/// The Auto Scaling groups the account holds while these suites run.
+///
+/// Every member is one of the account's analysed Amazon EC2 instances
+/// ([`analysed_instance_inventory`]), so a group's workload is the utilization published for
+/// instances Amazon EC2 really holds. The set spans the shapes an Auto Scaling group
+/// recommendation distinguishes: a group whose instance type the analysis would size DOWN (so
+/// adopting its option saves), one already sized for its workload (so the analysis finds no
+/// other configuration and reports no saving), and a MIXED-instance-type group, whose launches
+/// are spread by an allocation strategy, running a workload that outgrew its type.
+pub(crate) fn analysed_auto_scaling_group_inventory() -> Vec<AnalysedGroupSpec> {
+    vec![
+        AnalysedGroupSpec {
+            name: "analysed-batch-asg",
+            group_id: "4cc1b1a6-6b11-4f0b-9e08-0a1b2c3d4e51",
+            sizes: (1, 1, 4),
+            mixed_instance_types: &[],
+            // The instance already sized for its workload.
+            members: &["i-0a1b2c3d4e5f60003"],
+        },
+        AnalysedGroupSpec {
+            name: "analysed-mixed-asg",
+            group_id: "4cc1b1a6-6b11-4f0b-9e08-0a1b2c3d4e52",
+            sizes: (2, 2, 10),
+            mixed_instance_types: &["m5.large", "m5a.large"],
+            // The instance whose workload outgrew its type.
+            members: &["i-0a1b2c3d4e5f60002"],
+        },
+        AnalysedGroupSpec {
+            name: "analysed-web-asg",
+            group_id: "4cc1b1a6-6b11-4f0b-9e08-0a1b2c3d4e53",
+            sizes: (2, 4, 8),
+            mixed_instance_types: &[],
+            // The under-utilized instance, which the analysis would size down.
+            members: &["i-0a1b2c3d4e5f60001"],
+        },
+    ]
+}
+
+/// Put [`analysed_auto_scaling_group_inventory`] into the store that OWNS an Auto Scaling
+/// group: Amazon EC2 Auto Scaling's own group store, each group holding its members in service
+/// and carrying the launch source its instance types come from.
+pub(crate) fn register_analysed_auto_scaling_groups(engine: &Arc<engine::InMemoryEngine>) {
+    use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
+
+    let autoscaling_state = autoscaling::state::service_state(&**engine)
+        .expect("the in-memory engine carries the account's Auto Scaling store");
+    let mut store = autoscaling_state.lock();
+    for (index, spec) in analysed_auto_scaling_group_inventory()
+        .into_iter()
+        .enumerate()
+    {
+        let (min_size, desired_capacity, max_size) = spec.sizes;
+        store.groups.insert(
+            spec.name.to_string(),
+            stored_auto_scaling_group(&spec, index, min_size, desired_capacity, max_size),
+        );
+    }
+}
+
+/// One Auto Scaling group as the store that owns it holds it: a group of [`REGION`] whose
+/// members are in service and whose launch source states what it launches.
+fn stored_auto_scaling_group(
+    spec: &AnalysedGroupSpec,
+    index: usize,
+    min_size: i32,
+    desired_capacity: i32,
+    max_size: i32,
+) -> service_com_amazonaws_autoscaling_autoscaling_2011_01_01::state::StoredGroup {
+    use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
+
+    let zone = format!("{REGION}a");
+    // A group launches from a launch template, or from a mixed instances policy whose
+    // overrides name the instance types it spreads its launches over — the launch source the
+    // analysis reads a group's instance types from.
+    let launch_template = autoscaling::ops::types::LaunchTemplateSpecification {
+        launch_template_id: Some(format!("lt-0a1b2c3d4e5f6000{index}")),
+        launch_template_name: Some(format!("{}-template", spec.name)),
+        version: Some("$Default".to_string()),
+    };
+    let mixed_instances_policy = (!spec.mixed_instance_types.is_empty()).then(|| {
+        autoscaling::ops::types::MixedInstancesPolicy {
+            launch_template: Some(autoscaling::ops::types::LaunchTemplate {
+                launch_template_specification: Some(launch_template.clone()),
+                overrides: Some(
+                    spec.mixed_instance_types
+                        .iter()
+                        .map(|instance_type| autoscaling::ops::types::LaunchTemplateOverrides {
+                            instance_type: Some((*instance_type).to_string()),
+                            ..Default::default()
+                        })
+                        .collect(),
+                ),
+            }),
+            instances_distribution: Some(autoscaling::ops::types::InstancesDistribution {
+                on_demand_allocation_strategy: Some("lowest-price".to_string()),
+                ..Default::default()
+            }),
+        }
+    });
+    autoscaling::state::StoredGroup {
+        name: spec.name.to_string(),
+        arn: autoscaling::state::group_arn(REGION, spec.group_id, spec.name),
+        region: REGION.to_string(),
+        launch_configuration_name: None,
+        launch_template: mixed_instances_policy
+            .is_none()
+            .then(|| launch_template.clone()),
+        mixed_instances_policy,
+        requirements_instance_type: None,
+        min_size,
+        max_size,
+        desired_capacity,
+        default_cooldown: autoscaling::state::DEFAULT_COOLDOWN_SECONDS,
+        availability_zones: vec![zone.clone()],
+        availability_zone_ids: None,
+        load_balancer_names: None,
+        target_group_arns: None,
+        health_check_type: autoscaling::state::DEFAULT_HEALTH_CHECK_TYPE.to_string(),
+        health_check_grace_period: None,
+        placement_group: None,
+        vpc_zone_identifier: None,
+        termination_policies: vec![autoscaling::state::DEFAULT_TERMINATION_POLICY.to_string()],
+        new_instances_protected_from_scale_in: false,
+        service_linked_role_arn: format!(
+            "arn:aws:iam::{ACCOUNT}:role/aws-service-role/autoscaling.amazonaws.com/\
+             AWSServiceRoleForAutoScaling"
+        ),
+        max_instance_lifetime: None,
+        capacity_rebalance: None,
+        context: None,
+        desired_capacity_type: None,
+        default_instance_warmup: None,
+        traffic_sources: None,
+        instance_maintenance_policy: None,
+        availability_zone_distribution: None,
+        availability_zone_impairment_policy: None,
+        capacity_reservation_specification: None,
+        instance_lifecycle_policy: None,
+        operator: None,
+        deletion_protection: None,
+        tags: Vec::new(),
+        status: None,
+        created_time: ::std::time::SystemTime::now(),
+        instances: spec
+            .members
+            .iter()
+            .enumerate()
+            .map(|(member, instance_id)| {
+                stored_group_member(instance_id, &zone, &launch_template, member)
+            })
+            .collect(),
+        cooldown_until: None,
+        cooldown_started: None,
+        pending_capacity: None,
+        owes_launch: false,
+        launch_retry_due: None,
+        lifecycle_hooks: autoscaling::state::LifecycleHooks::default(),
+        notification_configurations: autoscaling::state::NotificationConfigurations::default(),
+        warm_pool: None,
+        suspended_processes: autoscaling::state::SuspendedProcesses::default(),
+        scheduled_actions: autoscaling::state::ScheduledActions::default(),
+        enabled_metrics: autoscaling::state::EnabledMetrics::default(),
+        refused_registrations: autoscaling::state::RefusedRegistrations::default(),
+    }
+}
+
+/// One member of a group, in service and healthy: the state a group's own launch leaves an
+/// instance in once the clock has settled its lifecycle.
+///
+/// The member carries the instance type it runs, as a launched member does
+/// (`autoscaling::state::ec2_instances` records it on every instance a group launches), and the
+/// type is the one Amazon EC2 holds for the same instance
+/// ([`member_instance_type`]) — one instance, one type, whichever store is asked.
+fn stored_group_member(
+    instance_id: &str,
+    zone: &str,
+    launch_template: &service_com_amazonaws_autoscaling_autoscaling_2011_01_01::ops::types::LaunchTemplateSpecification,
+    member: usize,
+) -> service_com_amazonaws_autoscaling_autoscaling_2011_01_01::state::StoredInstance {
+    use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
+
+    autoscaling::state::StoredInstance {
+        instance_id: instance_id.to_string(),
+        availability_zone: zone.to_string(),
+        lifecycle_state: autoscaling::state::LIFECYCLE_IN_SERVICE.to_string(),
+        health_status: autoscaling::state::HEALTH_STATUS_HEALTHY.to_string(),
+        launch_configuration_name: None,
+        launch_template: Some(launch_template.clone()),
+        instance_type: member_instance_type(instance_id),
+        image_id: None,
+        protected_from_scale_in: false,
+        launched_at: ::std::time::SystemTime::now(),
+        launch_sequence: member as u64,
+        transition_due: None,
+        health_check_due: None,
+        pending_lifecycle_actions: Vec::new(),
+        held_step: None,
+        load_balancer_registration_withheld: false,
+        arrived_from: autoscaling::state::LifecycleEndpoint::Ec2,
+    }
+}
+
+/// The instance type Amazon EC2 holds for one of the account's analysed instances
+/// ([`analysed_instance_inventory`]), which is the type the group running it launches.
+fn member_instance_type(instance_id: &str) -> Option<String> {
+    analysed_instance_inventory()
+        .into_iter()
+        .find(|instance| instance.instance_id == instance_id)
+        .map(|instance| instance.instance_type)
+}
+
+/// The Auto Scaling group analysis the running emulator holds for [`REGION`]: the ONE sweep
+/// every Auto Scaling group surface of this service reads
+/// (`state::analysed_auto_scaling_groups`), over the account's own Auto Scaling inventory, the
+/// Amazon EC2 catalog and the utilization published for the instances its groups run.
+///
+/// The oracle every Auto Scaling group suite computes its expectations from: a reader that
+/// reported a canned figure instead of the analysis of the account's own groups fails those
+/// assertions.
+pub(crate) fn analysed_groups(
+    engine: &Arc<engine::InMemoryEngine>,
+) -> Vec<service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::AnalyzedAutoScalingGroup>
+{
+    use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state as co_state;
+
+    let state = service_state(&**engine)
+        .expect("the in-memory engine carries the account's Compute Optimizer store");
+    let inputs = co_state::AnalysisInputs::snapshot(&state.lock());
+    co_state::analysed_auto_scaling_groups(
+        &**engine,
+        &inputs,
+        REGION,
+        ACCOUNT,
+        co_state::now_secs(),
+    )
 }
 

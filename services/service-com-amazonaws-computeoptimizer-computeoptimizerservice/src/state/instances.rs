@@ -354,11 +354,9 @@ impl ObservedInstance {
     /// `metric_name` measures, or `None` for a metric the instance type does not size or the
     /// analysis observed nothing of.
     ///
-    /// The analysed utilization the preference in force reads ([`Self::analysed_utilization`])
-    /// is a percentage of the capacity the instance runs today, so what the workload used is
-    /// that share of it; the option has to carry that with the headroom the preference states
-    /// on top ([`EffectivePreferences::metric_headroom`]) — "the headroom value in percentage
-    /// used for the specified metric parameter".
+    /// The crate's one reading of the utilization preference in force
+    /// ([`required_capacity_at`]), over the analysed utilization of THIS instance
+    /// ([`Self::analysed_utilization`]) and the capacity its own type provides.
     pub fn required_capacity(
         &self,
         metric_name: &str,
@@ -366,8 +364,16 @@ impl ObservedInstance {
     ) -> Option<f64> {
         let utilization = self.analysed_utilization(metric_name, preferences)?;
         let capacity = self.current.metric_capacity(metric_name)?;
-        let used = capacity * utilization / UTILIZATION_PERCENTAGE_CEILING;
-        Some(used * (1.0 + preferences.metric_headroom(metric_name)))
+        // The analysed utilization was already read at the percentile the preference names, so
+        // the shared rule is handed it as both the peak and the average of a distribution with
+        // no spread left to read.
+        Some(required_capacity_at(
+            metric_name,
+            capacity,
+            utilization,
+            utilization,
+            preferences,
+        ))
     }
 
     /// Whether `option` carries the workload the analysis observed on this instance, under the

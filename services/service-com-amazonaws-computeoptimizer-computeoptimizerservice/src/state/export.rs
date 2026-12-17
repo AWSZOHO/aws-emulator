@@ -267,6 +267,14 @@ pub struct ExportPlan {
     /// reader said about the same resource. Empty for an export of a resource type whose rows
     /// state nothing about an idle resource.
     pub analysed_idle: Vec<IdleResourceAnalysis>,
+    /// The Auto Scaling groups the account held an analysis for when the export was created
+    /// ([`super::analysed_auto_scaling_groups`]): the groups of its own Amazon EC2 Auto Scaling
+    /// inventory the analysis has inputs for. They are resolved with the plan, for the same
+    /// reason the databases are, so an exported file holds exactly the groups
+    /// `GetAutoScalingGroupRecommendations` reported at that moment, each row carrying the
+    /// members that reader reports for it. Empty for every other resource type's export, which
+    /// no Auto Scaling group row belongs to.
+    pub analysed_auto_scaling_groups: Vec<AnalyzedAutoScalingGroup>,
 }
 
 /// The two objects an export job has computed but not yet written: the export file and its
@@ -794,6 +802,21 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         } else {
             Vec::new()
         },
+        // The Auto Scaling groups the account holds a recommendation for, resolved through the
+        // ONE sweep every Auto Scaling group surface of this service reads them by, so an
+        // export and a read of the same moment cannot differ on which groups the account owns
+        // or on any member of one.
+        analysed_auto_scaling_groups: if request.resource_type == RESOURCE_TYPE_AUTO_SCALING_GROUP {
+            super::analysed_auto_scaling_groups(
+                &**engine,
+                &analysis_inputs,
+                &region,
+                ::engine::emulator_account_id(),
+                now,
+            )
+        } else {
+            Vec::new()
+        },
     };
     // Phase two, under THIS service's lock alone again, now that every inventory the sweeps
     // above read is unlocked: the job is recorded with the files computed from the analysis as
@@ -1218,6 +1241,7 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         }
         match plan.resource_type.as_str() {
             RESOURCE_TYPE_AUTO_SCALING_GROUP => self.auto_scaling_group_export_rows(
+                &plan.analysed_auto_scaling_groups,
                 &plan.region,
                 &plan.cpu_vendor_architectures,
                 last_refresh,
@@ -1276,12 +1300,13 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// answers that region with.
     fn auto_scaling_group_export_rows(
         &self,
+        groups: &[AnalyzedAutoScalingGroup],
         region: &str,
         requested_architectures: &[String],
         last_refresh: Option<f64>,
     ) -> Vec<ExportRow> {
         let mut rows: Vec<ExportRow> = Vec::new();
-        for group in self.visible_auto_scaling_group_analyses() {
+        for group in groups {
             let arn = group.arn_in(region);
             let Some(parsed) = parse_resource_arn(&arn) else {
                 continue;

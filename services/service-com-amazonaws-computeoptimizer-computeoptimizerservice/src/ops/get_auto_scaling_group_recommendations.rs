@@ -2,15 +2,19 @@
 
 //! @op GetAutoScalingGroupRecommendations
 //!
-//! IMPLEMENTED: reports the Auto Scaling group analysis held in this service's state
-//! (`crate::state::AnalyzedAutoScalingGroup`), one page at a time, for an account that
-//! is opted in and whose analysis is due. Every value in a recommendation is either an
-//! observation stored with the analysis or a figure computed from it: the finding from
-//! the candidate configurations, each option's rank from its position, its projected
-//! utilization from the observed utilization and the capacity it is projected onto, its
-//! savings from the stored on-demand prices, its migration effort from the CPU
-//! architectures and the inferred workload types, and the look-back period and the
-//! effective preferences from the account's stored recommendation preferences.
+//! IMPLEMENTED: reports the Auto Scaling group analysis of the account's own inventory
+//! (`crate::state::analysed_auto_scaling_groups`, the ONE sweep every group surface of this
+//! service reads), one page at a time, for an account that is opted in and whose analysis is
+//! due. WHICH groups are reported is Amazon EC2 Auto Scaling's own inventory, so a group the
+//! account created has a recommendation and a group it never created has none. Every value in
+//! a recommendation is either an observation the sweep took or a figure computed from it: the
+//! configuration from what that service holds for the group, the capacity and the price of its
+//! instance type from the Amazon EC2 catalog, the utilization from what was published for the
+//! instances the group runs, the finding from the candidate configurations, each option's rank
+//! from its position, its projected utilization from the observed utilization and the capacity
+//! it is projected onto, its savings from those prices, its migration effort from the CPU
+//! architectures and the inferred workload types, and the look-back period and the effective
+//! preferences from the account's stored recommendation preferences.
 //!
 //! A request whose `accountIds` names the caller's own account, or a member account of the
 //! organization this service records, is answered from THAT account's analysis; one naming any
@@ -337,8 +341,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_PAGE_SIZE,
         );
 
-        let guard = state.lock();
-        if !guard.enrollment.is_opted_in() {
+        // What this service itself holds for the account, COPIED OUT of its store under its
+        // own lock: the enrollment gate below, the preferences a recommendation is generated
+        // under and the refresh every reader reports. The lock is released at the end of this
+        // statement, before the analysis locks the Auto Scaling inventory, the Amazon EC2
+        // inventory and the metric store, so no two stores are ever held at once — the lock
+        // order this crate states for every read that spans another service's store
+        // ([`crate::state::AnalysisInputs`]).
+        let analysis_inputs = crate::state::AnalysisInputs::snapshot(&state.lock());
+        if !analysis_inputs.enrollment.is_opted_in() {
             return Err(
                 GetAutoScalingGroupRecommendationsErrorModeled::OptInRequiredException(
                     OptInRequiredException {
@@ -356,9 +367,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // enrollment record was written. Derived from the store, so every read of the
         // same analysis reports the same instant
         // ([`crate::state::Enrollment::last_analysis_refresh`]).
-        let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
+        let last_refresh_timestamp = analysis_inputs.enrollment.last_analysis_refresh();
 
-        let analyses = guard.visible_auto_scaling_group_analyses();
+        // The groups this request asks about: the account's whole analysed inventory in this
+        // Region — the Auto Scaling groups Amazon EC2 Auto Scaling holds for it, each with
+        // what it runs, what that costs and the utilization published for the instances it
+        // runs, resolved through the ONE sweep every Auto Scaling group surface of this
+        // service reads them by ([`crate::state::analysed_auto_scaling_groups`]). A caller
+        // sees them only once the analysis its enrollment started is due, the same gate that
+        // sweep applies for every reader.
+        let analyses = crate::state::analysed_auto_scaling_groups(
+            &*self.engine,
+            &analysis_inputs,
+            &region,
+            &account_id,
+            crate::state::now_secs(),
+        );
+        // This service's own store again, now that every inventory the sweep read is
+        // unlocked: the preferences a group's recommendation is generated under are read
+        // without any other store being locked, so the two locks are still never held at
+        // once.
+        let guard = state.lock();
+
         // Each analysed group of the requested account, with the ARN THIS endpoint reports
         // it under: a row holds the group's region-free identity, so the ARN is built for
         // the region the request addressed and the ARNs the request names are matched

@@ -60,6 +60,10 @@ service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = tr
 # licenses", which is what says WHICH Amazon EC2 instances run one and what it reports about
 # each of them.
 service-com-amazonaws-applicationinsights-ec2windowsbarleyservice = { workspace = true }
+# The Amazon EC2 Auto Scaling inventory an Auto Scaling group recommendation is computed over:
+# the groups the account owns in a Region, their size parameters, the instance types their
+# launch source names and the instances each of them holds.
+service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
 # The comma-separated-values codec the export file is written with.
 csv = "1.3"
 

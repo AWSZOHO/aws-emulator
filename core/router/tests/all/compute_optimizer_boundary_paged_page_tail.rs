@@ -38,6 +38,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_applicationinsights_ec2windowsbarleyservice::state as application_insights;
+use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state as cloudwatch;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state as compute_optimizer;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -409,6 +410,16 @@ async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>
     register_network(&engine);
     register_volumes(&engine);
     register_instances(&engine);
+    // Two Auto Scaling groups of the account's own, each holding one of the instances above:
+    // the group reader analyses the groups Amazon EC2 Auto Scaling holds, and a page boundary
+    // is only observable over a sequence of more than one.
+    register_auto_scaling_groups(
+        &engine,
+        &[
+            ("page-tail-first-asg", "i-0a1b2c3d4e5f6b001"),
+            ("page-tail-second-asg", "i-0a1b2c3d4e5f6b002"),
+        ],
+    );
     register_licensed_instances(&engine);
     opt_in(&router).await;
     // The analysis an enrollment starts is the gate every recommendation reader applies, so
@@ -929,6 +940,124 @@ async fn ecs_ok(router: &MultiServiceRouter, operation: &str, body: Value) {
         status, 200,
         "case {operation:?}: expected 200, got {status}: {parsed}"
     );
+}
+
+/// Put two Auto Scaling groups into the store that OWNS them — Amazon EC2 Auto Scaling's own
+/// group store — each holding one of the account's analysed Amazon EC2 instances
+/// ([`register_instances`]), so Compute Optimizer has more than one group to page over.
+///
+/// A group is a resource Amazon EC2 Auto Scaling owns, so a fixture that needs the account to
+/// have one writes it there, exactly as [`register_instances`] writes an instance into Amazon
+/// EC2's store: the recommendation reader then analyses the groups the account really owns.
+///
+/// `pub(crate)` because `tests/all/` is ONE crate root and the summaries suite needs the same
+/// groups: a suite that writes its own would drift in what the analysis is computed over.
+pub(crate) fn register_auto_scaling_groups(
+    engine: &Arc<engine::InMemoryEngine>,
+    members: &[(&str, &str)],
+) {
+    let state = autoscaling::state::service_state(&**engine)
+        .expect("the engine bears Amazon EC2 Auto Scaling's state");
+    let mut store = state.lock();
+    for (index, (name, instance_id)) in members.iter().enumerate() {
+        let group_id = format!("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f{index}");
+        store.groups.insert(
+            (*name).to_string(),
+            autoscaling::state::StoredGroup {
+                name: (*name).to_string(),
+                arn: autoscaling::state::group_arn(REGION, &group_id, name),
+                region: REGION.to_string(),
+                launch_configuration_name: None,
+                launch_template: Some(autoscaling::ops::types::LaunchTemplateSpecification {
+                    launch_template_name: Some(format!("{name}-template")),
+                    ..Default::default()
+                }),
+                mixed_instances_policy: None,
+                requirements_instance_type: None,
+                min_size: 1,
+                max_size: 4,
+                desired_capacity: 1,
+                default_cooldown: autoscaling::state::DEFAULT_COOLDOWN_SECONDS,
+                availability_zones: vec![VOLUME_ZONE.to_string()],
+                availability_zone_ids: None,
+                load_balancer_names: None,
+                target_group_arns: None,
+                health_check_type: autoscaling::state::DEFAULT_HEALTH_CHECK_TYPE.to_string(),
+                health_check_grace_period: None,
+                placement_group: None,
+                vpc_zone_identifier: None,
+                termination_policies: vec![
+                    autoscaling::state::DEFAULT_TERMINATION_POLICY.to_string(),
+                ],
+                new_instances_protected_from_scale_in: false,
+                service_linked_role_arn: format!(
+                    "arn:aws:iam::{ACCOUNT}:role/aws-service-role/autoscaling.amazonaws.com/\
+                     AWSServiceRoleForAutoScaling"
+                ),
+                max_instance_lifetime: None,
+                capacity_rebalance: None,
+                context: None,
+                desired_capacity_type: None,
+                default_instance_warmup: None,
+                traffic_sources: None,
+                instance_maintenance_policy: None,
+                availability_zone_distribution: None,
+                availability_zone_impairment_policy: None,
+                capacity_reservation_specification: None,
+                instance_lifecycle_policy: None,
+                operator: None,
+                deletion_protection: None,
+                tags: Vec::new(),
+                status: None,
+                created_time: std::time::SystemTime::now(),
+                instances: vec![autoscaling::state::StoredInstance {
+                    instance_id: (*instance_id).to_string(),
+                    availability_zone: VOLUME_ZONE.to_string(),
+                    lifecycle_state: autoscaling::state::LIFECYCLE_IN_SERVICE.to_string(),
+                    health_status: autoscaling::state::HEALTH_STATUS_HEALTHY.to_string(),
+                    launch_configuration_name: None,
+                    launch_template: None,
+                    // The type Amazon EC2 holds for the same instance, which is the type this
+                    // group launches.
+                    instance_type: instance_type_of(engine, instance_id),
+                    image_id: None,
+                    protected_from_scale_in: false,
+                    launched_at: std::time::SystemTime::now(),
+                    launch_sequence: index as u64,
+                    transition_due: None,
+                    health_check_due: None,
+                    pending_lifecycle_actions: Vec::new(),
+                    held_step: None,
+                    load_balancer_registration_withheld: false,
+                    arrived_from: autoscaling::state::LifecycleEndpoint::Ec2,
+                }],
+                cooldown_until: None,
+                cooldown_started: None,
+                pending_capacity: None,
+                owes_launch: false,
+                launch_retry_due: None,
+                lifecycle_hooks: autoscaling::state::LifecycleHooks::default(),
+                notification_configurations:
+                    autoscaling::state::NotificationConfigurations::default(),
+                warm_pool: None,
+                suspended_processes: autoscaling::state::SuspendedProcesses::default(),
+                scheduled_actions: autoscaling::state::ScheduledActions::default(),
+                enabled_metrics: autoscaling::state::EnabledMetrics::default(),
+                refused_registrations: autoscaling::state::RefusedRegistrations::default(),
+            },
+        );
+    }
+}
+
+/// The instance type Amazon EC2 holds for `instance_id`, read from the store that owns the
+/// instance so a group's member and Amazon EC2's own record cannot state two types.
+fn instance_type_of(engine: &Arc<engine::InMemoryEngine>, instance_id: &str) -> Option<String> {
+    let state = ec2::state::service_state(&**engine).expect("the engine bears Amazon EC2's state");
+    let store = state.lock();
+    store
+        .instances
+        .get(instance_id)
+        .map(|record| record.instance_type.clone())
 }
 
 /// Write datapoints straight into the CloudWatch metric store, the way the AWS service that

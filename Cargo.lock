@@ -14639,6 +14639,7 @@ dependencies = [
  "http",
  "serde_json",
  "service-com-amazonaws-applicationinsights-ec2windowsbarleyservice",
+ "service-com-amazonaws-autoscaling-autoscaling-2011-01-01",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-ec2-amazonec2",

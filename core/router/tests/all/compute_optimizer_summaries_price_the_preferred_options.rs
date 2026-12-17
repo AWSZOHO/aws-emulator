@@ -648,6 +648,17 @@ async fn analysed_emulator() -> MultiServiceRouter {
     ));
 
     register_instances(&engine);
+    // The account's own Auto Scaling groups, in the store that OWNS them: a group
+    // recommendation is computed over the groups Amazon EC2 Auto Scaling holds, so the account
+    // has to own one before a summary can price its options. Each group holds one of the
+    // instances above, so the workload it runs is the utilization published for that instance.
+    crate::compute_optimizer_boundary_paged_page_tail::register_auto_scaling_groups(
+        &engine,
+        &[
+            ("summaries-web-asg", ANALYSED_INSTANCES[0].instance_id),
+            ("summaries-batch-asg", ANALYSED_INSTANCES[2].instance_id),
+        ],
+    );
     opt_in(&router).await;
     // The analysis an enrollment starts is the gate every recommendation reader applies, so the
     // fixture moves the stored enrollment instant back instead of waiting for the clock to reach

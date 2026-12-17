@@ -47,10 +47,7 @@ pub struct AnalyzedAutoScalingGroup {
 impl AnalyzedAutoScalingGroup {
     /// This group's identity WITHOUT the region — the resource part of its ARN.
     pub fn arn_resource(&self) -> String {
-        format!(
-            "autoScalingGroup:{}:autoScalingGroupName/{}",
-            self.group_id, self.name
-        )
+        auto_scaling_group_arn_resource(&self.group_id, &self.name)
     }
 
     /// This group's ARN as the endpoint in `region` reports it — the form
@@ -241,21 +238,23 @@ impl AnalyzedAutoScalingGroup {
 
 impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// The findings-catalog rows of the Auto Scaling groups `account_id` owns, as the endpoint
-    /// in `region` reports them: every group a caller can read
-    /// ([`Self::visible_auto_scaling_group_analyses`]) projected under the preferences in force
-    /// FOR IT ([`Self::effective_preferences_for`], the one scope precedence this service
-    /// resolves a preference with) — "you can create recommendation preferences for Auto
-    /// Scaling groups only at the resource level", so each group resolves its own.
+    /// in `region` reports them: each group of `groups` — the ONE sweep every Auto Scaling
+    /// group surface of this service reads them by ([`analysed_auto_scaling_groups`]) —
+    /// projected under the preferences in force FOR IT ([`Self::effective_preferences_for`],
+    /// the one scope precedence this service resolves a preference with) — "you can create
+    /// recommendation preferences for Auto Scaling groups only at the resource level", so each
+    /// group resolves its own.
     ///
     /// Projected here rather than recorded with the store, so a summary aggregating these rows
     /// prices exactly the options `GetAutoScalingGroupRecommendations` reports for the same
     /// groups, whenever a preference was stored.
     pub fn analysed_auto_scaling_group_resources(
         &self,
+        groups: &[AnalyzedAutoScalingGroup],
         region: &str,
         account_id: &str,
     ) -> Vec<AnalysedResource> {
-        self.visible_auto_scaling_group_analyses()
+        groups
             .iter()
             .filter(|group| group.account_id == account_id)
             .map(|group| {
@@ -270,172 +269,14 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     }
 }
 
-/// The Auto Scaling group analysis this emulator holds, built once with the store.
+/// One Auto Scaling group's identity WITHOUT the region — the resource part of the ARN Compute
+/// Optimizer reports it under, built from the group's own id and its name.
 ///
-/// A row keeps the group's REGION-FREE identity (its id and its name), because Compute
-/// Optimizer is regional: every reader builds the ARN for the region the request addressed
-/// ([`AnalyzedAutoScalingGroup::arn_in`]), so the same groups are reported at every regional
-/// endpoint, each under that endpoint's own ARN.
-///
-/// The emulator observes no real workload, so WHICH groups are analysed is a fixed set
-/// rather than something derived from traffic; every figure a recommendation reports is
-/// nevertheless computed from the observations stored here (cost, saving, percentage,
-/// projected utilization, finding, rank and migration effort all follow from these rows),
-/// and a reader of a row never writes to it.
-///
-/// The rows span the shapes a client must handle: a single-instance-type group that is
-/// over-provisioned (two candidates, one of them Graviton), a group that is correctly
-/// provisioned (its own configuration is the only candidate, so no saving), and a
-/// mixed-instance-type group with a Savings Plans discount against its spend.
-pub(super) fn seed_auto_scaling_group_analyses() -> Vec<AnalyzedAutoScalingGroup> {
-    let account_id = ::engine::emulator_account_id().to_string();
-
-    vec![
-        AnalyzedAutoScalingGroup {
-            account_id: account_id.clone(),
-            group_id: "6f3a7a2c-0d6c-4a3e-9c2b-0a1b2c3d4e51".to_string(),
-            name: "web-tier-asg".to_string(),
-            current: GroupConfiguration {
-                instance_types: vec!["m5.2xlarge".to_string()],
-                allocation_strategy: None,
-                desired_capacity: 4,
-                min_size: 2,
-                max_size: 8,
-                vcpus: 8.0,
-                memory_gib: 32.0,
-                hourly_price: 0.384,
-                architecture: CPU_ARCHITECTURE_CURRENT.to_string(),
-                performance_risk: 0.0,
-            },
-            utilization: vec![
-                (METRIC_CPU.to_string(), 12.4),
-                (METRIC_MEMORY.to_string(), 28.6),
-            ],
-            current_performance_risk: PERFORMANCE_RISK_VERY_LOW.to_string(),
-            inferred_workload_types: vec!["Nginx".to_string()],
-            candidates: vec![
-                GroupConfiguration {
-                    instance_types: vec!["m5.xlarge".to_string()],
-                    allocation_strategy: None,
-                    desired_capacity: 4,
-                    min_size: 2,
-                    max_size: 8,
-                    vcpus: 4.0,
-                    memory_gib: 16.0,
-                    hourly_price: 0.192,
-                    architecture: CPU_ARCHITECTURE_CURRENT.to_string(),
-                    performance_risk: 1.0,
-                },
-                GroupConfiguration {
-                    instance_types: vec!["m6g.xlarge".to_string()],
-                    allocation_strategy: None,
-                    desired_capacity: 4,
-                    min_size: 2,
-                    max_size: 8,
-                    vcpus: 4.0,
-                    memory_gib: 16.0,
-                    hourly_price: 0.154,
-                    architecture: CPU_ARCHITECTURE_AWS_ARM64.to_string(),
-                    performance_risk: 1.0,
-                },
-            ],
-            savings_plans_discount_rate: 0.0,
-        },
-        AnalyzedAutoScalingGroup {
-            account_id: account_id.clone(),
-            group_id: "6f3a7a2c-0d6c-4a3e-9c2b-0a1b2c3d4e52".to_string(),
-            name: "batch-worker-asg".to_string(),
-            current: GroupConfiguration {
-                instance_types: vec!["c5.4xlarge".to_string()],
-                allocation_strategy: None,
-                desired_capacity: 6,
-                min_size: 6,
-                max_size: 12,
-                vcpus: 16.0,
-                memory_gib: 32.0,
-                hourly_price: 0.68,
-                architecture: CPU_ARCHITECTURE_CURRENT.to_string(),
-                performance_risk: 1.0,
-            },
-            utilization: vec![
-                (METRIC_CPU.to_string(), 86.5),
-                (METRIC_MEMORY.to_string(), 71.2),
-            ],
-            current_performance_risk: PERFORMANCE_RISK_LOW.to_string(),
-            inferred_workload_types: Vec::new(),
-            // The group's own configuration is the only candidate the analysis found,
-            // which is what makes it `Optimized`: there is no saving to report.
-            candidates: vec![GroupConfiguration {
-                instance_types: vec!["c5.4xlarge".to_string()],
-                allocation_strategy: None,
-                desired_capacity: 6,
-                min_size: 6,
-                max_size: 12,
-                vcpus: 16.0,
-                memory_gib: 32.0,
-                hourly_price: 0.68,
-                architecture: CPU_ARCHITECTURE_CURRENT.to_string(),
-                performance_risk: 1.0,
-            }],
-            savings_plans_discount_rate: 0.0,
-        },
-        AnalyzedAutoScalingGroup {
-            account_id,
-            group_id: "6f3a7a2c-0d6c-4a3e-9c2b-0a1b2c3d4e53".to_string(),
-            name: "mixed-fleet-asg".to_string(),
-            current: GroupConfiguration {
-                instance_types: vec![
-                    "m5.large".to_string(),
-                    "m5a.large".to_string(),
-                    "m6i.large".to_string(),
-                ],
-                allocation_strategy: Some("LowestPrice".to_string()),
-                desired_capacity: 10,
-                min_size: 4,
-                max_size: 20,
-                vcpus: 2.0,
-                memory_gib: 8.0,
-                hourly_price: 0.096,
-                architecture: CPU_ARCHITECTURE_CURRENT.to_string(),
-                performance_risk: 0.0,
-            },
-            utilization: vec![
-                (METRIC_CPU.to_string(), 9.1),
-                (METRIC_MEMORY.to_string(), 22.3),
-            ],
-            current_performance_risk: PERFORMANCE_RISK_VERY_LOW.to_string(),
-            inferred_workload_types: vec!["AmazonEmr".to_string()],
-            candidates: vec![
-                GroupConfiguration {
-                    instance_types: vec!["m6g.large".to_string(), "m6gd.large".to_string()],
-                    allocation_strategy: Some("LowestPrice".to_string()),
-                    desired_capacity: 6,
-                    min_size: 4,
-                    max_size: 20,
-                    vcpus: 2.0,
-                    memory_gib: 8.0,
-                    hourly_price: 0.077,
-                    architecture: CPU_ARCHITECTURE_AWS_ARM64.to_string(),
-                    performance_risk: 1.0,
-                },
-                GroupConfiguration {
-                    instance_types: vec![
-                        "m5.large".to_string(),
-                        "m5a.large".to_string(),
-                        "m6i.large".to_string(),
-                    ],
-                    allocation_strategy: Some("LowestPrice".to_string()),
-                    desired_capacity: 6,
-                    min_size: 4,
-                    max_size: 20,
-                    vcpus: 2.0,
-                    memory_gib: 8.0,
-                    hourly_price: 0.096,
-                    architecture: CPU_ARCHITECTURE_CURRENT.to_string(),
-                    performance_risk: 1.0,
-                },
-            ],
-            savings_plans_discount_rate: 0.28,
-        },
-    ]
+/// THE ONE spelling of that resource part: a stored analysis reports it
+/// ([`AnalyzedAutoScalingGroup::arn_resource`]) and the sweep that builds the analysis resolves
+/// a group's preferences by it before there is an analysis to ask
+/// ([`analysed_auto_scaling_groups`]), so the two cannot name one group differently.
+pub fn auto_scaling_group_arn_resource(group_id: &str, name: &str) -> String {
+    format!("autoScalingGroup:{group_id}:autoScalingGroupName/{name}")
 }
+

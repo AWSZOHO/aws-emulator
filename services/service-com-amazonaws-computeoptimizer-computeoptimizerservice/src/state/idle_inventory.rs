@@ -471,11 +471,10 @@ pub fn analysed_idle_resources<Eng: Send + Sync + 'static>(
         ));
     }
 
-    // The account's Auto Scaling groups, whose analysis is this store's own.
-    for group in store.visible_auto_scaling_group_analyses() {
-        if group.account_id != account_id {
-            continue;
-        }
+    // The account's Auto Scaling groups, read from the service that owns them
+    // ([`analysed_auto_scaling_groups`], the ONE sweep every group surface of this service
+    // reads), each analysed under the look-back period in force for it.
+    for group in analysed_auto_scaling_groups(engine, store, region, account_id, now) {
         let look_back_days = look_back_period_in_days(
             &store
                 .effective_preferences_for(
@@ -485,7 +484,7 @@ pub fn analysed_idle_resources<Eng: Send + Sync + 'static>(
                 )
                 .look_back_period,
         );
-        live.extend(idle_auto_scaling_group_analysis(group, look_back_days));
+        live.extend(idle_auto_scaling_group_analysis(&group, look_back_days));
     }
 
     live.sort_by_key(IdleResourceAnalysis::identity);

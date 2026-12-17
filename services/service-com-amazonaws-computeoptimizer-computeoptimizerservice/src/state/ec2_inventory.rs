@@ -382,7 +382,7 @@ fn windows_licence(
 /// instance hour prices it from the same basis") — so what this analysis says an instance costs
 /// and what Amazon EC2 charges for the same hour cannot disagree, and a larger size of a family
 /// costs more than a smaller one.
-fn type_configuration(
+pub(super) fn type_configuration(
     published: &ec2::state::InstanceTypeRecord,
     windows_licence: bool,
 ) -> InstanceConfiguration {
@@ -431,7 +431,7 @@ fn vendor_architecture(architecture: &str) -> &'static str {
 /// claimed for an instance whose guest runs nothing. Each entry of [`WORKLOAD_DAEMONS`] names
 /// the programs one modelled workload type runs, and the types are reported in that catalog's
 /// order so two reads of one instance report them alike.
-fn inferred_workload_types(runtime: &ec2::state::GuestRuntime) -> Vec<String> {
+pub(super) fn inferred_workload_types(runtime: &ec2::state::GuestRuntime) -> Vec<String> {
     let listening: Vec<&str> = runtime
         .listening
         .values()
@@ -547,7 +547,7 @@ fn observed_instance(
 /// with). A COUNT series is read as the per-second rate of each interval it was published in
 /// ([`cloudwatch::state::StoredDatum::aggregated_span`]) and folded over those rates, because
 /// what this API's `*_PER_SECOND` members carry is a rate rather than a total.
-fn observed_utilization(
+pub(super) fn observed_utilization(
     observations: &cloudwatch::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
     instance_id: &str,
     oldest: f64,
@@ -676,8 +676,29 @@ fn recommended_candidates(
             .or_else(|| observed.current.metric_capacity(metric_name))
             .unwrap_or(0.0)
     };
-    let required_vcpus = required(METRIC_CPU);
-    let required_memory_gib = required(METRIC_MEMORY);
+    rightsizing_candidates(
+        &observed.current,
+        required(METRIC_CPU),
+        required(METRIC_MEMORY),
+        windows_licence,
+    )
+}
+
+/// The instance types the analysis would move a workload onto that needs `required_vcpus`
+/// vCPUs and `required_memory_gib` GiB of memory and runs on `current` today, best first.
+///
+/// THE ONE sizing rule of this service's instance-type analyses: the Amazon EC2 instance
+/// recommendation reads it over what was observed on ONE instance
+/// ([`recommended_candidates`], which states what the rule IS), and the Auto Scaling group
+/// recommendation over what was observed across the instances of a group
+/// ([`super::auto_scaling_inventory`]), so the two cannot disagree about which type carries a
+/// workload of a given size or about the order the options are ranked in.
+pub(super) fn rightsizing_candidates(
+    current: &InstanceConfiguration,
+    required_vcpus: f64,
+    required_memory_gib: f64,
+    windows_licence: bool,
+) -> Vec<InstanceConfiguration> {
     // A candidate sized exactly at a figure a share and a headroom were multiplied into is
     // admitted whichever way the last bit of that arithmetic fell — the tolerance the reader of
     // these options applies to the same comparison.
@@ -687,14 +708,14 @@ fn recommended_candidates(
     // specification … can be sized down", so a type that shrinks neither dimension is no
     // rightsizing option. An instance whose type does NOT carry the workload is sized up, and
     // then every type that does carry it is an option.
-    let current_carries = carries(required_vcpus, observed.current.vcpus)
-        && carries(required_memory_gib, observed.current.memory_gib);
+    let current_carries = carries(required_vcpus, current.vcpus)
+        && carries(required_memory_gib, current.memory_gib);
     // The catalog is walked by the capacities each published type offers, and a configuration is
     // built only for a type that wins its architecture, so the pass costs the catalog's own size
     // and allocates per OPTION rather than per candidate.
     let mut best: Vec<(&'static ec2::state::InstanceTypeRecord, f64, f64)> = Vec::new();
     for published in instance_type_catalog() {
-        if published.instance_type == observed.current.instance_type {
+        if published.instance_type == current.instance_type {
             continue;
         }
         let vcpus = f64::from(published.default_vcpus.max(0));
@@ -703,8 +724,8 @@ fn recommended_candidates(
             continue;
         }
         if current_carries
-            && vcpus >= observed.current.vcpus
-            && memory_gib >= observed.current.memory_gib
+            && vcpus >= current.vcpus
+            && memory_gib >= current.memory_gib
         {
             continue;
         }
@@ -782,6 +803,45 @@ fn current_performance_risk(observed: &ObservedInstance) -> String {
         .map(|metric| metric.value)
         .fold(0.0_f64, f64::max);
     performance_risk_band(performance_risk_score(peak, UTILIZATION_PERCENTAGE_CEILING)).to_string()
+}
+
+/// The instance types a group that spreads its launches over several of them would be moved
+/// onto beside `reference`, `reference` first and at most `most` in all: the current-generation
+/// types that provide the SAME capacity as it, cheapest first.
+///
+/// A mixed-instance-type Auto Scaling group launches from a POOL of interchangeable types
+/// rather than from one — which is what an allocation strategy spreads its launches over — so
+/// the configuration such a group is offered is a pool too ("list the instance types within an
+/// EC2 Auto Scaling group that has mixed instance types",
+/// `AutoScalingGroupConfiguration$mixedInstanceTypes`): the types of the sized capacity, as many
+/// as the group spreads over today. Interchangeable means providing the same vCPUs, the same
+/// memory and the same `CpuVendorArchitecture` the sizing settled on, so every type of the pool
+/// carries the analysed workload exactly as `reference` does.
+pub(super) fn equivalent_types(
+    reference: &InstanceConfiguration,
+    windows_licence: bool,
+    most: usize,
+) -> Vec<String> {
+    let mut pool: Vec<InstanceConfiguration> = instance_type_catalog()
+        .iter()
+        .filter(|published| published.instance_type != reference.instance_type)
+        .map(|published| type_configuration(published, windows_licence))
+        .filter(|candidate| {
+            candidate.vcpus == reference.vcpus
+                && candidate.memory_gib == reference.memory_gib
+                && candidate.architecture == reference.architecture
+        })
+        .collect();
+    pool.sort_by(|left, right| {
+        left.hourly_price
+            .partial_cmp(&right.hourly_price)
+            .unwrap_or(::std::cmp::Ordering::Equal)
+            .then_with(|| left.instance_type.cmp(&right.instance_type))
+    });
+    ::std::iter::once(reference.instance_type.clone())
+        .chain(pool.into_iter().map(|candidate| candidate.instance_type))
+        .take(most.max(1))
+        .collect()
 }
 
 /// The instance types a rightsizing recommendation's options are chosen from, sorted by type

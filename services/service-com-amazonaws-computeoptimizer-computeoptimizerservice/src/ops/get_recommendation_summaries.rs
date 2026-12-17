@@ -397,6 +397,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &account_id,
             crate::state::now_secs(),
         );
+        // The Auto Scaling groups the account owns, by the crate's one rule for it
+        // ([`crate::state::analysed_auto_scaling_groups`]): the groups Amazon EC2 Auto Scaling
+        // holds for it, swept here with the other inventory sweeps so every store another
+        // service owns is read before this service's own is locked again.
+        let observed_groups = crate::state::analysed_auto_scaling_groups(
+            &*self.engine,
+            &analysis_inputs,
+            &region,
+            &account_id,
+            crate::state::now_secs(),
+        );
         // The whole idle analysis of the account: the resources of its own live inventory the
         // analysis finds idle and the records this service holds for the resource kinds it
         // reads no inventory of ([`crate::state::analysed_idle_resources`], the ONE idle
@@ -420,13 +431,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let instances: Vec<crate::state::AnalysedResource> = guard
             .analysed_instance_resources(&observed_instances, &region);
         // The Auto Scaling groups the account owns, by the crate's one rule for it
-        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::analysed_auto_scaling_group_resources`]):
-        // a summary of the account's groups counts exactly the groups
-        // `GetAutoScalingGroupRecommendations` reports at this endpoint, each priced under the
-        // preferences in force for it, so the two cannot disagree about how many there are or
-        // about any one's finding, risk or cost.
+        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::analysed_auto_scaling_group_resources`],
+        // the projection of the one sweep `GetAutoScalingGroupRecommendations` reports from):
+        // a summary of the account's groups counts exactly the groups that reader reports at
+        // this endpoint, each priced under the preferences in force for it, so the two cannot
+        // disagree about how many there are or about any one's finding, risk or cost.
         let groups: Vec<crate::state::AnalysedResource> = guard
             .analysed_auto_scaling_group_resources(
+                &observed_groups,
                 &region,
                 &account_id,
             );

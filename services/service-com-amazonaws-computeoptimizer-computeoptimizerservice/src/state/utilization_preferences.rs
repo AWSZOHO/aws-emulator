@@ -153,6 +153,36 @@ pub fn utilization_at_percentile(average: f64, peak: f64, percentile: f64) -> f6
     average + (peak - average).max(0.0) * above_average
 }
 
+/// The capacity a rightsizing candidate has to provide of the resource the `MetricName`
+/// `metric_name` measures, for a workload that runs on `capacity` of it today and was observed
+/// at `peak` and `average` over the look-back period.
+///
+/// THE ONE reading of a utilization preference into a required capacity: the analysed
+/// utilization the preference in force reads ([`utilization_at_percentile`], at
+/// [`EffectivePreferences::metric_threshold_percentile`]) is a percentage of the capacity the
+/// workload runs on today, so what it used is that share of it; a candidate has to carry that
+/// with the headroom the preference states on top ([`EffectivePreferences::metric_headroom`]) —
+/// "the headroom value in percentage used for the specified metric parameter". An Amazon EC2
+/// instance reads it over what was observed on ONE instance
+/// ([`ObservedInstance::required_capacity`]) and an Auto Scaling group over what was observed
+/// across the instances the group runs ([`super::auto_scaling_inventory`]), so the two size one
+/// workload alike.
+pub fn required_capacity_at(
+    metric_name: &str,
+    capacity: f64,
+    peak: f64,
+    average: f64,
+    preferences: &EffectivePreferences,
+) -> f64 {
+    let utilization = utilization_at_percentile(
+        average,
+        peak,
+        preferences.metric_threshold_percentile(metric_name),
+    );
+    let used = capacity * utilization / UTILIZATION_PERCENTAGE_CEILING;
+    used * (1.0 + preferences.metric_headroom(metric_name))
+}
+
 impl EffectivePreferences {
     /// The headroom a sizing decision keeps above the analysed utilization of the resource the
     /// `MetricName` `metric_name` measures, as a fraction of that utilization.

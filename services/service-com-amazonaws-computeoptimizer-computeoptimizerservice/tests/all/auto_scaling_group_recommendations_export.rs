@@ -16,18 +16,19 @@
 //! The reader of what these calls record, `DescribeRecommendationExportJobs`, has its own
 //! suite (`recommendation_export_jobs.rs`); it is used here only to read a created job back.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    ANALYSIS_DELAY, EXPORT_JOB_STEP, JOB_STATUS_COMPLETE, JOB_STATUS_IN_PROGRESS,
+    EXPORT_JOB_STEP, JOB_STATUS_COMPLETE, JOB_STATUS_IN_PROGRESS,
     JOB_STATUS_QUEUED, RESOURCE_TYPE_AUTO_SCALING_GROUP, RESOURCE_TYPE_RDS_DB_INSTANCE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, call_in_region, cell, create_bucket, csv_rows, emulator, error_code, export_destination,
-    get_object, opt_in, ACCOUNT,
+    call, call_in_region, cell, create_bucket, csv_rows, emulator, emulator_with_engine,
+    error_code, export_destination, get_object, make_analysis_due, opt_in, ACCOUNT,
 };
 
 /// The operation under test.
@@ -43,11 +44,49 @@ const SLACK: Duration = Duration::from_millis(120);
 
 /// An emulator with the account opted in, which every export call requires.
 async fn enrolled_emulator() -> MultiServiceRouter {
-    let router = emulator();
+    enrolled_emulator_with_engine().await.0
+}
+
+/// The same emulator with the engine it was built on, for a fixture that has to make the
+/// account's analysis due without waiting for the clock to reach the instant it comes due.
+async fn enrolled_emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (router, engine) = emulator_with_engine();
     create_bucket(&router, BUCKET).await;
     opt_in(&router).await;
-    router
+    (router, engine)
 }
+
+/// The export file at `key`, downloaded once the job that writes it has completed: the objects
+/// appear when the clock makes the job's completion due, so this looks again until the object
+/// is there or a generous deadline passes.
+async fn downloaded_export(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+    key: &str,
+) -> String {
+    let deadline = ::std::time::Instant::now() + EXPORT_DEADLINE;
+    loop {
+        let (status, body) = get_object(router, bucket, key).await;
+        if status == 200 {
+            return String::from_utf8(body)
+                .unwrap_or_else(|error| panic!("case {case:?}: the export file is text: {error}"));
+        }
+        assert!(
+            ::std::time::Instant::now() < deadline,
+            "case {case:?}: the completed job writes {key}, got {status}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// How long [`downloaded_export`] may wait for a job's objects, and how long it waits between
+/// looks: generous, because what it waits for is the object being there rather than any
+/// particular span having passed.
+const EXPORT_DEADLINE: Duration = Duration::from_secs(30);
+/// See [`EXPORT_DEADLINE`].
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Export the account's Auto Scaling group recommendations, asserting the call was accepted,
 /// and answer the whole response body.
@@ -608,16 +647,19 @@ async fn an_export_is_refused_while_the_account_is_not_opted_in() {
 /// The exported file names every group by the ARN of the Region the export request addressed,
 /// which is the ARN the recommendation reader answers that same endpoint with: Compute
 /// Optimizer is a regional service, so the endpoint a request addresses is the Region whose
-/// resources it answers for and every ARN it reports names that Region.
+/// resources it answers for and every ARN it reports names that Region. An Auto Scaling group
+/// belongs to ONE Region, so an endpoint of a Region the account holds no group in exports no
+/// row at all — exactly what its reader reports there.
 ///
 /// One row per Region a caller can address — the Regions are rows of the rule, not a catalog —
 /// with the expected ARNs read back from the reader at that endpoint rather than written out.
 #[tokio::test]
 async fn an_exported_group_names_the_region_the_export_request_addressed() {
-    let router = enrolled_emulator().await;
+    let (router, engine) = enrolled_emulator_with_engine().await;
     // The export holds what a reader reports, which is nothing until the analysis the
-    // enrollment started is due.
-    tokio::time::sleep(ANALYSIS_DELAY + SLACK).await;
+    // enrollment started is due: the span is made to have passed rather than waited out, so
+    // nothing here depends on elapsed time ([`make_analysis_due`]).
+    make_analysis_due(&engine);
 
     for region in ["us-west-2", "eu-central-1", "us-east-1"] {
         let request = json!({
@@ -631,22 +673,12 @@ async fn an_exported_group_names_the_region_the_export_request_addressed() {
         );
         let (bucket, key, _) = export_destination(region, &body);
 
-        tokio::time::sleep(2 * EXPORT_JOB_STEP + SLACK).await;
-        let (status, exported) = get_object(&router, &bucket, &key).await;
-        assert_eq!(
-            status, 200,
-            "case {region}: downloading {key}: got {status}: {}",
-            String::from_utf8_lossy(&exported)
-        );
-        let exported = String::from_utf8(exported)
-            .unwrap_or_else(|error| panic!("case {region}: the export file is text: {error}"));
+        // The job writes its objects when the clock makes its completion due, so the suite
+        // looks for the object again until it is there rather than waiting a fixed span for it.
+        let exported = downloaded_export(&router, region, &bucket, &key).await;
         let rows = csv_rows(&exported);
         let header = rows.first().cloned().unwrap_or_default();
         let data = rows.get(1..).unwrap_or_default();
-        assert!(
-            !data.is_empty(),
-            "case {region}: the Region's analysis is exported, got {exported:?}"
-        );
 
         // What the reader answers at the same endpoint: the ARNs the file must name.
         let (status, reported) = call_in_region(
@@ -671,9 +703,11 @@ async fn an_exported_group_names_the_region_the_export_request_addressed() {
                     .to_string()
             })
             .collect();
-        assert!(
+        assert_eq!(
+            !data.is_empty(),
             !expected.is_empty(),
-            "case {region}: the reader reports the Region's groups, got {reported}"
+            "case {region}: the file holds rows exactly when the reader reports groups at this \
+             endpoint ({expected:?}), got {exported:?}"
         );
 
         for row in data {

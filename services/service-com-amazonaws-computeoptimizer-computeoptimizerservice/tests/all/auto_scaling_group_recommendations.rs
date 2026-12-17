@@ -4,36 +4,58 @@
 //!
 //! Every call goes through the shared wire harness (`tests/all/harness.rs`), i.e. the same
 //! `MultiServiceRouter::dispatch` the emulator's front door uses, so what these tests
-//! prove is what a client sees. The EXPECTED values are computed here from the stored
-//! analysis (`state::...State::default().auto_scaling_group_analyses`, the same rows the
-//! running store holds) with the formulas written out, so a handler that reported a canned
-//! figure instead of computing one would fail these assertions.
+//! prove is what a client sees. The EXPECTED values are computed here from the analysis of the
+//! account's OWN Auto Scaling groups (`harness::analysed_groups`, the sweep over the groups
+//! Amazon EC2 Auto Scaling holds, the Amazon EC2 catalog and the utilization published for the
+//! instances those groups run) with the formulas written out, so a handler that reported a
+//! canned figure instead of computing one would fail these assertions.
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    AnalyzedAutoScalingGroup, ComAmazonawsComputeoptimizerComputeoptimizerserviceState as State,
-    GroupConfiguration, ANALYSIS_DELAY, CPU_ARCHITECTURE_AWS_ARM64, CPU_ARCHITECTURE_CURRENT,
-    CURRENCY_USD, HOURS_PER_MONTH,
+    AnalyzedAutoScalingGroup, GroupConfiguration, CPU_ARCHITECTURE_AWS_ARM64,
+    CPU_ARCHITECTURE_CURRENT, CURRENCY_USD, HOURS_PER_MONTH,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    auto_scaling_group_arn, call, call_in_region, emulator, error_code, opt_in, put_preference,
-    ACCOUNT, REGION,
+    analysed_groups, auto_scaling_group_arn, call, call_in_region, emulator_with_engine,
+    error_code, make_analysis_due, opt_in, put_preference, ACCOUNT, REGION,
 };
 
-/// The analysis the running store holds: the same rows every emulator starts with.
-fn analysis() -> Vec<AnalyzedAutoScalingGroup> {
-    State::default().auto_scaling_group_analyses
+/// An emulator whose account is opted in and whose analysis is due, with the Auto Scaling
+/// group analysis it then holds: the account's own groups, analysed from the inventory of the
+/// service that owns them.
+async fn analysed_emulator() -> (MultiServiceRouter, Vec<AnalyzedAutoScalingGroup>) {
+    let (router, engine, groups) = analysed_emulator_with_engine().await;
+    assert!(
+        !groups.is_empty(),
+        "the account owns Auto Scaling groups, so the analysis holds at least one"
+    );
+    drop(engine);
+    (router, groups)
 }
 
-/// Opt the account in and let the analysis its enrollment starts come due. The span is
-/// the service's own ([`ANALYSIS_DELAY`]); the extra margin covers scheduler jitter.
-async fn analysed(router: &MultiServiceRouter) {
+/// The same emulator, with the engine it was built on, for a suite that reads the analysis
+/// again after storing a preference.
+async fn analysed_emulator_with_engine(
+) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, Vec<AnalyzedAutoScalingGroup>) {
+    let (router, engine) = emulator_with_engine();
+    analysed(&router, &engine).await;
+    let groups = analysed_groups(&engine);
+    (router, engine, groups)
+}
+
+/// Opt the account in and let the analysis its enrollment starts come due.
+///
+/// The analysis comes due a span after the enrollment was written, and the service derives that
+/// instant from the stored record, so the fixture moves the stored instant back a span instead
+/// of sleeping for one: the condition is then true however fast or loaded the host is, and
+/// nothing here depends on elapsed time.
+async fn analysed(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryEngine>) {
     opt_in(router).await;
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    make_analysis_due(engine);
 }
 
 /// Store one preference for every analysed group.
@@ -42,8 +64,12 @@ async fn analysed(router: &MultiServiceRouter) {
 /// level by specifying a scope name of `ResourceArn` and a scope value of the Auto Scaling
 /// group Amazon Resource Name" (`PutRecommendationPreferences$scope`), so a preference
 /// that is to apply to every group is written once per group ARN.
-async fn put_group_preference(router: &MultiServiceRouter, preference: &Value) {
-    for group in analysis() {
+async fn put_group_preference(
+    router: &MultiServiceRouter,
+    groups: &[AnalyzedAutoScalingGroup],
+    preference: &Value,
+) {
+    for group in groups {
         let mut request = preference.clone();
         request["resourceType"] = json!("AutoScalingGroup");
         request["scope"] = json!({"name": "ResourceArn", "value": group.arn_in(REGION)});
@@ -108,7 +134,7 @@ fn monthly_cost(configuration: &GroupConfiguration) -> f64 {
 /// is due; a read never changes what the next caller sees.
 #[tokio::test]
 async fn recommendations_appear_only_once_the_account_is_enrolled_and_analysed() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     let (status, body) = call(
         &router,
@@ -138,9 +164,15 @@ async fn recommendations_appear_only_once_the_account_is_enrolled_and_analysed()
         "just opted in: no identifier was asked about, so there is no error: {fresh}"
     );
 
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    // The analysis comes due one span after the enrollment was written, and the service reads
+    // that instant off the stored record, so the span is made to have passed rather than waited
+    // out ([`make_analysis_due`]).
+    make_analysis_due(&engine);
     let analysed = recommendations(&router, json!({})).await;
-    let expected: Vec<String> = analysis().iter().map(|group| group.name.clone()).collect();
+    let expected: Vec<String> = analysed_groups(&engine)
+        .iter()
+        .map(|group| group.name.clone())
+        .collect();
     assert_eq!(
         reported_names(&analysed),
         expected,
@@ -161,11 +193,10 @@ async fn recommendations_appear_only_once_the_account_is_enrolled_and_analysed()
 /// is projected onto, and its savings from the stored on-demand prices.
 #[tokio::test]
 async fn each_group_reports_its_configuration_and_the_figures_derived_from_it() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, groups) = analysed_emulator().await;
     let body = recommendations(&router, json!({})).await;
 
-    for group in analysis() {
+    for group in groups {
         let case = group.name.clone();
         let entry = reported(&body, &case);
 
@@ -398,8 +429,7 @@ async fn each_group_reports_its_configuration_and_the_figures_derived_from_it() 
 /// reported options consist of. A value outside the enum is refused.
 #[tokio::test]
 async fn the_cpu_vendor_architecture_preference_selects_the_options_reported() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, groups) = analysed_emulator().await;
 
     // The rows are the model's `CpuVendorArchitecture` enum
     // (`crate::ops::types::CPU_VENDOR_ARCHITECTURE_VALUES`): no preference, each value on
@@ -418,7 +448,7 @@ async fn the_cpu_vendor_architecture_preference_selects_the_options_reported() {
         }
         let body = recommendations(&router, request).await;
 
-        for group in analysis() {
+        for group in &groups {
             let case = format!("{case} group={}", group.name);
             let entry = reported(&body, &group.name);
             let expected: Vec<String> = group
@@ -502,14 +532,14 @@ async fn the_cpu_vendor_architecture_preference_selects_the_options_reported() {
 #[tokio::test]
 async fn migration_effort_follows_the_architecture_and_inferred_workload_rule() {
     for inference_active in [true, false] {
-        let router = emulator();
-        analysed(&router).await;
+        let (router, groups) = analysed_emulator().await;
         if !inference_active {
-            put_group_preference(&router, &json!({"inferredWorkloadTypes": "Inactive"})).await;
+            put_group_preference(&router, &groups, &json!({"inferredWorkloadTypes": "Inactive"}))
+                .await;
         }
         let body = recommendations(&router, json!({})).await;
 
-        for group in analysis() {
+        for group in &groups {
             let entry = reported(&body, &group.name);
             let options = entry["recommendationOptions"]
                 .as_array()
@@ -554,10 +584,8 @@ async fn migration_effort_follows_the_architecture_and_inferred_workload_rule() 
 /// outside the model's vocabulary is refused.
 #[tokio::test]
 async fn filters_select_by_finding_source_type_and_inferred_workload() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, groups) = analysed_emulator().await;
 
-    let groups = analysis();
     let optimized: Vec<String> = groups
         .iter()
         .filter(|group| {
@@ -666,10 +694,9 @@ async fn filters_select_by_finding_source_type_and_inferred_workload() {
 /// this service did not issue is refused.
 #[tokio::test]
 async fn pagination_reports_every_group_exactly_once() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, groups) = analysed_emulator().await;
 
-    let every_name: Vec<String> = analysis().iter().map(|group| group.name.clone()).collect();
+    let every_name: Vec<String> = groups.iter().map(|group| group.name.clone()).collect();
     // The rows are page sizes around the number of analysed groups: one per page, a page
     // that holds every group, and the ceiling the model puts on `maxResults`.
     for page_size in [1_usize, 2, every_name.len(), 1_000] {
@@ -725,10 +752,8 @@ async fn pagination_reports_every_group_exactly_once() {
 /// recommendation is absent from the answer, and a malformed one is refused.
 #[tokio::test]
 async fn requested_identifiers_are_selected_omitted_or_refused() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, groups) = analysed_emulator().await;
 
-    let groups = analysis();
     let known = groups[0].clone();
     let unknown = auto_scaling_group_arn("not-analysed-asg");
 
@@ -843,14 +868,13 @@ async fn the_look_back_period_preference_sets_the_reported_analysis_window() {
     ];
     for (preference, expected_days) in cases {
         let case = format!("lookBackPeriod={preference:?}");
-        let router = emulator();
-        analysed(&router).await;
+        let (router, engine, groups) = analysed_emulator_with_engine().await;
         if let Some(preference) = preference {
-            put_group_preference(&router, &json!({"lookBackPeriod": preference})).await;
+            put_group_preference(&router, &groups, &json!({"lookBackPeriod": preference})).await;
         }
 
         let body = recommendations(&router, json!({})).await;
-        for group in analysis() {
+        for group in analysed_groups(&engine) {
             let entry = reported(&body, &group.name);
             assert!(
                 (number(&entry["lookBackPeriodInDays"]) - expected_days).abs() < 0.01,
@@ -873,12 +897,16 @@ async fn the_look_back_period_preference_sets_the_reported_analysis_window() {
 /// Savings Plans discount that applies to the group's spend.
 #[tokio::test]
 async fn after_discount_savings_are_reported_only_when_the_preference_activates_them() {
-    let router = emulator();
-    analysed(&router).await;
-    put_group_preference(&router, &json!({"savingsEstimationMode": "AfterDiscounts"})).await;
+    let (router, groups) = analysed_emulator().await;
+    put_group_preference(
+        &router,
+        &groups,
+        &json!({"savingsEstimationMode": "AfterDiscounts"}),
+    )
+    .await;
     let body = recommendations(&router, json!({})).await;
 
-    for group in analysis() {
+    for group in &groups {
         let entry = reported(&body, &group.name);
         let options = entry["recommendationOptions"]
             .as_array()
@@ -941,8 +969,7 @@ async fn after_discount_savings_are_reported_only_when_the_preference_activates_
 /// are projected from the same analysis rather than stated a second time.
 #[tokio::test]
 async fn the_auto_scaling_group_summary_agrees_with_the_recommendations() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, _groups) = analysed_emulator().await;
     let body = recommendations(&router, json!({})).await;
     let reported = body["autoScalingGroupRecommendations"]
         .as_array()
@@ -1025,22 +1052,53 @@ async fn the_auto_scaling_group_summary_agrees_with_the_recommendations() {
     );
 }
 
-/// Compute Optimizer is a regional service: the endpoint a request addresses is the Region
-/// whose resources it answers for, so the account's groups are reported at EVERY Region's
-/// endpoint, each under that Region's own ARN — and an `autoScalingGroupArns` entry selects a
-/// group exactly at the endpoint of the Region its ARN names.
+/// Compute Optimizer is a regional service, and so is an Auto Scaling group: the endpoint a
+/// request addresses is the Region whose resources it answers for, so a group is reported at
+/// the endpoint of the Region Amazon EC2 Auto Scaling holds it in — under that Region's own ARN
+/// — and at no other, which is also why an `autoScalingGroupArns` entry selects a group exactly
+/// at that endpoint.
 ///
 /// The Regions below are rows of the same rule, not a catalog: any Region a client can sign
-/// for behaves this way, which is why the expected ARN is computed per row from the stored
-/// analysis rather than written out.
+/// for behaves this way, which is why the expected ARN is computed per row from the analysis
+/// rather than written out.
 #[tokio::test]
 async fn the_arns_reported_name_the_region_the_request_addressed() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, groups) = analysed_emulator().await;
 
-    let regions = ["us-east-1", "us-west-2", "eu-central-1", "ap-southeast-2"];
-    let mut identities_per_region: Vec<Vec<String>> = Vec::new();
-    for region in regions {
+    // The Region the account's groups were created in, and three it created none in.
+    let other_regions = ["us-west-2", "eu-central-1", "ap-southeast-2"];
+    let (status, body) = call_in_region(
+        &router,
+        REGION,
+        "GetAutoScalingGroupRecommendations",
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {REGION}: expected 200, got {status}: {body}"
+    );
+    let prefix = format!("arn:aws:autoscaling:{REGION}:{ACCOUNT}:");
+    for group in &groups {
+        let case = format!("{REGION}/{}", group.name);
+        let entry = reported(&body, &group.name);
+        let arn = entry["autoScalingGroupArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            arn,
+            group.arn_in(REGION),
+            "case {case:?}: expected the group's ARN at this endpoint {}, got {arn:?}",
+            group.arn_in(REGION)
+        );
+        assert!(
+            arn.starts_with(&prefix),
+            "case {case:?}: expected an ARN under {prefix}, got {arn:?}"
+        );
+    }
+
+    for region in other_regions {
         let (status, body) = call_in_region(
             &router,
             region,
@@ -1052,82 +1110,49 @@ async fn the_arns_reported_name_the_region_the_request_addressed() {
             status, 200,
             "case {region}: expected 200, got {status}: {body}"
         );
-        let prefix = format!("arn:aws:autoscaling:{region}:{ACCOUNT}:");
-        let mut identities: Vec<String> = Vec::new();
-        for group in analysis() {
-            let case = format!("{region}/{}", group.name);
-            let entry = reported(&body, &group.name);
-            let arn = entry["autoScalingGroupArn"]
-                .as_str()
-                .unwrap_or_default()
-                .to_string();
-            assert_eq!(
-                arn,
-                group.arn_in(region),
-                "case {case:?}: expected the group's ARN at this endpoint {}, got {arn:?}",
-                group.arn_in(region)
-            );
-            let identity = arn.strip_prefix(&prefix).map(str::to_string);
-            identities.push(identity.unwrap_or_else(|| {
-                panic!("case {case:?}: expected an ARN under {prefix}, got {arn:?}")
-            }));
-        }
-        assert!(
-            !identities.is_empty(),
-            "case {region}: the Region's analysis is reported: {body}"
-        );
-        identities_per_region.push(identities);
-    }
-    for (region, identities) in regions.iter().zip(&identities_per_region) {
-        assert_eq!(
-            identities, &identities_per_region[0],
-            "case {region}: the same groups are reported in every Region, each under its own \
-             ARN, got {identities:?}"
-        );
-    }
-
-    // (the endpoint the request addresses, the Region whose ARN it is asked about instead)
-    let rows = [
-        ("us-west-2", "us-east-1"),
-        ("eu-central-1", "us-west-2"),
-        ("us-east-1", "ap-southeast-2"),
-    ];
-    let group = analysis()
-        .into_iter()
-        .next()
-        .expect("the analysis holds at least one group");
-    for (region, other) in rows {
-        // This endpoint's own ARN of the group selects it.
-        let case = format!("{region} asked about its own ARN");
-        let (status, body) = call_in_region(
-            &router,
-            region,
-            "GetAutoScalingGroupRecommendations",
-            json!({"autoScalingGroupArns": [group.arn_in(region)]}),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200, got {status}: {body}"
-        );
         assert_eq!(
             reported_names(&body),
-            vec![group.name.clone()],
-            "case {case:?}: expected exactly that group, got {body}"
+            Vec::<String>::new(),
+            "case {region}: the account holds no Auto Scaling group in this Region, so this \
+             endpoint analyses none, got {body}"
         );
-        assert_eq!(
-            body["errors"],
-            json!([]),
-            "case {case:?}: expected no error, got {body}"
-        );
+    }
 
+    let group = groups
+        .first()
+        .cloned()
+        .expect("the analysis holds at least one group");
+    // This endpoint's own ARN of the group selects it.
+    let (status, body) = call_in_region(
+        &router,
+        REGION,
+        "GetAutoScalingGroupRecommendations",
+        json!({"autoScalingGroupArns": [group.arn_in(REGION)]}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "its own ARN: expected 200, got {status}: {body}"
+    );
+    assert_eq!(
+        reported_names(&body),
+        vec![group.name.clone()],
+        "its own ARN: expected exactly that group, got {body}"
+    );
+    assert_eq!(
+        body["errors"],
+        json!([]),
+        "its own ARN: expected no error, got {body}"
+    );
+
+    for other in other_regions {
         // Another Region's ARN of the same group names no group this endpoint analyses, so
         // it selects nothing and is simply absent from the answer.
-        let case = format!("{region} asked about the {other} ARN");
+        let case = format!("{REGION} asked about the {other} ARN");
         let foreign = group.arn_in(other);
         let (status, body) = call_in_region(
             &router,
-            region,
+            REGION,
             "GetAutoScalingGroupRecommendations",
             json!({"autoScalingGroupArns": [foreign.clone()]}),
         )

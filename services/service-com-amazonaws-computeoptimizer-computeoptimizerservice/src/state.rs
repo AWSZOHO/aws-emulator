@@ -81,6 +81,10 @@ mod idle;
 // same sweeps the rightsizing analysis of each resource type reads.
 mod idle_inventory;
 mod auto_scaling_groups;
+// The Auto Scaling groups the account OWNS, analysed from the Amazon EC2 Auto Scaling inventory
+// that holds them, the Amazon EC2 catalog that publishes what their instance types provide, and
+// the utilization published for the instances they run.
+mod auto_scaling_inventory;
 // The Amazon Aurora and RDS databases the account OWNS, analysed from the Amazon RDS
 // inventory that holds them and the utilization published for them.
 mod rds_inventory;
@@ -110,6 +114,7 @@ pub use preferred_resources::*;
 mod utilization_preferences;
 pub use utilization_preferences::*;
 pub use auto_scaling_groups::*;
+pub use auto_scaling_inventory::*;
 pub use rds_inventory::*;
 pub use ebs_inventory::*;
 pub use ec2_inventory::*;
@@ -4188,14 +4193,6 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// Every stored recommendation preference, ordered by key so a page boundary is
     /// stable across calls.
     pub preferences: BTreeMap<PreferenceKey, PreferenceRecord>,
-    /// Every Auto Scaling group Compute Optimizer has analysed, in analysis order, so a
-    /// page boundary is stable across calls. Part of the store's initial value rather than
-    /// something a reader writes on first use: `GetAutoScalingGroupRecommendations` REPORTS
-    /// this analysis and must not mutate the store (see
-    /// [`seed_auto_scaling_group_analyses`]). It is the SINGLE source for a group: the Auto
-    /// Scaling group rows a findings reader aggregates are projected from it when that read
-    /// asks for them ([`Self::analysed_auto_scaling_group_resources`]).
-    pub auto_scaling_group_analyses: Vec<AnalyzedAutoScalingGroup>,
     /// The resources Compute Optimizer has analysed that this emulator reads no inventory
     /// of, in catalog order. A resource type whose analysis this service holds elsewhere — or
     /// computes from another service's inventory — has no row here at all and is projected
@@ -4220,17 +4217,16 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 
 impl Default for ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// The store's initial value: the account is not opted in, this API has written no member
-    /// account enrollment, nobody has written a preference, the Auto Scaling group analysis
-    /// and the idle resource analysis this emulator analysed — which a reader only sees once
-    /// the account is enrolled — an EMPTY findings catalog, since every resource type this
-    /// service reports is analysed from the inventory of the service that owns it, and no
-    /// export job (only an export call creates one).
+    /// account enrollment, nobody has written a preference, the idle resource analysis this
+    /// emulator analysed — which a reader only sees once the account is enrolled — an EMPTY
+    /// findings catalog, since every resource type this service reports is analysed from the
+    /// inventory of the service that owns it, and no export job (only an export call creates
+    /// one).
     fn default() -> Self {
         Self {
             enrollment: Enrollment::default(),
             organization_members: OrganizationMemberStore::default(),
             preferences: BTreeMap::new(),
-            auto_scaling_group_analyses: seed_auto_scaling_group_analyses(),
             analysed_resources: Vec::new(),
             idle_recommendations: seed_idle_resource_analyses().into_iter().collect(),
             export_jobs: ExportJobStore::default(),
@@ -4247,20 +4243,21 @@ impl Default for ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 // Every resource type this service reports is analysed from the inventory of the service that
 // OWNS the resource: an Amazon Aurora or RDS database, an Amazon EBS volume, an Amazon EC2
 // instance, a commercial software license on one of those instances, a Lambda function
-// version and an Amazon ECS service are resources the account owns elsewhere, so those rows
+// version, an Amazon ECS service and an Auto Scaling group are resources the account owns
+// elsewhere, so those rows
 // are projected from the inventory that holds them and what was observed for them when a read
 // asks for them ([`rds_inventory::analysed_databases`], [`ebs_inventory::analysed_volumes`],
 // [`ec2_inventory::analysed_instances`], [`license_inventory::analysed_licenses`],
-// [`lambda_inventory::analysed_functions`] and
-// [`ecs_recommendations::analysed_ecs_service_resources`]) rather than fixed when the store is
+// [`lambda_inventory::analysed_functions`],
+// [`ecs_recommendations::analysed_ecs_service_resources`] and
+// [`auto_scaling_inventory::analysed_auto_scaling_groups`]) rather than fixed when the store is
 // built, which is what keeps a summary of such a group counting exactly what its reader
 // reports.
 //
-// An Auto Scaling group has no row for the same reason one step further in: its analysis IS
-// this store's ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::auto_scaling_group_analyses`]),
-// but what a reader prices of it depends on the preferences in force when the read happens, so
-// the row is projected then — a row fixed when the store was built could never move with a
-// preference stored later.
+// What a reader PRICES of an Auto Scaling group depends in addition on the preferences in force
+// when the read happens, so that projection is performed then as well
+// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::analysed_auto_scaling_group_resources`]):
+// a row fixed when the store was built could never move with a preference stored later.
 
 /// The `FindingReasonCode` values (`crate::ops::types::FINDING_REASON_CODE_VALUES`) — the
 /// only two `ReasonCodeSummary$name` can carry.
@@ -4373,13 +4370,14 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// the whole analysis every idle surface reports from), so a reader goes through there
     /// rather than here.
     ///
-    /// The same gate [`visible_auto_scaling_group_analyses`] applies: Compute Optimizer reports recommendations
+    /// The same gate every analysis of this service applies: Compute Optimizer reports
+    /// recommendations
     /// for an ENROLLED account only, and only once the analysis that enrollment starts is
     /// due ([`ANALYSIS_DELAY`]), so an account that never opted in, one that opted out, and
     /// one that has just opted in all read the empty set rather than an analysis nothing has
     /// produced yet.
     ///
-    /// [`visible_auto_scaling_group_analyses`]: Self::visible_auto_scaling_group_analyses
+    /// [`ANALYSIS_DELAY`]: ANALYSIS_DELAY
     pub fn visible_idle_recommendations(&self) -> impl Iterator<Item = &IdleResourceAnalysis> {
         let visible = self.enrollment.analysis_visible();
         self.idle_recommendations
@@ -4389,7 +4387,8 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 
     /// The findings catalog rows a caller can read, in catalog order.
     ///
-    /// The same gate [`visible_auto_scaling_group_analyses`] applies: Compute Optimizer reports recommendations
+    /// The same gate every analysis of this service applies: Compute Optimizer reports
+    /// recommendations
     /// for an ENROLLED account only, and only once the analysis that enrollment starts is
     /// due ([`ANALYSIS_DELAY`]), so an account that never opted in, one that opted out, and
     /// one that has just opted in all read the empty set rather than an analysis nothing has
@@ -4399,7 +4398,6 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// the catalog with — so no two readers of one analysis can disagree about whether it
     /// exists yet.
     ///
-    /// [`visible_auto_scaling_group_analyses`]: Self::visible_auto_scaling_group_analyses
     /// [`analysed_resources_by_type`]: Self::analysed_resources_by_type
     pub fn visible_analysed_resources(&self) -> impl Iterator<Item = &AnalysedResource> {
         visible_if(self.enrollment.analysis_visible(), &self.analysed_resources).iter()
@@ -4587,21 +4585,6 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         (
             self.enrollment.status.clone(),
             self.enrollment.status_reason.clone(),
-        )
-    }
-
-    /// The Auto Scaling groups whose analysis a caller can read, in analysis order.
-    ///
-    /// Compute Optimizer reports recommendations for an ENROLLED account only, and only
-    /// once the analysis that enrollment starts is due ([`ANALYSIS_DELAY`]), so an
-    /// account that never opted in, one that opted out, and one that has just opted in
-    /// all read the empty set rather than an analysis nothing has produced yet. The rule
-    /// itself is [`Enrollment::analysis_visible`], which every surface that serves this
-    /// service's analysis asks.
-    pub fn visible_auto_scaling_group_analyses(&self) -> &[AnalyzedAutoScalingGroup] {
-        visible_if(
-            self.enrollment.analysis_visible(),
-            &self.auto_scaling_group_analyses,
         )
     }
 
