@@ -141,9 +141,10 @@ async fn contact_without_an_outstanding_token(em: &Emulator, name: &str, how: &s
 /// split in two members — the model documents both for "the resource that wasn't found" —
 /// so the id names the resource that could not be resolved and the type is the type of
 /// THAT resource, never of a resource beside it. The activation token is a resource the
-/// contact owns, so its identity is the contact's ARN path extended by the token's own
-/// resource word: a 404 about the token names that, while a 404 about the contact names
-/// the contact's own ARN, and neither reports an id a caller can still resolve.
+/// contact owns and the model publishes no ARN of, so its identity is the ARN the request
+/// carried — the contact's own, the only handle the model gives one: a 404 about the token
+/// reports that ARN under the token's type, while a 404 about the contact reports the same
+/// ARN under the contact's, and the TYPE is what tells the two apart.
 #[tokio::test]
 async fn the_token_404_identifies_the_token_and_never_the_contact_that_holds_it() {
     let em = emulator();

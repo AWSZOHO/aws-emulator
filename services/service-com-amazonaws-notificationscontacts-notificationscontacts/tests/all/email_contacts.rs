@@ -46,6 +46,13 @@ mod activation_code_entropy;
 #[path = "email_contacts/activation_writes_are_backed.rs"]
 mod activation_writes_are_backed;
 
+/// The IDENTITY every refusal of this service reports: the ARN the request carried, and
+/// nothing composed beneath it. A child module of this suite for the same reason the
+/// siblings above are: its cases drive this one harness, and the follow-up call each of
+/// them feeds the reported identity into is this suite's own reader.
+#[path = "email_contacts/refusals_report_a_resolvable_arn.rs"]
+mod refusals_report_a_resolvable_arn;
+
 /// The region every request below signs for. The modelled `EmailContactArn` carries
 /// an EMPTY region field, so no ARN may mention it.
 const REGION: &str = "us-west-2";
