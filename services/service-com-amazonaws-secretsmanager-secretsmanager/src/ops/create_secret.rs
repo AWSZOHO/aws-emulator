@@ -315,6 +315,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The pairs a create attaches go to the same shared tagging service `TagResource`
+        // hands them to, held to the same published naming limits — the character set a key
+        // and a value may be drawn from ([`crate::state::tag_character_set`]). A tag that
+        // service will not hold is refused as the answer it gave, and nothing is created.
+        if crate::state::refused_by_tagging_service(tags) {
+            return Err(CreateSecretErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::DOWNSTREAM_TAGGING_REFUSAL_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         // A key identifies one tag, so a list that repeats one asks for two values for
         // the same tag and states no single tag set to attach.
         if crate::state::repeats_a_tag_key(tags) {

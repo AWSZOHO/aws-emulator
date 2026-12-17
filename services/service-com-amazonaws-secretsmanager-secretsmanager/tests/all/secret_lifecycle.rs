@@ -1424,7 +1424,11 @@ async fn filtering_a_non_ascii_attribute_never_slices_a_character_in_half() {
             "Name": "unicorn/secret",
             "SecretString": "v",
             "Description": "Ünicorn café 🔐 vault",
-            "Tags": [{"Key": "éq", "Value": "✓ok"}],
+            // The tag's own text is held to the published tag character set, whose
+            // non-ASCII half is letters and digits in every script — so the key and the
+            // value here are ideographic and accented LETTERS, each a multi-byte character
+            // a filter value's byte length can land inside.
+            "Tags": [{"Key": "éq", "Value": "鍵ok"}],
         }),
         "create the non-ascii secret",
     )

@@ -84,12 +84,17 @@ const ROTATION_WAIT: Duration = PERMIT_WAIT
 /// envelope the invocation arrived with — the event's key names and its `RotationToken` — as
 /// a tag of that step's own, and it stages the candidate with the token it was handed, which
 /// is what a rotation function in a token-scoped setup does.
+///
+/// The record is written in a form a TAG may carry: the published tag character set is letters,
+/// digits, separators and `_ . : / = + - @`, so the key names are joined with a slash and the
+/// token follows an `@` — neither a key name nor a token (`RotationTokenType`'s own character
+/// set is `^[a-zA-Z0-9\-]+$`) can hold either mark.
 const ROTATION_FUNCTION: &str = r#"
-import json
-
 import boto3
 
 ENVELOPE_TAG_PREFIX = "envelope-"
+KEY_SEPARATOR = "/"
+TOKEN_SEPARATOR = "@"
 SUFFIX = "-rotated"
 
 
@@ -101,10 +106,11 @@ def lambda_handler(event, context):
         SecretId=arn,
         Tags=[{
             "Key": ENVELOPE_TAG_PREFIX + step,
-            "Value": json.dumps({
-                "keys": sorted(event.keys()),
-                "rotation_token": event.get("RotationToken", ""),
-            }),
+            "Value": (
+                KEY_SEPARATOR.join(sorted(event.keys()))
+                + TOKEN_SEPARATOR
+                + event.get("RotationToken", "")
+            ),
         }],
     )
     if step == "createSecret":
@@ -142,17 +148,18 @@ struct Envelope {
     rotation_token: String,
 }
 
+/// The separators the rotation function writes its record with; its source writes the same
+/// literals.
+const KEY_SEPARATOR: char = '/';
+const TOKEN_SEPARATOR: char = '@';
+
 /// Read what the function recorded for `step`, or `None` while that step has not run.
 fn envelope(described: &Value, step: &str) -> Option<Envelope> {
     let recorded = tag_value(described, &format!("{ENVELOPE_TAG_PREFIX}{step}"))?;
-    let parsed: Value = serde_json::from_str(&recorded).ok()?;
+    let (keys, rotation_token) = recorded.split_once(TOKEN_SEPARATOR)?;
     Some(Envelope {
-        keys: parsed["keys"]
-            .as_array()?
-            .iter()
-            .map(|key| key.as_str().unwrap_or_default().to_string())
-            .collect(),
-        rotation_token: parsed["rotation_token"].as_str()?.to_string(),
+        keys: keys.split(KEY_SEPARATOR).map(ToString::to_string).collect(),
+        rotation_token: rotation_token.to_string(),
     })
 }
 

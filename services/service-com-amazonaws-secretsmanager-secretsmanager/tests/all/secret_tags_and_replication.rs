@@ -263,7 +263,10 @@ fn tag_cases() -> Vec<TagCase> {
             &["absent"],
         ),
         TagCase::new("an empty value", &[("marker", "")], &[]),
-        TagCase::new("non-ascii key and value", &[("éq", "✓ok")], &[]),
+        // The published tag character set admits letters and digits in every script, so a
+        // non-ASCII row carries LETTERS: the symbols outside that set are the
+        // `secret_tag_character_set` suite's own rule.
+        TagCase::new("non-ascii key and value", &[("éq", "鍵ok")], &[]),
         TagCase {
             label: "at the modelled key and value maxima",
             attach: vec![("k".repeat(128), "v".repeat(256))],

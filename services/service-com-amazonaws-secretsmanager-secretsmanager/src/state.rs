@@ -84,6 +84,11 @@ pub mod managed_rotation;
 pub mod tag_key_origin;
 pub use tag_key_origin::*;
 
+/// What the tagging service behind this one takes in a tag's key and value, which is what an
+/// attach of a tag whose text that service will not hold is refused by.
+pub mod tag_character_set;
+pub use tag_character_set::*;
+
 /// Whether the regional endpoint a request reached serves this account at all: the Regions
 /// the account has turned on, read from the Account API's own store.
 pub mod region_opt_in;

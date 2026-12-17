@@ -58,7 +58,9 @@ pub fn tag_key_origin(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Ta
 /// when every key is one the request may write or remove.
 ///
 /// The one reading of the reserved-namespace rule for every tag path of this service, so the
-/// create, the attach and the detach cannot come to read it differently.
+/// create, the attach and the detach cannot come to read it differently. The namespace is a
+/// reservation of the NAME, so a key claiming it in any case claims it
+/// ([`super::names_reserved_tag_namespace`]).
 pub fn reserved_key_refused<'a, I>(keys: I, origin: TagKeyOrigin) -> Option<&'a str>
 where
     I: IntoIterator<Item = &'a str>,
@@ -67,5 +69,5 @@ where
         return None;
     }
     keys.into_iter()
-        .find(|key| key.starts_with(super::RESERVED_TAG_PREFIX))
+        .find(|key| super::names_reserved_tag_namespace(key))
 }

@@ -126,7 +126,9 @@ def record(client, arn, step):
     for tag in metadata.get("Tags", []):
         if tag["Key"] == STEPS_TAG:
             recorded = tag["Value"]
-    recorded = recorded + "," + step if recorded else step
+    # The steps are joined with a separator a TAG may carry: the published tag character set
+    # is letters, digits, separators and `_ . : / = + - @`, and no step name holds a slash.
+    recorded = recorded + "/" + step if recorded else step
     client.tag_resource(SecretId=arn, Tags=[{"Key": STEPS_TAG, "Value": recorded}])
     return metadata
 

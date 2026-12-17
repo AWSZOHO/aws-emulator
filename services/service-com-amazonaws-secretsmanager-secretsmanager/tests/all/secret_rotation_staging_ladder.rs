@@ -86,6 +86,11 @@ const USER: &str = "app";
 /// step's own name follows it. The function's source writes the same literal.
 const LADDER_TAG_PREFIX: &str = "ladder-";
 
+/// The separators the rotation function writes its record with; its source writes the same
+/// literals.
+const TOKEN_SEPARATOR: char = '@';
+const STAGE_SEPARATOR: char = '/';
+
 /// The alphabet the rotation function draws each revision's password from, one letter per
 /// revision. The function's source writes the same literal.
 const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz";
@@ -194,6 +199,10 @@ async fn lambda(router: &MultiServiceRouter, method: &str, uri: &str, body: &Val
 /// work — the step's view of the ladder recorded as a tag: the token the event carried and the
 /// staging labels the secret reports on that version right then.
 ///
+/// The record is written in a form a TAG may carry: the published tag character set is letters,
+/// digits, separators and `_ . : / = + - @`, so the token is followed by an `@` and the labels
+/// are joined with a slash — neither a version id nor a staging label can hold either mark.
+///
 /// The value it stages is a whole credential document: the same user, the next revision, and a
 /// password of one repeated letter as long as the one it replaces. A torn read is therefore not
 /// something a reader has to guess at — it is a document that does not parse, or one whose
@@ -204,6 +213,8 @@ import json
 import boto3
 
 LADDER_TAG_PREFIX = "ladder-"
+STAGE_SEPARATOR = "/"
+TOKEN_SEPARATOR = "@"
 ALPHABET = "abcdefghijklmnopqrstuvwxyz"
 
 
@@ -218,7 +229,9 @@ def lambda_handler(event, context):
         SecretId=arn,
         Tags=[{
             "Key": LADDER_TAG_PREFIX + step,
-            "Value": json.dumps({"token": token, "stages": sorted(versions.get(token, []))}),
+            "Value": token + TOKEN_SEPARATOR + STAGE_SEPARATOR.join(
+                sorted(versions.get(token, []))
+            ),
         }],
     )
     if step == "createSecret":
@@ -555,19 +568,20 @@ async fn climbs_the_ladder(
                      {step:?} step, got {described}"
                 )
             });
-        let recorded: Value = serde_json::from_str(&recorded).unwrap_or_else(|error| {
-            panic!("case {case:?}: the {step:?} step recorded {recorded:?} ({error})")
-        });
+        let (recorded_token, recorded_stages) =
+            recorded.split_once(TOKEN_SEPARATOR).unwrap_or_else(|| {
+                panic!("case {case:?}: the {step:?} step recorded {recorded:?}")
+            });
         assert_eq!(
-            recorded["token"].as_str(),
-            Some(staked.as_str()),
+            recorded_token,
+            staked.as_str(),
             "case {case:?}: expected the {step:?} step to carry the token {staked:?}, got \
-             {recorded}"
+             {recorded:?}"
         );
-        let stages: Vec<&str> = recorded["stages"]
-            .as_array()
-            .map(|held| held.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
+        let stages: Vec<&str> = recorded_stages
+            .split(STAGE_SEPARATOR)
+            .filter(|stage| !stage.is_empty())
+            .collect();
         assert_eq!(
             stages,
             vec![PENDING_STAGE],

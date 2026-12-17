@@ -244,6 +244,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // Attaching a tag is not this service's own work: the pairs go to the tagging service
+        // every AWS service shares, which holds them to the published naming limits — the
+        // character set a key and a value may be drawn from. A tag that service will not hold
+        // is refused as the answer it gave, which names neither the key nor the value, and
+        // NOTHING of the list is attached ([`crate::state::tag_character_set`]).
+        if crate::state::refused_by_tagging_service(&input.tags) {
+            return Err(TagResourceErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::DOWNSTREAM_TAGGING_REFUSAL_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
         // A key identifies one tag, so a list that repeats one asks for two values for
         // the same tag and states no single tag set to attach.
         if crate::state::repeats_a_tag_key(&input.tags) {

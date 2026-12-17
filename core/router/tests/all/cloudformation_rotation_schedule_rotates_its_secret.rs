@@ -223,7 +223,9 @@ def record(client, arn, tags, step):
     for tag in tags or []:
         if tag["Key"] == STEPS_TAG:
             recorded = tag["Value"]
-    recorded = recorded + "," + step if recorded else step
+    # The steps are joined with a separator a TAG may carry: the published tag character set
+    # is letters, digits, separators and `_ . : / = + - @`, and no step name holds a slash.
+    recorded = recorded + "/" + step if recorded else step
     client.tag_resource(SecretId=arn, Tags=[{"Key": STEPS_TAG, "Value": recorded}])
 
 
@@ -507,7 +509,7 @@ fn recorded_steps(described: &Value) -> Vec<String> {
                 .find(|tag| tag["Key"].as_str() == Some(STEPS_TAG))
                 .and_then(|tag| tag["Value"].as_str())
         })
-        .map(|recorded| recorded.split(',').map(str::to_string).collect())
+        .map(|recorded| recorded.split('/').map(str::to_string).collect())
         .unwrap_or_default()
 }
 
