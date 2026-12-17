@@ -1916,20 +1916,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 .find(|superseded| superseded.id == deployment_id)
                 .map_or(0, |superseded| superseded.desired_count)
         };
-        // "The percentage of production traffic that is directed to this service revision"
-        // / "... of test traffic": the revision the traffic has been shifted onto holds all
-        // of it and every other revision holds none ([`Self::requested_traffic_weight`]).
-        // The 0.0 is reported like the 100.0: "no traffic yet" is an answer, not a missing
-        // one — while a rollout with no TEST traffic path has no test weight to report at
-        // all ([`shifts_test_traffic`]).
-        let weight = self.requested_traffic_weight(service, deployment_id);
+        // "The percentage of production traffic that is directed to this service revision":
+        // the revision the production traffic has been shifted onto holds all of it and every
+        // other revision holds none ([`Self::requested_traffic_weight`]). The 0.0 is reported
+        // like the 100.0: "no traffic yet" is an answer, not a missing one.
         ServiceRevisionSummary {
             arn: Some(revision_arn.to_string()),
             requested_task_count,
             running_task_count: tally.running,
             pending_task_count: tally.pending,
-            requested_test_traffic_weight: shifts_test_traffic(record).then_some(weight),
-            requested_production_traffic_weight: Some(weight),
+            requested_test_traffic_weight: Some(test_traffic_weight(record, deployment_id)),
+            requested_production_traffic_weight: Some(
+                self.requested_traffic_weight(service, deployment_id),
+            ),
         }
     }
 

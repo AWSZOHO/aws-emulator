@@ -8,14 +8,19 @@
 //! that exposed it, and all read back over the shared wire harness in [`crate::ecs_wire`]:
 //!
 //! * `ServiceRevisionSummary$requestedProductionTrafficWeight` ("The percentage of
-//!   production traffic that is directed to this service revision") and
-//!   `$requestedTestTrafficWeight` are the share of the service's traffic each revision of a
-//!   rollout has been given: the whole of it on ONE revision and none of it on every other.
-//!   The production traffic stays on the revision the service SERVES — the one the rollout
-//!   is replacing — until that rollout has reached its target, and the 0.0 is reported like
-//!   the 100.0, since "no traffic yet" is an answer rather than a missing one. A rollout
-//!   with no TEST traffic path has no test share to report: the `ROLLING` strategy replaces
-//!   the running tasks in place and shifts no traffic, so that member stays ABSENT for it;
+//!   production traffic that is directed to this service revision") is the share of the
+//!   service's PRODUCTION traffic each revision of a rollout has been given: the whole of it
+//!   on ONE revision and none of it on every other. It stays on the revision the service
+//!   SERVES — the one the rollout is replacing — until that rollout has reached its target,
+//!   and the 0.0 is reported like the 100.0, since "no traffic yet" is an answer rather than
+//!   a missing one. `$requestedTestTrafficWeight` ("The percentage of test traffic that is
+//!   directed to this service revision. This value represents a snapshot of the traffic
+//!   distribution and may not reflect real-time changes during active deployments. Valid
+//!   values are 0.0 to 100.0.") is the snapshot the rollout STARTED from: the whole of the
+//!   test traffic stays with the revision the service was already running, and the revision
+//!   being rolled out holds none of it, whether or not that rollout has since taken the
+//!   production traffic over. Both members are reported by every revision of every rollout,
+//!   whatever deployment strategy it runs under;
 //! * a `Deployment` a newer one is REPLACING ("`ACTIVE`: A service deployment that still has
 //!   running tasks, but are in the process of being replaced") still holds the service's
 //!   tasks: its `scale` is the whole of the service's desired count, and its
@@ -74,16 +79,24 @@ async fn describe(
         .unwrap_or_else(|| panic!("case {case:?}: expected the service back, got {body}"))
 }
 
-/// One row of the traffic table: the deployment strategy the service's rollouts run under,
-/// and whether a rollout of that strategy has a TEST traffic path to report a share of.
+/// One row of the traffic table: the deployment strategy the service's rollouts run under.
 struct TrafficRow {
     case: &'static str,
     name: &'static str,
     /// The `deploymentConfiguration` the create carries, or `Value::Null` for the default
     /// (rolling) strategy.
     configuration: Value,
-    reports_test_share: bool,
 }
+
+/// The `(production, test)` shares a revision summary reports, named for what the revision
+/// holds. Both members are reported by every revision, whatever strategy its rollout runs
+/// under: the revision the rollout is REPLACING serves the production traffic and holds the
+/// test snapshot until the rollout reaches its target, and then keeps that snapshot while the
+/// revision the rollout put in place serves the production traffic.
+const SERVES_AND_HOLDS_TEST: (Option<f64>, Option<f64>) = (Some(ALL), Some(ALL));
+const HOLDS_NOTHING: (Option<f64>, Option<f64>) = (Some(NONE), Some(NONE));
+const SERVES_PRODUCTION_ONLY: (Option<f64>, Option<f64>) = (Some(ALL), Some(NONE));
+const HOLDS_TEST_ONLY: (Option<f64>, Option<f64>) = (Some(NONE), Some(ALL));
 
 #[tokio::test]
 async fn every_service_revision_reports_the_share_of_traffic_it_holds() {
@@ -93,28 +106,36 @@ async fn every_service_revision_reports_the_share_of_traffic_it_holds() {
     cluster_with_capacity(&router, cluster, CASE).await;
     register_definition(&router, "trafficfamily", CASE).await;
 
-    // The rows differ along the strategy the rollout runs under, which is what decides
-    // whether there is a test traffic path at all: the default rolling update, the rolling
-    // update named outright, and a blue/green rollout, which shifts traffic between two
-    // running revisions.
-    let rows: [TrafficRow; 3] = [
+    // The rows differ along the strategy the rollout runs under — every value of
+    // `DeploymentStrategy` (smithy_query query="shape" shape="DeploymentStrategy": ROLLING,
+    // BLUE_GREEN, LINEAR, CANARY), and the create that names none and takes the rolling
+    // update — since the strategy is what decides HOW the traffic moves between the two
+    // revisions.
+    let rows: [TrafficRow; 5] = [
         TrafficRow {
             case: "a service whose create named no strategy",
             name: "trafficdefault",
             configuration: Value::Null,
-            reports_test_share: false,
         },
         TrafficRow {
             case: "a service that named the rolling strategy outright",
             name: "trafficrolling",
             configuration: json!({ "strategy": "ROLLING" }),
-            reports_test_share: false,
         },
         TrafficRow {
             case: "a blue/green service, which shifts traffic between revisions",
             name: "trafficbluegreen",
             configuration: json!({ "strategy": "BLUE_GREEN", "bakeTimeInMinutes": 0 }),
-            reports_test_share: true,
+        },
+        TrafficRow {
+            case: "a linear service, which shifts traffic in equal steps",
+            name: "trafficlinear",
+            configuration: json!({ "strategy": "LINEAR" }),
+        },
+        TrafficRow {
+            case: "a canary service, which shifts a small share first",
+            name: "trafficcanary",
+            configuration: json!({ "strategy": "CANARY" }),
         },
     ];
 
@@ -141,22 +162,22 @@ async fn every_service_revision_reports_the_share_of_traffic_it_holds() {
             list(&reported, "sourceServiceRevisions", case).is_empty(),
             "case {case:?}: a first rollout replaces no revision, got {reported}"
         );
-        let expected_test = row.reports_test_share.then_some(NONE);
         assert_eq!(
             weights(&reported["targetServiceRevision"]),
-            (Some(NONE), expected_test),
+            HOLDS_NOTHING,
             "case {case:?}: a rollout under way has shifted no traffic onto the revision it \
              is rolling out, got {reported}"
         );
 
-        // Once it has reached its target, that revision serves everything.
+        // Once it has reached its target, that revision serves the production traffic —
+        // while the test snapshot the rollout started from stays where it was, which for a
+        // first rollout is nowhere.
         let settled = poll_deployment_status(&router, &first_rollout, SUCCESSFUL, case).await;
-        let expected_test = row.reports_test_share.then_some(ALL);
         assert_eq!(
             weights(&settled["targetServiceRevision"]),
-            (Some(ALL), expected_test),
-            "case {case:?}: the revision a rollout put in place serves the traffic, got \
-             {settled}"
+            SERVES_PRODUCTION_ONLY,
+            "case {case:?}: the revision a rollout put in place serves the production \
+             traffic, got {settled}"
         );
 
         // A rollout that REPLACES it: the revision it is replacing goes on serving while it
@@ -184,35 +205,141 @@ async fn every_service_revision_reports_the_share_of_traffic_it_holds() {
             1,
             "case {case:?}: expected the revision this rollout is replacing, got {reported}"
         );
-        let expected_source = row.reports_test_share.then_some(ALL);
         assert_eq!(
             weights(&sources[0]),
-            (Some(ALL), expected_source),
+            SERVES_AND_HOLDS_TEST,
             "case {case:?}: the revision being replaced serves the traffic until the rollout \
              reaches its target, got {reported}"
         );
-        let expected_target = row.reports_test_share.then_some(NONE);
         assert_eq!(
             weights(&reported["targetServiceRevision"]),
-            (Some(NONE), expected_target),
+            HOLDS_NOTHING,
             "case {case:?}: the revision being rolled out holds none of it yet, got \
              {reported}"
         );
 
         let settled = poll_deployment_status(&router, &second_rollout, SUCCESSFUL, case).await;
         let sources = list(&settled, "sourceServiceRevisions", case);
-        let expected_source = row.reports_test_share.then_some(NONE);
         assert_eq!(
             weights(&sources[0]),
-            (Some(NONE), expected_source),
-            "case {case:?}: the revision it replaced holds none of the traffic once it has, \
-             got {settled}"
+            HOLDS_TEST_ONLY,
+            "case {case:?}: the revision it replaced hands the production traffic over and \
+             keeps the test snapshot, got {settled}"
         );
-        let expected_target = row.reports_test_share.then_some(ALL);
         assert_eq!(
             weights(&settled["targetServiceRevision"]),
-            (Some(ALL), expected_target),
-            "case {case:?}: the revision it put in place serves everything, got {settled}"
+            SERVES_PRODUCTION_ONLY,
+            "case {case:?}: the revision it put in place serves the production traffic, got \
+             {settled}"
+        );
+    }
+}
+
+/// One row of the paused table: the strategy a rollout that WAITS runs under, and the stage
+/// its `PAUSE` hook holds it at.
+struct PausedRow {
+    case: &'static str,
+    name: &'static str,
+    configuration: Value,
+    /// A `DeploymentLifecycleHookStage` (smithy_query query="shape"
+    /// shape="DeploymentLifecycleHookStage": RECONCILE_SERVICE, PRE_SCALE_UP, POST_SCALE_UP,
+    /// TEST_TRAFFIC_SHIFT, POST_TEST_TRAFFIC_SHIFT, PRE_PRODUCTION_TRAFFIC_SHIFT,
+    /// PRODUCTION_TRAFFIC_SHIFT, POST_PRODUCTION_TRAFFIC_SHIFT).
+    stage: &'static str,
+}
+
+#[tokio::test]
+async fn a_rollout_waiting_at_a_lifecycle_hook_reports_both_traffic_shares() {
+    let router = service();
+    const CASE: &str = "setup";
+    let cluster = "pausedweights";
+    cluster_with_capacity(&router, cluster, CASE).await;
+    register_definition(&router, "pausedfamily", CASE).await;
+
+    // The rows differ along the strategy the WAITING rollout runs under and the stage it is
+    // held at: a rolling update that has not scaled up yet, and a blue/green rollout held at
+    // its test-traffic shift.
+    let rows: [PausedRow; 2] = [
+        PausedRow {
+            case: "a rolling rollout held before it scales up",
+            name: "pausedrolling",
+            configuration: json!({ "strategy": "ROLLING" }),
+            stage: "PRE_SCALE_UP",
+        },
+        PausedRow {
+            case: "a blue/green rollout held at its test-traffic shift",
+            name: "pausedbluegreen",
+            configuration: json!({ "strategy": "BLUE_GREEN", "bakeTimeInMinutes": 0 }),
+            stage: "TEST_TRAFFIC_SHIFT",
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        let created = ok(
+            &router,
+            "CreateService",
+            json!({
+                "cluster": cluster,
+                "serviceName": row.name,
+                "taskDefinition": "pausedfamily",
+                "desiredCount": 1,
+                "launchType": "EC2",
+            }),
+            case,
+        )
+        .await;
+        let first_rollout = string(&created["service"], "currentServiceDeployment", case);
+        poll_deployment_status(&router, &first_rollout, SUCCESSFUL, case).await;
+
+        // The rollout this update starts waits at the stage its PAUSE hook names, so the
+        // read below lands on a rollout that is neither finished nor abandoned.
+        let mut configuration = row.configuration.clone();
+        configuration["lifecycleHooks"] = json!([{
+            "targetType": "PAUSE",
+            "lifecycleStages": [row.stage],
+        }]);
+        let updated = ok(
+            &router,
+            "UpdateService",
+            json!({
+                "cluster": cluster,
+                "service": row.name,
+                "forceNewDeployment": true,
+                "deploymentConfiguration": configuration,
+            }),
+            case,
+        )
+        .await;
+        let paused = string(&updated["service"], "currentServiceDeployment", case);
+        let waiting = poll_until(
+            case,
+            "the rollout to reach the stage its hook holds it at",
+            || describe_service_deployment(&router, &paused, case),
+            |deployment| deployment["lifecycleStage"] == json!(row.stage),
+        )
+        .await;
+
+        // A rollout that is still waiting has shifted nothing: the revision it is replacing
+        // serves the production traffic and holds the test snapshot, and the one it is
+        // rolling out holds neither — whichever strategy the rollout runs under.
+        let sources = list(&waiting, "sourceServiceRevisions", case);
+        assert_eq!(
+            sources.len(),
+            1,
+            "case {case:?}: expected the revision this rollout is replacing, got {waiting}"
+        );
+        assert_eq!(
+            weights(&sources[0]),
+            SERVES_AND_HOLDS_TEST,
+            "case {case:?}: the revision being replaced serves the traffic while the rollout \
+             waits, got {waiting}"
+        );
+        assert_eq!(
+            weights(&waiting["targetServiceRevision"]),
+            HOLDS_NOTHING,
+            "case {case:?}: the waiting rollout has shifted no traffic onto the revision it \
+             is rolling out, got {waiting}"
         );
     }
 }
