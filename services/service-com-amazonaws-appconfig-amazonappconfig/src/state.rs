@@ -3473,6 +3473,24 @@ pub fn experiment_run_exposure_decrease(
     )
 }
 
+/// The member of an experiment-run update that carries the run's METADATA: the description it
+/// is reported under, which says nothing about what the run delivers.
+pub const EXPERIMENT_RUN_METADATA_MEMBER: &str = "description";
+
+/// `Message` for an update of an experiment run refused because one request changes the run's
+/// metadata and its deployment attributes together.
+///
+/// Stated in the same `N validation error detected: …` envelope every cross-field rule of this
+/// service is ([`retrieval_role_required_message`]), attributed to the metadata member the
+/// request carried — the description — with the value it submitted as the only variable part,
+/// and the fixed constraint sentence after it.
+pub fn experiment_run_metadata_with_deployment_attributes(description: &str) -> String {
+    format!(
+        "1 validation error detected: Value {description} at \
+         '{EXPERIMENT_RUN_METADATA_MEMBER}' failed to satisfy constraint: Cannot update \
+         metadata and deployment attributes in the same request"
+    )
+}
 
 /// `Message` for a hosted configuration version the path a call was addressed by does not
 /// resolve.

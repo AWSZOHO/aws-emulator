@@ -2,6 +2,12 @@
 
 //! @op UpdateExperimentRun
 //!
+//! One call changes a run's METADATA or its DEPLOYMENT attributes and never both: the
+//! description is how the run is reported, while the exposure, the treatment overrides and the
+//! deployment parameters each change what the run delivers, so a request carrying one of each
+//! is refused with the modelled `BadRequestException` and nothing is written
+//! ([`crate::state::experiment_run_metadata_with_deployment_attributes`] words it).
+//!
 //! Moving what the run delivers to its audience is a DEPLOYMENT of the environment the
 //! definition is scoped to, so this call passes the gate every call deploying into an
 //! environment passes ([`crate::state::deployment_admission`]): while that environment is
@@ -181,6 +187,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // One update changes a run's METADATA or its DEPLOYMENT attributes, never both: the
+        // description is how the run is reported, while the share of the audience it exposes,
+        // the entity assignments that bypass random assignment and the parameters its delivery
+        // deploys with each change what is delivered — which is a DEPLOYMENT of the environment
+        // the definition is scoped to. A request carrying one of each is therefore an input
+        // this service will not satisfy, refused as a bad request before anything is read or
+        // written, attributed to the metadata member it carried.
+        if let Some(description) = input.description.as_deref() {
+            let carries_a_deployment_attribute = input.exposure_percentage.is_some()
+                || input.treatment_overrides.is_some()
+                || input.deployment_parameters.is_some();
+            if carries_a_deployment_attribute {
+                return Err(UpdateExperimentRunErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(
+                            crate::state::experiment_run_metadata_with_deployment_attributes(
+                                description,
+                            ),
+                        ),
+                        reason: None,
+                        details: None,
+                    },
+                )
+                .into());
+            }
+        }
         // `DeploymentParameters$Tags` are the tags of the deployment this update drives, so
         // every key it carries is checked through the same function `TagResource` refuses
         // through, and before anything is written — a key this service will not store is

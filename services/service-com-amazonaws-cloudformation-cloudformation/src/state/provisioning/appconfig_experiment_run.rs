@@ -56,7 +56,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{
-    applicable_tags, call_rest_json, percent_encoded, Created, Readiness, Refusal, Removal,
+    applicable_tags, call_rest_json_named, percent_encoded, Created, Readiness, Refusal, Removal,
 };
 use crate::state::provisioner::{attribute_text, tags_as_map, tags_of};
 use crate::state::template::{
@@ -182,7 +182,7 @@ pub(super) async fn create(
         &resource.properties,
         &[DESCRIPTION, TREATMENT_OVERRIDES, DEPLOYMENT_PARAMETERS],
     );
-    carry_numbers(&mut request, &resource.properties, resource)?;
+    carry_numbers(&mut request, &resource.properties, resource, NUMBER_PROPERTIES)?;
     let tags = tags_as_map(&tags_of(
         &resource.properties,
         &applicable_tags(propagated),
@@ -193,6 +193,7 @@ pub(super) async fn create(
     let answered = call_appconfig(
         ctx,
         region,
+        "StartExperimentRun",
         "POST",
         &runs_uri(&application, &definition),
         Some(&Value::Object(request)),
@@ -301,6 +302,13 @@ fn run_arn(region: &str, application: &str, definition: &str, run: &str) -> Stri
 ///
 /// A member the declaration no longer states is carried as the value the API takes to mean none
 /// ([`cleared_member`]), which is what takes a description or an override set away.
+///
+/// Only the members the deployment really CHANGES travel: the call is a patch — a member it
+/// leaves out keeps the value the run already holds — so a member whose declaration is the one
+/// already in force is not part of this change and restating it would make the request say more
+/// than the deployment asks for. That matters because the owning API will not take a run's
+/// metadata and its deployment attributes in ONE call, so a deployment that changes only the
+/// exposure must send only the exposure.
 pub(super) async fn update(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -315,25 +323,37 @@ pub(super) async fn update(
     }
     let mut request = Map::new();
     for property in CHANGEABLE_PROPERTIES {
-        match declared.get(*property) {
-            Some(value) if !value.is_null() => {
+        let held = resource
+            .properties
+            .get(*property)
+            .filter(|held| !held.is_null());
+        match declared.get(*property).filter(|value| !value.is_null()) {
+            // Stated differently from the value in force: this is the change the call carries.
+            Some(value) if held != Some(value) => {
                 request.insert((*property).to_string(), value.clone());
             }
+            // Stated exactly as it already is: not part of this change, so the patch leaves it
+            // out and the run keeps it.
+            Some(_) => {}
             // Stated before and no longer: the member carries the value the API takes to mean
             // none, so what the run holds matches the declaration in force.
-            _ if resource
-                .properties
-                .get(*property)
-                .is_some_and(|held| !held.is_null()) =>
-            {
+            None if held.is_some() => {
                 if let Some(empty) = cleared_member(property) {
                     request.insert((*property).to_string(), empty);
                 }
             }
-            _ => {}
+            None => {}
         }
     }
-    carry_numbers(&mut request, declared, resource)?;
+    // The members AppConfig models as NUMBERS are re-spelled where this call carries them, so a
+    // declaration that writes one as the text a parameter reference resolves to reaches that
+    // service as the number it spells.
+    let carried: Vec<&str> = NUMBER_PROPERTIES
+        .iter()
+        .copied()
+        .filter(|property| request.contains_key(*property))
+        .collect();
+    carry_numbers(&mut request, declared, resource, &carried)?;
     if request.is_empty() {
         // Nothing this call carries is stated differently, so the run is already as the
         // declaration asks: it keeps its identity and no call is made about it.
@@ -343,6 +363,7 @@ pub(super) async fn update(
     let answered = call_appconfig(
         ctx,
         region,
+        "UpdateExperimentRun",
         "PATCH",
         &format!("{}/update", run_uri(&application, &definition, &run)),
         Some(&Value::Object(request)),
@@ -374,7 +395,7 @@ pub(super) async fn delete(
         return Ok(());
     }
     let uri = format!("{}/stop", run_uri(&application, &definition, &run));
-    match call_appconfig(ctx, region, "PATCH", &uri, None).await {
+    match call_appconfig(ctx, region, "StopExperimentRun", "PATCH", &uri, None).await {
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == NOT_FOUND => Ok(()),
         Err(refusal) => Err(refusal),
@@ -417,6 +438,7 @@ async fn read(
     match call_appconfig(
         ctx,
         region,
+        "GetExperimentRun",
         "GET",
         &run_uri(application, definition, run),
         None,
@@ -535,16 +557,20 @@ fn carry(request: &mut Map<String, Value>, properties: &Value, carried: &[&str])
     }
 }
 
-/// [`carry`] for the member AppConfig models as a NUMBER: a declaration that writes it as the text
+/// [`carry`] for the members AppConfig models as NUMBERS: a declaration that writes one as the text
 /// a parameter reference resolves to is sent as the number it spells, and a value that is no
 /// number at all is refused here — naming the property — rather than sent as a request that
 /// member cannot carry.
+///
+/// `carried` names which of [`NUMBER_PROPERTIES`] this call carries, so an update re-spells only
+/// the members it really states.
 fn carry_numbers(
     request: &mut Map<String, Value>,
     properties: &Value,
     resource: &StoredResource,
+    carried: &[&str],
 ) -> Result<(), Refusal> {
-    for property in NUMBER_PROPERTIES {
+    for property in carried {
         match properties.get(*property) {
             Some(Value::Null) | None => {}
             Some(value) => {
@@ -633,14 +659,28 @@ fn refuse_unapplied_properties(
 
 /// Call one AWS AppConfig operation on the `restJson1` wire its model declares, on the URI that
 /// operation's own `@http` binding states.
+///
+/// `operation` is that operation as AppConfig's own model names it: a REST URI is a resource
+/// rather than a call, so naming it is what says which PROVIDER made the call and therefore which
+/// diagnostic a refusal of it carries ([`super::sdk_diagnostics`]).
 async fn call_appconfig(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    operation: &str,
     method: &'static str,
     uri: &str,
     body: Option<&Value>,
 ) -> Result<Value, Refusal> {
-    call_rest_json(ctx, APPCONFIG_SIGNING_NAME, region, method, uri, body).await
+    call_rest_json_named(
+        ctx,
+        APPCONFIG_SIGNING_NAME,
+        region,
+        operation,
+        method,
+        uri,
+        body,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -777,7 +817,7 @@ mod tests {
             let resource = declared(properties.clone());
             let mut request = Map::new();
             match (
-                carry_numbers(&mut request, &properties, &resource),
+                carry_numbers(&mut request, &properties, &resource, NUMBER_PROPERTIES),
                 expected,
             ) {
                 (Ok(()), Some(number)) => assert_eq!(

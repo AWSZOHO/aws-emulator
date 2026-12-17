@@ -1901,6 +1901,30 @@ fn uri_is_under(uri: &str, prefix: &str) -> bool {
 /// the rows below say which reason that was, so a later recording of another of those calls can
 /// correct them.
 const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
+    // The `AWS::AppConfig::HostedConfigurationVersion` and `AWS::AppConfig::ExperimentRun`
+    // providers word the ATTEMPT-counting shape, where that service's entry above carries the
+    // bare envelope its APPLICATION provider words. Read from the recorded
+    // `ResourceStatusReason` of a hosted version on a feature-flags profile whose flag document
+    // states a non-boolean `enabled` (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `appconfig__cloudformation.deploy-cfn-appconfig-hosted-feature-flags-version-with-\
+    // non-boolean-enabled-rejected`, whose reason reads `Resource handler returned message:
+    // "<the service's sentence> (Service: AppConfig, Status Code: 400, Request ID: …) (SDK
+    // Attempt Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`), and from the
+    // recorded reason of an `AWS::AppConfig::ExperimentRun` whose update states the run's
+    // description and its exposure together (check
+    // `appconfig__cloudformation.deploy-cfn-appconfig-experiment-run-description-and-exposure-\
+    // in-one-update-rolled-back`, whose reason carries the same two segments). The other calls
+    // each provider makes word the shape it words; a recording of one of them is what would
+    // correct them.
+    (
+        "appconfig",
+        "CreateHostedConfigurationVersion",
+        SdkDiagnostic::Attempts,
+    ),
+    ("appconfig", "StartExperimentRun", SdkDiagnostic::Attempts),
+    ("appconfig", "UpdateExperimentRun", SdkDiagnostic::Attempts),
+    ("appconfig", "StopExperimentRun", SdkDiagnostic::Attempts),
+    ("appconfig", "GetExperimentRun", SdkDiagnostic::Attempts),
     // The `AWS::ApiGateway::RestApi` type's provider — the api ITSELF
     // ([`provisioning::apigateway_rest_api`]) — words the ATTEMPT-counting shape, where that
     // service's entry above carries the bare envelope its DEPLOYMENT provider words. Read from

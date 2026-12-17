@@ -935,6 +935,20 @@ pub struct StackProvenance {
     /// resolved yet ([`deferred`]). EMPTY is a relation the caller does not know, and then
     /// nothing is held back.
     pub dependencies: Dependencies,
+    /// The `Properties` each resource of the template being deployed DECLARES, exactly as the
+    /// template wrote them — intrinsic functions unevaluated ([`Declarations`]).
+    ///
+    /// It is what tells a value a declaration itself WROTE from one a reference to another
+    /// resource put there, which is the whole of what a re-pointing may rewrite
+    /// ([`repoint_references`]): the two are indistinguishable once the declaration is
+    /// resolved, since a stand-in is often the NAME a resource was declared under and any
+    /// declaration may state that same string for a value of its own (a tag value naming the
+    /// application a run belongs to).
+    ///
+    /// EMPTY for a deployment that deploys RECORDS rather than declarations — a rollback, a
+    /// resumption, a revert — which holds no declaration to compare against, and then every
+    /// value is re-pointed as a reference, exactly as it was before this was read.
+    pub declarations: Declarations,
     /// Whether a resource whose change this deployment could not carry through is rolled
     /// back INDIVIDUALLY and reported as such ([`roll_back_failed_resource`]).
     ///
@@ -2432,8 +2446,9 @@ pub async fn reconcile(
         // merely coincides with another resource's stand-in is the value this declaration
         // itself asked for.
         let pairs = pairs_for(&resource.logical_id, &stack.dependencies, &minted);
-        repoint_references(&mut resource.properties, &pairs);
-        repoint_references(&mut deployed_properties, &pairs);
+        let declaration = stack.declarations.get(&resource.logical_id);
+        repoint_references(&mut resource.properties, declaration, &pairs);
+        repoint_references(&mut deployed_properties, declaration, &pairs);
         // ...and so is the resource's OWN IDENTITY, for a type whose physical id is the NAME
         // its declaration states. A name the template COMPOSES out of a dependency's
         // identifier (`/aws/<service>/<kind>/${Api.ApiId}`) was computed before that
@@ -3739,7 +3754,11 @@ pub async fn reconcile(
     // deletion still deletes it.
     for mut resource in declared {
         let pairs = pairs_for(&resource.logical_id, &stack.dependencies, &minted);
-        repoint_references(&mut resource.properties, &pairs);
+        repoint_references(
+            &mut resource.properties,
+            stack.declarations.get(&resource.logical_id),
+            &pairs,
+        );
         if let Some(existing) = previous
             .iter()
             .find(|existing| already_deployed(existing) && is_same_resource(existing, &resource))
@@ -4392,6 +4411,25 @@ pub const NOTHING_LEFT_ALONE: &BTreeSet<String> = &BTreeSet::new();
 /// caller does not know (a deployment taking down what it replaced knows the template it is
 /// deploying, not the stack's), and then a refusal holds nothing else back.
 pub type Dependencies = BTreeMap<String, BTreeSet<String>>;
+
+/// The `Properties` each resource of the template being deployed DECLARES, keyed by logical id:
+/// the document as the TEMPLATE wrote it, with every intrinsic function still unevaluated.
+///
+/// The resolved document the walk carries says nothing about WHERE each of its values came
+/// from, and that is what a re-pointing has to know ([`StackProvenance::declarations`]).
+pub type Declarations = BTreeMap<String, Value>;
+
+/// The declarations the operation IN FLIGHT on `stack` is deploying ([`Declarations`]), or an
+/// EMPTY set for a deployment that deploys the stack's RECORDS rather than a template.
+///
+/// Read beside the dependency relation above and under the same lock, so the declarations and
+/// the records the walk is given are one reading of the stack.
+pub fn declarations_in_flight(stack: &super::StoredStack) -> Declarations {
+    match stack.pending_deployment.as_ref() {
+        Some(deployment) => deployment.declarations.clone(),
+        None => Declarations::new(),
+    }
+}
 
 /// The dependency relation the teardown of the operation IN FLIGHT on `stack` is judged
 /// against ([`Dependencies`]): the one of the template that operation is deploying where it

@@ -564,12 +564,15 @@ pub(crate) async fn call_rest_payload(
 ///
 /// A refusal is that service's own, read out of its error DOCUMENT exactly as
 /// [`call_rest_payload`] reads one: a `restJson1` service words an error as a document whichever
-/// way its successful answer is bound.
+/// way its successful answer is bound. `operation` is the called operation as its own model names
+/// it, which is what says which PROVIDER made the call and therefore which diagnostic its SDK
+/// words ([`call_rest_json_named`] states the same for a call with a JSON body).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn call_rest_payload_reporting(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     signing_name: &str,
     region: &str,
+    operation: &str,
     method: &'static str,
     uri: &str,
     sent: Vec<(&'static str, String)>,
@@ -587,7 +590,13 @@ pub(crate) async fn call_rest_payload_reporting(
         return Ok(reported);
     }
     let document: Value = serde_json::from_slice(&answer).unwrap_or(Value::Null);
-    Err(refusal_of(signing_name, Some(uri), status, &document))
+    Err(refusal_of_call(
+        signing_name,
+        Some(operation),
+        Some(uri),
+        status,
+        &document,
+    ))
 }
 
 /// Call one REST-XML operation of another emulated service in-process and read the XML

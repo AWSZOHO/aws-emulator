@@ -119,8 +119,78 @@ pub(super) fn pairs_for(
 /// identifiers a stack ALREADY has are not substituted at all:
 /// [`crate::state::StoredStack::deploy_template`] resolves the declarations against them
 /// instead.
-pub(super) fn repoint_references(properties: &mut Value, minted: &[Minted]) {
-    repoint(properties, minted, 0);
+///
+/// `declared` is the resource's own `Properties` as the TEMPLATE wrote them
+/// ([`super::Declarations`]), which is what says where each resolved value came from: only a
+/// value an INTRINSIC produced is a reference to anything, and a value the declaration wrote
+/// out as a literal is that declaration's own wherever it coincides with a stand-in — a tag
+/// value stating the name of the application the resource belongs to is the string the template
+/// asked for, not a reference to that application, so it reaches the owning service exactly as
+/// written. `None` is a document with no declaration to compare against (a rollback, a
+/// resumption, a revert, which deploy the stack's own records), and then every value is
+/// re-pointed.
+pub(super) fn repoint_references(
+    properties: &mut Value,
+    declared: Option<&Value>,
+    minted: &[Minted],
+) {
+    repoint_declared(properties, declared, minted, 0);
+}
+
+/// [`repoint_references`] over one value, against the declaration that produced it, `depth`
+/// levels into the document.
+///
+/// The two documents are walked TOGETHER: a resolved value is re-pointed only where the
+/// declaration at the same place is an intrinsic function ([`is_intrinsic`]) — the only thing
+/// that can have put another resource's identifier there — and is left exactly as it is where
+/// the declaration wrote a literal. Where the two cannot be lined up — a declaration the walk
+/// holds none of, a member the resolution added, a list whose length the resolution changed
+/// (`Fn::ForEach`, a `Fn::If` that chose a different branch) — the value is re-pointed as a
+/// reference, which is what this did before any declaration was read: a reference re-pointed
+/// where the template wrote a literal is a value a client never asked for, and one left alone
+/// where the template wrote a reference is an identifier nothing answers to, so the fall-back
+/// is the behaviour that keeps a reference reaching its own resource.
+fn repoint_declared(
+    properties: &mut Value,
+    declared: Option<&Value>,
+    minted: &[Minted],
+    depth: usize,
+) {
+    if minted.is_empty() || depth >= MAX_REPOINTED_NESTING {
+        return;
+    }
+    let Some(declared) = declared else {
+        repoint(properties, minted, depth);
+        return;
+    };
+    match declared {
+        // An intrinsic function is the one thing that can have resolved to another resource's
+        // identifier, so everything it produced is re-pointed. What one LOOKS like is the
+        // template language's own reading of it, so that is the one this asks
+        // ([`crate::state::template::is_intrinsic`]).
+        Value::Object(members) if crate::state::template::is_intrinsic(members) => {
+            repoint(properties, minted, depth)
+        }
+        Value::Object(stated) => match properties {
+            Value::Object(members) => {
+                for (name, value) in members.iter_mut() {
+                    repoint_declared(value, stated.get(name), minted, depth + 1);
+                }
+            }
+            properties => repoint(properties, minted, depth),
+        },
+        Value::Array(stated) => match properties {
+            Value::Array(items) if items.len() == stated.len() => {
+                for (item, stated) in items.iter_mut().zip(stated) {
+                    repoint_declared(item, Some(stated), minted, depth + 1);
+                }
+            }
+            properties => repoint(properties, minted, depth),
+        },
+        // A scalar the declaration wrote out itself: the value is the template's own, whatever
+        // it coincides with, so nothing is re-pointed inside it.
+        _ => {}
+    }
 }
 
 /// Re-point the IDENTITY of the resource a deployment is about to create: the physical id the

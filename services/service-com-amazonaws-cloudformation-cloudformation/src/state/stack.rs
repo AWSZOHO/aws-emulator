@@ -851,6 +851,15 @@ impl StoredStack {
             // Nothing has been acted on yet: this deployment has not started.
             attempted: BTreeSet::new(),
             dependencies,
+            // The declarations as the TEMPLATE wrote them, beside the documents resolved out
+            // of them: a value an intrinsic produced and a value the template wrote out are
+            // the same string once resolved, and the deployment walk has to tell them apart
+            // ([`provisioning::StackProvenance::declarations`]).
+            declarations: declared
+                .resources
+                .iter()
+                .map(|resource| (resource.logical_id.clone(), resource.properties.clone()))
+                .collect(),
         });
         Ok(())
     }
@@ -4343,6 +4352,10 @@ impl StoredStack {
             // says whether a resource can be created yet
             // ([`provisioning::StackProvenance::dependencies`]).
             dependencies: provisioning::dependencies_in_flight(self),
+            // ...and the declarations that deployment is carrying out, which is what says
+            // where each value of a resolved declaration came from
+            // ([`provisioning::StackProvenance::declarations`]).
+            declarations: provisioning::declarations_in_flight(self),
             // A deployment that puts back what this stack already published withdraws no
             // export, so there is no pre-condition on publishing its exports for the walk to
             // ask; the operation deploying a CHANGED template installs one

@@ -2277,6 +2277,15 @@ pub struct PendingDeployment {
     /// stack's own when the deployment completes — it is what orders the deployment's
     /// walk over the resources in time ([`timeline`]).
     pub dependencies: BTreeMap<String, BTreeSet<String>>,
+    /// The `Properties` each resource of the template being deployed DECLARES, keyed by
+    /// logical id, exactly as the template wrote them — intrinsic functions unevaluated
+    /// ([`provisioning::Declarations`]). Read where the template is READ, outside the store
+    /// lock, beside the relation above.
+    ///
+    /// It is what says WHERE each value of a resolved declaration came from, which the
+    /// deployment walk needs to tell a reference to another resource from a value the
+    /// template itself wrote ([`provisioning::StackProvenance::declarations`]).
+    pub declarations: provisioning::Declarations,
 }
 
 /// The stack's OWN record of what is deployed on it: the configuration members an update

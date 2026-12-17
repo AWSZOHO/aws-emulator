@@ -220,6 +220,7 @@ async fn create_hosted_configuration_version(
         ctx,
         APPCONFIG_SIGNING_NAME,
         region,
+        "CreateHostedConfigurationVersion",
         "POST",
         &hosted_versions_uri(&application_id, &profile_id),
         sent,

@@ -242,7 +242,6 @@ async fn an_update_records_one_entry_for_each_state_it_moved() {
             "the exposure and the overrides moved by one call",
             json!({ "ExposurePercentage": 1.0 }),
             json!({
-                "Description": "both",
                 "ExposurePercentage": 2.5,
                 "TreatmentOverrides": { "Inline": string_map([("entity-9", "t1")]) },
             }),
@@ -570,10 +569,9 @@ async fn an_update_of_a_terminal_run_is_a_bad_request_and_writes_nothing() {
             ),
             ("nothing at all", true, json!({})),
             (
-                "every member it takes",
+                "every DEPLOYMENT member it takes",
                 false,
                 json!({
-                    "Description": "nor this",
                     "ExposurePercentage": 100.0,
                     "TreatmentOverrides": overrides.clone(),
                     "DeploymentParameters": { "Tags": { "owner": "nobody" } },

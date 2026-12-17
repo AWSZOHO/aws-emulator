@@ -16,9 +16,11 @@
 //!
 //! The second half of the rule is what a CHANGED declaration does: `UpdateExperimentRun` takes the
 //! run's description, its exposure, its treatment overrides and its deployment parameters, so a
-//! declaration restating any of them is applied to the run that exists in ONE call and the stack
-//! keeps publishing the same identity; and a run the deployment REMOVES is stopped, which is the
-//! only call AppConfig publishes that ends one.
+//! declaration restating one of them is applied to the run that exists and the stack keeps
+//! publishing the same identity — one call, carrying only what the deployment really changes,
+//! since that operation refuses a request stating the run's metadata and its deployment
+//! attributes together; and a run the deployment REMOVES is stopped, which is the only call
+//! AppConfig publishes that ends one.
 //!
 //! The rows differ along what the rule generalises over: which of the optional members the
 //! declaration states, how the exposure is spelled — a JSON number against the text a parameter
@@ -358,10 +360,12 @@ async fn an_experiment_run_exists_under_the_number_appconfig_issued() {
     }
 }
 
-/// A changed declaration of the description AND the exposure is applied to the run that exists, in
-/// place: the stack publishes the same identity and AppConfig reports both new values.
+/// A changed declaration of the description AND the exposure is REFUSED by AppConfig: one update
+/// changes a run's metadata or its deployment attributes and never both, so the stack rolls back
+/// with the run keeping both of its old values — and a later update that changes the exposure
+/// ALONE is applied to that same run.
 #[tokio::test]
-async fn a_changed_description_and_exposure_are_applied_to_the_run() {
+async fn a_description_and_an_exposure_changed_together_roll_the_stack_back() {
     let case = "a description and an exposure changed in one update";
     let stack = "appconfig-run-updated";
     let router = router();
@@ -389,7 +393,7 @@ async fn a_changed_description_and_exposure_are_applied_to_the_run() {
     let definition_id = output(case, &created, "DefinitionId");
     let run_number = output(case, &created, "RunNumber");
 
-    let revised = RunShape {
+    let both = RunShape {
         description: Some("the delivery the update declares"),
         exposure: Some(json!(75)),
         exposed: 75.0,
@@ -400,7 +404,73 @@ async fn a_changed_description_and_exposure_are_applied_to_the_run() {
         "UpdateStack",
         &[
             member("StackName", stack),
-            member("TemplateBody", &run_template(declared_run(&revised))),
+            member("TemplateBody", &run_template(declared_run(&both))),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: UpdateStack answered {status} with {body}"
+    );
+    let settled = settled_stack(&router, case, stack).await;
+    assert_eq!(
+        xml_text(&settled, "StackStatus").as_deref(),
+        Some("UPDATE_ROLLBACK_COMPLETE"),
+        "case {case:?}: expected the refused update to roll the stack back, got {settled}"
+    );
+
+    // THE RULE: the refusal is AppConfig's own, reported on the run resource as the SDK exception
+    // its provider raised — the service, the status, the call's id and how many attempts it took.
+    let reason =
+        crate::stack_lifecycle::resource_event_reason(&router, stack, RUN, "UPDATE_FAILED").await;
+    for part in [
+        "Cannot update metadata and deployment attributes in the same request",
+        "(Service: AppConfig, Status Code: 400, Request ID: ",
+        ") (SDK Attempt Count: ",
+    ] {
+        assert!(
+            reason.contains(part),
+            "case {case:?}: expected the failed run's reason to carry {part:?}, got {reason:?}"
+        );
+    }
+
+    // ...and nothing was written for it: the run still reads the two values it was started with.
+    let (status, reported_run) =
+        get_experiment_run(&router, &application_id, &definition_id, &run_number).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected GetExperimentRun to answer 200, got {status} with {reported_run}"
+    );
+    assert_eq!(
+        reported_run.get("Description").and_then(Value::as_str),
+        shape.description,
+        "case {case:?}: expected the refused update to leave the description, got {reported_run}"
+    );
+    let exposed = reported_run
+        .get("ExposurePercentage")
+        .and_then(Value::as_f64)
+        .unwrap_or_default();
+    assert!(
+        (exposed - shape.exposed).abs() < f64::EPSILON,
+        "case {case:?}: expected the refused update to leave the exposure {}, got {exposed} in \
+         {reported_run}",
+        shape.exposed
+    );
+
+    // ...while an update that changes the DEPLOYMENT attribute alone is applied to the same run:
+    // the deployment carries only what it really changes, so the description it restates
+    // unchanged is not part of the call.
+    let exposure_alone = RunShape {
+        exposure: Some(json!(75)),
+        exposed: 75.0,
+        ..shape
+    };
+    let (status, body) = call(
+        &router,
+        "UpdateStack",
+        &[
+            member("StackName", stack),
+            member("TemplateBody", &run_template(declared_run(&exposure_alone))),
         ],
     )
     .await;
@@ -412,9 +482,8 @@ async fn a_changed_description_and_exposure_are_applied_to_the_run() {
     assert_eq!(
         xml_text(&settled, "StackStatus").as_deref(),
         Some("UPDATE_COMPLETE"),
-        "case {case:?}: expected the update to complete, got {settled}"
+        "case {case:?}: expected the exposure-only update to complete, got {settled}"
     );
-
     // The update was IN PLACE: the run keeps the number AppConfig issued it, so the identity the
     // stack publishes is the one it published before.
     let updated = outputs(&router, case, stack).await;
@@ -426,27 +495,25 @@ async fn a_changed_description_and_exposure_are_applied_to_the_run() {
              {updated:?}"
         );
     }
-
-    // THE RULE: the run AppConfig holds carries both values the update declared.
     let (status, reported_run) =
         get_experiment_run(&router, &application_id, &definition_id, &run_number).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected GetExperimentRun to answer 200, got {status} with {reported_run}"
     );
-    assert_eq!(
-        reported_run.get("Description").and_then(Value::as_str),
-        revised.description,
-        "case {case:?}: expected the updated description, got {reported_run}"
-    );
     let exposed = reported_run
         .get("ExposurePercentage")
         .and_then(Value::as_f64)
         .unwrap_or_default();
     assert!(
-        (exposed - revised.exposed).abs() < f64::EPSILON,
+        (exposed - exposure_alone.exposed).abs() < f64::EPSILON,
         "case {case:?}: expected the updated exposure {}, got {exposed} in {reported_run}",
-        revised.exposed
+        exposure_alone.exposed
+    );
+    assert_eq!(
+        reported_run.get("Description").and_then(Value::as_str),
+        shape.description,
+        "case {case:?}: expected the run to keep its description, got {reported_run}"
     );
     assert_eq!(
         reported_run.get("Status").and_then(Value::as_str),
@@ -667,6 +734,102 @@ async fn the_runs_tags_are_the_set_the_stack_declares() {
         .collect::<BTreeMap<String, String>>(),
         "case {case:?}: expected the updated tag set on {arn:?}"
     );
+}
+
+/// The key the table below declares its one tag under.
+const TAG_KEY: &str = "run-owner";
+
+/// The estate with the application declared under a NAME of its own, which is what lets a tag
+/// value coincide with the name a resource of the same stack was declared under.
+fn run_template_naming_the_application(application_name: &str, properties: Value) -> String {
+    let mut template: Value =
+        serde_json::from_str(&run_template(properties)).expect("the template is JSON");
+    template["Resources"][APPLICATION]["Properties"] = json!({ "Name": application_name });
+    template.to_string()
+}
+
+/// THE RULE: a value a declaration WRITES OUT reaches the owning service exactly as written, and
+/// only a value an intrinsic function produced carries the identifier the service that owns the
+/// resource it reads really minted.
+///
+/// The rows differ along what the rule generalises over: a literal that coincides with the name
+/// another resource of the same stack was declared under, one that coincides with nothing, and a
+/// `Ref` that really does read that resource — and the subject is a tag value, which is caller
+/// data the owning service stores as given
+/// (`smithy_query(query="operation",operation="StartExperimentRun")`: `Tags`, "the tags to assign
+/// to the experiment run").
+#[tokio::test]
+async fn a_declared_tag_value_is_stored_as_the_template_wrote_it() {
+    // (case, stack, the name the application is declared under, the `Value` the tag declares, the
+    //  literal AppConfig must hold for the key — `None` where it must hold the id AppConfig minted
+    //  for the application instead)
+    let rows: [(&str, &str, &str, Value, Option<&str>); 3] = [
+        (
+            "a tag value that is the name the application was declared under",
+            "appconfig-run-tag-coinciding",
+            "appconfig-run-tag-coinciding-app",
+            json!("appconfig-run-tag-coinciding-app"),
+            Some("appconfig-run-tag-coinciding-app"),
+        ),
+        (
+            "a tag value that coincides with nothing in the stack",
+            "appconfig-run-tag-literal",
+            "appconfig-run-tag-literal-app",
+            json!("owned by payments"),
+            Some("owned by payments"),
+        ),
+        (
+            "a tag value that READS the application it belongs to",
+            "appconfig-run-tag-reference",
+            "appconfig-run-tag-reference-app",
+            json!({ "Ref": APPLICATION }),
+            None,
+        ),
+    ];
+    for (case, stack, application_name, declared, literal) in rows {
+        let router = router();
+        let template = run_template_naming_the_application(
+            application_name,
+            json!({
+                "ApplicationIdentifier": { "Ref": APPLICATION },
+                "ExperimentDefinitionIdentifier": { "Ref": DEFINITION },
+                "Description": "a tagged delivery",
+                "ExposurePercentage": 15,
+                "Tags": [{ "Key": TAG_KEY, "Value": declared }]
+            }),
+        );
+        let (status, body) = create_stack(&router, stack, &template, &[]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateStack answered {status} with {body}"
+        );
+        let settled = settled_stack(&router, case, stack).await;
+        assert_eq!(
+            xml_text(&settled, "StackStatus").as_deref(),
+            Some("CREATE_COMPLETE"),
+            "case {case:?}: expected the create to complete, got {settled}"
+        );
+        let published = outputs(&router, case, stack).await;
+        let application_id = output(case, &published, "AppId");
+        assert!(
+            is_appconfig_id(&application_id),
+            "case {case:?}: expected the id AppConfig minted for the application, got \
+             {application_id:?}"
+        );
+        let arn = run_arn(
+            &application_id,
+            &output(case, &published, "DefinitionId"),
+            &output(case, &published, "RunNumber"),
+        );
+        let held = held_tags(&router, case, &arn).await;
+        let expected = literal.map_or_else(|| application_id.clone(), str::to_string);
+        assert_eq!(
+            held.get(TAG_KEY),
+            Some(&expected),
+            "case {case:?}: expected {TAG_KEY:?} to be held as {expected:?} on {arn:?}, got \
+             {held:?}"
+        );
+    }
 }
 
 /// The ARN AWS AppConfig's own tagging calls address one run by: that service's `/`-separated

@@ -263,29 +263,28 @@ async fn an_update_patches_only_the_members_the_request_carries() {
             } })),
         },
         Patch {
-            case: "every patchable member at once",
+            case: "every patchable DEPLOYMENT attribute at once",
             start: full_start.clone(),
             patch: json!({
-                "Description": "wider audience",
                 "ExposurePercentage": 50.0,
                 "TreatmentOverrides": { "Inline": { "entity-7": "c" } },
             }),
-            description: Some(json!("wider audience")),
+            description: Some(json!("as started")),
             exposure: Some(json!(50.0)),
             overrides: Some(json!({ "Inline": { "entity-7": "c" } })),
         },
         Patch {
-            case: "deployment parameters alongside a patched member",
+            case: "deployment parameters alongside a patched deployment attribute",
             start: full_start.clone(),
             patch: json!({
-                "Description": "rolled wider",
+                "ExposurePercentage": 60.0,
                 "DeploymentParameters": {
                     "Tags": { "owner": "experiments" },
                     "DynamicExtensionParameters": { "S3 backup#bucket": "experiment-logs" },
                 },
             }),
-            description: Some(json!("rolled wider")),
-            exposure: Some(json!(25.0)),
+            description: Some(json!("as started")),
+            exposure: Some(json!(60.0)),
             overrides: Some(json!({ "Inline": { "entity-1": "t1", "entity-2": "c" } })),
         },
     ];
@@ -482,7 +481,6 @@ async fn an_update_whose_deployment_tags_name_an_unacceptable_key_is_refused() {
         )
         .await;
         let patch = json!({
-            "Description": "patched alongside the deployment tags",
             "DeploymentParameters": { "Tags": { key.clone(): "experiments" } },
         });
         let answered = update_run(&router, &scope.application, &definition_id, 1, &patch).await;
@@ -496,12 +494,7 @@ async fn an_update_whose_deployment_tags_name_an_unacceptable_key_is_refused() {
                 String::from_utf8_lossy(&answered.body)
             );
             let updated = answered.json();
-            assert_member(
-                case,
-                &updated,
-                "Description",
-                Some(&json!("patched alongside the deployment tags")),
-            );
+            assert_member(case, &updated, "Description", Some(&json!("as started")));
         } else {
             assert_refused(case, &answered, 400, "BadRequestException");
             let read = get_run(&router, &scope.application, &definition_id, 1).await;

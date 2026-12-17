@@ -696,6 +696,81 @@ async fn a_hosted_version_without_content_is_refused() {
     );
 }
 
+/// The reason a refused hosted version carries is the SDK exception its provider raised: the
+/// service's own sentence, then the clause naming the call — the service, the status and that
+/// call's id — and the attempt count after it.
+///
+/// The grounded case is a feature-flags document whose `enabled` is a string rather than a
+/// boolean, which that profile's helper extension rejects: the rows differ along which part of
+/// the flag document is wrong, so the shape is asserted over the class rather than over one
+/// document.
+#[tokio::test]
+async fn a_refused_hosted_version_reports_the_whole_sdk_exception() {
+    // (case, stack, the content the version declares)
+    let rows: [(&str, &str, &str); 2] = [
+        (
+            "a flag whose enabled is a string",
+            "appconfig-rollout-flag-string-enabled",
+            r#"{"version":"1","flags":{"checkoutflow":{"name":"checkoutflow"}},
+                "values":{"checkoutflow":{"enabled":"yes"}}}"#,
+        ),
+        (
+            "a document stating no flags at all",
+            "appconfig-rollout-flag-no-flags",
+            r#"{"version":"1","values":{}}"#,
+        ),
+    ];
+    for (case, stack, content) in rows {
+        let router = router();
+        let template = json!({
+            "Resources": {
+                "Application": { "Type": "AWS::AppConfig::Application" },
+                "Profile": {
+                    "Type": "AWS::AppConfig::ConfigurationProfile",
+                    "Properties": {
+                        "ApplicationId": { "Ref": "Application" },
+                        "LocationUri": "hosted",
+                        "Type": "AWS.AppConfig.FeatureFlags"
+                    }
+                },
+                "Version": hosted_version(content, "application/json", None)
+            }
+        })
+        .to_string();
+        let (status, body) = create_stack(&router, stack, &template, &[]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateStack answered {status} with {body}"
+        );
+        let settled = crate::stack_lifecycle::settled_stack(&router, case, stack).await;
+        assert_eq!(
+            xml_text(&settled, "StackStatus").as_deref(),
+            Some("ROLLBACK_COMPLETE"),
+            "case {case:?}: expected the refused create to be rolled back, got {settled}"
+        );
+        let reason = crate::stack_lifecycle::resource_event_reason(
+            &router,
+            stack,
+            "Version",
+            "CREATE_FAILED",
+        )
+        .await;
+        // THE RULE: the service's own sentence, the clause naming the relayed call, and the
+        // attempt count the provider's SDK appends after it.
+        for part in [
+            "Error invoking extension AppConfig Feature Flags Helper: Invalid 'Content' data",
+            "(Service: AppConfig, Status Code: 400, Request ID: ",
+            ") (SDK Attempt Count: ",
+        ] {
+            assert!(
+                reason.contains(part),
+                "case {case:?}: expected the failed version's reason to carry {part:?}, got \
+                 {reason:?}"
+            );
+        }
+    }
+}
+
 /// The two types' own catalogue entries agree with what the stack publishes for them: the
 /// attributes `Fn::GetAtt` reads, the identity being the owning service's to assign, and every
 /// property being one a changed declaration REPLACES the resource over.
