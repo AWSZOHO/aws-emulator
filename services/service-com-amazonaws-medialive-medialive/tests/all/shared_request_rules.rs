@@ -206,14 +206,15 @@ async fn rule_template_group(router: &MultiServiceRouter) -> String {
         .to_string()
 }
 
-/// One cluster, answering its minted id.
+/// One cluster, answering its minted id and the id of the network its single
+/// interface is mapped onto.
 ///
-/// It is created with an interface mapping onto a network of its own: a cluster
-/// of type `ON_PREMISES` keeps at least one interface network mapping, so an
-/// update of one that has none is refused whatever it carries (see
+/// It is created with an interface mapping onto a network of its own, and every
+/// update of it re-states that mapping: an update of a cluster of type
+/// `ON_PREMISES` has to name at least one interface network mapping (see
 /// `crate::cluster_update`), and the rule under test here is about the string
 /// bounds rather than that refusal.
-async fn cluster(router: &MultiServiceRouter) -> String {
+async fn cluster(router: &MultiServiceRouter) -> (String, String) {
     let (status, network) = call(
         router,
         "POST",
@@ -248,10 +249,11 @@ async fn cluster(router: &MultiServiceRouter) -> String {
         status, 201,
         "setup: expected the cluster to be created, got {status}: {created}"
     );
-    created["id"]
+    let id = created["id"]
         .as_str()
         .unwrap_or_else(|| panic!("setup: the created cluster carries no id: {created}"))
-        .to_string()
+        .to_string();
+    (id, network_id)
 }
 
 /// The id of the first offering the catalog holds, read off `ListOfferings`, so
@@ -339,9 +341,18 @@ async fn drive(op: Op, members: Value) -> (u16, Value) {
             call(&router, "POST", CLUSTERS, Some(body)).await
         }
         Op::UpdateCluster => {
-            let id = cluster(&router).await;
+            let (id, network_id) = cluster(&router).await;
             let uri = format!("{CLUSTERS}/{id}");
-            call(&router, "PUT", &uri, Some(members)).await
+            let body = with_member(
+                members,
+                "networkSettings",
+                json!({
+                    "interfaceMappings": [
+                        { "logicalInterfaceName": "eth0", "networkId": network_id },
+                    ],
+                }),
+            );
+            call(&router, "PUT", &uri, Some(body)).await
         }
         Op::PurchaseOffering => {
             let offering_id = offering(&router).await;

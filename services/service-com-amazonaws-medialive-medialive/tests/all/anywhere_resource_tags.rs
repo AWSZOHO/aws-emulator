@@ -179,10 +179,19 @@ fn updated_status(resource: Resource) -> u16 {
 
 /// What one row's update asks to change: a member that is not the tag map, so
 /// the tags the response reports can only have come from the store.
-fn update_body(resource: Resource) -> Value {
+///
+/// A cluster's update re-states the interface mapping it is connected by,
+/// because an update of an `ON_PREMISES` cluster has to name at least one (see
+/// `crate::cluster_update`).
+fn update_body(resource: Resource, network: &str) -> Value {
     match resource {
         Resource::Network => json!({ "name": "tagged-network-renamed" }),
-        Resource::Cluster => json!({ "name": "tagged-cluster-renamed" }),
+        Resource::Cluster => json!({
+            "name": "tagged-cluster-renamed",
+            "networkSettings": {
+                "interfaceMappings": [{ "logicalInterfaceName": "eth0", "networkId": network }],
+            },
+        }),
         Resource::ChannelPlacementGroup => json!({ "name": "tagged-group-renamed" }),
     }
 }
@@ -317,7 +326,13 @@ async fn every_anywhere_resource_response_reports_its_stored_tags() {
         // The update reports the map the writer left — and the update itself
         // carries no tag member at all, so what it reports can only be the
         // store's.
-        let (status, updated) = call(&router, "PUT", &item, Some(update_body(resource))).await;
+        let (status, updated) = call(
+            &router,
+            "PUT",
+            &item,
+            Some(update_body(resource, &network)),
+        )
+        .await;
         assert_eq!(
             status,
             updated_status(resource),

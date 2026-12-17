@@ -7,8 +7,10 @@
 //! cluster is read back out of the store and reported.
 //!
 //! The cluster slice owns the rules (which member an omitted parameter leaves
-//! alone, the documented account-wide name uniqueness and the mapping bound the
-//! create holds a stored cluster to), checked before the first write:
+//! alone, the documented account-wide name uniqueness, the mapping bound the
+//! create holds a stored cluster to, and the interface network mapping every
+//! update of an `ON_PREMISES` cluster has to name), checked before the first
+//! write:
 //! [`crate::state::ComAmazonawsMedialiveMedialiveState::apply_cluster_changes`].
 //! This handler validates the request's lengths and turns a
 //! [`crate::state::ClusterUpdateRefusal`] into this operation's own modelled
@@ -296,8 +298,8 @@ fn bounded(
 /// stores for one cluster is the create's own refusal, reported with the
 /// create's wording so an update cannot be refused differently from a create
 /// carrying the same list. A mapping naming a network this account does not
-/// hold is the create's refusal too, worded the same way. An update that would
-/// leave an `ON_PREMISES` cluster with no interface network mapping is refused
+/// hold is the create's refusal too, worded the same way. An update of an
+/// `ON_PREMISES` cluster that names no interface network mapping is refused
 /// with the fixed sentence of that rejection class.
 fn refused(
     refusal: crate::state::ClusterUpdateRefusal,

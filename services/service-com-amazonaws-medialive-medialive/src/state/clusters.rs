@@ -209,9 +209,10 @@ pub enum ClusterUpdateRefusal {
     /// account holds no live network under. Carries the entry's position in the
     /// list the request sent and the id it spelled, both read off the request.
     UnknownMappedNetwork { index: usize, network_id: String },
-    /// The request asked for \u2014 or left \u2014 an EMPTY `InterfaceMappings` list on a
-    /// cluster of type [`ON_PREMISES_CLUSTER_TYPE`], which would leave it with no
-    /// interface mapped onto a network.
+    /// The request asked to change a cluster of type [`ON_PREMISES_CLUSTER_TYPE`]
+    /// without NAMING an interface network mapping: an empty
+    /// `InterfaceMappings` list, `NetworkSettings` that spell no mappings, or no
+    /// `NetworkSettings` member at all.
     NoInterfaceMapping,
 }
 
@@ -220,9 +221,8 @@ pub enum ClusterUpdateRefusal {
 /// connected to the account's networks by the cluster's interface mappings.
 pub const ON_PREMISES_CLUSTER_TYPE: &str = "ON_PREMISES";
 
-/// The message a write that would leave a cluster of type
-/// [`ON_PREMISES_CLUSTER_TYPE`] with no interface network mapping is refused
-/// with.
+/// The message a write of a cluster of type [`ON_PREMISES_CLUSTER_TYPE`] that
+/// names no interface network mapping is refused with.
 ///
 /// Entirely fixed text: it names neither the cluster nor the list it was handed,
 /// so nothing in it comes from the request or from the store.
@@ -661,22 +661,23 @@ impl ComAmazonawsMedialiveMedialiveState {
     /// Every refusal is checked BEFORE the first write, so a refused update
     /// leaves the stored cluster exactly as it was. A member the request omitted
     /// is not changed ("Include this parameter only if you want to change the
-    /// current ..." on `Name`, on `NetworkSettings$DefaultRoute` and on
-    /// `NetworkSettings$InterfaceMappings`), and neither is a member no update
-    /// request carries at all: the hardware type, the instance role, the tags and
-    /// the ARN are not something this operation can move.
+    /// current ..." on `Name` and on `NetworkSettings$DefaultRoute`), and
+    /// neither is a member no update request carries at all: the hardware type,
+    /// the instance role, the tags and the ARN are not something this operation
+    /// can move.
     ///
     /// The documented account-wide name uniqueness, the stored mapping bound
     /// and the resolution of every network the mappings name are the create's
     /// own rules, checked here too so the two cannot disagree about what a
     /// stored cluster may look like.
     ///
-    /// The rule that a cluster of type `ON_PREMISES` is left with at least one
-    /// interface network mapping is this UPDATE's alone
+    /// The rule that an update of a cluster of type `ON_PREMISES` NAMES at least
+    /// one interface network mapping is this UPDATE's alone
     /// ([`CLUSTER_NEEDS_AN_INTERFACE_MAPPING_MESSAGE`]): the recorded service
-    /// refuses an update that would leave a cluster with none, and SERVES a
-    /// create that stores none, so `CreateCluster` is deliberately not held to
-    /// it and the store can hold a cluster every later update of it refuses.
+    /// refuses an update whose request spells no mapping — a cluster carrying
+    /// one included — and SERVES a create that stores none, so `CreateCluster`
+    /// is deliberately not held to it and the store can hold a cluster every
+    /// later update of it refuses.
     ///
     /// A rename is accepted: the
     /// `Name` member exists on the update request to "change the current name of
@@ -724,13 +725,14 @@ impl ComAmazonawsMedialiveMedialiveState {
         }
         // An `ON_PREMISES` cluster is connected to the account's networks by
         // these mappings — "Each mapping logically connects one interface on the
-        // nodes with one Network" — so an update that would leave it with an
-        // empty `InterfaceMappings` list leaves it with no network to encode
-        // over and is refused. What it is left with is the list the request
-        // carries, or the stored one when the request carries none ("Include
-        // this parameter only if you want to change the interface mappings for
-        // the Cluster"), so an update of a cluster that has none is refused
-        // whatever else it asks to change. Taken before anything is written, so
+        // nodes with one Network" — and the service holds the REQUEST to naming
+        // at least one of them: an update of such a cluster that names no
+        // interface network mapping at all is refused, whether it carries an
+        // empty `InterfaceMappings` list, `NetworkSettings` that spell no
+        // mappings, or no `NetworkSettings` at all. The mappings a request has
+        // to re-state are exactly the ones it leaves the cluster connected by,
+        // so the refusal is decided by what the REQUEST names rather than by
+        // what the store happens to hold. Taken before anything is written, so
         // neither the settings nor a `Name` sent in the same call takes effect.
         //
         // A cluster whose stored `ClusterType` is absent is one of these too:
@@ -738,23 +740,16 @@ impl ComAmazonawsMedialiveMedialiveState {
         // (`smithy_query(query="shape", shape="ClusterType")`), so a cluster
         // created without naming one is not a cluster of some other type.
         if let Some(cluster) = self.clusters.get(id) {
-            let left_with = changes
+            let named = changes
                 .network_settings
                 .as_ref()
                 .and_then(|settings| settings.interface_mappings.as_ref())
-                .map(Vec::len)
-                .unwrap_or_else(|| {
-                    cluster
-                        .network_settings
-                        .as_ref()
-                        .and_then(|settings| settings.interface_mappings.as_ref())
-                        .map_or(0, Vec::len)
-                });
+                .map_or(0, Vec::len);
             let on_premises = cluster
                 .cluster_type
                 .as_deref()
                 .is_none_or(|declared| declared == ON_PREMISES_CLUSTER_TYPE);
-            if left_with == 0 && on_premises {
+            if named == 0 && on_premises {
                 return Err(ClusterUpdateRefusal::NoInterfaceMapping);
             }
         }

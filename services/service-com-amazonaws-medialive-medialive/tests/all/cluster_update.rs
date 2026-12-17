@@ -13,18 +13,17 @@
 //!
 //! 1. An update writes exactly the members the request CARRIES and leaves every
 //!    other stored member — "Include this parameter only if you want to change
-//!    the current ..." on `Name`, on `NetworkSettings$DefaultRoute` and on
-//!    `NetworkSettings$InterfaceMappings` — answers HTTP 202, and what it
-//!    answers is what a later `DescribeCluster` reports back out of the store.
+//!    the current ..." on `Name` and on `NetworkSettings$DefaultRoute` —
+//!    answers HTTP 202, and what it answers is what a later `DescribeCluster`
+//!    reports back out of the store.
 //! 2. A request the service cannot apply is refused with the modelled error for
 //!    its class and NOTHING is written: a `ClusterId` the store holds no cluster
 //!    for is the modelled 400 `BadRequestException` (this operation models no
 //!    404), a `Name` another cluster of the account holds is 409
 //!    `ConflictException`, a `Name` or an `InterfaceMappings` list outside
-//!    the lengths the store keeps is 400 `BadRequestException`, and an
-//!    `InterfaceMappings` list that would leave an `ON_PREMISES` cluster with no
-//!    interface network mapping is 400 `BadRequestException` with the fixed
-//!    sentence of that class.
+//!    the lengths the store keeps is 400 `BadRequestException`, and a request
+//!    that names no interface network mapping for an `ON_PREMISES` cluster is
+//!    400 `BadRequestException` with the fixed sentence of that class.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_medialive_medialive::state::{
@@ -145,6 +144,24 @@ async fn mapped_cluster_body(router: &MultiServiceRouter, name: &str) -> Value {
     .await
 }
 
+/// An update body that renames the cluster to `name` and re-states the one
+/// interface mapping a `mapped_cluster_body` cluster was created with.
+///
+/// An update of an `ON_PREMISES` cluster has to NAME at least one interface
+/// network mapping (see [`an_update_keeps_an_on_premises_cluster_mapped`]), so a
+/// row whose rule is about something else — a name's uniqueness, a name's
+/// length — carries the mapping list beside the member it is really about.
+async fn renaming(router: &MultiServiceRouter, name: &str) -> Value {
+    resolved_network_ids(
+        router,
+        json!({
+            "name": name,
+            "networkSettings": { "interfaceMappings": mappings(1) },
+        }),
+    )
+    .await
+}
+
 /// One row of the update table: the case, the `networkSettings` the cluster is
 /// created with, the update's request body, and the `name` and `networkSettings`
 /// expected afterwards.
@@ -154,26 +171,35 @@ type UpdateRow = (&'static str, Value, Value, Value, Value);
 /// every other stored member — including the ones no update request can name at
 /// all — and what the update answers is what a later describe reports.
 ///
-/// The rows differ along WHICH members the request carries (the name alone,
-/// one network member alone, both, all of them, none) and along the length of the
-/// mapping list the update stores (kept, grown, emptied), because that is what
-/// the rule generalises over; the members themselves are the model's own
+/// The rows differ along WHICH members the request carries beside the mapping
+/// list every accepted update names (the name, the default route, both, neither)
+/// and along the length of the mapping list the update stores (kept, grown,
+/// shortened), because that is what the rule generalises over; the members
+/// themselves are the model's own
 /// (`smithy_query(query="shape",shape="ClusterNetworkSettingsUpdateRequest")`).
 #[tokio::test]
 async fn an_update_writes_the_members_it_carries() {
     let one_mapping = json!([{ "logicalInterfaceName": "primary", "networkId": "net-1" }]);
     let rows: [UpdateRow; 8] = [
         (
-            "a rename, network settings omitted",
+            "a rename beside the mappings the update re-states",
             json!({ "defaultRoute": "net-1", "interfaceMappings": one_mapping }),
-            json!({ "name": "renamed" }),
+            json!({
+                "name": "renamed",
+                "networkSettings": { "interfaceMappings": one_mapping },
+            }),
             json!("renamed"),
             json!({ "defaultRoute": "net-1", "interfaceMappings": one_mapping }),
         ),
         (
-            "the default route alone",
+            "the default route beside them",
             json!({ "defaultRoute": "net-1", "interfaceMappings": one_mapping }),
-            json!({ "networkSettings": { "defaultRoute": "net-2" } }),
+            json!({
+                "networkSettings": {
+                    "defaultRoute": "net-2",
+                    "interfaceMappings": one_mapping,
+                }
+            }),
             json!("under-test"),
             json!({ "defaultRoute": "net-2", "interfaceMappings": one_mapping }),
         ),
@@ -217,9 +243,11 @@ async fn an_update_writes_the_members_it_carries() {
             json!({ "defaultRoute": "net-3", "interfaceMappings": mappings(1) }),
         ),
         (
-            "neither member",
+            // The smallest accepted request: it re-states the mapping list the
+            // cluster already carries and names nothing else, so nothing moves.
+            "the stored mappings re-stated and nothing else",
             json!({ "defaultRoute": "net-1", "interfaceMappings": one_mapping }),
-            json!({}),
+            json!({ "networkSettings": { "interfaceMappings": one_mapping } }),
             json!("under-test"),
             json!({ "defaultRoute": "net-1", "interfaceMappings": one_mapping }),
         ),
@@ -459,7 +487,8 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
         let id = id_of(case, &cluster);
         let holder_id = id_of(case, &holder);
 
-        let (status, body) = update(&router, &id, json!({ "name": name })).await;
+        let request = renaming(&router, name).await;
+        let (status, body) = update(&router, &id, request).await;
 
         if accepted {
             assert_eq!(
@@ -528,7 +557,8 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
         let id = id_of(case, &cluster);
         let value = "c".repeat(length);
 
-        let (status, body) = update(&router, &id, json!({ "name": value.clone() })).await;
+        let request = renaming(&router, &value).await;
+        let (status, body) = update(&router, &id, request).await;
 
         if accepted {
             assert_eq!(
@@ -825,36 +855,71 @@ async fn an_update_on_a_deleted_cluster_is_not_found() {
 }
 
 /// Rule: a cluster of type `ON_PREMISES` is connected to the account's networks
-/// by its interface mappings, so an update that would leave it with an EMPTY
-/// `InterfaceMappings` list — the list the request carries, or the stored one
-/// when it carries none — is refused with 400 `BadRequestException` carrying the
-/// fixed sentence of that class, and nothing the request named is applied: a
-/// `Name` sent in the same call included.
+/// by its interface mappings, so every update of one has to NAME at least one
+/// interface network mapping: a request that names none — an empty
+/// `InterfaceMappings` list, `NetworkSettings` that spell no mappings at all, or
+/// no `NetworkSettings` member — is refused with 400 `BadRequestException`
+/// carrying the fixed sentence of that class, and nothing the request named is
+/// applied: a `Name` sent in the same call included.
 ///
-/// The rows differ along what the refused request carries beside the empty list
-/// (nothing, a rename, a default route, both) and along how many mappings the
-/// cluster already had, because that is what the rule generalises over: the
-/// refusal is about the list the update would LEAVE the cluster with.
+/// The rows differ along HOW the request names no mapping (an empty list, a
+/// `NetworkSettings` object carrying only a default route, an empty one, no
+/// `NetworkSettings` at all, an empty request), along what the request carries
+/// beside it (nothing, a rename, a default route, both) and along how many
+/// mappings the cluster already had, because that is what the rule generalises
+/// over: the refusal is about the list the REQUEST names, not about the one the
+/// store holds.
 #[tokio::test]
 async fn an_update_keeps_an_on_premises_cluster_mapped() {
-    // (case, how many mappings the cluster is created with, what the update
-    //  carries beside the empty mapping list)
-    let rows: [(&str, usize, Value); 4] = [
-        ("the empty list alone", 1, json!({})),
-        ("a rename in the same call", 1, json!({ "name": "renamed" })),
+    // (case, how many mappings the cluster is created with, the update's body)
+    let rows: [(&str, usize, Value); 8] = [
         (
-            "a default route in the same call",
+            "the empty list alone",
+            1,
+            json!({ "networkSettings": { "interfaceMappings": [] } }),
+        ),
+        (
+            "the empty list with a rename in the same call",
+            1,
+            json!({
+                "name": "renamed",
+                "networkSettings": { "interfaceMappings": [] },
+            }),
+        ),
+        (
+            "the empty list with a default route in the same call",
             2,
-            json!({ "defaultRoute": "net-9" }),
+            json!({
+                "networkSettings": { "defaultRoute": "net-9", "interfaceMappings": [] },
+            }),
         ),
         (
-            "a rename and a default route at once",
+            "the empty list with a rename and a default route at once",
             3,
-            json!({ "name": "renamed", "defaultRoute": "net-9" }),
+            json!({
+                "name": "renamed",
+                "networkSettings": { "defaultRoute": "net-9", "interfaceMappings": [] },
+            }),
         ),
+        (
+            "network settings that name only a default route",
+            1,
+            json!({ "networkSettings": { "defaultRoute": "net-9" } }),
+        ),
+        (
+            "network settings that name nothing",
+            2,
+            json!({ "name": "renamed", "networkSettings": {} }),
+        ),
+        (
+            "a rename with no network settings at all",
+            3,
+            json!({ "name": "renamed" }),
+        ),
+        ("a request that names nothing", 1, json!({})),
     ];
 
-    for (case, created_count, carried) in rows {
+    for (case, created_count, request) in rows {
         let router = medialive();
         let body = resolved_network_ids(
             &router,
@@ -874,14 +939,7 @@ async fn an_update_keeps_an_on_premises_cluster_mapped() {
         wait_for_the_clock();
         let before = described(&router, case, &id).await;
 
-        let mut settings = carried.clone();
-        settings["interfaceMappings"] = json!([]);
-        let request = resolved_network_ids(&router, json!({ "networkSettings": settings })).await;
-        let mut request = request;
-        if let Some(name) = carried.get("name") {
-            request["name"] = name.clone();
-        }
-
+        let request = resolved_network_ids(&router, request).await;
         let (status, refusal) = update(&router, &id, request).await;
 
         assert_eq!(
@@ -909,10 +967,9 @@ async fn an_update_keeps_an_on_premises_cluster_mapped() {
         );
     }
 
-    // The same rule from the other side: a cluster that has NO mapping at all is
-    // left with none by an update that does not name one, so even a bare rename
-    // is refused — what the cluster is left with is the list the request carries
-    // or the stored one.
+    // The same rule from the other side: a cluster that has no stored mapping at
+    // all is still held to it, because what counts is the list the REQUEST
+    // names — so a bare rename of one is refused too.
     let case = "a cluster that never had a mapping, renamed";
     let router = medialive();
     let cluster = create(
