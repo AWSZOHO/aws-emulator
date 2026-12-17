@@ -293,9 +293,16 @@ async fn a_collection_inside_its_published_length_reaches_the_handler() {
         );
         assert_eq!(
             error_code(&response),
-            "ResourceNotFoundException",
+            "ValidationException",
             "case {case:?}: a collection inside its published length reaches the \
              handler, which answers for the license it names, got {response}"
+        );
+        // The handler's OWN sentence, not a pre-handler refusal of the collection:
+        // it names the license the request asked to mint a token for.
+        assert_eq!(
+            refusal_message(&case, &response),
+            format!("Invalid license arn: {license}."),
+            "case {case:?}: expected the handler's license refusal, got {response}"
         );
     }
 }

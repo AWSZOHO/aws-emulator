@@ -54,6 +54,12 @@ use std::sync::Arc;
 
 pub mod modelled_refusal;
 
+/// This service's HAND-AUTHORED type modules, declared from here because
+/// `src/ops/types/mod.rs` carries `@generated` and a model update rewrites it
+/// from the model, dropping their `mod` lines. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The `com-amazonaws-licensemanager-awslicensemanager` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

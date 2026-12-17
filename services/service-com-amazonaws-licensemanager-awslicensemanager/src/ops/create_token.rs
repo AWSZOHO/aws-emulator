@@ -190,9 +190,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A refresh token is a token FOR a license — the ARN is what its `aud` claim
         // carries — so there is nothing to mint unless this store HOLDS that license:
-        // a stored token can never name a license a read cannot resolve.
+        // a stored token can never name a license a read cannot resolve. The ARN
+        // parsed and simply names no license of this account, which is a statement
+        // about the VALUE the request carried rather than about a license that was
+        // here and is gone, so it is refused as invalid input.
         if store.license(&input.license_arn).is_none() {
-            return Err(not_found(crate::state::TOKEN_LICENSE_ARN_MEMBER));
+            return Err(validation(crate::state::invalid_license_arn_message(
+                &input.license_arn,
+            )));
         }
 
         let created_at_secs = crate::state::now_epoch_secs();
@@ -200,7 +205,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: store.fresh_token_id(),
             token_type: crate::state::TOKEN_TYPE_REFRESH.to_string(),
             license_arn: input.license_arn,
-            role_arns: input.role_arns,
+            // The roles a token includes are a set, empty when the create embedded
+            // none, so the read reports the roles this token includes whatever the
+            // request carried.
+            role_arns: input.role_arns.unwrap_or_default(),
             token_properties: input.token_properties,
             created_at_secs,
             expiration_secs: crate::state::token_expiration_secs(
@@ -253,15 +261,6 @@ fn store_full() -> CreateTokenError {
             "this emulator already holds the maximum of {} license tokens",
             crate::state::MAX_TOKENS
         )),
-    })
-    .into()
-}
-
-/// The modelled 400 this service answers for a member naming a resource it cannot
-/// resolve.
-fn not_found(member: &str) -> CreateTokenError {
-    CreateTokenErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::invalid_value_message(member)),
     })
     .into()
 }

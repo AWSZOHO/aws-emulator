@@ -1,0 +1,46 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.licensemanager#TokenData": {
+      "type": "structure",
+      "members": {
+        "TokenId": { "target": "com.amazonaws.licensemanager#String" },
+        "TokenType": { "target": "com.amazonaws.licensemanager#String" },
+        "LicenseArn": { "target": "com.amazonaws.licensemanager#String" },
+        "ExpirationTime": { "target": "com.amazonaws.licensemanager#ISO8601DateTime" },
+        "TokenProperties": { "target": "com.amazonaws.licensemanager#MaxSize3StringList" },
+        "RoleArns": { "target": "com.amazonaws.licensemanager#ArnList" },
+        "Status": { "target": "com.amazonaws.licensemanager#String" },
+        "CreationTime": { "target": "com.amazonaws.licensemanager#ISO8601DateTime" }
+      }
+    },
+    "com.amazonaws.licensemanager#String": {
+      "type": "string"
+    },
+    "com.amazonaws.licensemanager#ISO8601DateTime": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 50 },
+        "smithy.api#pattern": "^(-?(?:[1-9][0-9]*)?[0-9]{4})-(1[0-2]|0[1-9])-(3[0-1]|0[1-9]|[1-2][0-9])T(2[0-3]|[0-1][0-9]):([0-5][0-9]):([0-5][0-9])(\\.[0-9]+)?(Z|[+-](?:2[ 0-3]|[0-1][0-9]):[0-5][0-9])+$"
+      }
+    },
+    "com.amazonaws.licensemanager#MaxSize3StringList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.licensemanager#String" },
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 3 }
+      }
+    },
+    "com.amazonaws.licensemanager#ArnList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.licensemanager#Arn" }
+    },
+    "com.amazonaws.licensemanager#Arn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 2048 },
+        "smithy.api#pattern": "^arn:aws[a-zA-Z-]*:[A-Za-z0-9][A-Za-z0-9_/.-]{0,62}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9][A-Za-z0-9:_/+=,@.-]{0,1023}$"
+      }
+    }
+  }
+}

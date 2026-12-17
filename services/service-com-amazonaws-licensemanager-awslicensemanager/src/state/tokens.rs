@@ -80,6 +80,20 @@ const ACCESS_TOKEN_DOMAIN: &str = "license-manager:access-token:v1";
 /// (`smithy_query(query="doc",shape="GetAccessToken")`), counted from the exchange.
 pub const ACCESS_TOKEN_VALID_SECONDS: i64 = 3_600;
 
+/// How this service refuses a `LicenseArn` a token mint resolves to no license of
+/// its own: fixed text around the ARN the request supplied.
+///
+/// Like [`invalid_token_id_message`], and unlike the refusals this service states
+/// with [`super::invalid_value_message`], this class carries the VALUE back: the
+/// ARN is the caller's own text, and naming it is what tells a caller which
+/// license the token could not be minted for. The sentence is the token path's
+/// own — every operation of this service words its license-ARN refusal the way
+/// the recorded service words that operation's
+/// ([`super::invalid_arn_message`] and its neighbours).
+pub fn invalid_license_arn_message(license_arn: &str) -> String {
+    format!("Invalid license arn: {license_arn}.")
+}
+
 /// How License Manager states that a token id resolves to no token of its own: fixed
 /// text around the id the request named.
 ///
@@ -108,10 +122,6 @@ pub const UNEXCHANGEABLE_REFRESH_TOKEN_MESSAGE: &str =
 pub const TOKEN_PROPERTIES_MISMATCH_MESSAGE: &str =
     "TokenProperties do not match the properties present in the token.";
 
-/// The wire name of the member the license a token is for arrives at: the same
-/// member name every operation that takes a license ARN refuses one at.
-pub const TOKEN_LICENSE_ARN_MEMBER: &str = super::LICENSE_ARN_MEMBER;
-
 /// The wire name of the member a token's expiration arrives at.
 pub const EXPIRATION_IN_DAYS_MEMBER: &str = "expirationInDays";
 
@@ -125,10 +135,15 @@ pub struct StoredToken {
     pub token_type: String,
     /// The ARN of the license this is a token for.
     pub license_arn: String,
-    /// The IAM roles the create asked to embed in the token, absent when it named
+    /// The IAM roles the create asked to embed in the token, EMPTY when it named
     /// none. "License Manager does not check whether the roles are in use", so they
     /// are stored as given.
-    pub role_arns: Option<Vec<String>>,
+    ///
+    /// A set rather than an optional one: a token includes the roles it includes,
+    /// and a token that includes none includes an empty set — which is what the
+    /// read shape reports for it, since `TokenData.RoleArns` is the "Amazon
+    /// Resource Names (ARN) of the roles included in the token" of every token.
+    pub role_arns: Vec<String>,
     /// The caller's own data, absent when the create carried none.
     pub token_properties: Option<Vec<String>>,
     /// The instant this token was minted at, in whole seconds since the Unix epoch:
@@ -146,17 +161,29 @@ pub struct StoredToken {
 }
 
 impl StoredToken {
-    /// This record as the modelled `TokenData` structure `ListTokens` reports.
+    /// This record as the `TokenData` structure `ListTokens` reports.
+    ///
+    /// Every member of the read shape is reported for every token: the roles a
+    /// token includes as a list — empty for a token that includes none, rather
+    /// than skipped — and both of its calendar instants, the one it was created
+    /// at beside the one it expires at.
     pub fn wire(&self) -> TokenData {
         TokenData {
             token_id: Some(self.id.clone()),
             token_type: Some(self.token_type.clone()),
             license_arn: Some(self.license_arn.clone()),
+            creation_time: Some(self.creation_time()),
             expiration_time: Some(self.expiration_time()),
             token_properties: self.token_properties.clone(),
-            role_arns: self.role_arns.clone(),
+            role_arns: Some(self.role_arns.clone()),
             status: Some(self.status.clone()),
         }
+    }
+
+    /// The instant this token was created at, in the same ISO8601-UTC form this
+    /// service reports every calendar instant of a token in.
+    pub fn creation_time(&self) -> String {
+        iso8601_from_secs(self.created_at_secs)
     }
 
     /// The instant this token expires at, in the form `TokenData.ExpirationTime`
@@ -202,8 +229,8 @@ impl StoredToken {
         if let Some(properties) = &self.token_properties {
             claims.insert("amr".to_string(), properties.clone().into());
         }
-        if let Some(role_arns) = &self.role_arns {
-            claims.insert("RoleArns".to_string(), role_arns.clone().into());
+        if !self.role_arns.is_empty() {
+            claims.insert("RoleArns".to_string(), self.role_arns.clone().into());
         }
         ::serde_json::Value::Object(claims)
     }

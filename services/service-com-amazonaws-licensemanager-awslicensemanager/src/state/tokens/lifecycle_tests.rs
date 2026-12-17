@@ -335,7 +335,7 @@ async fn token_claims_and_expiry_follow_the_request() {
         );
         assert_eq!(
             stored.get("RoleArns").cloned(),
-            row.role_arns.map(|role_arns| json!(role_arns)),
+            Some(json!(row.role_arns.unwrap_or_default())),
             "case {case:?}: the store reports other roles: {stored}"
         );
         assert_eq!(
@@ -783,13 +783,13 @@ async fn a_token_this_store_cannot_back_is_refused() {
     );
     assert_eq!(
         error_code(&response),
-        "ResourceNotFoundException",
-        "case {case:?}: expected the refusal to be a missing resource, got {response}"
+        "ValidationException",
+        "case {case:?}: expected the refusal to be a validation failure, got {response}"
     );
     assert_eq!(
         error_message(&response),
-        "Invalid value of licenseArn.",
-        "case {case:?}: expected the refusal to name the member, got {response}"
+        format!("Invalid license arn: {unknown}."),
+        "case {case:?}: expected the refusal to echo the rejected ARN, got {response}"
     );
 
     // An expiration counts days from the creation, so it has no meaning below zero.

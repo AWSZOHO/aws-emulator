@@ -27,15 +27,10 @@ pub struct ListTokensOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.licensemanager#TokenData")]
-#[derive(Debug, Clone, Default)]
-pub struct TokenData {
-    pub token_id: Option<String>,
-    pub token_type: Option<String>,
-    pub license_arn: Option<String>,
-    pub expiration_time: Option<String>,
-    pub token_properties: Option<Vec<String>>,
-    pub role_arns: Option<Vec<String>>,
-    pub status: Option<String>,
-}
+// `TokenData` is NOT declared here: it is declared once, in
+// `types/token_data_types.rs`, from the overlay model beside the snapshot,
+// because AWS answers with a member the snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`). Re-exported so every module rendered
+// against the snapshot still resolves `crate::ops::types::TokenData`.
+pub use crate::service::types_local::token_data_types::TokenData;
 
