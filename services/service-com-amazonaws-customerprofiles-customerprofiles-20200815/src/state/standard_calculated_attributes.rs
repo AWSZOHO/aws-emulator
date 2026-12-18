@@ -22,11 +22,15 @@
 //! WHAT THIS CATALOG IS, AND WHAT IT IS NOT. The service's own set is neither in the
 //! Smithy model nor derivable from it, so the only thing that establishes an entry is an
 //! observation of the service: an entry is in the table below only where that observation
-//! states its name, its label AND its sentence, and it carries exactly that text (including
-//! the one sentence the service writes without a full stop).
+//! states its name AND its label, and it carries exactly that text. The sentence is carried
+//! the same way — exactly as observed (including the one sentence the service writes
+//! without a full stop) — and is left absent for an entry whose name and label are
+//! established but whose sentence is not, because the service's own prose is text no rule
+//! derives: an entry the service HAS is reported, discoverable and addressable, and its
+//! own description is not invented for it.
 //!
 //! The recorded listing is LONGER than this catalog, and the rest of it is deliberately
-//! not here: neither the names of those entries nor their text are known in this
+//! not here: neither the names of those entries nor their labels are known in this
 //! checkout, so seeding something plausible for them would answer a definition AWS does
 //! not have — and refuse a create of a name AWS would accept. A recording of
 //! `ListCalculatedAttributeDefinitions` for a fresh domain is what extends this table; the
@@ -36,20 +40,30 @@
 //! asset entries aggregate the standard profile object type the service's own API names:
 //! the predefined search key `_assetId` ([`super::PREDEFINED_SEARCH_KEYS`], as
 //! `SearchProfiles$KeyName` lists them) identifies one asset, so the object type is
-//! `_asset`. The two entries whose sentence describes a VOICE CALL aggregate the contact
-//! centre's contact records, the object this service publishes an object type template for
-//! (`CTR`, whose `SourceObject` is Connect's `ContactTraceRecord`,
+//! `_asset`. The entries whose label or sentence describes a VOICE CALL aggregate the
+//! contact centre's contact records, the object this service publishes an object type
+//! template for (`CTR`, whose `SourceObject` is Connect's `ContactTraceRecord`,
 //! [`super::object_type_templates`]), so the object type is that template's own identifier.
-//! A definition's `AttributeDetails` names its attribute in the
+//! The entries whose label describes an EMAIL or an SMS sent to a customer aggregate the
+//! standard object type the service defines for a communication with a customer — the
+//! object its own `StandardIdentifier` enum names `COMMUNICATION_RECORD`, published as the
+//! standard template `_communicationRecord` ([`super::object_type_templates`]). A
+//! definition's `AttributeDetails` names its attribute in the
 //! `{ObjectTypeName.AttributeName}` form
 //! (`smithy_query(query="doc", shape="AttributeDetails", member="Expression")`).
 //!
 //! The attribute each entry reads and the `Statistic` it aggregates it with are what the
 //! entry's NAME states — `_assets_name_first_occurrence` is the first occurrence of the
 //! asset's name, `_assets_price_average` averages its price, `_average_hold_time` averages
-//! the contact record's hold time — and where the name states no attribute, the asset's
-//! purchase date for the entries whose sentence describes one that way and the asset's own
-//! identifier for the one that counts the objects.
+//! the contact record's hold time, `_campaign_email_open_count` counts the customer's email
+//! opens and `_campaign_email_last_open` dates the most recent of the same ones — and where
+//! the name states no attribute, the asset's purchase date for the entries whose sentence
+//! describes one that way and the object's own identifier for the ones that count the
+//! objects themselves (one contact record per call, so counting them counts the calls).
+//! Unlike the name, the label and the sentence, an entry's `AttributeDetails` is DERIVED
+//! that way rather than observed: no observation of the service states the expression of any
+//! entry here, so what the readers report for it is this emulator's reading of the entry's
+//! own name, which is why it is written once, in one form, for every entry alike.
 //!
 //! A provided definition has no historical data to index, so it is `COMPLETED` from the
 //! instant the domain exists ([`super::StoredCalculatedAttribute::status`]), and it
@@ -70,6 +84,12 @@ const OBJECT_TYPE_ASSET: &str = "_asset";
 /// this service publishes its template under (`CTR`, reading `ContactTraceRecord`).
 const OBJECT_TYPE_CONTACT_RECORD: &str = "CTR";
 
+/// The standard object type holding one communication with a customer — an email or an SMS
+/// a campaign sent them — named as the service publishes that standard type
+/// (`_communicationRecord`, the object its `StandardIdentifier` enum names
+/// `COMMUNICATION_RECORD`).
+const OBJECT_TYPE_COMMUNICATION_RECORD: &str = "_communicationRecord";
+
 /// The asset attribute the entries describing WHEN an asset was acquired read: the date the
 /// asset was purchased, which is what the observed sentence of `_asset_first_occurrence`
 /// states that definition returns.
@@ -79,6 +99,28 @@ const ATTRIBUTE_PURCHASE_DATE: &str = "PurchaseDate";
 /// object per asset, so counting the identifier counts the assets. The predefined search
 /// key `_assetId` names the same identity.
 const ATTRIBUTE_ASSET_ID: &str = "AssetId";
+
+/// The contact record's own identifier, read by the entry that COUNTS a customer's calls —
+/// one contact record per call, so counting distinct contacts counts distinct calls. It is
+/// the field the published `CTR` template reads a contact by
+/// ([`super::object_type_templates`], whose `_ctrContactId` key is this field).
+const ATTRIBUTE_CONTACT_ID: &str = "ContactId";
+
+/// The communication record's attribute recording that an email reached the customer, read
+/// by the entry whose label counts email deliveries.
+const ATTRIBUTE_EMAIL_DELIVERY: &str = "EmailDelivery";
+
+/// The communication record's attribute recording that the customer opened an email, read
+/// by the entries whose labels count those opens and date the most recent of them.
+const ATTRIBUTE_EMAIL_OPEN: &str = "EmailOpen";
+
+/// The communication record's attribute recording that an SMS reached the customer, read by
+/// the entry whose label counts SMS deliveries.
+const ATTRIBUTE_SMS_DELIVERY: &str = "SmsDelivery";
+
+/// The communication record's attribute recording that the customer blocked further SMS,
+/// read by the entry whose label dates the most recent of those.
+const ATTRIBUTE_SMS_STOP: &str = "SmsStop";
 
 /// `Statistic` reporting the first of the objects covered.
 const FIRST_OCCURRENCE: &str = "FIRST_OCCURRENCE";
@@ -98,8 +140,10 @@ struct StandardSpec {
     /// `DisplayName`: the service's own label for this definition, the text a listing or a
     /// read of it reports.
     display_name: &'static str,
-    /// `Description`: the service's own sentence saying what this definition computes.
-    description: &'static str,
+    /// `Description`: the service's own sentence saying what this definition computes, or
+    /// `None` for an entry whose sentence no observation of the service states — the
+    /// member is then not reported, rather than reported with prose of this emulator's own.
+    description: Option<&'static str>,
     /// `Statistic`: the aggregation performed, one of the modelled values.
     statistic: &'static str,
     /// The object type the service names for this definition, aggregated over.
@@ -132,8 +176,12 @@ pub fn standard_calculated_attribute_names() -> Vec<&'static str> {
 }
 
 /// The service's own label and sentence for the definition `name`, or `None` for a name
-/// the service provides no definition under.
-pub fn standard_calculated_attribute_metadata(name: &str) -> Option<(&'static str, &'static str)> {
+/// the service provides no definition under. The sentence is itself optional: an entry whose
+/// label is established and whose sentence is not carries none.
+#[allow(clippy::type_complexity)]
+pub fn standard_calculated_attribute_metadata(
+    name: &str,
+) -> Option<(&'static str, Option<&'static str>)> {
     STANDARD_CATALOG
         .iter()
         .find(|spec| spec.name == name)
@@ -150,7 +198,7 @@ fn stored(spec: &StandardSpec, now: SystemTime) -> StoredCalculatedAttribute {
         // The service's own label and sentence, which is what a provided definition is
         // labelled and described with.
         display_name: spec.display_name.to_string(),
-        description: Some(spec.description.to_string()),
+        description: spec.description.map(str::to_string),
         attribute_details: AttributeDetails {
             attributes: vec![AttributeItem {
                 name: qualified.clone(),
@@ -177,14 +225,15 @@ fn stored(spec: &StandardSpec, now: SystemTime) -> StoredCalculatedAttribute {
 /// The standard definitions, in `CalculatedAttributeName` order — the order a listing
 /// walks them in, so one page's cursor resumes the next.
 ///
-/// Every entry here is one an observation of the service establishes, with the label and
-/// the sentence that observation states for it, verbatim; see the module docs for why the
-/// set is no longer than this and what would extend it.
+/// Every entry here is one an observation of the service establishes, with the label — and,
+/// where that observation states it, the sentence — it states for it, verbatim; see the
+/// module docs for why the set is no longer than this, why an entry may carry no sentence,
+/// and what would extend it.
 const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_asset_first_occurrence",
         display_name: "First asset purchased date",
-        description: "Returns purchase date of the customer's first asset.",
+        description: Some("Returns purchase date of the customer's first asset."),
         statistic: FIRST_OCCURRENCE,
         object_type: OBJECT_TYPE_ASSET,
         attribute: ATTRIBUTE_PURCHASE_DATE,
@@ -192,7 +241,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_asset_last_occurrence",
         display_name: "Last asset purchased date",
-        description: "Returns purchase date of the customer's last asset.",
+        description: Some("Returns purchase date of the customer's last asset."),
         statistic: LAST_OCCURRENCE,
         object_type: OBJECT_TYPE_ASSET,
         attribute: ATTRIBUTE_PURCHASE_DATE,
@@ -200,7 +249,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_assets_count",
         display_name: "Count of assets",
-        description: "Returns the count of assets for a customer.",
+        description: Some("Returns the count of assets for a customer."),
         statistic: COUNT,
         object_type: OBJECT_TYPE_ASSET,
         attribute: ATTRIBUTE_ASSET_ID,
@@ -210,7 +259,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         display_name: "First asset name",
         // The one sentence of the catalog the service writes without a full stop; the text
         // is the service's, so it is carried as observed rather than tidied up.
-        description: "Returns name of the customer's first asset",
+        description: Some("Returns name of the customer's first asset"),
         statistic: FIRST_OCCURRENCE,
         object_type: OBJECT_TYPE_ASSET,
         attribute: "Name",
@@ -218,7 +267,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_assets_name_last_occurrence",
         display_name: "Last asset name",
-        description: "Returns name of the customer's last asset.",
+        description: Some("Returns name of the customer's last asset."),
         statistic: LAST_OCCURRENCE,
         object_type: OBJECT_TYPE_ASSET,
         attribute: "Name",
@@ -226,7 +275,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_assets_price_average",
         display_name: "Average asset price",
-        description: "Returns customer's average asset price.",
+        description: Some("Returns customer's average asset price."),
         statistic: AVERAGE,
         object_type: OBJECT_TYPE_ASSET,
         attribute: "Price",
@@ -234,7 +283,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_assets_price_sum",
         display_name: "Total asset price",
-        description: "Returns customer's total asset price.",
+        description: Some("Returns customer's total asset price."),
         statistic: SUM,
         object_type: OBJECT_TYPE_ASSET,
         attribute: "Price",
@@ -242,7 +291,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_average_call_duration",
         display_name: "Customer's average call duration",
-        description: "Returns customer's average call duration for voice calls.",
+        description: Some("Returns customer's average call duration for voice calls."),
         statistic: AVERAGE,
         object_type: OBJECT_TYPE_CONTACT_RECORD,
         attribute: "CallDuration",
@@ -250,10 +299,63 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
     StandardSpec {
         name: "_average_hold_time",
         display_name: "Customer's average hold time",
-        description: "Returns customer's average hold time for voice calls.",
+        description: Some("Returns customer's average hold time for voice calls."),
         statistic: AVERAGE,
         object_type: OBJECT_TYPE_CONTACT_RECORD,
         attribute: "HoldTime",
+    },
+    StandardSpec {
+        name: "_call_count",
+        display_name: "Call count",
+        description: Some(
+            "Returns the number of distinct calls a customer has made within the configured \
+             time range.",
+        ),
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_CONTACT_RECORD,
+        attribute: ATTRIBUTE_CONTACT_ID,
+    },
+    StandardSpec {
+        name: "_campaign_email_delivery_count",
+        display_name: "Email delivery count",
+        description: Some("Returns the number of times emails were delivered to a customer."),
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
+        attribute: ATTRIBUTE_EMAIL_DELIVERY,
+    },
+    StandardSpec {
+        name: "_campaign_email_last_open",
+        display_name: "Last email open date",
+        // The service's sentence for this definition is not established in this checkout,
+        // so none is reported for it; see the module docs.
+        description: None,
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
+        attribute: ATTRIBUTE_EMAIL_OPEN,
+    },
+    StandardSpec {
+        name: "_campaign_email_open_count",
+        display_name: "Email open count",
+        description: None,
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
+        attribute: ATTRIBUTE_EMAIL_OPEN,
+    },
+    StandardSpec {
+        name: "_campaign_sms_delivery_count",
+        display_name: "SMS delivered count",
+        description: None,
+        statistic: COUNT,
+        object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
+        attribute: ATTRIBUTE_SMS_DELIVERY,
+    },
+    StandardSpec {
+        name: "_campaign_sms_last_stop",
+        display_name: "Last SMS blocked date",
+        description: None,
+        statistic: LAST_OCCURRENCE,
+        object_type: OBJECT_TYPE_COMMUNICATION_RECORD,
+        attribute: ATTRIBUTE_SMS_STOP,
     },
 ];
 
@@ -284,7 +386,12 @@ mod tests {
                 spec.statistic
             );
             assert!(
-                [OBJECT_TYPE_ASSET, OBJECT_TYPE_CONTACT_RECORD].contains(&spec.object_type),
+                [
+                    OBJECT_TYPE_ASSET,
+                    OBJECT_TYPE_CONTACT_RECORD,
+                    OBJECT_TYPE_COMMUNICATION_RECORD
+                ]
+                .contains(&spec.object_type),
                 "case {case:?}: expected an object type the service names, got {:?}",
                 spec.object_type
             );
@@ -304,10 +411,11 @@ mod tests {
         );
     }
 
-    /// RULE: every provided definition carries the service's own label and its own
-    /// sentence, both within the bounds the listing item models for them, and neither is
-    /// ever the definition's internal name or nothing. Asserted over the whole catalog, and
-    /// on the text of each entry for the rows spelled out.
+    /// RULE: every provided definition carries the service's own label, and the service's
+    /// own sentence wherever one is established for it, both within the bounds the listing
+    /// item models for them, and the label is never the definition's internal name or
+    /// nothing. Asserted over the whole catalog, and on the text of each entry for the rows
+    /// spelled out.
     #[test]
     fn a_seeded_definition_carries_the_label_and_sentence_the_service_states() {
         let now = SystemTime::now();
@@ -331,7 +439,7 @@ mod tests {
             );
             assert_eq!(
                 definition.description.as_deref(),
-                Some(spec.description),
+                spec.description,
                 "case {case:?}: expected the service's own sentence, got {:?}",
                 definition.description
             );
@@ -347,35 +455,54 @@ mod tests {
                 definition.display_name
             );
             assert!(
-                (1..=1000).contains(&spec.description.chars().count()),
+                spec.description
+                    .is_none_or(|sentence| (1..=1000).contains(&sentence.chars().count())),
                 "case {case:?}: expected a sentence of the modelled length, got {:?}",
                 spec.description
             );
         }
 
         // The label and the sentence of each entry, spelled out: this is the service's own
-        // fixed text, so a row here is the text itself, not a shape.
+        // fixed text, so a row here is the text itself, not a shape. An entry whose label is
+        // established and whose sentence is not carries `None` for the sentence.
         for (name, label, sentence) in [
             (
                 "_asset_last_occurrence",
                 "Last asset purchased date",
-                "Returns purchase date of the customer's last asset.",
+                Some("Returns purchase date of the customer's last asset."),
             ),
             (
                 "_assets_count",
                 "Count of assets",
-                "Returns the count of assets for a customer.",
+                Some("Returns the count of assets for a customer."),
             ),
             (
                 "_assets_price_sum",
                 "Total asset price",
-                "Returns customer's total asset price.",
+                Some("Returns customer's total asset price."),
             ),
             (
                 "_average_hold_time",
                 "Customer's average hold time",
-                "Returns customer's average hold time for voice calls.",
+                Some("Returns customer's average hold time for voice calls."),
             ),
+            (
+                "_call_count",
+                "Call count",
+                Some(
+                    "Returns the number of distinct calls a customer has made within the \
+                     configured time range.",
+                ),
+            ),
+            (
+                "_campaign_email_delivery_count",
+                "Email delivery count",
+                Some("Returns the number of times emails were delivered to a customer."),
+            ),
+            ("_campaign_email_last_open", "Last email open date", None),
+            ("_campaign_email_open_count", "Email open count", None),
+            ("_campaign_sms_delivery_count", "SMS delivered count", None),
+            ("_campaign_sms_last_stop", "Last SMS blocked date", None),
         ] {
             assert_eq!(
                 standard_calculated_attribute_metadata(name),
@@ -457,6 +584,32 @@ mod tests {
             ),
             ("_average_call_duration", "{CTR.CallDuration}", "AVERAGE"),
             ("_average_hold_time", "{CTR.HoldTime}", "AVERAGE"),
+            ("_call_count", "{CTR.ContactId}", "COUNT"),
+            (
+                "_campaign_email_delivery_count",
+                "{_communicationRecord.EmailDelivery}",
+                "COUNT",
+            ),
+            (
+                "_campaign_email_last_open",
+                "{_communicationRecord.EmailOpen}",
+                "LAST_OCCURRENCE",
+            ),
+            (
+                "_campaign_email_open_count",
+                "{_communicationRecord.EmailOpen}",
+                "COUNT",
+            ),
+            (
+                "_campaign_sms_delivery_count",
+                "{_communicationRecord.SmsDelivery}",
+                "COUNT",
+            ),
+            (
+                "_campaign_sms_last_stop",
+                "{_communicationRecord.SmsStop}",
+                "LAST_OCCURRENCE",
+            ),
         ] {
             let definition = seeded
                 .get(name)
