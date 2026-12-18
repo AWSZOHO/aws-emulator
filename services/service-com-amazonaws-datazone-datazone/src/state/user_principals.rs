@@ -42,6 +42,43 @@ pub fn user_profile_principal_arn(user_type: Option<&str>, user_identifier: &str
     ::engine::emulator_arn("iam", "", &resource)
 }
 
+/// The IAM principal a STORED user profile stands for, and the role session it was
+/// created for: the ARN the profile's own `iam` details carry, beside its `sessionName`.
+///
+/// `None` for a profile of an identity centre user, which stands for no IAM principal at
+/// all. The companion of [`user_profile_principal_arn`], which reads the principal a
+/// REQUEST names: comparing the two is what lets a domain hold ONE profile per principal
+/// however a request spells it, while still telling two sessions of one role apart.
+#[must_use]
+pub fn user_profile_principal(profile: &super::UserProfile) -> Option<(&str, Option<&str>)> {
+    match &profile.details {
+        crate::ops::types::UserProfileDetails::Iam(iam) => {
+            Some((iam.arn.as_deref()?, profile.session_name.as_deref()))
+        }
+        crate::ops::types::UserProfileDetails::Sso(_) => None,
+    }
+}
+
+/// Every IAM principal `user_identifier` may name, for a resolution with no `userType` to
+/// read it with.
+///
+/// An ARN names the principal itself, so it is the only candidate. A bare name is a
+/// principal of this account whose kind the name alone does not say, so BOTH principals
+/// [`user_profile_principal_arn`] resolves it to are candidates — the IAM user for the user
+/// types and the role for the role ones — and a request naming a role by its name reaches
+/// the profile the domain holds for that role, rather than registering a second user under
+/// the same name.
+#[must_use]
+pub fn user_profile_principal_candidates(user_identifier: &str) -> Vec<String> {
+    if user_identifier.starts_with("arn:") {
+        return vec![user_identifier.to_string()];
+    }
+    vec![
+        user_profile_principal_arn(Some(super::USER_TYPE_IAM_USER), user_identifier),
+        user_profile_principal_arn(Some(super::USER_TYPE_IAM_ROLE), user_identifier),
+    ]
+}
+
 /// The NAME of the role `principal_arn` names, when this emulator's own IAM ANSWERS that the
 /// account holds no role under it — and `None` for every other answer.
 ///
@@ -74,7 +111,40 @@ pub fn failed_to_validate_iam_role_message(role_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{failed_to_validate_iam_role_message, user_profile_principal_arn};
+    use super::{
+        failed_to_validate_iam_role_message, user_profile_principal_arn,
+        user_profile_principal_candidates,
+    };
+
+    /// RULE: an identifier names the principal it spells — the ARN itself when the request
+    /// sent one, and otherwise BOTH principals of this account a bare name can stand for,
+    /// since the name alone does not say which kind it is.
+    #[test]
+    fn an_identifier_names_every_principal_it_could_be() {
+        let account = ::engine::emulator_account_id();
+        let rows = [
+            (
+                "an ARN names only itself",
+                "arn:aws:iam::123456789012:role/their-role",
+                vec!["arn:aws:iam::123456789012:role/their-role".to_string()],
+            ),
+            (
+                "a bare name names this account's user and role of that name",
+                "DataZoneReader",
+                vec![
+                    format!("arn:aws:iam::{account}:user/DataZoneReader"),
+                    format!("arn:aws:iam::{account}:role/DataZoneReader"),
+                ],
+            ),
+        ];
+        for (case, identifier, expected) in rows {
+            let candidates = user_profile_principal_candidates(identifier);
+            assert_eq!(
+                candidates, expected,
+                "case {case:?}: expected {expected:?}, got {candidates:?}"
+            );
+        }
+    }
 
     /// RULE: the principal a create names is the ARN itself when the request sent one, and
     /// the principal of this account `userType` names when it sent a bare name — a role for

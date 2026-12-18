@@ -175,8 +175,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             absent_iam_role, caller_region, failed_to_validate_iam_role_message, now_ms,
-            user_profile_key, user_profile_principal_arn, user_profile_type,
-            MAX_USER_PROFILES_PER_DOMAIN, USER_PROFILE_TYPE_IAM,
+            user_profile_principal_arn, user_profile_type, MAX_USER_PROFILES_PER_DOMAIN,
+            USER_PROFILE_TYPE_IAM,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -254,9 +254,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // second: the model marks this operation `@idempotent` and gives it no
         // `ConflictException`. The `clientToken` needs no record of its own for that —
         // a retry carries the same identity, so it resolves to the same stored profile
-        // whether or not it repeats the token.
-        let key = user_profile_key(&input.user_identifier, input.session_name.as_deref());
-        if let Some(stored) = domain.user_profiles.get(&key) {
+        // whether or not it repeats the token. Resolved through the store's ONE lookup
+        // rule (`Domain::user_profile_named`), so a repeat that spells the same principal
+        // another way — its ARN where the first named it by name, or the id the first
+        // create reported — reports that same profile too, while the `userType` this
+        // request carries keeps the profile of a different principal of the same name out
+        // of it.
+        if let Some(stored) = domain.user_profile_named(
+            &input.user_identifier,
+            input.session_name.as_deref(),
+            input.user_type.as_deref(),
+        ) {
             return Ok(profile_output(stored));
         }
         // The store is bounded, so a create loop cannot grow the emulator's heap

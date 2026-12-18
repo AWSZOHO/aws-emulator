@@ -761,7 +761,26 @@ impl Domain {
         session_name: Option<&str>,
         profile_type: Option<&str>,
     ) -> Option<&UserProfile> {
-        let key = self.stored_user_profile_key(user_identifier, session_name, profile_type)?;
+        let key =
+            self.stored_user_profile_key(user_identifier, session_name, profile_type, None)?;
+        self.user_profiles.get(&key)
+    }
+
+    /// [`Self::user_profile`] for a CREATE, which carries the `userType` of the identity it
+    /// names (smithy_query operation="CreateUserProfile").
+    ///
+    /// The request states WHICH principal the identifier names, so the identifier names
+    /// exactly one and only that principal's profile is the one the create repeats: a create
+    /// of an IAM user `x` never resolves onto the profile of the IAM role `x`, and one of an
+    /// identity centre user onto no IAM profile at all.
+    pub fn user_profile_named(
+        &self,
+        user_identifier: &str,
+        session_name: Option<&str>,
+        user_type: Option<&str>,
+    ) -> Option<&UserProfile> {
+        let key =
+            self.stored_user_profile_key(user_identifier, session_name, None, user_type)?;
         self.user_profiles.get(&key)
     }
 
@@ -774,19 +793,26 @@ impl Domain {
         session_name: Option<&str>,
         profile_type: Option<&str>,
     ) -> Option<&mut UserProfile> {
-        let key = self.stored_user_profile_key(user_identifier, session_name, profile_type)?;
+        let key =
+            self.stored_user_profile_key(user_identifier, session_name, profile_type, None)?;
         self.user_profiles.get_mut(&key)
     }
 
     /// The `user_profiles` KEY of the profile [`Self::user_profile`] addresses, which is
     /// where the ONE lookup rule lives: the identity the request names, or — when the
     /// domain holds no profile under that identity — the entry whose own minted
-    /// `UserProfileId` is that identifier.
+    /// `UserProfileId` is that identifier, or the entry standing for the very IAM
+    /// principal that identifier names.
+    ///
+    /// `profile_type` is the optional `type` a reader narrows by, and `user_type` the
+    /// `userType` a request that states the KIND of principal it names carries: both say a
+    /// profile of another identity is not the one that was asked for.
     fn stored_user_profile_key(
         &self,
         user_identifier: &str,
         session_name: Option<&str>,
         profile_type: Option<&str>,
+        user_type: Option<&str>,
     ) -> Option<String> {
         let matches_type =
             |profile: &UserProfile| profile_type.is_none_or(|t| profile.profile_type == t);
@@ -797,9 +823,47 @@ impl Domain {
         // A linear scan over a map bounded by [`MAX_USER_PROFILES_PER_DOMAIN`] — the
         // trade [`Domain::listing_for_entity`] makes: one lookup rule every handler
         // shares, rather than a second index to keep in step.
-        self.user_profiles
+        if let Some(by_id) = self
+            .user_profiles
             .iter()
             .find(|(_, profile)| profile.id == user_identifier && matches_type(profile))
+            .map(|(key, _)| key.clone())
+        {
+            return Some(by_id);
+        }
+        // A DataZone user IS one principal, and `UserIdentifier` admits three spellings of
+        // one — the profile's own id, the principal's ARN and a bare principal NAME
+        // (smithy_query shape="UserIdentifier") — so the domain holds ONE profile per
+        // principal however a request spells it: an identifier naming the very principal a
+        // stored profile stands for addresses that profile. The session is part of the
+        // identity, so two profiles of one role assumed under different session names
+        // stay two ([`user_profile_principal`]). A walk over a `BTreeMap`, so a name two
+        // principals of the domain answer to resolves to the same one on every call.
+        let principals = match user_type {
+            // The request named the KIND of principal, so the identifier names exactly one
+            // ([`user_profile_principal_arn`]).
+            Some(named_type)
+                if user_profile_type(Some(named_type), user_identifier)
+                    == USER_PROFILE_TYPE_IAM =>
+            {
+                vec![user_profile_principal_arn(Some(named_type), user_identifier)]
+            }
+            // An identity centre user stands for no IAM principal, so no principal
+            // addresses its profile.
+            Some(_) => Vec::new(),
+            // Nothing says which kind a bare name is, so it names either principal of this
+            // account that answers to it ([`user_profile_principal_candidates`]).
+            None => user_profile_principal_candidates(user_identifier),
+        };
+
+        self.user_profiles
+            .iter()
+            .find(|(_, profile)| {
+                matches_type(profile)
+                    && user_profile_principal(profile).is_some_and(|(arn, session)| {
+                        session == session_name && principals.iter().any(|named| named == arn)
+                    })
+            })
             .map(|(key, _)| key.clone())
     }
 

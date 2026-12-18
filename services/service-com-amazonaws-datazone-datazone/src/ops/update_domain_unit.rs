@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::state::now_ms;
+        use crate::state::{caller_user_id, now_ms};
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateDomainUnitErrorModeled::InternalServerException(InternalServerException {
@@ -174,6 +174,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
         let now = now_ms();
+        // WHO this call attributes the change to, read before the store is written so the
+        // stamp cannot depend on anything the write did.
+        let updated_by = caller_user_id();
         store.settle_clock(now);
 
         // Authorization comes FIRST: a DataZone permission is held on a domain, so a
@@ -261,8 +264,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             unit.description = Some(description);
         }
         // The write is what moves the instant the unit was last written, which is what lets
-        // a client that re-reads the unit detect this change.
+        // a client that re-reads the unit detect this change — and WHO wrote it goes with
+        // it: "The user who last updated the domain unit" (smithy_query query="doc",
+        // shape="UpdateDomainUnitOutput", member="lastUpdatedBy"), the same bookkeeping the
+        // owner-list writes stamp, so the two audit members move together and every reader
+        // of the unit reports the principal behind the change that set them.
         unit.last_updated_at_ms = Some(now);
+        unit.last_updated_by = Some(updated_by);
         let output = UpdateDomainUnitOutput {
             id: unit.id.clone(),
             domain_id: unit.domain_id.clone(),
