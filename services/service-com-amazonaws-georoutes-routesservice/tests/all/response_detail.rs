@@ -40,7 +40,7 @@ const GRID_EPSILON_DEG: f64 = 1e-7;
 /// position on and the snapped trace point on the coarser grid that operation publishes a
 /// match to ([`PUBLISHED_SNAP_SLACK_DEG`]), so one place read through the two differs by at
 /// most that.
-const SNAP_AGREEMENT_EPSILON_DEG: f64 = GRID_EPSILON_DEG + PUBLISHED_SNAP_SLACK_DEG;
+pub(crate) const SNAP_AGREEMENT_EPSILON_DEG: f64 = GRID_EPSILON_DEG + PUBLISHED_SNAP_SLACK_DEG;
 
 /// Whether `position` lies on a road of the network: a meridian road fixes its longitude and
 /// a parallel road its latitude, so one of its two coordinates is a coordinate of that

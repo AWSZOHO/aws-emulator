@@ -61,3 +61,40 @@ The pattern, stated independently of these particular numbers: every OriginalPos
 4. Read $.Routes[0].Legs[0].VehicleLegDetails.Departure.Place and .Arrival.Place in the 200 response.
 5. Compare OriginalPosition against the coordinate sent in the request: the emulator returns it rounded to fewer decimals instead of byte-for-byte as submitted.
 6. Compare Position against OriginalPosition and against the recorded response: the emulator's Position is a constant small offset from its own OriginalPosition, while the recording's Position is displaced by a network-dependent distance onto a routable segment (noticeably larger at the arrival endpoint, smaller at the departure endpoint).
+
+## Resolution: cause 1 — both contracts already hold in this checkout; pinned further, no behaviour change
+
+Replay of both fixtures of this cluster passes against this checkout and all four replay keys of
+this issue report `fixed`. The two rules the report derives are what the handler implements:
+
+* `OriginalPosition` is the coordinate of the request entry that leg endpoint stands for, carried
+  out with nothing applied to it: `src/ops/calculate_routes.rs`
+  (`SequencePoint::submitted_position` → `state::echoed_position`, which hands the parsed double
+  back unchanged), used by `vehicle_place`, `pedestrian_place` and the pass-through place alike.
+  Nothing quantizes it.
+* `Position` is the point the road matcher resolved for that same entry:
+  `SequencePoint::reported_position` reports `ComAmazonawsGeoroutesRoutesserviceState::snap`'s
+  projection onto the nearest carriageway the travel mode may use — the same matcher behind
+  `SnapToRoads`' `SnappedPosition` and `CalculateIsolines`' `SnappedOrigin`, and the point the
+  leg's own geometry begins and ends at. Nothing offsets the echo; how far the match moves a
+  coordinate is decided by the roads near it, which the suites below and `response_detail.rs`
+  assert by comparing cases against each other.
+
+The recorded arrival `Position` sits ~470 m from the submitted coordinate because that is where
+AWS's own road data carries a routable segment; this network carries one every ~55 m of mapped
+territory, so its access point is nearer. That magnitude is a datum of AWS's road graph, not a rule
+a matcher can be made to follow, and the report states the rule as a network-dependent displacement
+rather than as that number.
+
+Added by this change:
+
+* `tests/all/leg_place_request_correlation.rs` — which REQUEST ENTRY each leg place answers for,
+  over six rows (waypoint count, which waypoints are passed through, four travel modes so both
+  leg-detail shapes, coordinates on the roads and between them, both hemispheres, four and nine
+  decimal places): the echo is the entry's own coordinate by `f64::to_bits`, `WaypointIndex` names
+  the waypoint's index IN THE REQUEST — proven apart from the leg's ordinal by rows where a
+  pass-through waypoint precedes a stop — and is absent on the route's own origin and destination,
+  `Position` agrees with what `SnapToRoads` resolves for that same coordinate and terminates the
+  leg's geometry, and a stop shared by two legs reports one echo and one matched point in both.
+* `tests/all/response_detail.rs` — the snap-agreement tolerance it already owned is now
+  `pub(crate)`, so the new suite reads it rather than keeping a second copy.
