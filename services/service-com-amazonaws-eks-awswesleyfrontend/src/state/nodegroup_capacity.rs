@@ -395,9 +395,77 @@ pub async fn provision_nodegroup_capacity(
     // back from the services that own them: a node this service reports is an
     // instance Amazon EC2 Auto Scaling and Amazon EC2 really hold.
     if !capacity.auto_scaling_group_names.is_empty() {
-        capacity.nodes = launched_nodes(ctx, region, &group_name).await;
+        capacity.nodes = launched_nodes(ctx, region, &group_name)
+            .await
+            .unwrap_or_default();
     }
     capacity
+}
+
+/// The sizes a node group's capacity is SET TO: the triple of its effective
+/// `scalingConfig`, which is what the Auto Scaling group behind it is configured
+/// with.
+///
+/// The same three numbers [`NodegroupCapacitySpec`] carries for a create, as a
+/// value of their own, because a CHANGE to a node group carries nothing else about
+/// its capacity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodegroupCapacitySizes {
+    /// "The minimum number of nodes that the managed node group can scale in to"
+    /// (`NodegroupScalingConfig$minSize`).
+    pub min_size: i32,
+    /// "The maximum number of nodes that the managed node group can scale out to"
+    /// (`NodegroupScalingConfig$maxSize`).
+    pub max_size: i32,
+    /// "The current number of nodes that the managed node group should maintain"
+    /// (`NodegroupScalingConfig$desiredSize`).
+    pub desired_size: i32,
+}
+
+/// Set the capacity a managed node group already runs on to `sizes`, and report
+/// the instances its Auto Scaling group holds afterwards — or `None` when nothing
+/// was changed, in which case the nodes this service has recorded still stand.
+///
+/// A managed node group IS an Auto Scaling group, so the sizes a node group is
+/// configured with are that group's own `MinSize`, `MaxSize` and `DesiredCapacity`
+/// — "the current number of nodes that the managed node group should maintain"
+/// (`NodegroupScalingConfig$desiredSize`) is a number only Amazon EC2 Auto Scaling
+/// can maintain. A change to them is therefore made THERE, over the same in-process
+/// callback the create went over, and the instances that group then holds are read
+/// back from it: the cluster's nodes are the instances those services really hold at
+/// the size the node group now runs at, never a count this service scaled on paper.
+///
+/// Called with NO lock on this service's store held, as
+/// [`provision_nodegroup_capacity`] is, and reported in a warning when the service
+/// that owns the group did not answer — the node group's own record is already
+/// written, exactly as it is when a create's capacity could not be made.
+pub async fn resize_nodegroup_capacity(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    capacity: &NodegroupCapacity,
+    sizes: NodegroupCapacitySizes,
+) -> Option<Vec<NodeInstance>> {
+    // A node group whose Auto Scaling group no service created has no capacity to
+    // set: there is nothing to scale and nothing to read back.
+    let group_name = capacity.auto_scaling_group_names.first()?;
+    let endpoint = peer_endpoint("autoscaling", region)?;
+    let updated = callback_client!(aws_sdk_autoscaling, ctx, endpoint, region)
+        .update_auto_scaling_group()
+        .auto_scaling_group_name(group_name)
+        .min_size(sizes.min_size)
+        .max_size(sizes.max_size)
+        .desired_capacity(sizes.desired_size)
+        .send()
+        .await;
+    if let Err(error) = updated {
+        ::tracing::warn!(
+            %group_name,
+            error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+            "the node group's Auto Scaling group could not be set to its new sizes"
+        );
+        return None;
+    }
+    launched_nodes(ctx, region, group_name).await
 }
 
 /// The instances the Auto Scaling group `group_name` launched, as the two
@@ -406,18 +474,21 @@ pub async fn provision_nodegroup_capacity(
 /// each instance's private DNS name and address.
 ///
 /// An instance neither service reports is not a node: the list is whatever they
-/// answered, and empty when either could not be asked. At most
-/// [`MAX_RECORDED_NODES_PER_NODEGROUP`] of them are taken, so a node group whose
-/// caller-chosen sizes launched more does not grow this service's state — nor the
-/// one read-back below — by a number the caller picked.
+/// answered. At most [`MAX_RECORDED_NODES_PER_NODEGROUP`] of them are taken, so a
+/// node group whose caller-chosen sizes launched more does not grow this service's
+/// state — nor the one read-back below — by a number the caller picked.
+///
+/// `None` when Amazon EC2 Auto Scaling could not be ASKED at all, which is not the
+/// same answer as a group that holds no instance: a caller that scaled a node group
+/// to no nodes is told the empty list, while a read that failed leaves whatever
+/// this service already recorded standing rather than taking the cluster's nodes
+/// away on a reading nobody made.
 async fn launched_nodes(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     group_name: &str,
-) -> Vec<NodeInstance> {
-    let Some(endpoint) = peer_endpoint("autoscaling", region) else {
-        return Vec::new();
-    };
+) -> Option<Vec<NodeInstance>> {
+    let endpoint = peer_endpoint("autoscaling", region)?;
     let described = callback_client!(aws_sdk_autoscaling, ctx, endpoint, region)
         .describe_auto_scaling_groups()
         .auto_scaling_group_names(group_name)
@@ -431,13 +502,23 @@ async fn launched_nodes(
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the node group's launched instances could not be read from Auto Scaling"
             );
-            return Vec::new();
+            return None;
         }
     };
     let mut nodes: Vec<NodeInstance> = groups
         .into_iter()
         .flatten()
         .flat_map(|group| group.instances.unwrap_or_default())
+        // An instance the group is taking OUT is no node of the cluster any more
+        // ([`stays_a_node`]), so a scale-in's nodes are the ones the group keeps.
+        .filter(|instance| {
+            stays_a_node(
+                instance
+                    .lifecycle_state
+                    .as_ref()
+                    .map_or("", ::aws_sdk_autoscaling::types::LifecycleState::as_str),
+            )
+        })
         .map(|instance| NodeInstance {
             instance_id: instance.instance_id.unwrap_or_default(),
             availability_zone: instance.availability_zone.unwrap_or_default(),
@@ -448,10 +529,10 @@ async fn launched_nodes(
         .take(MAX_RECORDED_NODES_PER_NODEGROUP)
         .collect();
     if nodes.is_empty() {
-        return nodes;
+        return Some(nodes);
     }
     let Some(endpoint) = peer_endpoint("ec2", region) else {
-        return nodes;
+        return Some(nodes);
     };
     let instance_ids: Vec<String> = nodes.iter().map(|node| node.instance_id.clone()).collect();
     let described = callback_client!(aws_sdk_ec2, ctx, endpoint, region)
@@ -484,7 +565,29 @@ async fn launched_nodes(
             "the node group's instances could not be read from EC2"
         ),
     }
-    nodes
+    Some(nodes)
+}
+
+/// Whether an instance the Auto Scaling group reports is still one of the cluster's
+/// NODES, read off the lifecycle state that group reports it in.
+///
+/// An instance the group is taking OUT is not: a managed node group's scale-in
+/// drains the node and deregisters it before the instance goes, so an instance in a
+/// `Terminating` state, already `Terminated`, or being detached from the group has
+/// left the cluster's node view — while one still coming UP (`Pending`) is a node
+/// that is joining, which is what the cluster reports the instant the group launched
+/// it, exactly as it does for the instances a create launched. Nor is an instance of
+/// the group's WARM POOL, which is held "pre-initialized" beside the group rather
+/// than in it (`DescribeWarmPool`), so it has registered with no cluster.
+///
+/// The states are `LifecycleState`'s own
+/// (`smithy_query(query="shape",shape="LifecycleState")`): every state that names a
+/// termination begins `Terminat`, the two that take an instance out of the group
+/// without terminating it begin `Detach`, and every warm-pool state begins `Warmed:`.
+fn stays_a_node(lifecycle_state: &str) -> bool {
+    !(lifecycle_state.starts_with("Terminat")
+        || lifecycle_state.starts_with("Detach")
+        || lifecycle_state.starts_with("Warmed:"))
 }
 
 /// Release the capacity a deleted node group ran on.
@@ -550,5 +653,76 @@ pub async fn release_nodegroup_capacity(
                 "the node group's remote-access security group could not be deleted from EC2"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every state Amazon EC2 Auto Scaling reports an instance of a group in
+    /// (`smithy_query(query="shape",shape="LifecycleState")` on the Auto Scaling
+    /// model), with whether an instance in it is still one of the cluster's nodes:
+    /// one on its way OUT of the group is not, nor is one held in its warm pool, and
+    /// every other state — coming up, in service, parked, quarantined, having its
+    /// root volume replaced — is.
+    const LIFECYCLE_STATES: &[(&str, bool)] = &[
+        ("Pending", true),
+        ("Pending:Wait", true),
+        ("Pending:Proceed", true),
+        ("Quarantined", true),
+        ("InService", true),
+        ("Terminating", false),
+        ("Terminating:Wait", false),
+        ("Terminating:Proceed", false),
+        ("Terminating:Retained", false),
+        ("Terminated", false),
+        ("Detaching", false),
+        ("Detached", false),
+        ("EnteringStandby", true),
+        ("Standby", true),
+        ("ReplacingRootVolume", true),
+        ("ReplacingRootVolume:Wait", true),
+        ("ReplacingRootVolume:Proceed", true),
+        ("RootVolumeReplaced", true),
+        ("Warmed:Pending", false),
+        ("Warmed:Pending:Wait", false),
+        ("Warmed:Pending:Proceed", false),
+        ("Warmed:Pending:Retained", false),
+        ("Warmed:Terminating", false),
+        ("Warmed:Terminating:Wait", false),
+        ("Warmed:Terminating:Proceed", false),
+        ("Warmed:Terminating:Retained", false),
+        ("Warmed:Terminated", false),
+        ("Warmed:Stopped", false),
+        ("Warmed:Running", false),
+        ("Warmed:Hibernated", false),
+    ];
+
+    /// An instance the group is taking out of service, or holding in its warm pool,
+    /// is no node of the cluster; one in any other state is. Read over the WHOLE
+    /// published catalog, so a state no scale-in of this emulator happens to produce
+    /// is decided too.
+    #[test]
+    fn only_an_instance_on_its_way_out_of_the_group_stops_being_a_node() {
+        for (state, stays) in LIFECYCLE_STATES {
+            let actual = stays_a_node(state);
+            assert_eq!(
+                actual, *stays,
+                "case {state:?}: expected stays_a_node to be {stays}, got {actual}"
+            );
+        }
+    }
+
+    /// A state the group reported nothing for says nothing about an instance
+    /// leaving, so the instance is read as a node of the cluster — the reading every
+    /// state but a departure gets.
+    #[test]
+    fn an_instance_reported_in_no_state_is_still_a_node() {
+        let actual = stays_a_node("");
+        assert!(
+            actual,
+            "case \"no lifecycle state\": expected stays_a_node to be true, got {actual}"
+        );
     }
 }

@@ -210,6 +210,23 @@ impl PendingNodegroupConfig {
 }
 
 impl NodegroupRecord {
+    /// Whether this node group's instances are REGISTERED with its cluster, which
+    /// is what makes them the cluster's nodes ([`super::kubernetes_nodes`]).
+    ///
+    /// A node group that is still being CREATED has not registered them yet, and one
+    /// that is being DELETED is taking them away, so neither contributes a node. One
+    /// taking a configuration change does: "your node group continues to function
+    /// during the update" (`UpdateNodegroupConfig`), so the nodes it had stay in the
+    /// cluster's view for the whole span that change runs in — and the pods already
+    /// placed on them stay placed — rather than leaving the cluster with no node at
+    /// all until the change settles.
+    #[must_use]
+    pub fn nodes_are_registered(&self) -> bool {
+        self.removed_at.is_none()
+            && self.status != STATUS_CREATING
+            && self.status != STATUS_DELETING
+    }
+
     /// Materialise the status move the clock already owes at `now`, and write the
     /// change an update owed this record at the instant it was owed. See
     /// [`ClusterRecord::materialize_due_transitions`].
@@ -435,4 +452,81 @@ pub fn scaling_capacity_violation(
             ),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::NODEGROUP_STATUS_VALUES;
+
+    /// A node group in `status`, holding one instance of its Auto Scaling group,
+    /// with `removed_at` set for one a delete has accepted.
+    fn nodegroup_in(status: &str, removed_at: Option<SystemTime>) -> NodegroupRecord {
+        let now = SystemTime::UNIX_EPOCH;
+        NodegroupRecord {
+            nodegroup_name: "nodes".to_string(),
+            cluster_name: "cluster".to_string(),
+            arn: String::new(),
+            created_at: now,
+            modified_at: now,
+            version: String::new(),
+            release_version: None,
+            status: status.to_string(),
+            active_at: None,
+            removed_at,
+            capacity_type: DEFAULT_CAPACITY_TYPE.to_string(),
+            scaling_config: NodegroupScalingConfig::default(),
+            instance_types: None,
+            subnets: Vec::new(),
+            remote_access: None,
+            ami_type: DEFAULT_AMI_TYPE.to_string(),
+            node_role: String::new(),
+            labels: BTreeMap::new(),
+            taints: Vec::new(),
+            disk_size: None,
+            update_config: NodegroupUpdateConfig::default(),
+            node_repair_config: None,
+            launch_template: None,
+            tags: BTreeMap::new(),
+            capacity: NodegroupCapacity::default(),
+            warm_pool_config: None,
+            client_request_token: None,
+            pending_config: None,
+        }
+    }
+
+    /// Every status a node group reports (`NODEGROUP_STATUS_VALUES`, the
+    /// `NodegroupStatus` enum of this service's model), with whether a node group in
+    /// it has its instances registered with the cluster: one still being CREATED has
+    /// not registered them, one being DELETED is taking them away, and every other
+    /// status — in service, under a configuration change, degraded, or left behind by
+    /// a create or delete that failed — has the instances it holds in the cluster's
+    /// view. `UPDATING` is the one this turns on: "your node group continues to
+    /// function during the update" (`UpdateNodegroupConfig`).
+    #[test]
+    fn only_a_node_group_coming_up_or_going_away_has_no_registered_nodes() {
+        for status in NODEGROUP_STATUS_VALUES {
+            let expected = *status != STATUS_CREATING && *status != STATUS_DELETING;
+            let actual = nodegroup_in(status, None).nodes_are_registered();
+            assert_eq!(
+                actual, expected,
+                "case {status:?}: expected nodes_are_registered to be {expected}, got {actual}"
+            );
+        }
+    }
+
+    /// And a node group a delete has accepted has none whatever status it still
+    /// reports: the instances are on their way out with it.
+    #[test]
+    fn a_node_group_being_removed_has_no_registered_nodes() {
+        for status in NODEGROUP_STATUS_VALUES {
+            let actual = nodegroup_in(status, Some(SystemTime::UNIX_EPOCH))
+                .nodes_are_registered();
+            assert!(
+                !actual,
+                "case {status:?}: expected a removed node group to have no registered \
+                 nodes, got {actual}"
+            );
+        }
+    }
 }

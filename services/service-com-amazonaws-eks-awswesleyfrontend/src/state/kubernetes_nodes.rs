@@ -594,8 +594,8 @@ impl ComAmazonawsEksAwswesleyfrontendState {
     ///
     /// A node group that is still being created has not registered its nodes with
     /// the cluster yet, and one that is being deleted is taking them away, so
-    /// neither contributes a node — the nodes a client sees are the nodes of the
-    /// node groups the cluster reports as `ACTIVE`.
+    /// neither contributes a node — while one taking a configuration change keeps
+    /// the nodes it had ([`NodegroupRecord::nodes_are_registered`]).
     pub fn cluster_nodes(
         &self,
         region: &str,
@@ -610,7 +610,7 @@ impl ComAmazonawsEksAwswesleyfrontendState {
             if key_region != region || key_cluster != cluster_name {
                 continue;
             }
-            if nodegroup.removed_at.is_some() || nodegroup.status != STATUS_ACTIVE {
+            if !nodegroup.nodes_are_registered() {
                 continue;
             }
             for node in &nodegroup.capacity.nodes {
@@ -648,8 +648,7 @@ impl ComAmazonawsEksAwswesleyfrontendState {
             .filter(|((key_region, key_cluster, _), nodegroup)| {
                 key_region == region
                     && key_cluster == cluster_name
-                    && nodegroup.removed_at.is_none()
-                    && nodegroup.status == STATUS_ACTIVE
+                    && nodegroup.nodes_are_registered()
             })
             .flat_map(|(_, nodegroup)| {
                 nodegroup.capacity.nodes.iter().map(|node| ClusterNode {

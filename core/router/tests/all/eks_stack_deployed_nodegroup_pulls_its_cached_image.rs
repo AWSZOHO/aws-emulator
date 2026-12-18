@@ -819,7 +819,12 @@ fn k8s_published(
 }
 
 /// The nodes of the cluster whose `Ready` condition is `True`.
-fn ready_nodes(answered: &ApiAnswer) -> Vec<Value> {
+///
+/// `pub(crate)` because the node group's own capacity suite
+/// (`crate::eks_nodegroup_lifecycle_convergence`) reads the same condition off the same
+/// collection: a second copy of this reading would let the two suites disagree about what
+/// a Ready node is.
+pub(crate) fn ready_nodes(answered: &ApiAnswer) -> Vec<Value> {
     answered.body["items"]
         .as_array()
         .cloned()

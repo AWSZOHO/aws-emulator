@@ -240,6 +240,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // Everything this call decides from the store is decided with the store's lock
+        // held, and the lock is RELEASED with that block: the capacity this change sets
+        // is a resource of another service, so the call that sets it is made below with
+        // no store of this service held, exactly as the create's is.
+        let (answer, resized, nodegroup_key) = {
         let mut guard = store.lock();
         guard.materialize_due_transitions(now);
 
@@ -428,6 +433,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 desired_size: requested.desired_size.or(stored_scaling.desired_size),
             }
         });
+        // The sizes the node group's own capacity is SET TO by this change, which is
+        // what the Auto Scaling group behind it is configured with below: the triple
+        // above, with the default each member carries when neither the request nor the
+        // record states one.
+        let mut requested_sizes = None;
         if let Some(scaling) = scaling_config.as_ref() {
             let min_size = scaling.min_size.unwrap_or(DEFAULT_SCALING_MIN_SIZE);
             let max_size = scaling.max_size.unwrap_or(DEFAULT_SCALING_MAX_SIZE);
@@ -438,6 +448,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(why) = state::scaling_capacity_violation(min_size, max_size, desired_size) {
                 return Err(invalid_parameter(why));
             }
+            requested_sizes = Some(state::NodegroupCapacitySizes {
+                min_size,
+                max_size,
+                desired_size,
+            });
         }
 
         // "This value or maxUnavailablePercentage is required to have a value"
@@ -690,6 +705,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             update_id,
             ..pending
         });
+        // The capacity this change is being made TO, taken while the record is in
+        // hand so the call below needs no second read of it.
+        let resized = requested_sizes.map(|sizes| (record.capacity.clone(), sizes));
+        (answer, resized, nodegroup_key)
+        };
+
+        // THE CAPACITY, with no lock held: a managed node group IS an Auto Scaling
+        // group, so a change to the sizes it runs at is a change to that group, made
+        // where the group lives ([`state::resize_nodegroup_capacity`]) — and the
+        // instances it then holds are the cluster's nodes, recorded from what that
+        // service answered. The node group's own record already carries the change,
+        // exactly as the create's record exists whatever its capacity answered.
+        if let Some((capacity, sizes)) = resized {
+            if let Some(nodes) =
+                state::resize_nodegroup_capacity(ctx, &region, &capacity, sizes).await
+            {
+                // Under a fresh lock, held only for that write, and only while the node
+                // group is still stored: a delete that landed while the group was being
+                // scaled has already released the capacity.
+                let mut writer = store.lock();
+                if let Some(stored) = writer.nodegroups.get_mut(&nodegroup_key) {
+                    stored.capacity.nodes = nodes;
+                }
+            }
+        }
 
         Ok(UpdateNodegroupConfigOutput {
             update: Some(answer),
