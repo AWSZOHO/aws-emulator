@@ -19,7 +19,7 @@
 //! itself did deliver.
 //!
 //! The rows differ along which factor is multiplied out (the options an `anything-but` lists,
-//! the conditions a property lists, the bytes a `wildcard` pattern and value compare), along
+//! the conditions a property lists, the bytes a string condition and a value compare), along
 //! how many values the property holds and how long each one is, and along which side of each
 //! cap the product lands on.
 
@@ -84,12 +84,17 @@ fn excluding_filler(count: usize, width: usize) -> String {
     )
 }
 
-/// A policy listing `count` `wildcard` conditions no value matches, followed by one that
-/// matches [`WANTED`] — so every condition before the last is judged against every value
-/// the property holds before the admitting pair is reached.
-fn wildcards_before_the_match(count: usize) -> String {
+/// A policy listing `count` case-folded `prefix` conditions no value matches, followed by a
+/// `wildcard` that matches [`WANTED`] — so every condition before the last is judged against
+/// every value the property holds before the admitting pair is reached.
+///
+/// The case-folded affix is the string form that reads BOTH sides whole, so each of these
+/// conditions reads every value it is judged against: that is the factor these rows multiply
+/// out. A policy of as many WILDCARD patterns would read the same bytes, but it is past the
+/// service's own wildcard-complexity limit and so could not be stored at all.
+fn conditions_before_the_match(count: usize) -> String {
     let mut conditions: Vec<String> = (0..count)
-        .map(|index| format!(r#"{{"wildcard":"*-none-{index}-*"}}"#))
+        .map(|index| format!(r#"{{"prefix":{{"equals-ignore-case":"none-{index}-"}}}}"#))
         .collect();
     conditions.push(r#"{"wildcard":"*-west-*"}"#.to_string());
     format!(r#"{{"{PROPERTY}":[{}]}}"#, conditions.join(","))
@@ -140,13 +145,13 @@ async fn a_condition_the_request_cannot_finish_applying_withholds_the_message() 
             // Every condition before the last reads all nine long values, so the bytes
             // compared pass the allowance before the admitting condition is reached.
             "conditions times the long values they read passes the byte allowance",
-            wildcards_before_the_match(45),
+            conditions_before_the_match(45),
             array_attribute(9, 25_000, true),
             false,
         ),
         (
             "the same shape within the byte allowance",
-            wildcards_before_the_match(4),
+            conditions_before_the_match(4),
             array_attribute(9, 25_000, true),
             true,
         ),

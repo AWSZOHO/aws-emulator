@@ -48,6 +48,77 @@ pub fn too_many_statements_refusal(member: AttributeMember) -> String {
     member.whole_sentence_refusal(TOO_MANY_STATEMENTS_REFUSAL)
 }
 
+/// How large a topic's access policy may be: the published size quota for an Amazon SNS
+/// topic policy (30 KiB, "Topic policy", Amazon SNS service quotas), measured in BYTES of
+/// the document as the caller sent it.
+///
+/// A document at the ceiling is stored and one byte past it is refused, with the policy the
+/// topic already holds left in place.
+pub const MAX_POLICY_BYTES: usize = 30 * 1024;
+
+/// The sentence SNS refuses a topic policy past [`MAX_POLICY_BYTES`] with: the condition
+/// alone, with neither the size sent nor the ceiling in it.
+const POLICY_TOO_LARGE_REFUSAL: &str = "Policy is too large";
+
+/// How many DISTINCT principals ONE statement of a topic's access policy may name: the
+/// published per-statement quota ("Principals per topic policy statement: 200", Amazon SNS
+/// service quotas), so a statement at the quota is stored and one past it is refused with
+/// the stored policy left in place.
+pub const MAX_PRINCIPALS_PER_STATEMENT: usize = 200;
+
+/// The sentence SNS refuses a statement naming more than [`MAX_PRINCIPALS_PER_STATEMENT`]
+/// principals with: the condition alone, with neither the count nor the quota in it.
+const TOO_MANY_PRINCIPALS_REFUSAL: &str = "Policy statement with too many principals!";
+
+/// The refusal a write of a topic access policy larger than [`MAX_POLICY_BYTES`] answers,
+/// under the member that write arrived in, or `None` when the document fits.
+///
+/// Shared by every call that writes the document — the two that carry a whole `Policy`
+/// value, and the grant that appends ONE statement to it — so the size a policy is held to
+/// does not depend on which call wrote it. Nothing of the document is echoed back.
+pub fn policy_size_refusal(document: &str, member: AttributeMember) -> Option<String> {
+    (document.len() > MAX_POLICY_BYTES)
+        .then(|| member.whole_sentence_refusal(POLICY_TOO_LARGE_REFUSAL))
+}
+
+/// How many DISTINCT principals one policy statement names.
+///
+/// A statement's `Principal` is one principal, or the principals of each kind it names
+/// (`{"AWS": ["…", "…"], "Service": "…"}`), and the same principal named twice is the ONE
+/// principal the statement grants to: the copies collapse, so a document repeating one
+/// principal is as large as a document naming it once.
+fn distinct_principals(statement: &super::TopicPolicyStatement) -> usize {
+    let mut named: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    if let Some(principal) = statement.principal.as_ref() {
+        collect_principals(principal, &mut named);
+    }
+    named.len()
+}
+
+/// Every principal `value` names, however the statement spells them: one principal, a list
+/// of them, or the lists one per principal kind.
+fn collect_principals<'a>(
+    value: &'a serde_json::Value,
+    named: &mut std::collections::BTreeSet<&'a str>,
+) {
+    match value {
+        serde_json::Value::String(one) => {
+            named.insert(one.as_str());
+        }
+        serde_json::Value::Array(many) => {
+            for one in many {
+                collect_principals(one, named);
+            }
+        }
+        serde_json::Value::Object(kinds) => {
+            for of_kind in kinds.values() {
+                collect_principals(of_kind, named);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The tracing modes SNS defines: "By default TracingConfig is set to PassThrough …
 /// If set to Active" (`SetTopicAttributesInput$AttributeName` doc).
 pub const TRACING_CONFIG_ATTRIBUTE: &str = "TracingConfig";
@@ -221,6 +292,34 @@ impl TopicAttributeRefusal {
     }
 }
 
+/// The value a topic STORES for the attribute `name` a write asks to set to `value`.
+///
+/// Every attribute is kept as the caller wrote it, bar the access policy: a statement
+/// grants to the principals it NAMES, so repeated copies of one principal collapse to that
+/// single principal ([`super::TopicPolicyDocument::collapse_principals`]) and the document
+/// reads back naming each of them once. A document that already names each principal once
+/// is kept byte for byte, so a policy only reads back rewritten where a repeat was dropped.
+///
+/// Shared by every operation that writes a topic attribute, so one call does not store
+/// what another would not. The value is judged FIRST
+/// ([`topic_attribute_refusal`]) — against the document as the caller SENT it, its size
+/// included — so nothing canonicalized here was refusable.
+pub fn stored_topic_attribute_value(name: &str, value: &str) -> String {
+    if name != POLICY_ATTRIBUTE {
+        return value.to_string();
+    }
+    let Ok(mut document) = serde_json::from_str::<TopicPolicyDocument>(value) else {
+        return value.to_string();
+    };
+    let as_read = document.to_json();
+    document.collapse_principals();
+    let collapsed = document.to_json();
+    if collapsed == as_read {
+        return value.to_string();
+    }
+    collapsed
+}
+
 /// The refusal a write of the topic attribute `name` to `value` answers, or `None` when
 /// the value is one the attribute accepts on this topic.
 ///
@@ -312,13 +411,32 @@ fn value_refusal(
     match name {
         // SNS reports a `Policy` it cannot read as a policy document by naming the
         // attribute and the parse that failed, not the document the caller sent; one it
-        // reads is then held to the number of statements a topic's access policy may
-        // carry, a condition the service states as a sentence of its own.
-        POLICY_ATTRIBUTE => match serde_json::from_str::<TopicPolicyDocument>(value) {
-            Err(_) => Some(format!("Invalid parameter: {name} Error: null")),
-            Ok(document) => (document.statement.len() > MAX_POLICY_STATEMENTS)
-                .then(|| too_many_statements_refusal(member)),
-        },
+        // reads is then held to the size a topic's access policy may be, to the number of
+        // statements it may carry and to the principals one statement may name — each a
+        // condition the service states as a sentence of its own.
+        POLICY_ATTRIBUTE => {
+            // The SIZE is a fact about the document rather than about what it says, so it
+            // is judged before the parse: a document past the ceiling is refused for its
+            // size whether or not it reads as a policy at all.
+            if let Some(refusal) = policy_size_refusal(value, member) {
+                return Some(refusal);
+            }
+            match serde_json::from_str::<TopicPolicyDocument>(value) {
+                Err(_) => Some(format!("Invalid parameter: {name} Error: null")),
+                Ok(document) => {
+                    if document.statement.len() > MAX_POLICY_STATEMENTS {
+                        return Some(too_many_statements_refusal(member));
+                    }
+                    document
+                        .statement
+                        .iter()
+                        .any(|statement| {
+                            distinct_principals(statement) > MAX_PRINCIPALS_PER_STATEMENT
+                        })
+                        .then(|| member.whole_sentence_refusal(TOO_MANY_PRINCIPALS_REFUSAL))
+                }
+            }
+        }
         DELIVERY_POLICY_ATTRIBUTE => {
             // A delivery policy is a JSON DOCUMENT whose members the effective policy
             // is computed from, so the value is refused unless THAT read can honour it:

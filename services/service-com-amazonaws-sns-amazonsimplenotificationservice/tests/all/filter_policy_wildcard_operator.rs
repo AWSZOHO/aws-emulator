@@ -366,8 +366,10 @@ async fn a_wildcard_condition_decides_a_body_scoped_policy_too() {
     }
 }
 
-/// A pattern of MANY wildcards against a long value is decided — the match is linear in the
-/// two lengths, so neither the pattern nor the value can make the matching run away.
+/// A pattern carrying as many wildcards as the service admits, against a long value, is
+/// decided — the match is linear in the two lengths, so neither the pattern nor the value can
+/// make the matching run away. (A pattern carrying MORE wildcards than that is refused at the
+/// write, so no stored pattern carries more.)
 #[tokio::test]
 async fn a_pattern_of_many_wildcards_against_a_long_value_is_still_decided() {
     let emulator = emulator();
@@ -380,16 +382,18 @@ async fn a_pattern_of_many_wildcards_against_a_long_value_is_still_decided() {
 
     // (case, pattern, value, delivered)
     let long = "a".repeat(4_000);
+    // Three wildcards, the most one pattern may carry, each with a run to swallow.
+    let pattern = format!("{}z", "*a".repeat(3));
     let rows: &[(&str, String, String, bool)] = &[
         (
-            "a wildcard between every pair of the pattern's characters",
-            format!("{}z", "*a".repeat(16)),
+            "a wildcard before every one of the pattern's last characters",
+            pattern.clone(),
             format!("{long}z"),
             true,
         ),
         (
             "the same pattern against a value that never reaches its last character",
-            format!("{}z", "*a".repeat(16)),
+            pattern.clone(),
             long.clone(),
             false,
         ),

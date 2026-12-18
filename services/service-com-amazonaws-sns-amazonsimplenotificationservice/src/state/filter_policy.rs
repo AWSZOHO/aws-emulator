@@ -235,6 +235,36 @@ pub const MAX_FILTER_POLICY_KEYS: usize = 5;
 /// constraints).
 pub const MAX_FILTER_POLICY_COMBINATIONS: usize = 150;
 
+/// How many WILDCARDS one pattern of a filter policy may carry.
+///
+/// A `wildcard` pattern is matched by walking the value once per run the pattern splits it
+/// into, so the wildcards of one pattern are a factor of what matching it costs, and SNS
+/// caps that factor per pattern: a pattern at the cap is stored and filters, and one past
+/// it is refused. Recorded behaviour: a `FilterPolicy` whose pattern carries four
+/// wildcards is refused `400` / `InvalidParameter`, where the same policy with three keeps
+/// filtering.
+pub const MAX_WILDCARDS_PER_PATTERN: usize = 3;
+
+/// How many wildcard-complexity POINTS one filter policy may come to
+/// ([`wildcard_complexity`] says what a policy scores).
+///
+/// The cost of matching a property's patterns is their wildcards multiplied by how many
+/// patterns there are, and a policy's cost is that score summed over its properties; SNS
+/// caps the total, so a policy at the cap is stored and one past it is refused. Recorded
+/// behaviour: eleven single-wildcard patterns on one property (121 points) and
+/// seven-and-eight patterns over two properties (113 points) are refused, where ten on one
+/// property (100 points) are accepted.
+pub const MAX_WILDCARD_COMPLEXITY_POINTS: usize = 100;
+
+/// The sentence SNS refuses a policy past [`MAX_WILDCARD_COMPLEXITY_POINTS`] with: the
+/// condition alone, with neither the score nor the cap in it.
+const WILDCARD_COMPLEXITY_TOO_HIGH_REASON: &str = "Wildcard complexity too high";
+
+/// The sentence SNS refuses a single pattern past [`MAX_WILDCARDS_PER_PATTERN`] with: the
+/// same condition, with the clause that says which of the two wildcard limits was crossed.
+const WILDCARD_PATTERN_TOO_COMPLEX_REASON: &str =
+    "Wildcard complexity too high: pattern exceeds maximum allowed wildcards";
+
 /// Why a filter policy document is not one SNS would apply: the reason, and WHICH layer
 /// of the service refused it.
 ///
@@ -251,6 +281,11 @@ pub enum DocumentFault {
     Grammar(String),
     /// The policy is past one of the published filter-policy constraints.
     Limit(String),
+    /// A constraint SNS states as a WHOLE SENTENCE of its own rather than about the value
+    /// of the attribute that carried the document, so it takes no attribute frame — only
+    /// the member it is reported under frames it
+    /// ([`super::AttributeMember::whole_sentence_refusal`]).
+    Sentence(String),
 }
 
 /// The fault a filter policy document carries, or `None` when SNS would apply it.
@@ -286,9 +321,126 @@ pub fn document_fault(document: &str) -> Option<DocumentFault> {
             "Filter policy can not have more than {MAX_FILTER_POLICY_KEYS} keys"
         )));
     }
-    (combinations(&policy) > MAX_FILTER_POLICY_COMBINATIONS)
+    (combinations(&policy, 1) > MAX_FILTER_POLICY_COMBINATIONS)
         .then(|| DocumentFault::Limit("Filter policy is too complex".to_string()))
+        .or_else(|| wildcard_complexity_fault(&policy))
 }
+
+/// The fault the policy's WILDCARD patterns carry, or `None` when they are inside both
+/// published wildcard limits.
+///
+/// The narrower limit first: one pattern carries at most [`MAX_WILDCARDS_PER_PATTERN`]
+/// wildcards, and the policy as a whole scores at most
+/// [`MAX_WILDCARD_COMPLEXITY_POINTS`] points. SNS states each as a sentence of its own,
+/// so neither takes the attribute frame a reader diagnostic carries.
+fn wildcard_complexity_fault(policy: &Value) -> Option<DocumentFault> {
+    let scored = wildcard_complexity(policy);
+    if scored.widest_pattern > MAX_WILDCARDS_PER_PATTERN {
+        return Some(DocumentFault::Sentence(
+            WILDCARD_PATTERN_TOO_COMPLEX_REASON.to_string(),
+        ));
+    }
+    (scored.points > MAX_WILDCARD_COMPLEXITY_POINTS)
+        .then(|| DocumentFault::Sentence(WILDCARD_COMPLEXITY_TOO_HIGH_REASON.to_string()))
+}
+
+/// What the wildcard patterns of one policy come to: the points they score together, and
+/// the most wildcards any ONE of them carries.
+#[derive(Debug, Default, Clone, Copy)]
+struct WildcardComplexity {
+    /// The policy's score, summed over its properties.
+    points: usize,
+    /// The widest single pattern, counted in wildcards.
+    widest_pattern: usize,
+}
+
+impl WildcardComplexity {
+    /// Two parts of one policy taken together: their points add up, and the widest pattern
+    /// of the two is the widest pattern of both.
+    fn joined(self, other: Self) -> Self {
+        Self {
+            points: self.points.saturating_add(other.points),
+            widest_pattern: self.widest_pattern.max(other.widest_pattern),
+        }
+    }
+}
+
+/// How complex the wildcard patterns of `policy` are.
+///
+/// A property scores the wildcards its patterns carry MULTIPLIED by how many patterns it
+/// lists — matching a property walks every one of its conditions, so its patterns and
+/// their wildcards are both factors of what it costs — and a policy scores the sum over
+/// its properties. A nested policy's properties are scored as the properties they are and
+/// the alternatives of a `$or` as the policies they are, so where in the document a
+/// pattern sits does not change what it scores. A condition carrying no wildcard pattern
+/// scores nothing and is no pattern of the property either.
+fn wildcard_complexity(policy: &Value) -> WildcardComplexity {
+    let Value::Object(properties) = policy else {
+        return WildcardComplexity::default();
+    };
+    properties
+        .iter()
+        .map(|(name, conditions)| match conditions {
+            Value::Array(alternatives) if name == OR_OPERATOR => alternatives
+                .iter()
+                .map(wildcard_complexity)
+                .fold(WildcardComplexity::default(), WildcardComplexity::joined),
+            Value::Object(_) => wildcard_complexity(conditions),
+            Value::Array(conditions) => property_wildcard_complexity(conditions),
+            _ => WildcardComplexity::default(),
+        })
+        .fold(WildcardComplexity::default(), WildcardComplexity::joined)
+}
+
+/// What ONE property's condition list scores: the wildcards its patterns carry, multiplied
+/// by how many of its conditions carry a pattern at all.
+fn property_wildcard_complexity(conditions: &[Value]) -> WildcardComplexity {
+    let patterns: Vec<usize> = conditions
+        .iter()
+        .map(condition_wildcards)
+        .filter(|wildcards| *wildcards > 0)
+        .collect();
+    WildcardComplexity {
+        points: patterns
+            .iter()
+            .fold(0usize, |total, pattern| total.saturating_add(*pattern))
+            .saturating_mul(patterns.len()),
+        widest_pattern: patterns.iter().copied().max().unwrap_or(0),
+    }
+}
+
+/// How many wildcards ONE condition carries: those of its `wildcard` pattern, a NEGATED
+/// pattern's included — `anything-but` is the one operator the grammar nests another
+/// inside — and none for a condition that is no wildcard pattern.
+fn condition_wildcards(condition: &Value) -> usize {
+    let Value::Object(operator) = condition else {
+        return 0;
+    };
+    operator
+        .iter()
+        .map(|(name, argument)| match name.as_str() {
+            WILDCARD_OPERATOR => wildcards_of(argument),
+            ANYTHING_BUT_OPERATOR => condition_wildcards(argument),
+            _ => 0,
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+/// The wildcards a `wildcard` argument carries: those of the pattern, or of each pattern of
+/// a list of them.
+fn wildcards_of(argument: &Value) -> usize {
+    match argument {
+        Value::String(pattern) => pattern.matches(WILDCARD_CHARACTER).count(),
+        Value::Array(patterns) => patterns
+            .iter()
+            .map(wildcards_of)
+            .fold(0usize, usize::saturating_add),
+        _ => 0,
+    }
+}
+
+/// The character a `wildcard` pattern stands a run of characters with.
+const WILDCARD_CHARACTER: char = '*';
 
 /// The sentence the policy reader states for a condition value that is none of the
 /// values a match takes.
@@ -645,11 +797,7 @@ fn argument_refusal(
         // operator — the one place the grammar admits an operator inside an operator.
         ANYTHING_BUT_OPERATOR => match argument {
             Value::String(_) | Value::Number(_) => None,
-            Value::Array(options) if !options.is_empty() => options
-                .iter()
-                .all(|option| option.is_string() || option.is_number())
-                .then_some(())
-                .map_or_else(|| bad("a list of strings or a list of numbers"), |()| None),
+            Value::Array(options) => anything_but_list_refusal(options, source, path),
             Value::Object(nested) if nested.len() == 1 => {
                 let Some((operator, nested_argument)) = nested.iter().next() else {
                     return bad("a value, a list of values, or one nested string operator");
@@ -673,7 +821,8 @@ fn argument_refusal(
             }
             _ => bad("a value, a list of values, or one nested string operator"),
         },
-        // A flat list of relation/operand pairs, every one of which has to hold.
+        // A flat list of relation/operand pairs, every one of which has to hold: one
+        // comparison, or the two bounds of a range.
         NUMERIC_OPERATOR => {
             let Some(terms) = argument.as_array() else {
                 return bad("an array of operator/value pairs");
@@ -681,46 +830,146 @@ fn argument_refusal(
             if terms.is_empty() {
                 return Some(format!("{EMPTY_ARRAY}{}", location(source, path, Read::Whole)));
             }
-            for (pair_index, pair) in terms.chunks(2).enumerate() {
-                let Some(spelled) = pair.first() else { continue };
-                let operand_at = stepped(path, Step::Index(pair_index * 2 + 1));
-                let Some(relation) = spelled
-                    .as_str()
-                    .filter(|relation| NUMERIC_RELATIONS.contains(relation))
-                else {
-                    // The list is read PAIR by pair, so the reader has taken in the whole
-                    // pair by the time it can say the relation names no comparison: the
-                    // position is just past the pair's last member. A pair the list stops
-                    // short of an operand for ends at the list itself.
-                    let reason = format!(
-                        "Unrecognized numeric range operator: {}",
-                        spelled_out(spelled)
-                    );
-                    let at = if pair.len() == 1 { path } else { &operand_at };
-                    return Some(format!("{reason}{}", location(source, at, Read::Whole)));
-                };
-                match pair.get(1) {
-                    Some(operand) if operand.is_number() => {}
-                    Some(_) => {
-                        return Some(format!(
-                            "Value of {relation} must be numeric{}",
-                            location(source, &operand_at, Read::Opening)
-                        ))
-                    }
-                    // The list stops short of the operand, so the reader has read the
-                    // whole of it before it can tell.
-                    None => {
-                        return Some(format!(
-                            "Value of {relation} must be numeric{}",
-                            location(source, path, Read::Whole)
-                        ))
-                    }
-                }
-            }
-            None
+            numeric_range_refusal(terms, source, path)
         }
         _ => None,
     }
+}
+
+/// The relations that bound a value from BELOW, and those that bound it from above: a
+/// range states one of each, the lower bound first, and a bare equality states neither.
+const LOWER_BOUND_RELATIONS: &[&str] = &[">", AT_LEAST_RELATION];
+const UPPER_BOUND_RELATIONS: &[&str] = &["<", AT_MOST_RELATION];
+
+/// The two relations that INCLUDE their own operand, so a range stating both holds the one
+/// value its bounds meet at.
+const AT_LEAST_RELATION: &str = ">=";
+const AT_MOST_RELATION: &str = "<=";
+
+/// The sentence the reader states for a relation SNS DOES compare with but that cannot
+/// stand where the list puts it — a second lower bound, an upper bound with no lower one
+/// before it, a pair past the two a range is made of.
+const BAD_RANGE_OPERATOR_REASON: &str = "Bad numeric range operator";
+
+/// The sentence the reader states for a range whose lower bound is not below its upper one,
+/// so that no value lies in it.
+const INVERTED_RANGE_REASON: &str = "Bottom must be less than top";
+
+/// Why the relation/operand list of a `numeric` condition is not one SNS compares a value
+/// with, or `None` when it is.
+///
+/// The list states ONE comparison, or a RANGE: a lower bound followed by the upper bound
+/// that closes it. So a relation where the list admits none — a second lower bound, an
+/// upper bound with no lower one before it, a third pair — names no comparison the service
+/// makes, and a range whose lower bound is not below its upper one holds no value at all;
+/// each is refused at the write rather than stored to match nothing. `path` names the list
+/// in `source`, and each sentence carries the position the reader stopped at: a relation
+/// SNS does not compare with at all is read as part of its pair, a relation that cannot
+/// stand where it does is refused on the operator itself, and a range is judged once the
+/// whole list has been read.
+fn numeric_range_refusal(terms: &[Value], source: &str, path: &[Step]) -> Option<String> {
+    // The bounds the list has stated so far, in the order it states them.
+    let mut stated: Vec<(&str, f64)> = Vec::new();
+    for (pair_index, pair) in terms.chunks(2).enumerate() {
+        let Some(spelled) = pair.first() else { continue };
+        let relation_at = stepped(path, Step::Index(pair_index * 2));
+        let operand_at = stepped(path, Step::Index(pair_index * 2 + 1));
+        let Some(relation) = spelled
+            .as_str()
+            .filter(|relation| NUMERIC_RELATIONS.contains(relation))
+        else {
+            // A relation naming no comparison SNS makes is read PAIR by pair, so the reader
+            // has taken in the whole pair by the time it can say so: the position is just
+            // past the pair's last member. A pair the list stops short of an operand for
+            // ends at the list itself.
+            let at = if pair.len() > 1 { &operand_at } else { path };
+            return Some(format!(
+                "Unrecognized numeric range operator: {}{}",
+                spelled_out(spelled),
+                location(source, at, Read::Whole)
+            ));
+        };
+        // Where the relation stands decides whether it states a comparison at all: the
+        // opening pair may state any of them, and the only relation that may follow is the
+        // UPPER bound closing a range a LOWER bound opened. This is decided on the operator
+        // itself, before its operand is read, so the position is just past the operator.
+        let opens_the_list = stated.is_empty();
+        let closes_a_range = stated.len() == 1
+            && stated
+                .last()
+                .is_some_and(|(opened, _)| LOWER_BOUND_RELATIONS.contains(opened))
+            && UPPER_BOUND_RELATIONS.contains(&relation);
+        if !opens_the_list && !closes_a_range {
+            return Some(format!(
+                "{BAD_RANGE_OPERATOR_REASON}: {relation}{}",
+                location(source, &relation_at, Read::Whole)
+            ));
+        }
+        let operand = match pair.get(1) {
+            Some(operand) => match operand.as_f64() {
+                Some(operand) => operand,
+                None => {
+                    return Some(format!(
+                        "Value of {relation} must be numeric{}",
+                        location(source, &operand_at, Read::Opening)
+                    ))
+                }
+            },
+            // The list stops short of the operand, so the reader has read the whole of it
+            // before it can tell.
+            None => {
+                return Some(format!(
+                    "Value of {relation} must be numeric{}",
+                    location(source, path, Read::Whole)
+                ))
+            }
+        };
+        // A range whose bounds cross — or meet where one of them EXCLUDES the value they
+        // meet at — holds no value at all. The reader has taken in the whole list by the
+        // time the range is closed, so the position is just past the list's own end.
+        let holds_no_value = stated.last().is_some_and(|(opened, bottom)| {
+            let meeting_value_is_in = *opened == AT_LEAST_RELATION && relation == AT_MOST_RELATION;
+            *bottom > operand || (*bottom == operand && !meeting_value_is_in)
+        });
+        if closes_a_range && holds_no_value {
+            return Some(format!(
+                "{INVERTED_RANGE_REASON}{}",
+                location(source, path, Read::Whole)
+            ));
+        }
+        stated.push((relation, operand));
+    }
+    None
+}
+
+/// The sentence the reader states for an `anything-but` LIST whose values are not all of
+/// one type.
+const ANYTHING_BUT_MIXED_TYPES: &str = "Inside anything but list, either all values are \
+                                        number or string, mixed type is not supported";
+
+/// Why the LIST an `anything-but` excludes is not one SNS reads, or `None` when it is.
+///
+/// A negation excludes a set of values of ONE type — all of them numbers, or all of them
+/// strings — so a list mixing the two, holding a value of any other type, or naming no
+/// value at all (which states no type either) is refused rather than stored to exclude
+/// something no caller could predict. The reader takes in the WHOLE list before it can say
+/// the values are not of one type, so the position is just past the list's own end.
+fn anything_but_list_refusal(options: &[Value], source: &str, path: &[Step]) -> Option<String> {
+    let of_one_type = match options.first() {
+        // A list of no values states no type.
+        None => false,
+        Some(first) if first.is_number() => options.iter().all(Value::is_number),
+        Some(first) if first.is_string() => options.iter().all(Value::is_string),
+        // A list opening on a value that is neither a number nor a string is of neither
+        // type, whatever follows it.
+        Some(_) => false,
+    };
+    (!of_one_type).then(|| {
+        format!(
+            "{ANYTHING_BUT_MIXED_TYPES}{}",
+            location(source, path, Read::Whole)
+        )
+    })
 }
 
 /// Whether the CIDR block `network` names a network of several addresses rather than one
@@ -756,10 +1005,17 @@ fn mask_bits_reason(network: &::ipnet::IpNet) -> String {
     format!("{family} mask bits must be < {}", network.max_prefix_len())
 }
 
-/// How many COMBINATIONS of values this policy comes to: the product of the conditions
-/// each property lists, with the alternatives of a `$or` summed rather than multiplied —
-/// a message satisfies one branch or another, so the branches add up.
-fn combinations(policy: &Value) -> usize {
+/// How many COMBINATIONS of values this policy comes to — the product of what its
+/// properties contribute, with the alternatives of a `$or` summed rather than multiplied,
+/// a message satisfying one branch or another so the branches add up.
+///
+/// A property's own contribution is the conditions it lists multiplied by how deep it sits:
+/// `level` is how many property names the walk has followed to reach this policy, counting
+/// from 1 at the document's own properties, and a NESTED property's conditions are matched
+/// at every level of the path that leads to them. A `$or` is a relationship between
+/// policies rather than a property of its own, so its alternatives are counted at the level
+/// the `$or` itself sits at.
+fn combinations(policy: &Value, level: usize) -> usize {
     match policy {
         Value::Object(properties) => properties
             .iter()
@@ -768,14 +1024,14 @@ fn combinations(policy: &Value) -> usize {
                     return match conditions {
                         Value::Array(alternatives) => alternatives
                             .iter()
-                            .map(combinations)
+                            .map(|alternative| combinations(alternative, level))
                             .fold(0usize, |total, branch| total.saturating_add(branch)),
                         _ => 1,
                     };
                 }
                 match conditions {
-                    Value::Object(_) => combinations(conditions),
-                    Value::Array(conditions) => conditions.len(),
+                    Value::Object(_) => combinations(conditions, level.saturating_add(1)),
+                    Value::Array(conditions) => conditions.len().saturating_mul(level),
                     _ => 1,
                 }
             })

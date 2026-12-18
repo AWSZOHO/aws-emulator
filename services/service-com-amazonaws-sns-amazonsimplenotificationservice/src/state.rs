@@ -682,6 +682,21 @@ impl TopicPolicyDocument {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
     }
 
+    /// Collapse each statement's repeated principals to the single principal it names.
+    ///
+    /// A statement grants to the principals it NAMES, so naming one of them twice names
+    /// that one principal: the copies collapse, leaving the distinct principals in the
+    /// order they were first named, and a statement left naming ONE principal writes it as
+    /// the bare value a single principal is written as ([`one_or_many`]). A statement that
+    /// already named each of its principals once is left exactly as it was written.
+    pub fn collapse_principals(&mut self) {
+        for statement in &mut self.statement {
+            if let Some(principal) = statement.principal.as_mut() {
+                collapse_named_principals(principal);
+            }
+        }
+    }
+
     /// The statement labelled `label`, if the document holds one. A statement's `Sid`
     /// IS the `Label` `AddPermission` gave it, which is what makes a label removable.
     pub fn position_of(&self, label: &str) -> Option<usize> {
@@ -699,6 +714,34 @@ pub fn one_or_many(values: Vec<String>) -> serde_json::Value {
         Err(values) => serde_json::Value::Array(
             values.into_iter().map(serde_json::Value::String).collect(),
         ),
+    }
+}
+
+/// Collapse the principals `value` names to the DISTINCT ones, however the statement
+/// spells them: a list of principals, or the list each principal KIND names
+/// (`{"AWS": [...], "Service": "…"}`). The first naming of a principal keeps its place, and
+/// a list that LOST a copy and is left naming one principal becomes the bare value a single
+/// principal is written as ([`one_or_many`]) — a list that named each of its principals once
+/// is left exactly as the caller wrote it.
+fn collapse_named_principals(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(named) => {
+            let spelled = named.len();
+            let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            named.retain(|one| seen.insert(one.to_string()));
+            if named.len() == spelled {
+                return;
+            }
+            if let [only] = named.as_slice() {
+                *value = only.clone();
+            }
+        }
+        serde_json::Value::Object(kinds) => {
+            for of_kind in kinds.values_mut() {
+                collapse_named_principals(of_kind);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -828,24 +871,26 @@ pub fn is_action_name(name: &str) -> bool {
 /// action, to the root principal of each named account, on this topic alone.
 ///
 /// An account id is written as its root user's ARN, the principal form SNS stores a
-/// delegated account as.
+/// delegated account as, and each account is named ONCE however many times the request
+/// named it: a statement grants to the principals it names, so repeated copies of one
+/// principal are the one principal ([`TopicPolicyDocument::collapse_principals`]).
 pub fn permission_statement(
     label: &str,
     account_ids: &[String],
     action_names: &[String],
     topic_arn: &str,
 ) -> TopicPolicyStatement {
+    let mut named: Vec<String> = Vec::new();
+    for account in account_ids {
+        let principal = root_principal_arn(account);
+        if !named.contains(&principal) {
+            named.push(principal);
+        }
+    }
     TopicPolicyStatement {
         sid: Some(label.to_string()),
         effect: "Allow".to_string(),
-        principal: Some(serde_json::json!({
-            "AWS": one_or_many(
-                account_ids
-                    .iter()
-                    .map(|account| root_principal_arn(account))
-                    .collect(),
-            )
-        })),
+        principal: Some(serde_json::json!({ "AWS": one_or_many(named) })),
         action: Some(one_or_many(
             action_names
                 .iter()
@@ -2265,10 +2310,16 @@ pub fn subscription_attribute_refusal(
             // the member the document arrived in — the frame that says which request
             // member to change, exactly as the parse failure above is reported.
             Ok(serde_json::Value::Object(_)) => {
-                filter_policy::document_fault(value).map(|fault| {
-                    let (filter_policy::DocumentFault::Grammar(reason)
-                    | filter_policy::DocumentFault::Limit(reason)) = fault;
-                    member.refusal(name, &reason)
+                filter_policy::document_fault(value).map(|fault| match fault {
+                    filter_policy::DocumentFault::Grammar(reason)
+                    | filter_policy::DocumentFault::Limit(reason) => member.refusal(name, &reason),
+                    // A constraint SNS states as a sentence of ITS OWN takes no attribute
+                    // frame: only the member it is reported under frames it, exactly as
+                    // every other whole sentence of this service is reported
+                    // ([`AttributeMember::whole_sentence_refusal`]).
+                    filter_policy::DocumentFault::Sentence(sentence) => {
+                        member.whole_sentence_refusal(&sentence)
+                    }
                 })
             }
             Ok(_) => Some(attribute_reason(format!(

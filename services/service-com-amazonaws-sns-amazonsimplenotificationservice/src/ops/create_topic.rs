@@ -375,6 +375,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_parameter(message));
         }
+        // What the topic KEEPS for each attribute is its stored form, computed once the
+        // request's own values have been judged — the document a policy-valued attribute
+        // carries is judged as the caller SENT it and kept as SNS keeps it
+        // ([`state::topic_attributes::stored_topic_attribute_value`]).
+        let attributes: HashMap<String, String> = attributes
+            .into_iter()
+            .map(|(name, value)| {
+                let stored = state::topic_attributes::stored_topic_attribute_value(&name, &value);
+                (name, stored)
+            })
+            .collect();
         let mut store = store_handle.lock();
         // CreateTopic is idempotent: "if the requester already owns a topic with the
         // specified name, that topic's ARN is returned without creating a new topic"

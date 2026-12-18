@@ -307,6 +307,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let document = policy.to_json();
+        // The document the grant leaves is held to the SAME size a written `Policy` value
+        // is: a topic whose policy is at the ceiling takes no further grant, and keeps the
+        // policy it has. This call carries no attribute map, so the condition's own
+        // sentence stands ([`state::AttributeMember`]).
+        if let Some(refusal) = state::topic_attributes::policy_size_refusal(
+            &document,
+            state::AttributeMember::Named,
+        ) {
+            return Err(invalid_parameter(refusal));
+        }
         if let Some(refusal) = state::attribute_write_refusal(
             state::TOPIC_RECORD,
             &topic.attributes,

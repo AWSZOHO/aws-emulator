@@ -343,7 +343,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a topic that was never given one.
         match requested {
             Some(value) => {
-                topic.attributes.insert(input.attribute_name, value);
+                // What the topic KEEPS for the attribute is its stored form, computed after
+                // the request's own value was judged ([`state::topic_attributes::
+                // stored_topic_attribute_value`]).
+                let stored = state::topic_attributes::stored_topic_attribute_value(
+                    &input.attribute_name,
+                    &value,
+                );
+                topic.attributes.insert(input.attribute_name, stored);
             }
             None => {
                 topic.attributes.remove(&input.attribute_name);
