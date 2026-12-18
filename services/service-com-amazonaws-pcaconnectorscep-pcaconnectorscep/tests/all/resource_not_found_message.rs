@@ -6,23 +6,20 @@
 //! refusal NAMES, the fixed words `" was not found: "`, the `ResourceId`, and a terminating
 //! `.` (smithy_query: shape ResourceNotFoundException, whose three members are all required).
 //!
-//! The word the SENTENCE names is what the call could not resolve, from the CALLER's
-//! standpoint. A call ADDRESSED AT a resource — every read of this service, which names it in
-//! its own path or query — names the KIND of resource it was asked about (`Connector`,
-//! `Challenge`), the subject of the call being the only resource in question, and names it
-//! however the ARN came to name nothing. A CREATE handed a reference that resolves to nothing
-//! is not addressed at that resource — the resource it is about is the one it would have
-//! created — so its sentence names the REQUEST MEMBER that carried the reference
-//! (`CreateChallenge`'s `ConnectorArn`, `CreateConnector`'s `CertificateAuthorityArn`),
-//! telling a caller which parameter of its own request named nothing.
+//! The word the SENTENCE names is the TYPE of the resource that was not found — the resource
+//! whose identifier the refusal carries as `ResourceId`. For a resource of this service that is
+//! its KIND (`Connector`, `Challenge`), whether the call was ADDRESSED AT it (every read, which
+//! names it in its own path or query) or merely REFERENCED it (`CreateChallenge`'s
+//! `ConnectorArn`), and whatever made the ARN name nothing; for the certificate authority
+//! `CreateConnector`'s `CertificateAuthorityArn` references, a resource of Amazon Web Services
+//! Private CA, it is that service's own resource type. What it is never is the name of the
+//! request member the identifier arrived in.
 //!
 //! What the error DISCRIMINATES on is the same question read off a field: `ResourceType`
-//! carries the SAME word the sentence opens with — the resource KIND for a call addressed at
-//! a resource, whose domain that member's own doc states ("can be either `Connector` or
-//! `Challenge`", smithy_query: doc shape ResourceNotFoundException member ResourceType), and
-//! the reference MEMBER for a create whose input resolved to nothing, which is what the
-//! recorded refusals of those creates carry. So a client that parses the `Message` and one
-//! that branches on `ResourceType` are told the same thing.
+//! carries the SAME word the sentence opens with — for this service's own resources the kind,
+//! whose domain that member's own doc states ("can be either `Connector` or `Challenge`",
+//! smithy_query: doc shape ResourceNotFoundException member ResourceType). So a client that
+//! parses the `Message` and one that branches on `ResourceType` are told the same thing.
 //!
 //! Every case drives the service the way a client does, one HTTP request per call through the
 //! same `MultiServiceRouter` the emulator boots. The rows differ along what the rule
@@ -45,22 +42,21 @@ const REGION: &str = "eu-west-2";
 const ACCOUNT: &str = "000000000000";
 
 /// The two resource KINDS this service owns, from the service's own vocabulary rather than
-/// respelled here: what a call ADDRESSED AT a resource reports.
+/// respelled here: what a refusal about one of them reports.
 const RESOURCE_TYPE_CONNECTOR: &str = state::RESOURCE_TYPE_CONNECTOR;
 const RESOURCE_TYPE_CHALLENGE: &str = state::RESOURCE_TYPE_CHALLENGE;
 
-/// The request members that carry a REFERENCE to another resource, which is what the creates
-/// name in their sentence (smithy_query: operations CreateChallenge, CreateConnector).
-const CONNECTOR_REFERENCE_MEMBER: &str = state::MEMBER_CONNECTOR_ARN;
+/// The resource type of the certificate authority `CreateConnector` references, likewise: a
+/// resource of Amazon Web Services Private CA rather than of this service.
+const RESOURCE_TYPE_CERTIFICATE_AUTHORITY: &str = state::RESOURCE_TYPE_CERTIFICATE_AUTHORITY;
 
 /// Every word a 404 of this service can open its SENTENCE with, and carry as its
-/// `ResourceType`: the two resource kinds a call addressed at a resource names, and the two
-/// reference members a create names.
+/// `ResourceType`: the two resource kinds of this service, and the referenced certificate
+/// authority's own type.
 const SENTENCE_WORDS: &[&str] = &[
     RESOURCE_TYPE_CONNECTOR,
     RESOURCE_TYPE_CHALLENGE,
-    CONNECTOR_REFERENCE_MEMBER,
-    state::MEMBER_CERTIFICATE_AUTHORITY_ARN,
+    RESOURCE_TYPE_CERTIFICATE_AUTHORITY,
 ];
 
 /// Private-CA ARNs matching `CertificateAuthorityArn`'s own pattern. Rows name different CAs,
@@ -195,12 +191,12 @@ const CONNECTOR_OPS: &[(Op, &str, &str)] = &[
         RESOURCE_TYPE_CONNECTOR,
     ),
     // The create is handed that ARN as a REFERENCE rather than as the resource it is addressed
-    // at, so its SENTENCE names the request member the reference arrived in — and so does the
-    // value it discriminates on, which is what the recorded refusal of this case carries.
+    // at, but the resource that is MISSING is the same connector, so its sentence and the value
+    // it discriminates on name that resource's kind just as the reads above do.
     (
         Op::CreateChallenge,
-        CONNECTOR_REFERENCE_MEMBER,
-        CONNECTOR_REFERENCE_MEMBER,
+        RESOURCE_TYPE_CONNECTOR,
+        RESOURCE_TYPE_CONNECTOR,
     ),
 ];
 
@@ -410,10 +406,10 @@ async fn tear_down_connector(
     harness::release_pending(engine, arn);
 }
 
-/// Assert one answer is the 404 the rule requires: the sentence naming what the call could not
-/// resolve, the `ResourceId` it was handed, and `kind` in `ResourceType` — a resource KIND for
-/// a call addressed AT a resource, the reference MEMBER for a create that could not resolve
-/// one of its inputs.
+/// Assert one answer is the 404 the rule requires: the sentence naming the TYPE of the resource
+/// that was not found, the `ResourceId` it was handed, and `kind` in `ResourceType` — a resource
+/// KIND of this service for one of its own resources, whether the call addressed it or referenced
+/// it, and the referenced certificate authority's own type for a resource of Private CA.
 fn assert_not_found(
     answer: &Answer,
     case: &str,
@@ -718,20 +714,15 @@ async fn resource_type_names_what_the_call_could_not_resolve_whichever_operation
             assert_not_found(&answer, case, &operation, &arn, names, kind);
 
             let answered = answer.body["ResourceType"].as_str().unwrap_or_default();
-            // For a call ADDRESSED at the resource the kind follows the ARN's own form, never
-            // the operation that was called; the create, handed the same ARN as a reference,
-            // reports the member that carried it.
-            let expected_type = if *op == Op::CreateChallenge {
-                CONNECTOR_REFERENCE_MEMBER
-            } else {
-                addressed_kind
-            };
+            // The kind follows the ARN's own form — the resource that is missing — never the
+            // operation that was called: the create, handed the same ARN as a reference, reports
+            // the same kind the reads addressed at it do.
+            let expected_type = addressed_kind;
             assert_eq!(
                 answered, expected_type,
                 "case {case:?} on {operation}: expected {expected_type:?}, got {answered:?}"
             );
-            // And the create is still the one answer whose sentence names a parameter rather
-            // than a kind.
+            // And the sentence opens on that same resource type, the create included.
             let sentence_word = answer
                 .message()
                 .split(" was not found: ")
@@ -744,11 +735,7 @@ async fn resource_type_names_what_the_call_could_not_resolve_whichever_operation
                  {SENTENCE_WORDS:?}, got {:?}",
                 answer.message()
             );
-            let expected_word = if *op == Op::CreateChallenge {
-                CONNECTOR_REFERENCE_MEMBER
-            } else {
-                addressed_kind
-            };
+            let expected_word = addressed_kind;
             assert_eq!(
                 sentence_word, expected_word,
                 "case {case:?} on {operation}: expected the sentence to name \
@@ -761,17 +748,16 @@ async fn resource_type_names_what_the_call_could_not_resolve_whichever_operation
 
 /// The create's half of the rule, independent of everything else the request carries and of
 /// what the store holds: `CreateChallenge` handed a `ConnectorArn` that resolves to no
-/// connector WORDS ITS SENTENCE with that member, carries the supplied ARN as `ResourceId` and
-/// that same member as `ResourceType` — while the READS handed that same ARN in that
-/// same store word their sentence with the kind they were asked about and discriminate on that
-/// kind, each from its own standpoint.
+/// connector WORDS ITS SENTENCE with that connector's KIND, carries the supplied ARN as
+/// `ResourceId` and that same kind as `ResourceType` — exactly as the READS handed that same ARN
+/// in that same store do, the missing resource being the same connector for all of them.
 ///
 /// The rows differ along what the rule generalises over: the other input members the create
 /// models (a `ClientToken`, which makes the call retryable, and `Tags`), the partition, Region
 /// and id segments of the unresolvable ARN, and how many connectors and challenges are stored
 /// when the call arrives. None of them may change the words the refusal carries.
 #[tokio::test]
-async fn a_create_words_its_sentence_from_the_member_the_reference_arrived_in() {
+async fn a_create_words_its_sentence_from_the_type_of_the_resource_that_is_missing() {
     let rows: &[(&str, &str, &str, usize, serde_json::Value)] = &[
         (
             "the reference alone, empty store",
@@ -827,13 +813,13 @@ async fn a_create_words_its_sentence_from_the_member_the_reference_arrived_in() 
             case,
             "CreateChallenge",
             &arn,
-            CONNECTOR_REFERENCE_MEMBER,
-            CONNECTOR_REFERENCE_MEMBER,
+            RESOURCE_TYPE_CONNECTOR,
+            RESOURCE_TYPE_CONNECTOR,
         );
 
         // The same ARN, in the same store, handed to the calls that ARE addressed at that
-        // connector: those name the kind they were asked about, where the create named the
-        // parameter of its own request — two sentences, and two values to branch on.
+        // connector: the missing resource is that connector for all three, so all three word
+        // their sentence and their field with its kind.
         for op in [Op::GetConnector, Op::ListChallengeMetadata] {
             let answer = op.call(&router, &arn).await;
             assert_not_found(
@@ -844,18 +830,20 @@ async fn a_create_words_its_sentence_from_the_member_the_reference_arrived_in() 
                 RESOURCE_TYPE_CONNECTOR,
                 RESOURCE_TYPE_CONNECTOR,
             );
-            assert_ne!(
+            assert_eq!(
                 answer.message(),
                 refused.message(),
-                "case {case:?}: {op:?} is addressed at the connector and the create merely \
-                 references it, so the two sentences name different words, got {:?} for both",
+                "case {case:?}: {op:?} and the create name one and the same missing connector, \
+                 so their sentences are the same, got {:?} and {:?}",
+                answer.message(),
                 refused.message()
             );
-            assert_ne!(
+            assert_eq!(
                 answer.body["ResourceType"],
                 refused.body["ResourceType"],
-                "case {case:?}: the read discriminates on the kind it was asked about and the \
-                 create on the member its reference arrived in, got {:?} for both",
+                "case {case:?}: the read and the create discriminate on the same resource type, \
+                 got {:?} and {:?}",
+                answer.body["ResourceType"],
                 refused.body["ResourceType"]
             );
         }
@@ -873,14 +861,14 @@ async fn a_create_words_its_sentence_from_the_member_the_reference_arrived_in() 
 }
 
 // ---------------------------------------------------------------------------
-// Every 404 of this service states its sentence from the word the call could not resolve.
+// Every 404 of this service states its sentence from the type of the resource that is missing.
 // ---------------------------------------------------------------------------
 
 /// Whichever operation answers this error, and whichever ARN it was handed, the sentence opens
-/// with a word this service's vocabulary holds — a resource kind for a call addressed at a
-/// resource, a reference member for a create — and closes on the `ResourceId` field, with
-/// `ResourceType` carrying that same word, so a client that parses the
-/// `Message` and a client that branches on `ResourceType` are each told what the call could
+/// with the resource TYPE of the resource that was not found — a kind of this service for its own
+/// resources, the referenced certificate authority's own type for Private CA's — and closes on
+/// the `ResourceId` field, with `ResourceType` carrying that same word, so a client that parses
+/// the `Message` and a client that branches on `ResourceType` are each told what the call could
 /// not resolve.
 #[tokio::test]
 async fn every_404_states_its_sentence_from_the_word_the_call_could_not_resolve() {

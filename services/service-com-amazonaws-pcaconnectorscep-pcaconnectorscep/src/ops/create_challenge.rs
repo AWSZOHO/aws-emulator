@@ -363,18 +363,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `ResourceNotFoundException`, which is also what a well-formed ARN that was never created
 /// answers.
 ///
-/// The error is the one this service words an unresolvable REFERENCE with
-/// ([`crate::state::reference_not_found`]): the supplied ARN as `ResourceId`, and the request
-/// member that carried it opening the sentence — this operation names its connector reference
-/// `ConnectorArn`, so that is the word the `Message` opens with. The call is not addressed AT
-/// that connector: the resource it is about is the challenge it would have minted, and what
-/// resolved to nothing is one of its inputs. `ResourceType`, the value a client branches on,
-/// carries that same word, so the sentence and the field say one thing. A READ handed the SAME
-/// ARN is addressed at the connector, so both its sentence and its field name that resource's
-/// KIND instead ([`crate::state::resource_not_found`]).
+/// The missing resource is a CONNECTOR of this service, so the refusal reports that resource's
+/// kind ([`crate::state::resource_not_found`]): the supplied ARN as `ResourceId`, and
+/// `Connector` — the word `ResourceType`'s own doc states for this service's connectors — both
+/// opening the sentence and carried as the value a client branches on. That the ARN arrived as a
+/// reference in this call's body rather than in a read's path changes nothing about what was not
+/// found, so a read handed the SAME ARN is answered with the same word
+/// (`get_connector.rs`): one missing connector, one resource type.
 fn not_found(connector_arn: &str) -> CreateChallengeError {
-    CreateChallengeErrorModeled::ResourceNotFoundException(crate::state::reference_not_found(
-        crate::state::InputMember::ConnectorArn,
+    CreateChallengeErrorModeled::ResourceNotFoundException(crate::state::resource_not_found(
+        crate::state::ResourceKind::Connector,
         connector_arn,
     ))
     .into()

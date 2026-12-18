@@ -10,8 +10,8 @@
 //! identifies it by ARN answers as though it did not exist — a read with
 //! `ResourceNotFoundException` (HTTP 404) carrying that ARN as `ResourceId` and the kind of
 //! resource it was asked about as `ResourceType`, a create handed that ARN as a reference
-//! with that same 404, discriminating on that same kind while its sentence names the request
-//! member it arrived in, a tagging call with the
+//! with that same 404, naming that same kind in its sentence and in that field, the missing
+//! resource being that same connector, a tagging call with the
 //! tagging layer's
 //! own not-found refusal, a delete with the accepted no-op its 202 output is — and writes
 //! nothing.
@@ -33,15 +33,10 @@ use service_com_amazonaws_pcaconnectorscep_pcaconnectorscep::state;
 /// The canonical emulator account id every ARN of this service carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The `ResourceType` each of this service's two resource kinds is reported as by a call
-/// ADDRESSED AT one, taken from the service's own vocabulary rather than respelled here.
+/// The `ResourceType` each of this service's two resource kinds is reported as by a refusal
+/// about one, taken from the service's own vocabulary rather than respelled here.
 const RESOURCE_TYPE_CONNECTOR: &str = state::RESOURCE_TYPE_CONNECTOR;
 const RESOURCE_TYPE_CHALLENGE: &str = state::RESOURCE_TYPE_CHALLENGE;
-
-/// The member `CreateChallenge` carries its connector REFERENCE in, which is what that
-/// create's 404 reports: the call is not addressed at the connector, so it names the
-/// parameter of its own request that resolves nowhere.
-const CONNECTOR_REFERENCE_MEMBER: &str = state::MEMBER_CONNECTOR_ARN;
 
 /// The status a settled connector reports.
 const STATUS_ACTIVE: &str = state::STATUS_ACTIVE;
@@ -435,17 +430,17 @@ async fn every_operation_refuses_an_arn_of_another_region() {
             case,
             "CreateChallenge",
             &connector_arn,
-            CONNECTOR_REFERENCE_MEMBER,
+            RESOURCE_TYPE_CONNECTOR,
         );
-        // The create was handed that ARN as a REFERENCE, so both its sentence and the value
-        // it discriminates on name the member it arrived in, where the reads above name the
-        // kind they were asked about.
+        // The create was handed that ARN as a REFERENCE, and the reads above were addressed at
+        // it: the missing resource is the same connector either way, so both the sentence and
+        // the value a client branches on name that resource's KIND.
         assert!(
             refused_create
                 .message()
-                .starts_with(&format!("{CONNECTOR_REFERENCE_MEMBER} was not found: ")),
-            "case {case:?} on CreateChallenge: expected the sentence to name the member the \
-             reference arrived in, got {:?}",
+                .starts_with(&format!("{RESOURCE_TYPE_CONNECTOR} was not found: ")),
+            "case {case:?} on CreateChallenge: expected the sentence to name the type of the \
+             resource that was not found, got {:?}",
             refused_create.message()
         );
         harness::assert_tagging_not_found(

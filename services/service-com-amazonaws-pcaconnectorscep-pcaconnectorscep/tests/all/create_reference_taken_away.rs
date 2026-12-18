@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A create's unresolvable-reference refusal names the request MEMBER, whatever made that
-//! reference unresolvable.
+//! A create's unresolvable-reference refusal names the TYPE of the resource that is missing,
+//! whatever made that reference unresolvable.
 //!
 //! The rule: a create of this service that cannot resolve a reference one of its OTHER members
 //! carried answers the modelled 404 `ResourceNotFoundException` (smithy_query: operations
-//! CreateConnector, CreateChallenge) naming that member — the same word opening the `Message`
-//! and carried as `ResourceType` — over the ARN the request supplied as `ResourceId`. The
-//! resource the call is ABOUT is the one it would have created, so what the refusal reports is
-//! the parameter of the caller's own request that named nothing; a call addressed AT one of
-//! this service's resources names the resource KIND instead.
+//! CreateConnector, CreateChallenge) naming the resource type of the resource the reference
+//! identifies — the same word opening the `Message` and carried as `ResourceType` — over the ARN
+//! the request supplied as `ResourceId`. A connector this service holds nothing under is one of
+//! its own kinds, the same word a call addressed AT that connector reports; a certificate
+//! authority Amazon Web Services Private CA holds nothing under is that service's resource, so
+//! the word is its own resource type. Neither is the name of the request member the ARN arrived
+//! in: the field is a resource type, and a parameter name is not one.
 //!
-//! Which word a create reports therefore follows from the standpoint alone and NOT from how the
-//! reference came to resolve to nothing. The rows here span that: a reference nothing was ever
-//! created under, one named beside records the store does hold, and — the case no other suite
-//! covers — a reference that RESOLVED for the very same request a moment earlier and was then
-//! taken away through the owning service's own front door: a private certificate authority
+//! Which word a create reports therefore follows from WHICH resource is missing and NOT from how
+//! the reference came to resolve to nothing. The rows here span that: a reference nothing was
+//! ever created under, one named beside records the store does hold, and — the case no other
+//! suite covers — a reference that RESOLVED for the very same request a moment earlier and was
+//! then taken away through the owning service's own front door: a private certificate authority
 //! permanently deleted in Amazon Web Services Private CA, and a connector deleted here and torn
 //! down. A reference is resolved on every call, so the second call of the identical request is
 //! refused where the first succeeded — and both halves of that pair are asserted, so no row can
@@ -39,19 +41,24 @@ const OTHER_REGION: &str = "ap-southeast-2";
 /// The canonical emulator account id every ARN of this service carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The two resource KINDS a call ADDRESSED AT a resource of this service reports, spelled from
-/// the member's own documentation (smithy_query: doc shape ResourceNotFoundException member
-/// ResourceType — "The resource type, which can be either `Connector` or `Challenge`") rather
-/// than read back out of the service, so a change to either side is a failure rather than a
-/// tautology.
+/// The two resource KINDS of this service, spelled from the member's own documentation
+/// (smithy_query: doc shape ResourceNotFoundException member ResourceType — "The resource type,
+/// which can be either `Connector` or `Challenge`") rather than read back out of the service, so
+/// a change to either side is a failure rather than a tautology.
 const KIND_CONNECTOR: &str = "Connector";
 const KIND_CHALLENGE: &str = "Challenge";
 const KINDS: &[&str] = &[KIND_CONNECTOR, KIND_CHALLENGE];
 
+/// The resource type of a certificate authority, as Amazon Web Services Private CA's own ARNs
+/// spell it (`arn:<partition>:acm-pca:<region>:<account>:certificate-authority/<id>`).
+const TYPE_CERTIFICATE_AUTHORITY: &str = "CertificateAuthority";
+
 /// The request members that carry the reference each create resolves, as the model spells them
-/// (smithy_query: operations CreateConnector, CreateChallenge).
+/// (smithy_query: operations CreateConnector, CreateChallenge). They are parameter names, so no
+/// refusal may report one as a resource type.
 const MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = "CertificateAuthorityArn";
 const MEMBER_CONNECTOR_ARN: &str = "ConnectorArn";
+const MEMBER_NAMES: &[&str] = &[MEMBER_CERTIFICATE_AUTHORITY_ARN, MEMBER_CONNECTOR_ARN];
 
 /// The sentence the rule requires, spelled here independently of the service's own helper.
 fn expected_message(word: &str, resource_id: &str) -> String {
@@ -142,22 +149,22 @@ async fn connector_count(router: &MultiServiceRouter, region: &str, case: &str) 
 }
 
 /// Assert `answer` is the refusal a create answers an unresolvable reference with: the modelled
-/// 404, the supplied ARN as `ResourceId`, and the request `member` that carried it both opening
-/// the sentence and carried as `ResourceType` — never one of the resource KINDS, which is what a
-/// call addressed AT a resource reports.
-fn assert_reference_not_found(answer: &Answer, case: &str, member: &str, arn: &str) {
+/// 404, the supplied ARN as `ResourceId`, and the resource `type` of the resource that ARN
+/// identifies both opening the sentence and carried as `ResourceType` — never the name of the
+/// request member the ARN arrived in, which is no resource type.
+fn assert_reference_not_found(answer: &Answer, case: &str, resource_type: &str, arn: &str) {
     assert_eq!(
         (answer.status, answer.error_type.as_str()),
         (404, "ResourceNotFoundException"),
-        "case {case:?}: expected the modelled 404 for the unresolvable {member} {arn:?}, got {} \
-         / {:?}",
+        "case {case:?}: expected the modelled 404 for the unresolvable {resource_type} {arn:?}, \
+         got {} / {:?}",
         answer.status,
         answer.body
     );
     assert_eq!(
         answer.message(),
-        expected_message(member, arn),
-        "case {case:?}: expected the not-found sentence naming {member:?}, got {:?}",
+        expected_message(resource_type, arn),
+        "case {case:?}: expected the not-found sentence naming {resource_type:?}, got {:?}",
         answer.message()
     );
     assert_eq!(
@@ -165,16 +172,16 @@ fn assert_reference_not_found(answer: &Answer, case: &str, member: &str, arn: &s
             answer.body["ResourceId"].as_str(),
             answer.body["ResourceType"].as_str()
         ),
-        (Some(arn), Some(member)),
-        "case {case:?}: the refusal must carry the supplied ARN and the member that carried it, \
-         got {:?}",
+        (Some(arn), Some(resource_type)),
+        "case {case:?}: the refusal must carry the supplied ARN and the type of the resource it \
+         identifies, got {:?}",
         answer.body
     );
-    let resource_type = answer.text("ResourceType");
+    let reported = answer.text("ResourceType");
     assert!(
-        !KINDS.contains(&resource_type.as_str()),
-        "case {case:?}: a create reports the member its reference arrived in, not one of the \
-         resource kinds {KINDS:?}, got {resource_type:?}"
+        !MEMBER_NAMES.contains(&reported.as_str()),
+        "case {case:?}: a create reports the type of the resource that was not found, not the \
+         request member its ARN arrived in ({MEMBER_NAMES:?}), got {reported:?}"
     );
 }
 
@@ -212,12 +219,12 @@ async fn assert_read_reports_the_kind(
     );
 }
 
-/// `CreateConnector` handed a `CertificateAuthorityArn` Private CA holds nothing under names
-/// that member — whether nothing was ever created under the ARN, other CAs are held beside it,
-/// or the CA it names was created, served this very request, and was then permanently deleted
-/// through Private CA's own front door.
+/// `CreateConnector` handed a `CertificateAuthorityArn` Private CA holds nothing under names the
+/// certificate authority's own resource type — whether nothing was ever created under the ARN,
+/// other CAs are held beside it, or the CA it names was created, served this very request, and
+/// was then permanently deleted through Private CA's own front door.
 #[tokio::test]
-async fn create_connector_names_its_ca_member_however_the_reference_stopped_resolving() {
+async fn create_connector_names_the_missing_ca_however_the_reference_stopped_resolving() {
     // Rows differ along how the reference came to resolve to nothing, the Region the call is
     // signed for, and the CA id — never created, named beside a CA that IS held, and taken away
     // after it served the same request.
@@ -273,7 +280,13 @@ async fn create_connector_names_its_ca_member_however_the_reference_stopped_reso
             json!({ MEMBER_CERTIFICATE_AUTHORITY_ARN: arn }),
         )
         .await;
-        assert_reference_not_found(&refused, case, MEMBER_CERTIFICATE_AUTHORITY_ARN, &arn);
+        assert_reference_not_found(&refused, case, TYPE_CERTIFICATE_AUTHORITY, &arn);
+        assert!(
+            !KINDS.contains(&refused.text("ResourceType").as_str()),
+            "case {case:?}: the missing resource is Private CA's, so the refusal reports no kind \
+             of this service ({KINDS:?}), got {:?}",
+            refused.body
+        );
 
         // The refusal admitted nothing: this Region holds exactly the connectors it held
         // before the refused call, the one the taken-away CA served included.
@@ -302,11 +315,11 @@ async fn create_connector_names_its_ca_member_however_the_reference_stopped_reso
 }
 
 /// `CreateChallenge` handed a `ConnectorArn` this Region holds no connector under names that
-/// member — whether nothing was ever created under the ARN, other connectors are held beside
-/// it, or the connector it names minted a challenge for this very request and was then deleted
-/// and torn down. The reads addressed at that same ARN keep the resource KIND.
+/// connector's KIND — whether nothing was ever created under the ARN, other connectors are held
+/// beside it, or the connector it names minted a challenge for this very request and was then
+/// deleted and torn down. The reads addressed at that same ARN report the same word.
 #[tokio::test]
-async fn create_challenge_names_its_connector_member_however_the_reference_stopped_resolving() {
+async fn create_challenge_names_the_missing_connector_however_the_reference_stopped_resolving() {
     for (case, region, torn_down, connector_id) in [
         (
             "a connector of this Region that was never created",
@@ -368,15 +381,15 @@ async fn create_challenge_names_its_connector_member_however_the_reference_stopp
         };
 
         let refused = create_challenge(&router, region, &arn).await;
-        assert_reference_not_found(&refused, case, MEMBER_CONNECTOR_ARN, &arn);
+        assert_reference_not_found(&refused, case, KIND_CONNECTOR, &arn);
 
         // The same ARN, in the same store, handed to the call that IS addressed at that
-        // connector: it reports the KIND where the create reported the member.
+        // connector: one missing connector, so one resource type, however it was reached.
         assert_read_reports_the_kind(&router, region, case, &arn).await;
-        assert_ne!(
+        assert_eq!(
             refused.body["ResourceType"],
             json!(KIND_CONNECTOR),
-            "case {case:?}: the create must not report the kind the read reports, got {:?}",
+            "case {case:?}: the create must report the same kind the read reports, got {:?}",
             refused.body
         );
 
