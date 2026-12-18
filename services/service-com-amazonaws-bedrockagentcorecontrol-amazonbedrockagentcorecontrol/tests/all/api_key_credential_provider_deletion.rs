@@ -18,8 +18,10 @@
 //! provider carries no status, so the removal is immediate: every later read of that `name` is
 //! the modelled `ResourceNotFoundException` (HTTP 404) whose message names the name the
 //! request carried, and the name is free for a new provider. The delete reaches only the ONE
-//! provider it names — the account's other providers, and the Secrets Manager secret behind
-//! each provider's key, are left exactly as they were.
+//! provider it names — the account's other providers, and the Secrets Manager secret an
+//! `EXTERNAL` provider merely references, are left exactly as they were. What becomes of the
+//! secret the vault MINTED for the deleted provider is the sibling suite
+//! `credential_provider_minted_secret_retirement.rs`'s rule.
 //!
 //! The rows differ along what the rule generalises over: whether the account holds a provider
 //! under the name at all, where the key lives (`MANAGED`, named and implied, and `EXTERNAL`),
@@ -433,11 +435,11 @@ async fn a_deleted_api_key_credential_provider_stops_resolving() {
 }
 
 /// A delete retires the ONE provider it names: the account's other providers stay readable,
-/// and the secret a provider's key lives in — the caller's own for an `EXTERNAL` provider,
-/// the one the service manages for a `MANAGED` one — is left exactly as it was, so a later
-/// create of a provider under the retired name reports the key its own create stored.
+/// the secret an `EXTERNAL` provider references is the caller's own and is left exactly as it
+/// was, and a later create of a provider under the retired name reports the key its own create
+/// stored.
 #[tokio::test]
-async fn deleting_a_provider_leaves_the_other_providers_and_their_secrets_alone() {
+async fn deleting_a_provider_leaves_the_other_providers_and_the_callers_own_secret_alone() {
     let emulator = Emulator::new();
 
     // A managed provider: the create put the key into a secret of the service's own.

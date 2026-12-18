@@ -138,7 +138,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteApiKeyCredentialProviderErrorModeled::InternalServerException(
                 InternalServerException {
@@ -160,17 +159,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The model gives the provider no status to report, so the record goes
         // NOW rather than after a span: the very next read resolves nothing.
         //
-        // The Secrets Manager secret the key lives in is NOT deleted here. For an
-        // `EXTERNAL` provider it is the CALLER's own secret, which this service
-        // never wrote to; for a `MANAGED` one it is the secret the create stores
-        // the key in under a name derived from the provider, which a later create
-        // of a provider of the same name writes the new key into
-        // (`crate::state::store_managed_secret`) — so the key a provider reports
-        // is always the one its own create stored, and no stale key can be read
-        // through a provider.
+        // WHAT BECOMES OF THE KEY. Deleting the provider ends the credential the
+        // VAULT minted with it: a `MANAGED` provider's key lives in a secret this
+        // service created and manages for that provider, so that secret is
+        // scheduled for deletion in Secrets Manager
+        // (`crate::state::retire_minted_secrets`) and the key is no longer
+        // retrievable through it. An `EXTERNAL` provider's secret is the CALLER's
+        // own, which this service never wrote to, so it is left exactly as it was.
+        // The retirement goes first and the record second: a retirement that could
+        // not be made leaves the provider in place, so the caller's retry retires
+        // the secret rather than leaving a live credential behind a provider that
+        // is already gone.
+        let minted = {
+            let store = state.lock();
+            store
+                .api_key_credential_providers
+                .get(&input.name)
+                .map(|record| record.secret.minted_secret_arns())
+                .unwrap_or_default()
+        };
+        crate::state::retire_minted_secrets(
+            &*self.engine,
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            crate::state::DEFAULT_TOKEN_VAULT_ID,
+            &minted,
+        )
+        .await
+        .map_err(|problem| secret_not_retired(problem, &input.name))?;
+
         let mut store = state.lock();
         store.api_key_credential_providers.remove(&input.name);
 
         Ok(DeleteApiKeyCredentialProviderOutput {})
     }
+}
+
+/// How this delete answers when the secret the vault minted for the provider
+/// could not be scheduled for deletion: this emulator's own in-process Secrets
+/// Manager did not serve the call, which is a server failure rather than a
+/// statement about the request, so nothing is removed and the modelled 500 is
+/// what the caller sees.
+fn secret_not_retired(
+    problem: crate::state::ApiKeySecretProblem,
+    provider: &str,
+) -> DeleteApiKeyCredentialProviderError {
+    ::tracing::warn!(
+        %provider,
+        detail = ?problem,
+        "the secret the token vault minted for this API key credential provider could not be \
+         scheduled for deletion, so the provider was not removed",
+    );
+    DeleteApiKeyCredentialProviderErrorModeled::InternalServerException(InternalServerException {
+        message: Some(
+            "the API key's secret could not be scheduled for deletion in Secrets Manager"
+                .to_string(),
+        ),
+    })
+    .into()
 }

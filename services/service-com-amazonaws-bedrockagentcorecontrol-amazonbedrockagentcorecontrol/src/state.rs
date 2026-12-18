@@ -1689,6 +1689,12 @@ pub mod api_key_credential_providers;
 /// whose call it is, which is what lets this service write the secrets it manages
 /// in the namespace Secrets Manager reserves for them.
 pub mod service_principal_call;
+/// What becomes of a credential provider's secrets when the provider is deleted:
+/// which of them the token vault minted for it, and how those are scheduled for
+/// deletion in Secrets Manager while a secret the provider only referenced is
+/// left alone. Re-exported, so a handler names `crate::state::…` for it exactly
+/// as it does for the provider records themselves.
+pub mod credential_provider_secret_retirement;
 /// Synchronizing a gateway target's tool definitions: which targets have any to
 /// fetch, how one that has none is refused, and the envelope the
 /// synchronization reports a target in. Re-exported, so a handler names
@@ -1848,6 +1854,7 @@ pub use agent_runtime_code::*;
 pub use harness_updates::*;
 pub use memory_stream_delivery::*;
 pub use api_key_credential_providers::*;
+pub use credential_provider_secret_retirement::*;
 pub use capacity_providers::*;
 pub use consent_portals::*;
 pub use datasets::*;

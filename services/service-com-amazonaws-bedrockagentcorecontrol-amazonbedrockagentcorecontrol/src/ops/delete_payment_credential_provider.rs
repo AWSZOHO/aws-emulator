@@ -148,7 +148,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeletePaymentCredentialProviderErrorModeled::InternalServerException(
                 InternalServerException {
@@ -156,18 +155,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
-        let mut store = state.lock();
+
+        // WHAT BECOMES OF THE CREDENTIALS. This operation "deletes a payment
+        // credential provider and its associated stored credentials"
+        // (`smithy_query(query="doc",shape="DeletePaymentCredentialProvider")`),
+        // so every secret the token vault MINTED for the provider — one per
+        // credential the vendor needs whose secret the service manages — is
+        // scheduled for deletion in Secrets Manager
+        // (`crate::state::retire_minted_secrets`), while a secret the
+        // configuration only REFERENCED is the caller's own and is left exactly
+        // as it was. The retirement goes first and the record second: a
+        // retirement that could not be made leaves the provider in place, so the
+        // caller's retry retires the secrets rather than leaving live credentials
+        // behind a provider that is already gone.
+        let minted = {
+            let store = state.lock();
+            store
+                .payment_credential_providers
+                .get(&input.name)
+                .map(|record| record.configuration.minted_secret_arns())
+                .unwrap_or_default()
+        };
+        crate::state::retire_minted_secrets(
+            &*self.engine,
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            crate::state::DEFAULT_TOKEN_VAULT_ID,
+            &minted,
+        )
+        .await
+        .map_err(|problem| secrets_not_retired(problem.into(), &input.name))?;
 
         // The provider is gone when this returns, whether this call is what
         // removed it or an earlier one did: the removal is the whole effect, and
         // a name that carries no provider is already in the state asked for.
-        //
-        // The Secrets Manager secret a `MANAGED` credential of the provider lives
-        // in is NOT destroyed with it: the secret belongs to the caller's
-        // account, this operation says nothing about it, and a create under the
-        // same name later puts its own value into that secret as a new version.
+        let mut store = state.lock();
         store.payment_credential_providers.remove(&input.name);
 
         Ok(DeletePaymentCredentialProviderOutput {})
     }
+}
+
+/// How this delete answers when a secret the vault minted for the provider could
+/// not be scheduled for deletion: this emulator's own in-process Secrets Manager
+/// did not serve the call, which is a server failure rather than a statement
+/// about the request, so nothing is removed and the modelled 500 is what the
+/// caller sees.
+fn secrets_not_retired(
+    problem: crate::state::PaymentSecretProblem,
+    provider: &str,
+) -> DeletePaymentCredentialProviderError {
+    ::tracing::warn!(
+        %provider,
+        detail = ?problem,
+        "a secret the token vault minted for this payment credential provider could not be \
+         scheduled for deletion, so the provider was not removed",
+    );
+    DeletePaymentCredentialProviderErrorModeled::InternalServerException(InternalServerException {
+        message: Some(
+            "the provider's stored credentials could not be scheduled for deletion in Secrets \
+             Manager"
+                .to_string(),
+        ),
+    })
+    .into()
 }

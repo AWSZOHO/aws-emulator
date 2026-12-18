@@ -141,14 +141,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Nothing of the request beyond its members decides this delete: whether the
-        // caller may perform the action at all is decided for every route of this
-        // plane in `crate::service::authorization`, before the framework's walk
-        // deserializes an input, which is where the modelled `UnauthorizedException`
-        // and `AccessDeniedException` come from. A provider is addressed by `name`
-        // rather than by a region-bearing ARN, so this handler reads no region off
-        // the request either.
-        let _ = ctx;
+        // Whether the caller may perform the action at all is decided for every route
+        // of this plane in `crate::service::authorization`, before the framework's
+        // walk deserializes an input, which is where the modelled
+        // `UnauthorizedException` and `AccessDeniedException` come from. What this
+        // handler reads off the request beyond its members is the Region the call was
+        // signed for, which is the Region the secret the vault minted for the
+        // provider is retired in.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteOauth2CredentialProviderErrorModeled::InternalServerException(
                 InternalServerException {
@@ -165,13 +164,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // NOW rather than after a span: the very next read and the very next listing
         // resolve nothing under that name, and the name is free for a new provider.
         //
-        // The Secrets Manager secret the client secret lives in is NOT deleted here,
-        // on the same rule as the API key provider beside it
-        // (`DeleteApiKeyCredentialProvider`): for an `EXTERNAL` provider it is the
-        // CALLER's own secret, which this service never wrote to, and for a
-        // `MANAGED` one it is the secret named for the provider that a later create
-        // of that name writes ITS client secret into — so a provider always reports
-        // the secret its own create stored, and no stale secret is read through one.
+        // WHAT BECOMES OF THE CLIENT SECRET. Deleting the provider ends the
+        // credential the VAULT minted with it, on the rule the API key provider
+        // beside it follows (`DeleteApiKeyCredentialProvider`): a `MANAGED`
+        // provider's client secret lives in a secret this service created and
+        // manages for that provider, so that secret is scheduled for deletion in
+        // Secrets Manager (`crate::state::retire_minted_secrets`), while an
+        // `EXTERNAL` provider's secret is the CALLER's own and is left exactly as
+        // it was. The retirement goes first and the record second: a retirement
+        // that could not be made leaves the provider in place, so the caller's
+        // retry retires the secret rather than leaving a live credential behind a
+        // provider that is already gone.
+        let minted = {
+            let store = state.lock();
+            let Some(record) = store.oauth2_credential_providers.get(&input.name) else {
+                return Err(
+                    DeleteOauth2CredentialProviderErrorModeled::ResourceNotFoundException(
+                        crate::state::oauth2_credential_provider_not_found(),
+                    )
+                    .into(),
+                );
+            };
+            record.client_secret.minted_secret_arns()
+        };
+        crate::state::retire_minted_secrets(
+            &*self.engine,
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            crate::state::DEFAULT_TOKEN_VAULT_ID,
+            &minted,
+        )
+        .await
+        .map_err(|problem| secret_not_retired(problem, &input.name))?;
+
         let mut store = state.lock();
         store
             .oauth2_credential_providers
@@ -184,4 +209,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DeleteOauth2CredentialProviderOutput {})
     }
+}
+
+/// How this delete answers when the secret the vault minted for the provider
+/// could not be scheduled for deletion: this emulator's own in-process Secrets
+/// Manager did not serve the call, which is a server failure rather than a
+/// statement about the request, so nothing is removed and the modelled 500 is
+/// what the caller sees.
+fn secret_not_retired(
+    problem: crate::state::ApiKeySecretProblem,
+    provider: &str,
+) -> DeleteOauth2CredentialProviderError {
+    ::tracing::warn!(
+        %provider,
+        detail = ?problem,
+        "the secret the token vault minted for this OAuth2 credential provider could not be \
+         scheduled for deletion, so the provider was not removed",
+    );
+    DeleteOauth2CredentialProviderErrorModeled::InternalServerException(InternalServerException {
+        message: Some(
+            "the client secret could not be scheduled for deletion in Secrets Manager".to_string(),
+        ),
+    })
+    .into()
 }

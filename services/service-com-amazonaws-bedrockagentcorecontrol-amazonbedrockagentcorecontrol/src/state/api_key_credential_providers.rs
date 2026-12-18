@@ -617,21 +617,56 @@ pub(crate) async fn store_managed_secret<
                 .as_service_error()
                 .is_some_and(|service| service.is_resource_exists_exception()) =>
         {
-            let put = client
-                .put_secret_value()
+            put_managed_secret_value(&client, name, value).await
+        }
+        // The one other way this name can be taken is by this service's OWN
+        // secret under a deletion a previous provider of the name had scheduled
+        // for it
+        // ([`super::credential_provider_secret_retirement::retire_minted_secrets`]):
+        // Secrets Manager refuses a create naming a secret scheduled for
+        // deletion rather than reporting the name as merely taken. The schedule
+        // is this service's own to lift, so the secret is taken back out of it
+        // and the new value put into it — which is what makes the provider's
+        // name reusable, and leaves the provider reporting the secret ITS own
+        // create stored.
+        Err(error)
+            if error
+                .as_service_error()
+                .is_some_and(|service| service.is_invalid_request_exception()) =>
+        {
+            client
+                .restore_secret()
                 .secret_id(name)
-                .secret_string(value)
                 .send()
                 .await
                 .map_err(|error| {
                     unavailable(::aws_smithy_types::error::display::DisplayErrorContext(&error))
                 })?;
-            arn_of(put.arn, "PutSecretValue")
+            put_managed_secret_value(&client, name, value).await
         }
         Err(error) => Err(unavailable(
             ::aws_smithy_types::error::display::DisplayErrorContext(&error),
         )),
     }
+}
+
+/// Put `value` into the secret already standing under `name` as a new version,
+/// and report the ARN Secrets Manager answered with.
+async fn put_managed_secret_value(
+    client: &::aws_sdk_secretsmanager::Client,
+    name: &str,
+    value: &str,
+) -> Result<String, ApiKeySecretProblem> {
+    let put = client
+        .put_secret_value()
+        .secret_id(name)
+        .secret_string(value)
+        .send()
+        .await
+        .map_err(|error| {
+            unavailable(::aws_smithy_types::error::display::DisplayErrorContext(&error))
+        })?;
+    arn_of(put.arn, "PutSecretValue")
 }
 
 /// The ARN of the secret an `EXTERNAL` credential provider references, as
