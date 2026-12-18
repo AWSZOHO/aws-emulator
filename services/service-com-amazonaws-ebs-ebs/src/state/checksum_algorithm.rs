@@ -40,15 +40,7 @@ pub const CHECKSUM_ALGORITHM_PATTERN: &str = "^[A-Za-z0-9]+$";
 /// takes it off the generated member schemas of both operations that carry the member. The
 /// value set its enum declares is not part of it: the operation that refuses an out-of-set
 /// value by that modelled constraint adds the clause to its own walk.
-static CHECKSUM_ALGORITHM_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
-    let mut traits = TraitMap::new();
-    traits.insert(Box::new(PatternTrait::new(CHECKSUM_ALGORITHM_PATTERN)));
-    traits.insert(Box::new(LengthTrait::new(
-        Some(CHECKSUM_ALGORITHM_LENGTH.0),
-        Some(CHECKSUM_ALGORITHM_LENGTH.1),
-    )));
-    traits
-});
+static CHECKSUM_ALGORITHM_TRAITS: LazyLock<TraitMap> = LazyLock::new(declared_form);
 
 /// `ChecksumAlgorithm` as a MEMBER schema carrying [`CHECKSUM_ALGORITHM_TRAITS`], so the
 /// check is the framework's walk rather than a handler's own: the violation it reports —
@@ -71,13 +63,12 @@ pub static CHECKSUM_ALGORITHM_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
 
 /// The FORM above PLUS the value set the modelled `ChecksumAlgorithm` enum declares, read
 /// from the generated set rather than spelled again here.
+///
+/// The form is not spelled again either: this map STARTS from [`declared_form`], the one
+/// place the member's form is written, and adds the one clause that is this schema's whole
+/// difference from the form-only one.
 static CHECKSUM_ALGORITHM_VALUE_SET_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
-    let mut traits = TraitMap::new();
-    traits.insert(Box::new(PatternTrait::new(CHECKSUM_ALGORITHM_PATTERN)));
-    traits.insert(Box::new(LengthTrait::new(
-        Some(CHECKSUM_ALGORITHM_LENGTH.0),
-        Some(CHECKSUM_ALGORITHM_LENGTH.1),
-    )));
+    let mut traits = declared_form();
     traits.insert(Box::new(EnumTrait::new(CHECKSUM_ALGORITHM_VALUES)));
     traits
 });
@@ -92,6 +83,20 @@ static CHECKSUM_ALGORITHM_VALUE_SET_TRAITS: LazyLock<TraitMap> = LazyLock::new(|
 /// ([`CHECKSUM_ALGORITHM_SCHEMA`]), and neither operation restates a constraint.
 pub static CHECKSUM_ALGORITHM_WITH_VALUE_SET_SCHEMA: LazyLock<Schema> =
     LazyLock::new(|| member_schema(&CHECKSUM_ALGORITHM_VALUE_SET_TRAITS));
+
+/// The member's declared FORM in the framework's own representation, built here and nowhere
+/// else: both maps above start from this call, so a trait the form gains or loses is gained
+/// or lost by every operation that reads the member, and the two can state no different
+/// clause for one value.
+fn declared_form() -> TraitMap {
+    let mut traits = TraitMap::new();
+    traits.insert(Box::new(PatternTrait::new(CHECKSUM_ALGORITHM_PATTERN)));
+    traits.insert(Box::new(LengthTrait::new(
+        Some(CHECKSUM_ALGORITHM_LENGTH.0),
+        Some(CHECKSUM_ALGORITHM_LENGTH.1),
+    )));
+    traits
+}
 
 /// The member schema both of the above are, carrying `traits`.
 fn member_schema(traits: &'static LazyLock<TraitMap>) -> Schema {
