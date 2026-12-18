@@ -16,7 +16,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_appconfig_amazonappconfig::state::{
-    CONFIGURATION_PROFILE_TYPES, FEATURE_FLAGS_PROFILE_TYPE, FREEFORM_PROFILE_TYPE,
+    CONFIGURATION_PROFILE_TYPES, FEATURE_FLAGS_PROFILE_TYPE,
+    FILTERABLE_CONFIGURATION_PROFILE_TYPES, FREEFORM_PROFILE_TYPE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -234,14 +235,20 @@ async fn a_created_profile_reports_its_type_on_every_document() {
             "case {case:?}: the summary must report Type {expected}, got {summary}"
         );
 
-        for wanted in CONFIGURATION_PROFILE_TYPES {
+        // The filter is only usable for the kinds this listing filters on; the kinds it
+        // refuses to filter on are asserted in `list_configuration_profiles`.
+        for wanted in CONFIGURATION_PROFILE_TYPES
+            .iter()
+            .copied()
+            .filter(|wanted| FILTERABLE_CONFIGURATION_PROFILE_TYPES.contains(wanted))
+        {
             let filtered = list_summaries(&router, &application, Some(wanted), case).await;
             let selected = filtered
                 .iter()
                 .any(|summary| summary.get("Id").and_then(Value::as_str) == Some(id.as_str()));
             assert_eq!(
                 selected,
-                *wanted == expected,
+                wanted == expected,
                 "case {case:?}: Type={wanted} must select {id} only when the profile is of that \
                  kind (it is {expected}), got {filtered:?}"
             );

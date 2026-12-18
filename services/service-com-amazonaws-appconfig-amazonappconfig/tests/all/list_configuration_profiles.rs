@@ -15,9 +15,12 @@
 //! 2. a listing reports exactly the profiles of the application it addresses;
 //! 3. `MaxResults` bounds a page and `NextToken` resumes after it, so a walk reports
 //!    every profile exactly once at any page size;
-//! 4. `Type` filters the listing to the profiles whose stored `Type` is that value;
+//! 4. `Type` filters the listing to the profiles whose stored `Type` is that value, for
+//!    the one kind this listing can filter on, and a filter naming any other kind is
+//!    refused 404 `ResourceNotFoundException` rather than ignored;
 //! 5. an application that does not exist is 404 `ResourceNotFoundException`, and a
-//!    `NextToken` this operation did not issue is 400 `BadRequestException`;
+//!    `NextToken` this operation did not issue is 400 `BadRequestException` stating the
+//!    fixed sentence this listing words that refusal in;
 //! 6. listing is a read: it changes nothing a later caller sees.
 
 use std::collections::BTreeSet;
@@ -35,6 +38,17 @@ use super::appconfig_workflow::{
 /// `AWS.Freeform`" —
 /// `smithy_query(query="doc",shape="ConfigurationProfileSummary",member="Type")`).
 const PROFILE_TYPES: [&str; 2] = ["AWS.AppConfig.FeatureFlags", "AWS.Freeform"];
+
+/// The `Type` values this listing can answer a FILTERED page for, hand-written here from
+/// AppConfig's own documented example of the filter (`list-configuration-profiles` with
+/// `--type AWS.AppConfig.FeatureFlags`) rather than read from the crate, so a service that
+/// widened or narrowed the set fails on this table.
+const FILTERABLE_PROFILE_TYPES: [&str; 1] = ["AWS.AppConfig.FeatureFlags"];
+
+/// The sentence this listing refuses a `NextToken` it cannot resume with, hand-written
+/// here from AppConfig's own refusal rather than read from the crate, so a service that
+/// re-words it — or that fills any part of it in from the request — fails on this table.
+const UNRESUMABLE_NEXT_TOKEN_MESSAGE: &str = "Bad 'NextToken'.";
 
 /// The published bounds of `MaxResults` on this operation (`range 1..50`,
 /// `smithy_query(query="operation",operation="ListConfigurationProfiles")`).
@@ -412,7 +426,8 @@ async fn a_max_results_past_the_published_bounds_is_refused() {
     }
 }
 
-/// RULE 4: `Type` filters the listing to the profiles whose stored `Type` is that value.
+/// RULE 4: `Type` filters the listing to the profiles whose stored `Type` is that value,
+/// for the one kind this listing filters on, and every other kind is refused.
 #[tokio::test]
 async fn the_type_filter_selects_the_profiles_of_that_type() {
     let router = router();
@@ -469,15 +484,26 @@ async fn the_type_filter_selects_the_profiles_of_that_type() {
     for (profile_type, expected) in &by_type {
         let case = format!("Type={profile_type}");
         let answer = list(&router, &application, &[("type", (*profile_type).to_string())]).await;
+        if !FILTERABLE_PROFILE_TYPES.contains(profile_type) {
+            // The kinds this listing does not filter on are the subject of the suite
+            // below; here it is enough that they are not answered as a filtered page.
+            assert_eq!(
+                answer.status,
+                404,
+                "case {case:?}: a kind this listing cannot filter on must be refused, got {} / {}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            continue;
+        }
         let page = items(&answer, &case);
         let reported: BTreeSet<String> = ids(&page, &case).into_iter().collect();
         assert_eq!(
             &reported, expected,
             "case {case:?}: expected {expected:?}, got {reported:?}"
         );
-        assert_eq!(
-            reported.contains(&untyped_id),
-            *profile_type == "AWS.Freeform",
+        assert!(
+            !reported.contains(&untyped_id),
             "case {case:?}: a profile created with no Type is freeform, got {reported:?}"
         );
         for summary in &page {
@@ -489,17 +515,7 @@ async fn the_type_filter_selects_the_profiles_of_that_type() {
         }
     }
 
-    // A `Type` the model's pattern accepts but no profile stores selects nothing, and a
-    // filter the request omits selects everything.
-    let case = "Type=AWS.Unused";
-    let answer = list(&router, &application, &[("type", "AWS.Unused".to_string())]).await;
-    let page = items(&answer, case);
-    assert!(
-        page.is_empty(),
-        "case {case:?}: expected no summaries, got {}",
-        answer.json()
-    );
-
+    // A filter the request omits is no filter at all: it selects every profile.
     let case = "no filter";
     let answer = list(&router, &application, &[]).await;
     let page = items(&answer, case);
@@ -510,6 +526,116 @@ async fn the_type_filter_selects_the_profiles_of_that_type() {
         expected,
         "case {case:?}: expected {expected} summaries, got {}",
         page.len()
+    );
+}
+
+/// RULE 4, the other side of the filter: a `Type` this listing cannot filter on is
+/// refused 404 `ResourceNotFoundException` naming the type as the resource — never
+/// answered as a filtered page.
+#[tokio::test]
+async fn a_type_this_listing_cannot_filter_on_is_refused() {
+    let router = router();
+    let application = create_application(&router, "unfilterable-type").await;
+
+    // Profiles of both documented kinds plus one that declared none, so a refusal below
+    // cannot be read as an application with nothing to filter.
+    let mut created: BTreeSet<String> = BTreeSet::new();
+    for profile_type in PROFILE_TYPES {
+        let profile = created_profile(
+            &router,
+            &application,
+            profile_type,
+            &json!({
+                "Name": format!("{profile_type}-only"),
+                "LocationUri": "hosted",
+                "Type": profile_type,
+            }),
+        )
+        .await;
+        created.insert(
+            profile
+                .get("Id")
+                .and_then(Value::as_str)
+                .expect("a created profile carries an Id")
+                .to_string(),
+        );
+    }
+    created.insert(create_profile(&router, &application, "untyped").await);
+
+    // Rows span what the rule generalises over: the documented kind that is not the
+    // filterable one, kinds the member's pattern accepts that no profile stores, the
+    // filterable value with its case changed, and values at the short and long ends of
+    // what the pattern admits.
+    let long_type = "A".repeat(64);
+    let cases: Vec<(&str, String)> = vec![
+        ("the freeform kind", "AWS.Freeform".to_string()),
+        (
+            "a kind in the AWS namespace that no profile stores",
+            "AWS.Unused".to_string(),
+        ),
+        (
+            "a kind outside the AWS namespace",
+            "Custom-Type.v2".to_string(),
+        ),
+        ("a single character", "x".to_string()),
+        (
+            "the filterable value in lower case",
+            "aws.appconfig.featureflags".to_string(),
+        ),
+        ("a long pattern-valid kind", long_type),
+        ("digits only", "2024".to_string()),
+    ];
+    for (case, wanted) in &cases {
+        let answer = list(&router, &application, &[("type", wanted.clone())]).await;
+        assert_eq!(
+            answer.status,
+            404,
+            "case {case:?}: expected 404 for Type={wanted}, got {} / {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert!(
+            answer.error_code().contains("ResourceNotFoundException"),
+            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            answer.error_code()
+        );
+        let expected = format!("Invalid type, cannot filter on type: {wanted}");
+        assert_eq!(
+            answer.string("Message").as_deref(),
+            Some(expected.as_str()),
+            "case {case:?}: expected message {expected:?}, got {:?}",
+            answer.string("Message")
+        );
+        assert_eq!(
+            answer.string("ResourceName").as_deref(),
+            Some("ConfigurationProfileType"),
+            "case {case:?}: the refused resource is the type, got {:?}",
+            answer.string("ResourceName")
+        );
+    }
+
+    // The positive control: the kind this listing DOES filter on is served, so the rows
+    // above are refused for the kind they named and not for the filter itself.
+    for profile_type in FILTERABLE_PROFILE_TYPES {
+        let case = format!("Type={profile_type}");
+        let answer = list(&router, &application, &[("type", profile_type.to_string())]).await;
+        let page = items(&answer, &case);
+        assert_eq!(
+            page.len(),
+            1,
+            "case {case:?}: expected the one profile of that kind, got {}",
+            answer.json()
+        );
+    }
+
+    // A refused filter is still a read: the unfiltered listing reports every profile.
+    let case = "every profile after the refusals";
+    let answer = list(&router, &application, &[]).await;
+    let page = items(&answer, case);
+    let reported: BTreeSet<String> = ids(&page, case).into_iter().collect();
+    assert_eq!(
+        reported, created,
+        "case {case:?}: expected {created:?}, got {reported:?}"
     );
 }
 
@@ -559,8 +685,10 @@ async fn listing_the_profiles_of_an_application_that_does_not_exist_is_not_found
     );
 }
 
-/// RULE 5b: a `NextToken` this operation did not issue is 400 `BadRequestException`,
-/// and one it did issue resumes the walk it was minted for.
+/// RULE 5b: a `NextToken` this operation did not issue is 400 `BadRequestException`
+/// stating the FIXED sentence this listing words that refusal in — the same sentence
+/// whatever was submitted, and never the submitted token — while one it did issue resumes
+/// the walk it was minted for.
 #[tokio::test]
 async fn a_next_token_this_operation_did_not_issue_is_a_bad_request() {
     let router = router();
@@ -586,7 +714,10 @@ async fn a_next_token_this_operation_did_not_issue_is_a_bad_request() {
 
     // Rows differ along HOW the token fails to be one this operation minted: not the
     // codec's alphabet at all, the right alphabet at the wrong length, the codec but
-    // not the payload shape, and the payload shape under another listing's name.
+    // not the payload shape, the payload shape under another listing's name, and a token
+    // at the published `NextToken` maximum (len 1..2048) — the size that shows the
+    // sentence carries no part of what was submitted.
+    let at_the_length_bound = "7".repeat(2048);
     let cases: Vec<(&str, String)> = vec![
         ("not hex at all", "not-a-token".to_string()),
         ("hex of an odd length", "abc".to_string()),
@@ -599,6 +730,7 @@ async fn a_next_token_this_operation_did_not_issue_is_a_bad_request() {
             "hex naming this listing with no key at all",
             hex::encode("ListConfigurationProfiles"),
         ),
+        ("a token at the NextToken maximum", at_the_length_bound),
     ];
     for (case, token) in &cases {
         let answer = list(&router, &application, &[("next_token", token.clone())]).await;
@@ -613,6 +745,17 @@ async fn a_next_token_this_operation_did_not_issue_is_a_bad_request() {
             answer.error_code().contains("BadRequestException"),
             "case {case:?}: expected BadRequestException, got {:?}",
             answer.error_code()
+        );
+        assert_eq!(
+            answer.string("Message").as_deref(),
+            Some(UNRESUMABLE_NEXT_TOKEN_MESSAGE),
+            "case {case:?}: expected message {UNRESUMABLE_NEXT_TOKEN_MESSAGE:?}, got {:?}",
+            answer.string("Message")
+        );
+        assert!(
+            !String::from_utf8_lossy(&answer.body).contains(token.as_str()),
+            "case {case:?}: the refusal must not reflect the submitted token, got {}",
+            String::from_utf8_lossy(&answer.body)
         );
     }
 }

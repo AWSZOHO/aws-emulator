@@ -6,7 +6,9 @@
 //! service's state: every summary member is the value the profile was created or
 //! updated with, never a value computed from the listing request. The listing is a
 //! REPORT — it writes nothing — ordered by profile id so that a `NextToken` walk is
-//! stable, cut into pages by [`crate::state::paginate`].
+//! stable, cut into pages by [`crate::state::paginate`]. A `Type` filter naming a kind
+//! this listing cannot filter on is refused rather than ignored, so no caller reads an
+//! unfiltered page as a filtered one.
 //!
 //! ## Shape of an operation
 //!
@@ -173,9 +175,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `Type` is "a filter based on the type of configurations that the configuration
-        // profile contains", so it selects the profiles whose stored `Type` is that
-        // value; a profile created without a `Type` is a freeform one (see
-        // `state::FREEFORM_PROFILE_TYPE`) and so matches that value.
+        // profile contains", and AppConfig can only answer a page filtered on a kind it
+        // indexes profiles by: a filter naming any other kind is refused rather than
+        // ignored, so a caller never reads an unfiltered page as a filtered one. See
+        // `state::FILTERABLE_CONFIGURATION_PROFILE_TYPES`.
+        if let Some(wanted) = input.r#type.as_deref().filter(|wanted| {
+            !crate::state::is_filterable_configuration_profile_type(wanted)
+        }) {
+            return Err(ListConfigurationProfilesErrorModeled::ResourceNotFoundException(
+                crate::state::configuration_profile_type_not_filterable_exception(wanted),
+            )
+            .into());
+        }
+
+        // A filter this listing can apply selects the profiles whose STORED `Type` is that
+        // value — the kind each profile was created as, read off the record rather than
+        // derived here.
         let mut ordered: Vec<(String, ConfigurationProfileSummary)> = application
             .profiles
             .values()

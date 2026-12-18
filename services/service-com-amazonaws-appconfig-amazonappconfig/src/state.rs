@@ -435,6 +435,23 @@ pub const FEATURE_FLAGS_PROFILE_TYPE: &str = "AWS.AppConfig.FeatureFlags";
 /// later read and every type-dependent rule sees the same kind.
 pub const FREEFORM_PROFILE_TYPE: &str = "AWS.Freeform";
 
+/// The configuration profile `Type` values the profile listing will FILTER on.
+///
+/// The listing's `Type` member is "a filter based on the type of configurations that the
+/// configuration profile contains", but AppConfig keeps a profile index by kind only for
+/// the feature-flag kind, so that is the only value it can answer a filtered page for: a
+/// filter naming any other kind — the freeform one included, which is the kind a profile
+/// that declared none is stored as — is refused rather than applied, and the refusal
+/// states [`configuration_profile_type_not_filterable`]. A `Type` the request leaves out
+/// is no filter at all and selects every profile.
+pub const FILTERABLE_CONFIGURATION_PROFILE_TYPES: &[&str] = &[FEATURE_FLAGS_PROFILE_TYPE];
+
+/// Whether the profile listing can answer a page filtered on `profile_type`; see
+/// [`FILTERABLE_CONFIGURATION_PROFILE_TYPES`].
+pub fn is_filterable_configuration_profile_type(profile_type: &str) -> bool {
+    FILTERABLE_CONFIGURATION_PROFILE_TYPES.contains(&profile_type)
+}
+
 /// This service's namespace in an ARN: the third colon-separated section of every ARN
 /// that addresses an AppConfig resource. An ARN naming any other service addresses no
 /// resource this service holds.
@@ -3327,6 +3344,37 @@ pub fn configuration_profile_not_found_exception(
     }
 }
 
+/// The `ResourceName` the profile listing names when the resource it could not resolve is
+/// the type INDEX the request asked to be filtered by rather than a stored resource: the
+/// member's target shape, not an id of anything the account holds.
+pub const CONFIGURATION_PROFILE_TYPE_RESOURCE: &str = "ConfigurationProfileType";
+
+/// `Message` for a profile listing asked to filter on a kind it cannot filter on.
+///
+/// The fixed clause names what went wrong with the filter, and the only variable part is
+/// the kind the request named, echoed as sent; see
+/// [`FILTERABLE_CONFIGURATION_PROFILE_TYPES`]. The kind is echoed through [`echoed`],
+/// because the member it comes from carries a pattern but no length bound, so the sentence
+/// stays bounded whatever a caller sends.
+pub fn configuration_profile_type_not_filterable(profile_type: &str) -> String {
+    format!(
+        "Invalid type, cannot filter on type: {}",
+        echoed(profile_type)
+    )
+}
+
+/// The whole `ResourceNotFoundException` the profile listing answers for a filter it
+/// cannot apply: the subject is the type index, so `ResourceName` is
+/// [`CONFIGURATION_PROFILE_TYPE_RESOURCE`] rather than any application or profile id.
+pub fn configuration_profile_type_not_filterable_exception(
+    profile_type: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(configuration_profile_type_not_filterable(profile_type)),
+        resource_name: Some(CONFIGURATION_PROFILE_TYPE_RESOURCE.to_string()),
+    }
+}
+
 /// `Message` for an experiment definition the named application does not hold.
 ///
 /// The experiment operations address both resources by an `Identifier` member — the
@@ -3772,17 +3820,12 @@ pub fn application_still_has_children(application_id: &str, children: &str) -> S
     )
 }
 
-/// `Message` for a `NextToken` the listing being called did not mint.
+/// `Message` for a `NextToken` the listing being called did not mint, when that listing
+/// states it as a template filled in from the request.
 ///
-/// AppConfig's template for a cursor it will not resume is built from the request: the
-/// fixed sentence `Invalid nextToken parameter ` — the member spelled as the paginated
-/// trait names it, in lowerCamel — followed by the token the call submitted, echoed as
-/// sent, and a full stop. The same sentence for every listing: one rule, so one wording.
-///
-/// [`paginate`] owns the cursor rule for every listing this service serves, so the
-/// sentence that reports a token it will not resume lives here beside it rather than once
-/// per `List*` handler, and only [`paginate`] renders it — a caller is handed the message
-/// with the token already in it.
+/// The template is the fixed sentence `Invalid nextToken parameter ` — the member spelled
+/// as the paginated trait names it, in lowerCamel — followed by the token the call
+/// submitted, echoed as sent, and a full stop.
 ///
 /// The token is echoed through [`echoed`], so the sentence stays bounded whatever a
 /// listing's own `NextToken` member declares: every one of them is `length 1..2048` today,
@@ -3790,6 +3833,35 @@ pub fn application_still_has_children(application_id: &str, children: &str) -> S
 /// does not depend on that staying true.
 fn next_token_not_issued(submitted: &str) -> String {
     format!("Invalid nextToken parameter {}.", echoed(submitted))
+}
+
+/// `Message` for a `NextToken` the listing being called did not mint, when that listing
+/// states a FIXED sentence instead: no part of it comes from the request, and in
+/// particular the refused token is not reflected back to the caller.
+pub const BAD_NEXT_TOKEN: &str = "Bad 'NextToken'.";
+
+/// The listings that word an unresumable cursor as [`BAD_NEXT_TOKEN`].
+///
+/// AppConfig does not word this refusal the same way across its listings: the sentence
+/// belongs to the OPERATION that refuses the cursor, not to the service. The recorded
+/// refusals of the configuration profile listing carry the fixed sentence with the token
+/// left out; the recorded refusals of the account-level extension and deployment strategy
+/// listings carry the [`next_token_not_issued`] template with the token echoed, which is
+/// what every listing not named here states.
+const FIXED_NEXT_TOKEN_REFUSAL_LISTINGS: &[&str] = &[LISTING_CONFIGURATION_PROFILES];
+
+/// The `Message` the listing `kind` refuses a cursor it will not resume with.
+///
+/// [`paginate`] owns the cursor rule for every listing this service serves, so the choice
+/// of sentence lives here beside it rather than once per `List*` handler, and only
+/// [`paginate`] renders it — a caller is handed the message already stated for the listing
+/// it called.
+fn next_token_refusal(kind: &str, submitted: &str) -> String {
+    if FIXED_NEXT_TOKEN_REFUSAL_LISTINGS.contains(&kind) {
+        BAD_NEXT_TOKEN.to_string()
+    } else {
+        next_token_not_issued(submitted)
+    }
 }
 
 // =============================================================================
@@ -4728,10 +4800,10 @@ fn decode_cursor(kind: &str, token: &str) -> Option<String> {
 /// ascending key order — into the page that resumes at `next_token` and carries at most
 /// `max_results` items.
 ///
-/// `Err` is the `Message` the calling operation refuses the request with — the one
-/// sentence AppConfig words a cursor it will not resume in ([`next_token_not_issued`]),
-/// rendered here from the token the caller submitted, so every listing of this service
-/// states it identically and no handler writes a sentence of its own. Keying the cursor on
+/// `Err` is the `Message` the calling operation refuses the request with — the sentence
+/// AppConfig words a cursor it will not resume in for THIS listing
+/// ([`next_token_refusal`]), so every listing of this service states its refusal in one
+/// place and no handler writes a sentence of its own. Keying the cursor on
 /// an item's own key rather than on an offset is what makes a walk stable: an item created
 /// or deleted between two calls shifts no later page.
 pub fn paginate<T>(
@@ -4741,7 +4813,9 @@ pub fn paginate<T>(
     max_results: Option<i32>,
 ) -> Result<Page<T>, String> {
     let resume_at = match next_token {
-        Some(token) => Some(decode_cursor(kind, token).ok_or_else(|| next_token_not_issued(token))?),
+        Some(token) => {
+            Some(decode_cursor(kind, token).ok_or_else(|| next_token_refusal(kind, token))?)
+        }
         None => None,
     };
     // `MaxResults` is a maximum, not a demand. The modelled range (1..50) is enforced

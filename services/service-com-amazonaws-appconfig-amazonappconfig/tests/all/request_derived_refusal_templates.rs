@@ -13,8 +13,11 @@
 //!    identifier label is the initialism `ARN`, in upper case, and the three tagging
 //!    operations share the one sentence whatever the ARN addresses.
 //! 2. A paginated listing handed a `NextToken` it did not mint is HTTP 400
-//!    `BadRequestException` with the template `Invalid nextToken parameter <NextToken>.`,
-//!    the submitted token echoed as sent — one sentence for every listing of this service.
+//!    `BadRequestException`, and the listings that state the template
+//!    `Invalid nextToken parameter <NextToken>.` echo the submitted token as sent. The
+//!    sentence belongs to the listing rather than to the service, so the listing whose own
+//!    refusal is a FIXED sentence is asserted against the same token shapes here only for
+//!    NOT stating this template; its own table is in `list_configuration_profiles`.
 //! 3. `CreateHostedConfigurationVersion` whose `LatestVersionNumber` was already stale when
 //!    it was read — the version it would have created was not written by a racer holding
 //!    that same lock — is HTTP 409 `ConflictException` with
@@ -33,7 +36,8 @@
 //!
 //! The tables span what those rules generalise over: for 1, the operation (all three) and
 //! the resource kind, Region and id shape the ARN addresses; for 2, the listing called
-//! (account-level and application-scoped), and the token's shape — text that is no token,
+//! (account-level and application-scoped) among those stating that template, and the
+//! token's shape — text that is no token,
 //! text carrying URI-significant characters, a token another listing of this service
 //! minted, and a token at the `NextToken` length bound; for 3, the pair of version numbers
 //! (below, above and far from the actual one) across two different actual latest versions;
@@ -162,8 +166,8 @@ async fn list_with_token(router: &MultiServiceRouter, uri: &str, token: &str) ->
     .await
 }
 
-/// RULE 2: every paginated listing refuses a token it did not mint with AWS's one
-/// template, echoing the submitted token.
+/// RULE 2: the listings that state AWS's echoing template refuse a token they did not mint
+/// with it, the submitted token echoed as sent.
 #[tokio::test]
 async fn a_next_token_no_listing_minted_is_refused_with_the_submitted_token_echoed() {
     let router = router();
@@ -176,7 +180,7 @@ async fn a_next_token_no_listing_minted_is_refused_with_the_submitted_token_echo
     let profile = create_profile(&router, &application, "config").await;
     assert!(
         !profile.is_empty(),
-        "the profile must exist so its listing has something to page"
+        "the application must hold a profile, as the listings below are walked beside it"
     );
     for environment in ["prod", "staging"] {
         let created = create_environment(&router, &application, environment).await;
@@ -235,8 +239,10 @@ async fn a_next_token_no_listing_minted_is_refused_with_the_submitted_token_echo
         ("a token at the NextToken maximum", filler(2048, 7)),
     ];
 
-    // Listings: the two the recordings cover, plus an account-level and two
-    // application-scoped ones, so the sentence is the listing-independent rule it claims.
+    // Listings: the two the recordings cover, plus an account-level and an
+    // application-scoped one, so the sentence is the rule those listings share rather than
+    // one operation's. The configuration profile listing words its own refusal and is
+    // asserted in `list_configuration_profiles`.
     let listings: Vec<(&str, String)> = vec![
         ("ListExtensions", "/extensions".to_string()),
         (
@@ -247,10 +253,6 @@ async fn a_next_token_no_listing_minted_is_refused_with_the_submitted_token_echo
         (
             "ListEnvironments",
             format!("/applications/{application}/environments"),
-        ),
-        (
-            "ListConfigurationProfiles",
-            format!("/applications/{application}/configurationprofiles"),
         ),
     ];
 
@@ -285,6 +287,33 @@ async fn a_next_token_no_listing_minted_is_refused_with_the_submitted_token_echo
             "case {listing}: the token-less listing must be served, got {} / {}",
             served.status,
             String::from_utf8_lossy(&served.body)
+        );
+    }
+
+    // The contrast that makes the template a LISTING's sentence rather than the service's:
+    // the configuration profile listing refuses the very same tokens, with the same status
+    // and code, stating its own fixed sentence and echoing nothing. Its own table of token
+    // shapes is in `list_configuration_profiles`.
+    let profiles_uri = format!("/applications/{application}/configurationprofiles");
+    for (shape, token) in tokens
+        .iter()
+        .map(|(shape, token)| (*shape, token))
+        .chain(std::iter::once((
+            "a token another listing minted",
+            &applications_cursor,
+        )))
+    {
+        let case = format!("ListConfigurationProfiles with {shape}");
+        let answer = list_with_token(&router, &profiles_uri, token).await;
+        let stated = refused(&case, &answer, 400, "BadRequestException");
+        assert_ne!(
+            stated,
+            format!("Invalid nextToken parameter {token}."),
+            "case {case:?}: this listing states its own sentence, not the echoing template"
+        );
+        assert!(
+            !stated.contains(token.as_str()),
+            "case {case:?}: the sentence carries no part of the submitted token, got {stated:?}"
         );
     }
 }
