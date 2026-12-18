@@ -28,11 +28,24 @@ use super::common::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-/// A cursor in the encoding `ListRoutingControls` issues (an unfiltered listing
-/// resuming at `arn`), so a token naming a routing control that is not in the set can be
-/// handed back.
+/// The version tag the cursors `ListRoutingControls` issues carry, so the tokens this
+/// suite hands back are in the form this build issues.
+const CURSOR_VERSION: &str = "v2";
+
+/// The cursor field a call that named no cluster writes for the LISTING's cluster scope:
+/// every call of this suite reaches this emulator's own address, which names none.
+const CURSOR_SCOPE_NONE: &str = "";
+
+/// The cursor field a listing carrying no `ControlPanelArn` writes for its filter.
+const CURSOR_FILTER_NONE: &str = "";
+
+/// A cursor in the encoding `ListRoutingControls` issues (an unfiltered listing at the
+/// address naming no cluster, resuming at `arn`), so a token naming a routing control that
+/// is not in the set can be handed back.
 fn cursor_for(arn: &str) -> String {
-    hex::encode(format!("v1||{arn}"))
+    hex::encode(format!(
+        "{CURSOR_VERSION}|{CURSOR_SCOPE_NONE}|{CURSOR_FILTER_NONE}|{arn}"
+    ))
 }
 
 
@@ -385,6 +398,11 @@ async fn max_results_outside_the_modelled_range_is_refused() {
 /// service did not issue (one it cannot decode, or one bound to another
 /// `ControlPanelArn`) is refused with HTTP 400 `ValidationException`.
 ///
+/// Every row here is sent to this emulator's own address, which names no cluster; a token
+/// replayed at another cluster ENDPOINT — the other determinant of which routing controls
+/// are listed — is refused the same way, which `page_token_listing_binding` is the suite
+/// for, both planes being mounted there at a dialable base.
+///
 /// A token this service CAN decode names a position in the listing instead, and is
 /// served from it whether or not the registry still holds that routing control —
 /// `a_page_resumes_at_the_position_a_decodable_token_names` and
@@ -421,11 +439,16 @@ async fn a_next_token_is_only_valid_for_the_call_that_issued_it() {
         ),
         (
             "a token in a version this build does not know".to_string(),
-            json!({ "NextToken": hex::encode(format!("v0||{}", fleet.arns()[0])) }),
+            json!({ "NextToken": hex::encode(format!(
+                "v0|{CURSOR_SCOPE_NONE}|{CURSOR_FILTER_NONE}|{}", fleet.arns()[0]
+            )) }),
         ),
         (
             "a token carrying more fields than the encoding has".to_string(),
-            json!({ "NextToken": hex::encode(format!("v1||{}|extra", fleet.arns()[0])) }),
+            json!({ "NextToken": hex::encode(format!(
+                "{CURSOR_VERSION}|{CURSOR_SCOPE_NONE}|{CURSOR_FILTER_NONE}|{}|extra",
+                fleet.arns()[0]
+            )) }),
         ),
     ];
 

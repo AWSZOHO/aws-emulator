@@ -49,6 +49,17 @@ impl<'a> AddressedCluster<'a> {
             .map(|id| Self { id })
     }
 
+    /// The id of the cluster the dialled address names, as the published address carries it.
+    ///
+    /// The id IDENTIFIES the cluster an endpoint serves, so it is also what a reader that
+    /// has to state which cluster a request was about names it by — a paging cursor binding
+    /// itself to the listing it was issued for, say. Two requests name the same id exactly
+    /// when they reached the same cluster's endpoint.
+    #[must_use]
+    pub fn id(self) -> &'a str {
+        self.id
+    }
+
     /// Whether `cluster_arn` names the cluster this request was addressed to — the test a
     /// resource of the control plane's registry is held to before this endpoint reports it.
     #[must_use]
