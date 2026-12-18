@@ -235,6 +235,21 @@ const NANOS_PER_SECOND: i64 = 1_000_000_000;
 /// of those.
 const NANOS_PER_MILLI: i64 = 1_000_000;
 
+/// What one run of a statement answered: the columns it projected, in the order it projected
+/// them, and one row per result row.
+///
+/// The two are separate because a row carries no entry for a null
+/// ([`projected_rows`]), so the rows alone do not name the result set's columns — and the
+/// ORDER is the statement's own, which only the run knows.
+#[derive(Debug, Clone, Default)]
+pub struct Projection {
+    /// Each column as the statement names it: its alias where it carries one, and otherwise
+    /// the expression as the statement wrote it.
+    pub columns: Vec<String>,
+    /// One row per result row the run projected.
+    pub rows: Vec<Row>,
+}
+
 /// Run `statement` over the telemetry `datastores` hold, read through `views`, and answer the
 /// rows it projects — or the engine's own account of why the run did not produce them.
 ///
@@ -249,7 +264,7 @@ pub fn evaluate(
     records: &ScannedTelemetry,
     views: &[(String, Statement)],
     cancellation: &RunCancellation,
-) -> Result<Vec<Row>, String> {
+) -> Result<Projection, String> {
     let mut engine = open().map_err(message_of)?;
 
     // What a name in the statement resolves to, which is what has to be rendered as ONE
@@ -606,7 +621,7 @@ fn projected_rows(
     engine: &mut Connection,
     sql: &str,
     cancellation: &RunCancellation,
-) -> Result<Vec<Row>, String> {
+) -> Result<Projection, String> {
     // What the run is held to while it works, asked by the engine itself every so many
     // instructions: its own deadline, and whether anything has told it to stop. Both answers
     // abandon the statement in flight, which is what releases the thread it is running on.
@@ -655,7 +670,10 @@ fn projected_rows(
         }
         answered.push(row);
     }
-    Ok(answered)
+    Ok(Projection {
+        columns,
+        rows: answered,
+    })
 }
 
 /// One value as the text a `Row` carries, or `None` for SQL NULL — which a map of strings

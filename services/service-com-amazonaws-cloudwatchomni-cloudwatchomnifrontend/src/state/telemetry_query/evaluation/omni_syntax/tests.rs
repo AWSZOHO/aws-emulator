@@ -41,6 +41,7 @@ fn run(text: &str, views: &[(&str, &str)]) -> Result<Vec<Row>, String> {
         &views,
         &RunCancellation::default(),
     )
+    .map(|projection| projection.rows)
 }
 
 /// The window a statement bounds its scan with, written relative to the instant the run

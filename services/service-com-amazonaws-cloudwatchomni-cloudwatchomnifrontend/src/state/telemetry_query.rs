@@ -320,6 +320,15 @@ pub struct StoredTelemetryQuery {
     pub submitted_at: ::aws_smithy_types::DateTime,
     /// The status its run reached, a `QueryStatus` value.
     pub status: String,
+    /// The columns its run projected, in the order it projected them.
+    ///
+    /// `GetTelemetryQueryResults` answers each row as a map, so the ORDER is not a fact
+    /// that read reports — but it is a fact about the result set, and the one reader that
+    /// needs it is a lookup table filled from this query: "The column names, in header
+    /// order" (`GetLookup$columns`). A row carries no entry for a null, so the columns
+    /// cannot be recovered from the rows either. Empty for a run that produced no result
+    /// set at all.
+    pub columns: Vec<String>,
     /// The rows its run projected.
     pub rows: Vec<HashMap<String, String>>,
     /// How many bytes of telemetry the scan read.
@@ -350,6 +359,9 @@ impl StoredTelemetryQuery {
 pub struct TelemetryScan {
     /// The status the run reached: complete, or failed where it produced no result at all.
     pub status: String,
+    /// The columns the run projected, in the order it projected them. Empty for a run that
+    /// produced no result set at all.
+    pub columns: Vec<String>,
     /// One row per result row the run projected.
     pub rows: Vec<HashMap<String, String>>,
     /// How many bytes of telemetry the scan read.
@@ -423,8 +435,8 @@ impl AdmittedQuery {
             &self.views,
             cancellation,
         );
-        let rows = match run {
-            Ok(rows) => rows,
+        let projection = match run {
+            Ok(projection) => projection,
             Err(_) => {
                 // That the run failed is recorded; the engine's own account of the failure is
                 // not, because it quotes the statement — and the caller's query text belongs
@@ -437,6 +449,7 @@ impl AdmittedQuery {
                 );
                 return TelemetryScan {
                     status: QUERY_STATUS_FAILED.to_string(),
+                    columns: Vec::new(),
                     rows: Vec::new(),
                     bytes_scanned: 0.0,
                     records_scanned: 0,
@@ -446,8 +459,9 @@ impl AdmittedQuery {
         };
         TelemetryScan {
             status: QUERY_STATUS_COMPLETE.to_string(),
-            records_matched: i64::try_from(rows.len()).unwrap_or(i64::MAX),
-            rows,
+            records_matched: i64::try_from(projection.rows.len()).unwrap_or(i64::MAX),
+            columns: projection.columns,
+            rows: projection.rows,
             bytes_scanned: scanned_bytes,
             records_scanned: i64::try_from(scanned_records).unwrap_or(i64::MAX),
         }

@@ -28,6 +28,13 @@
 //! applies it: an idempotent-create wrapper that branches on the text sees the same
 //! sentence whichever operation reported the conflict.
 
+/// How a `ConflictException` of this service names the class of conflict a taken identity is,
+/// as its `conflictType` reports it: the resource the request asked to mint is already there.
+///
+/// Beside the templates rather than in one handler, because the class is a fact about the
+/// STORE holding the identity rather than about the operation that asked for it.
+pub const CONFLICT_TYPE_ALREADY_EXISTS: &str = "ALREADY_EXISTS";
+
 /// How a taken identity's kind and the identifier it is held under are joined.
 ///
 /// The identifier is appended after the colon exactly as the request wrote it, unquoted;
@@ -44,6 +51,17 @@ fn already_exists_message(resource: &str, identifier: &str) -> String {
 /// cannot call it two things.
 pub fn view_already_exists_message(name: &str) -> String {
     already_exists_message(super::resource_not_found::VIEW_NOT_FOUND_RESOURCE, name)
+}
+
+/// The message a create that names a lookup table the account already holds earns: the
+/// table name the request carried, which is a table's identity ("Lookup table names must be
+/// unique within the account and Region").
+///
+/// Recorded behavior: the kind-and-identifier template above, with the kind named as the
+/// miss on a lookup table names it, so the two refusals on one table name cannot call it two
+/// things.
+pub fn lookup_already_exists_message(name: &str) -> String {
+    already_exists_message(super::resource_not_found::LOOKUP_NOT_FOUND_RESOURCE, name)
 }
 
 /// The whole message a start that names a session the caller already holds open earns.

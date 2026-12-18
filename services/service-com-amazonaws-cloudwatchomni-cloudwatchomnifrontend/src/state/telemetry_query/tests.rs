@@ -489,6 +489,7 @@ fn submitted_query(store: &State, seq: u64, owner: &str) -> StoredTelemetryQuery
         query_string,
         submitted_at: ::aws_smithy_types::DateTime::from_secs(1_767_225_600),
         status: QUERY_STATUS_COMPLETE.to_string(),
+        columns: scan.columns,
         rows: scan.rows,
         bytes_scanned: scan.bytes_scanned,
         records_scanned: scan.records_scanned,

@@ -280,6 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The run is over when the submission answers, and its status is what that run
             // reached: complete, or failed where the run produced no result at all.
             status: scan.status,
+            columns: scan.columns,
             rows: scan.rows,
             bytes_scanned: scan.bytes_scanned,
             records_scanned: scan.records_scanned,

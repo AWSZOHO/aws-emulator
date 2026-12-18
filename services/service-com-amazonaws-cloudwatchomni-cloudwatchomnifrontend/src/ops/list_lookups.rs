@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListLookups
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListLookups`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListLookups::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: reports a summary of every lookup table this account and Region holds, in
+//! creation order, paged — this is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +137,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListLookups` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListLookupsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListLookups"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListLookupsError::from(ListLookupsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the CloudWatchOmni store is unavailable".to_string(),
+                    error_code: None,
+                },
+            ))
+        })?;
+
+        // A token this service did not mint for a lookup listing cannot name a resume
+        // point, so it is a bad request rather than an empty page — as in every other paged
+        // read of this service.
+        let after_seq = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => crate::state::decode_lookup_page_token(token).ok_or_else(|| {
+                ListLookupsError::from(ListLookupsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        error_code: None,
+                    },
+                ))
+            })?,
+        };
+
+        // `maxResults` is "the maximum number of lookup tables to return per page", with
+        // `@range(min: 1, max: 100)` already enforced at the boundary; a request that names
+        // none takes a full page.
+        let page_size = input
+            .max_results
+            .unwrap_or(crate::state::DEFAULT_MAX_RESULTS)
+            .max(1) as usize;
+
+        let store = state.lock();
+        let remaining = store.lookups_after(after_seq);
+        let page_len = page_size.min(remaining.len());
+        let items: Vec<LookupSummary> = remaining[..page_len]
+            .iter()
+            .map(|stored| lookup_summary(stored))
+            .collect();
+        // A token only when tables remain beyond this page, and it resumes at the last table
+        // this page reported.
+        let next_token = (remaining.len() > page_len)
+            .then(|| crate::state::encode_lookup_page_token(remaining[page_len - 1].seq));
+
+        Ok(ListLookupsOutput { items, next_token })
+    }
+}
+
+/// The persisted table as this operation reports it.
+///
+/// `LookupSummary`'s doc is "Summary information about a lookup table. Does not include the
+/// table's content", so the projection is what `GetLookup` answers with the content's own
+/// members kept — the columns, the row count and the size are metadata, not content — read
+/// off the RECORD, so a listing never reports a value `GetLookup` does not.
+fn lookup_summary(stored: &crate::state::StoredLookup) -> LookupSummary {
+    LookupSummary {
+        name: stored.name.clone(),
+        arn: stored.arn.clone(),
+        description: stored.description.clone(),
+        columns: stored.columns.clone(),
+        row_count: stored.row_count,
+        size_bytes: stored.size_bytes,
+        created_at: stored.created_at,
+        updated_at: stored.updated_at,
     }
 }

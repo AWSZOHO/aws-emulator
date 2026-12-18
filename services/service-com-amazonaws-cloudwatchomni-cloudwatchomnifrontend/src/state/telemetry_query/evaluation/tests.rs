@@ -32,6 +32,7 @@ fn run_over(
         &views,
         &RunCancellation::default(),
     )
+    .map(|projection| projection.rows)
 }
 
 /// [`run_over`], over a datastore holding no record.

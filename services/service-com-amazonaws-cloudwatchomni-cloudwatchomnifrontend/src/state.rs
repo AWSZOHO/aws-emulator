@@ -417,6 +417,18 @@ pub struct ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     /// is refused, so no idempotency token is remembered for a view: there is never a
     /// second record for one to collapse onto.
     pub views: HashMap<String, StoredView>,
+    /// Every persisted lookup table, keyed by the `lookupId` the backend minted for it —
+    /// which is what `GetLookup`, `GetLookupData` and `DeleteLookup` address one by. A
+    /// table's NAME is its identity within the account and Region, so a create under a
+    /// live name is refused ([`lookup_already_exists_message`]) and the name is resolved by
+    /// reading the records ([`ComAmazonawsCloudwatchomniCloudwatchomnifrontendState::lookup_named`]).
+    /// Bounded by [`LOOKUP_QUOTA`], past which `CreateLookup` refuses with the modelled
+    /// `ServiceQuotaExceededException`.
+    pub lookups: HashMap<String, StoredLookup>,
+    /// `CreateLookup` `clientToken` -> the `lookupId` that token created. The member's doc
+    /// reads "Retrying with the same token returns the original lookup table instead of
+    /// creating a duplicate", so one entry is held per live table and released with it.
+    pub create_lookup_tokens: HashMap<String, String>,
     /// Every telemetry query session the store holds, keyed by the `sessionId` the
     /// backend minted for it — which is what `StartTelemetryQuery` and
     /// `StopTelemetryQuerySession` address a session by.
@@ -1720,10 +1732,11 @@ pub use domain_admission::{
 pub use space_admission::space_already_exists_message;
 
 pub use resource_not_found::{
-    alert_not_found_message, dashboard_not_found_message, slo_not_found_message,
-    view_not_found_message, ACCESS_GRANT_NOT_FOUND_MESSAGE, ACCESS_PROFILE_NOT_FOUND_MESSAGE,
-    DASHBOARD_NOT_FOUND_RESOURCE, DOMAIN_NOT_FOUND_MESSAGE, QUERY_SESSION_NOT_FOUND_MESSAGE,
-    SLO_NOT_FOUND_RESOURCE, SPACE_NOT_FOUND_MESSAGE, VIEW_NOT_FOUND_RESOURCE,
+    alert_not_found_message, dashboard_not_found_message, lookup_not_found_message,
+    slo_not_found_message, view_not_found_message, ACCESS_GRANT_NOT_FOUND_MESSAGE,
+    ACCESS_PROFILE_NOT_FOUND_MESSAGE, DASHBOARD_NOT_FOUND_RESOURCE, DOMAIN_NOT_FOUND_MESSAGE,
+    LOOKUP_NOT_FOUND_RESOURCE, QUERY_SESSION_NOT_FOUND_MESSAGE, SLO_NOT_FOUND_RESOURCE,
+    SPACE_NOT_FOUND_MESSAGE, VIEW_NOT_FOUND_RESOURCE,
 };
 
 /// The SLO record, the rules an SLO definition and an SLO-based alert rule are admitted
@@ -1742,10 +1755,23 @@ pub use omni_slo::{
 };
 
 pub use resource_conflict::{
-    domain_holds_spaces_message, view_already_exists_message, ACCESS_GRANT_NAME_TAKEN,
-    ACCESS_PROFILE_NAME_TAKEN, SESSION_NAME_ALREADY_EXISTS_MESSAGE,
+    domain_holds_spaces_message, lookup_already_exists_message, view_already_exists_message,
+    ACCESS_GRANT_NAME_TAKEN, ACCESS_PROFILE_NAME_TAKEN, CONFLICT_TYPE_ALREADY_EXISTS,
+    SESSION_NAME_ALREADY_EXISTS_MESSAGE,
 };
 
+/// The lookup table record, the reading that turns CSV content into the table it describes,
+/// and the bound on how many tables the store holds. It lives beside the store because a
+/// lookup table is the store's own resource: the create, the reads of its metadata and its
+/// content, and the delete all reach the same record.
+mod lookup_table;
+
+pub use lookup_table::{
+    lookup_arn, lookup_bounds_refusal, mint_lookup_id, query_results_as_lookup_body,
+    read_lookup_body, LookupContent, StoredLookup, LOOKUP_ARN_RESOURCE_TYPE,
+    LOOKUP_BODY_HEADER_REQUIRED, LOOKUP_IDENTIFIER_LENGTH, LOOKUP_QUOTA, LOOKUP_RESOURCE_TYPE,
+    LOOKUP_SOURCE_REQUIRED, MAX_LOOKUP_BYTES_TOTAL, MAX_LOOKUP_COLUMNS, MAX_LOOKUP_COLUMN_NAME,
+};
 pub use view_definition::{
     view_definition_rejection, INVALID_VIEW_DEFINITION, VIEW_DEFINITION_MUST_BE_A_SELECT_QUERY,
     VIEW_DEFINITION_MUST_BE_ONE_STATEMENT,
@@ -1919,6 +1945,20 @@ pub fn encode_access_grant_page_token(seq: u64) -> String {
 /// minted for an access grant listing.
 pub fn decode_access_grant_page_token(token: &str) -> Option<u64> {
     decode_page_token(ACCESS_GRANT_PAGE_TOKEN_PREFIX, token)
+}
+
+/// The prefix a lookup-list page token carries, for the same reason.
+const LOOKUP_PAGE_TOKEN_PREFIX: &str = "lookups:";
+
+/// Mint the opaque `nextToken` that resumes a lookup listing after `seq`.
+pub fn encode_lookup_page_token(seq: u64) -> String {
+    encode_page_token(LOOKUP_PAGE_TOKEN_PREFIX, seq)
+}
+
+/// Read a lookup-list `nextToken` back, or `None` when it is not one this service minted
+/// for a lookup listing.
+pub fn decode_lookup_page_token(token: &str) -> Option<u64> {
+    decode_page_token(LOOKUP_PAGE_TOKEN_PREFIX, token)
 }
 
 /// The prefix a view-list page token carries, for the same reason.

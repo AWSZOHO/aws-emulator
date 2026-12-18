@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetLookupData
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetLookupData`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetLookupData::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: answers the CSV content of the lookup table the request's identifier names,
+//! read from the stored record — this is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +140,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetLookupData` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetLookupDataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetLookupData"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetLookupDataError::from(GetLookupDataErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the CloudWatchOmni store is unavailable".to_string(),
+                    error_code: None,
+                },
+            ))
+        })?;
+
+        let store = state.lock();
+
+        // The same miss `GetLookup` reports for an id the store holds nothing under: the
+        // content of a table that is not there is not a different answer from the table not
+        // being there.
+        let Some(stored) = store.lookups.get(&input.identifier) else {
+            drop(store);
+            audit(ctx, &input.identifier, "refused_unknown_lookup");
+            return Err(GetLookupDataErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::lookup_not_found_message(&input.identifier),
+                    resource_type: Some(crate::state::LOOKUP_RESOURCE_TYPE.to_string()),
+                    resource_id: Some(input.identifier.clone()),
+                    error_code: None,
+                },
+            )
+            .into());
+        };
+
+        // "The content of the lookup table in CSV: a header record of the column names, then
+        // one record per row" (`rows`) — which is the content the write that filled the
+        // table was handed, held verbatim, so nothing re-renders a cell on the way out.
+        let output = GetLookupDataOutput {
+            rows: stored.body.clone(),
+        };
+        drop(store);
+
+        audit(ctx, &input.identifier, "read");
+        Ok(output)
     }
+}
+
+/// Record this read the way this service's other lookup operations record one: which access
+/// key id the request presented, what it asked for, and the outcome.
+///
+/// No secret is logged — an access key id is the public half the request already carries in
+/// its SigV4 credential scope — and the content the read answers with never reaches the
+/// record.
+fn audit(ctx: &smithy_server_runtime::OperationContext<'_>, identifier: &str, outcome: &str) {
+    ::tracing::info!(
+        operation = "GetLookupData",
+        access_key_id = %::emulator_server::extract_akid(&ctx.parts().headers),
+        lookup_id = %identifier,
+        outcome = %outcome,
+        "cloudwatchomni read"
+    );
 }

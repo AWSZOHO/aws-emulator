@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateLookup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateLookup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateLookup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: creates a lookup table of this account and Region from the CSV content the
+//! request carries, or from the results of a telemetry query it names, and persists it — this
+//! is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +160,223 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateLookup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateLookupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateLookup"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateLookupError::from(CreateLookupErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the CloudWatchOmni store is unavailable".to_string(),
+                    error_code: None,
+                },
+            ))
+        })?;
+
+        let region = crate::state::request_region(ctx);
+        // A query a table is filled from is one the CALLER submitted: a query record is
+        // scoped to the principal that started it, so no caller fills a table from another
+        // caller's result set.
+        let owner = crate::state::caller_principal(ctx);
+
+        // What the table is filled from, before anything is read: "The CSV content of the
+        // lookup table. Exactly one of body and queryId must be specified" is a rule about
+        // the REQUEST, so a request that names neither source — or both — names nothing this
+        // operation could fill one table from, whatever name it asked for.
+        let source = match (input.body.as_deref(), input.query_id.as_deref()) {
+            (Some(body), None) => LookupSource::Body(body),
+            (None, Some(query_id)) => LookupSource::QueryId(query_id),
+            (Some(_), Some(_)) | (None, None) => {
+                audit(ctx, &input.name, "refused_source_not_exactly_one");
+                return Err(CreateLookupErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::LOOKUP_SOURCE_REQUIRED.to_string(),
+                        error_code: None,
+                    },
+                )
+                .into());
+            }
+        };
+
+        let mut store = state.lock();
+
+        // "Retrying with the same token returns the original lookup table instead of
+        // creating a duplicate" (`clientToken`): a token this account already created a
+        // table under answers with THAT table, so a retried create mints nothing. A token
+        // whose table has since been deleted names no table to report, so it is forgotten
+        // and the request is handled as the create it is.
+        if let Some(token) = input.client_token.as_deref() {
+            match store
+                .create_lookup_tokens
+                .get(token)
+                .and_then(|lookup_id| store.lookups.get(lookup_id))
+            {
+                Some(held) => {
+                    let output = created(held);
+                    drop(store);
+                    audit(ctx, &input.name, "replayed_client_token");
+                    return Ok(output);
+                }
+                None => {
+                    store.create_lookup_tokens.remove(token);
+                }
+            }
+        }
+
+        // The content the table holds, read as the CSV it has to be: the column names its
+        // header record names and the data records under it are what every read of the table
+        // reports, so content that describes no table is refused here rather than stored.
+        // This operation models no `ResourceNotFoundException`, so a `queryId` that names no
+        // result set of this caller is a parameter specified incorrectly.
+        let content = match source {
+            LookupSource::Body(body) => crate::state::read_lookup_body(body),
+            LookupSource::QueryId(query_id) => query_content(&store, &owner, query_id),
+        };
+        let content = match content {
+            Ok(content) => content,
+            Err(reason) => {
+                drop(store);
+                audit(ctx, &input.name, "refused_unreadable_content");
+                return Err(CreateLookupErrorModeled::ValidationException(
+                    ValidationException {
+                        message: reason,
+                        error_code: None,
+                    },
+                )
+                .into());
+            }
+        };
+
+        // "Lookup table names must be unique within the account and Region", so a second
+        // table under a live name conflicts with it rather than replacing it.
+        if let Some(existing) = store.lookup_named(&input.name) {
+            let resource_id = existing.lookup_id.clone();
+            drop(store);
+            audit(ctx, &input.name, "refused_duplicate_name");
+            return Err(CreateLookupErrorModeled::ConflictException(ConflictException {
+                message: crate::state::lookup_already_exists_message(&input.name),
+                conflict_type: Some(crate::state::CONFLICT_TYPE_ALREADY_EXISTS.to_string()),
+                resource_id: Some(resource_id),
+                resource_type: Some(crate::state::LOOKUP_RESOURCE_TYPE.to_string()),
+                error_code: None,
+            })
+            .into());
+        }
+
+        // The store is bounded two ways — how MANY tables the account holds and how much
+        // content they hold together — and each bound says what it is
+        // ([`crate::state::lookup_bounds_refusal`]). Past either, a create is refused with the
+        // quota failure this operation models rather than adding another record.
+        let prospective_bytes = store.lookup_bytes().saturating_add(content.body.len());
+        if let Some(message) =
+            crate::state::lookup_bounds_refusal(store.lookups.len(), prospective_bytes)
+        {
+            drop(store);
+            audit(ctx, &input.name, "refused_quota_exceeded");
+            return Err(CreateLookupErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException { message },
+            )
+            .into());
+        }
+
+        let seq = store.next_seq();
+        let lookup_id = crate::state::mint_lookup_id();
+        let created_at = crate::state::now();
+        let stored = crate::state::StoredLookup {
+            seq,
+            arn: crate::state::lookup_arn(&region, &input.name, &lookup_id),
+            lookup_id: lookup_id.clone(),
+            name: input.name.clone(),
+            // "An empty string is equivalent to omitting this field: the table is created
+            // with no description" (`description`).
+            description: input
+                .description
+                .filter(|description| !description.is_empty()),
+            size_bytes: i64::try_from(content.body.len()).unwrap_or(i64::MAX),
+            body: content.body,
+            columns: content.columns,
+            row_count: content.row_count,
+            kms_key_arn: input.kms_key_arn,
+            created_at,
+            // Nothing has written the content since, so it was last written when the table
+            // was created.
+            updated_at: created_at,
+            tags: input.tags.unwrap_or_default(),
+        };
+
+        let output = created(&stored);
+        store.lookups.insert(lookup_id.clone(), stored);
+        if let Some(token) = input.client_token {
+            store.create_lookup_tokens.insert(token, lookup_id);
+        }
+        drop(store);
+
+        audit(ctx, &input.name, "created");
+        Ok(output)
     }
+}
+
+/// What a create fills the table from: "Exactly one of body and queryId must be specified".
+///
+/// Borrowed from the request rather than copied out of it: the content may be as large as
+/// `LookupBody` admits, and the only copy this operation needs is the one the store keeps.
+enum LookupSource<'a> {
+    /// The CSV content the request carried, verbatim.
+    Body(&'a str),
+    /// The id of the query whose results become the table's content.
+    QueryId(&'a str),
+}
+
+/// The content a create that names a `queryId` fills its table with, or the text to refuse
+/// the create with.
+///
+/// "The identifier of a query whose results become the lookup table's content" (`queryId`):
+/// the rows are the ones the query COMPUTED over the telemetry the account held when it ran
+/// ([`crate::state::StoredTelemetryQuery`]), rendered as the CSV a lookup table holds and
+/// then read back through the same reading a submitted body goes through — so a table filled
+/// from a query is held to the rule a table filled from CSV is, and reads back the same way.
+///
+/// An id this caller submitted no query under names no result set at all, and so does a run
+/// that produced none: both are refused, with the id withheld or named as this service words
+/// each.
+fn query_content(
+    store: &crate::state::ComAmazonawsCloudwatchomniCloudwatchomnifrontendState,
+    owner: &str,
+    query_id: &str,
+) -> Result<crate::state::LookupContent, String> {
+    let Some(query) = store.telemetry_query(owner, query_id) else {
+        return Err(crate::state::TELEMETRY_QUERY_NOT_FOUND_MESSAGE.to_string());
+    };
+    let rendered = (query.status == crate::state::QUERY_STATUS_COMPLETE)
+        .then(|| crate::state::query_results_as_lookup_body(&query.columns, &query.rows))
+        .flatten();
+    match rendered {
+        Some(body) => crate::state::read_lookup_body(&body),
+        None => Err(format!(
+            "queryId {query_id} names a query that produced no results to fill a lookup \
+             table from."
+        )),
+    }
+}
+
+/// The persisted table as this operation reports it: the ARN it was minted under and when it
+/// was created, read off the RECORD, so a create and the read that follows it report one
+/// table.
+fn created(stored: &crate::state::StoredLookup) -> CreateLookupOutput {
+    CreateLookupOutput {
+        arn: stored.arn.clone(),
+        created_at: stored.created_at,
+    }
+}
+
+/// Record this state change, or the refusal of one, the way this service's other creates do:
+/// which access key id the request presented, what it asked for, and the outcome.
+///
+/// No secret is logged — an access key id is the public half the request already carries in
+/// its SigV4 credential scope — and the table's CONTENT, which is the caller's own data,
+/// never reaches the record.
+fn audit(ctx: &smithy_server_runtime::OperationContext<'_>, name: &str, outcome: &str) {
+    ::tracing::info!(
+        operation = "CreateLookup",
+        access_key_id = %::emulator_server::extract_akid(&ctx.parts().headers),
+        lookup_name = %name,
+        outcome = %outcome,
+        "cloudwatchomni state change"
+    );
 }

@@ -37,6 +37,13 @@ pub const DASHBOARD_NOT_FOUND_RESOURCE: &str = "Dashboard";
 /// How a miss names a view.
 pub const VIEW_NOT_FOUND_RESOURCE: &str = "View";
 
+/// How a miss names a lookup table.
+///
+/// Recorded behavior: the kind is "Telemetry lookup" — the resource as this service's own
+/// surface places it, a lookup telemetry queries join against — rather than the bare shape
+/// name its operations are spelled with.
+pub const LOOKUP_NOT_FOUND_RESOURCE: &str = "Telemetry lookup";
+
 /// How a miss names an SLO: the resource as every operation's own doc names it
 /// ("Deletes an SLO by its identifier"), rather than by its modelled shape name.
 pub const SLO_NOT_FOUND_RESOURCE: &str = "SLO";
@@ -91,6 +98,12 @@ pub fn dashboard_not_found_message(dashboard_id: &str) -> String {
 /// operation addressed it: the view name the request carried, which is a view's identity.
 pub fn view_not_found_message(name: &str) -> String {
     not_found_message(VIEW_NOT_FOUND_RESOURCE, name)
+}
+
+/// The message a request for a lookup table the store holds nothing under earns, whichever
+/// operation addressed it: the `identifier` the request carried, which is a table's id.
+pub fn lookup_not_found_message(identifier: &str) -> String {
+    not_found_message(LOOKUP_NOT_FOUND_RESOURCE, identifier)
 }
 
 /// The message a request for an SLO the store holds nothing under earns, whichever

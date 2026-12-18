@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteLookup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteLookup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteLookup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: releases the lookup table the request's identifier names, and the name it
+//! held — this is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +136,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteLookup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteLookupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteLookup"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteLookupError::from(DeleteLookupErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the CloudWatchOmni store is unavailable".to_string(),
+                    error_code: None,
+                },
+            ))
+        })?;
+
+        let mut store = state.lock();
+
+        // The same miss `GetLookup` reports: an id the store holds nothing under names no
+        // table to delete.
+        if !store.lookups.contains_key(&input.identifier) {
+            drop(store);
+            audit(ctx, &input.identifier, "refused_unknown_lookup");
+            return Err(DeleteLookupErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::lookup_not_found_message(&input.identifier),
+                    resource_type: Some(crate::state::LOOKUP_RESOURCE_TYPE.to_string()),
+                    resource_id: Some(input.identifier.clone()),
+                    error_code: None,
+                },
+            )
+            .into());
+        }
+
+        // The record goes, and with it the name it held — which is what frees that name for
+        // another create — and the idempotency token that minted it, which now names no
+        // table to replay.
+        store.lookups.remove(&input.identifier);
+        store
+            .create_lookup_tokens
+            .retain(|_, lookup_id| *lookup_id != input.identifier);
+        drop(store);
+
+        audit(ctx, &input.identifier, "deleted");
+        Ok(DeleteLookupOutput {})
     }
+}
+
+/// Record this state change, or the refusal of one, the way this service's other lookup
+/// operations do: which access key id the request presented, what it asked for, and the
+/// outcome.
+///
+/// No secret is logged — an access key id is the public half the request already carries in
+/// its SigV4 credential scope — and the table's content never reaches the record.
+fn audit(ctx: &smithy_server_runtime::OperationContext<'_>, identifier: &str, outcome: &str) {
+    ::tracing::info!(
+        operation = "DeleteLookup",
+        access_key_id = %::emulator_server::extract_akid(&ctx.parts().headers),
+        lookup_id = %identifier,
+        outcome = %outcome,
+        "cloudwatchomni state change"
+    );
 }

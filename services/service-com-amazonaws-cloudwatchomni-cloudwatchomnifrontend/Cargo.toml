@@ -56,6 +56,11 @@ html-escape = "0.2"
 # over data: it opens no listener, writes no host file (every database is opened in memory,
 # with its temp store in memory too) and spawns nothing.
 rusqlite = { version = "0.41", features = ["bundled", "functions", "hooks", "limits"] }
+# `csv`: a lookup table's content is CSV — "The first record is the header and supplies the
+# column names" (`LookupBody`) — so it is PARSED and rendered with it rather than split or
+# joined as text, which is what makes a quoted field carrying a comma, a newline or an escaped
+# quote one field — see `state::lookup_table`.
+csv = "1.4"
 # `service-common` carries the workspace's ONE wording of a constraint-violation refusal —
 # the clause, the envelope, the `@pattern` rendering and the order an enumerated type's
 # value set is listed in — which `service::validation` delegates to.
