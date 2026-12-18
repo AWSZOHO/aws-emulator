@@ -88,7 +88,8 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
     /// "If the item does not exist ... an empty set is returned", so an item the domain
     /// does not hold is an empty result rather than an error; only a domain the account
     /// does not hold is refused. `AttributeName.N` filters the report to the names asked
-    /// for, and a request naming none asks for all of them.
+    /// for, and a request naming none asks for all of them; each name asked for is held to
+    /// the same bytes every attribute name of this API is ([`requested_names`]).
     ///
     /// `ConsistentRead` is accepted and changes nothing: this store is the single copy
     /// every call of this emulator reads, so every read here is already the consistent
@@ -100,10 +101,7 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
     ) -> Result<RtResponse, QueryApiError> {
         let domain_name = required_domain_name(parameters)?;
         let item_name = required_item_name(parameters)?;
-        let requested: Vec<&str> = parameters.indexed_values(ATTRIBUTE_NAME_GROUP);
-        if requested.len() > MAX_SUBMITTED_ATTRIBUTES {
-            return Err(envelope::too_many_requested_attributes());
-        }
+        let requested = requested_names(parameters)?;
         let store = self.store()?;
         let store = store.lock();
         let domain = store
@@ -161,6 +159,23 @@ impl<Eng: Send + Sync + 'static> SimpleDbQueryApi<Eng> {
     }
 }
 
+/// The attribute names a `GetAttributes` asked for, in index order.
+///
+/// A request may ask for no more names than the API admits in one call, and each name it
+/// asks for is an attribute name like any other: it is held to the bytes this API admits
+/// for one, exactly as a write's `Attribute.N.Name` is, and the refusal names the
+/// parameter the request sent it under, index and all.
+fn requested_names(parameters: &QueryParameters) -> Result<Vec<&str>, QueryApiError> {
+    let requested = parameters.indexed_values(ATTRIBUTE_NAME_GROUP);
+    if requested.len() > MAX_SUBMITTED_ATTRIBUTES {
+        return Err(envelope::too_many_requested_attributes());
+    }
+    for (index, name) in &requested {
+        within_text_bound(&format!("{ATTRIBUTE_NAME_GROUP}.{index}"), name)?;
+    }
+    Ok(requested.into_iter().map(|(_, name)| name).collect())
+}
+
 /// The pairs a `PutAttributes` submitted.
 ///
 /// A call has to submit at least one pair — there is nothing to write otherwise — and no
@@ -178,8 +193,8 @@ fn submitted_writes(parameters: &QueryParameters) -> Result<Vec<AttributeWrite>,
     }
     let mut writes = Vec::with_capacity(groups.len());
     for (index, group) in groups {
-        let name = member(&group, index, NAME_MEMBER)?;
-        let value = member(&group, index, VALUE_MEMBER)?;
+        let name = member(&group, ATTRIBUTE_GROUP, index, NAME_MEMBER)?;
+        let value = member(&group, ATTRIBUTE_GROUP, index, VALUE_MEMBER)?;
         writes.push(AttributeWrite {
             name: name.to_string(),
             value: value.to_string(),
@@ -201,40 +216,48 @@ fn submitted_targets(parameters: &QueryParameters) -> Result<Vec<AttributeTarget
     }
     let mut targets = Vec::with_capacity(groups.len());
     for (index, group) in groups {
-        let name = member(&group, index, NAME_MEMBER)?;
-        let value = match group.get(VALUE_MEMBER).copied() {
-            Some(value) => {
-                within_text_bound(
-                    &format!("{ATTRIBUTE_GROUP}.{index}.{VALUE_MEMBER}"),
-                    value,
-                )?;
-                Some(value.to_string())
-            }
-            None => None,
-        };
+        let name = member(&group, ATTRIBUTE_GROUP, index, NAME_MEMBER)?;
+        let value = optional_member(&group, ATTRIBUTE_GROUP, index, VALUE_MEMBER)?;
         targets.push(AttributeTarget {
             name: name.to_string(),
-            value,
+            value: value.map(str::to_string),
         });
     }
     Ok(targets)
 }
 
-/// One member of an indexed attribute group, refused when the request left it out or
-/// carried more text than the API admits. The refusal names the parameter the request
-/// would have had to send, index and all.
+/// One member of an indexed group, refused when the request left it out or carried more
+/// text than the API admits. The refusal names the parameter the request would have had
+/// to send, group, index and all.
 fn member<'g>(
     group: &::std::collections::BTreeMap<&str, &'g str>,
+    prefix: &str,
     index: u32,
     member: &str,
 ) -> Result<&'g str, QueryApiError> {
-    let parameter = format!("{ATTRIBUTE_GROUP}.{index}.{member}");
+    let parameter = format!("{prefix}.{index}.{member}");
     let value = group
         .get(member)
         .copied()
         .ok_or_else(|| envelope::missing_parameter(&parameter))?;
     within_text_bound(&parameter, value)?;
     Ok(value)
+}
+
+/// One OPTIONAL member of an indexed group: a member the request left out is `None`, and
+/// one it did send carries no more text than the API admits, exactly as a required member
+/// does.
+fn optional_member<'g>(
+    group: &::std::collections::BTreeMap<&str, &'g str>,
+    prefix: &str,
+    index: u32,
+    member: &str,
+) -> Result<Option<&'g str>, QueryApiError> {
+    let Some(value) = group.get(member).copied() else {
+        return Ok(None);
+    };
+    within_text_bound(&format!("{prefix}.{index}.{member}"), value)?;
+    Ok(Some(value))
 }
 
 /// One `Expected.N` condition a write has to satisfy.
@@ -253,17 +276,16 @@ enum Condition {
 /// that both names a value and expects the attribute to be absent is
 /// `ExistsAndExpectedValue`, and one that expects it to exist without saying what it
 /// holds is `IncompleteExpectedExpression`.
+///
+/// A condition names an attribute and, in one form, the value that attribute holds, so
+/// both are held to the bytes this API admits for an attribute name and an attribute
+/// value, exactly as the pairs the same call writes are.
 fn submitted_conditions(parameters: &QueryParameters) -> Result<Vec<Condition>, QueryApiError> {
     let groups = parameters.indexed_members(EXPECTED_GROUP);
     let mut conditions = Vec::with_capacity(groups.len());
     for (index, group) in groups {
-        let name = group
-            .get(NAME_MEMBER)
-            .copied()
-            .ok_or_else(|| envelope::missing_parameter(&format!(
-                "{EXPECTED_GROUP}.{index}.{NAME_MEMBER}"
-            )))?;
-        let value = group.get(VALUE_MEMBER).copied();
+        let name = member(&group, EXPECTED_GROUP, index, NAME_MEMBER)?;
+        let value = optional_member(&group, EXPECTED_GROUP, index, VALUE_MEMBER)?;
         let exists = group.get(EXISTS_MEMBER).copied();
         conditions.push(match (value, exists) {
             (Some(_), Some(exists)) if !is_true(exists) => {

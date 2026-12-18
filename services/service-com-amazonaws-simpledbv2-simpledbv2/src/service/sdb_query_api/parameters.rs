@@ -105,8 +105,10 @@ impl QueryParameters {
     }
 
     /// The values of the indexed group `prefix` whose members are the values themselves:
-    /// for `AttributeName`, every `AttributeName.<N>` field, in index order.
-    pub fn indexed_values(&self, prefix: &str) -> Vec<&str> {
+    /// for `AttributeName`, every `AttributeName.<N>` field, in index order, each paired
+    /// with its own index so a refusal can name the parameter the request actually sent —
+    /// exactly as [`Self::indexed_members`] pairs a group with its index.
+    pub fn indexed_values(&self, prefix: &str) -> Vec<(u32, &str)> {
         let mut values: BTreeMap<u32, &str> = BTreeMap::new();
         for (field, value) in &self.fields {
             let mut parts = field.split('.');
@@ -121,7 +123,7 @@ impl QueryParameters {
             }
             values.entry(index).or_insert(value.as_str());
         }
-        values.into_values().collect()
+        values.into_iter().collect()
     }
 }
 
@@ -211,8 +213,9 @@ mod tests {
         ));
         assert_eq!(
             params.indexed_values("AttributeName"),
-            vec!["size", "colour"],
-            "case AttributeName.0 and .1: the values must be read in index order"
+            vec![(0, "size"), (1, "colour")],
+            "case AttributeName.0 and .1: the values must be read in index order, each with \
+             the index the request sent it under"
         );
     }
 

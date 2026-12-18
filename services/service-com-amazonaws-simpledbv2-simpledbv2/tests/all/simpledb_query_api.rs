@@ -1801,3 +1801,220 @@ async fn a_sigv4_request_to_this_api_is_still_verified_as_sigv4() {
         "case a refused SigV4 request: it must have created no domain, got {listed}"
     );
 }
+
+/// The domain the text-bound cases below work on.
+const BOUNDED_DOMAIN: &str = "text-bound-domain";
+
+/// Every parameter of this API that carries item-name, attribute-name or attribute-value
+/// text, paired with a request that sends `text` in it — the READ path's filter names
+/// beside the write paths' pairs and conditions.
+///
+/// The first field is the parameter the API names when it does not admit the value,
+/// index and all; the indexes differ per row (0, 2, 7) because the index a refusal states
+/// is the one the request sent, not a fixed one.
+fn text_bearing_requests(text: &str) -> Vec<(&'static str, Vec<(&str, &str)>)> {
+    vec![
+        (
+            "ItemName",
+            vec![
+                ("Action", "GetAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", text),
+            ],
+        ),
+        (
+            "AttributeName.0",
+            vec![
+                ("Action", "GetAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", "item-1"),
+                ("AttributeName.0", text),
+            ],
+        ),
+        (
+            "AttributeName.7",
+            vec![
+                ("Action", "GetAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", "item-1"),
+                ("AttributeName.0", "colour"),
+                ("AttributeName.7", text),
+            ],
+        ),
+        (
+            "Attribute.0.Name",
+            vec![
+                ("Action", "PutAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", "item-1"),
+                ("Attribute.0.Name", text),
+                ("Attribute.0.Value", "blue"),
+            ],
+        ),
+        (
+            "Attribute.0.Value",
+            vec![
+                ("Action", "PutAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", "item-1"),
+                ("Attribute.0.Name", "colour"),
+                ("Attribute.0.Value", text),
+            ],
+        ),
+        (
+            "Attribute.2.Name",
+            vec![
+                ("Action", "DeleteAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", "item-1"),
+                ("Attribute.2.Name", text),
+            ],
+        ),
+        (
+            "Attribute.2.Value",
+            vec![
+                ("Action", "DeleteAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", "item-1"),
+                ("Attribute.2.Name", "colour"),
+                ("Attribute.2.Value", text),
+            ],
+        ),
+        (
+            "Expected.0.Name",
+            vec![
+                ("Action", "PutAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", "item-1"),
+                ("Attribute.0.Name", "colour"),
+                ("Attribute.0.Value", "blue"),
+                ("Expected.0.Name", text),
+                ("Expected.0.Value", "red"),
+            ],
+        ),
+        (
+            "Expected.0.Value",
+            vec![
+                ("Action", "PutAttributes"),
+                ("DomainName", BOUNDED_DOMAIN),
+                ("ItemName", "item-1"),
+                ("Attribute.0.Name", "colour"),
+                ("Attribute.0.Value", "blue"),
+                ("Expected.0.Name", "colour"),
+                ("Expected.0.Value", text),
+            ],
+        ),
+    ]
+}
+
+/// RULE: every item name, attribute name and attribute value a request of this API carries
+/// is refused `400 InvalidParameterValue` when its text is longer than the bytes the API
+/// admits — on the READ path exactly as on the writes, whichever parameter and index
+/// carried it.
+#[tokio::test]
+async fn text_past_the_published_byte_maximum_is_refused_whatever_parameter_carries_it() {
+    let router = emulator();
+    create_domain(&router, BOUNDED_DOMAIN).await;
+
+    // The ways a value can be past the bound: one byte over, far over, and — because the
+    // bound is in BYTES — text that is well under it in characters and over it in bytes.
+    // `MAX_TEXT_BYTES` is the published maximum the crate states once.
+    let one_over = "a".repeat(MAX_TEXT_BYTES + 1);
+    let far_over = "a".repeat(MAX_TEXT_BYTES * 3);
+    let multibyte = "\u{8272}".repeat(MAX_TEXT_BYTES / 3 + 1);
+    assert!(
+        multibyte.chars().count() <= MAX_TEXT_BYTES && multibyte.len() > MAX_TEXT_BYTES,
+        "case the multibyte row: it must be within the bound in characters ({}) and past it \
+         in bytes ({})",
+        multibyte.chars().count(),
+        multibyte.len()
+    );
+
+    for (shape, text) in [
+        ("one byte past the maximum", one_over.as_str()),
+        ("far past the maximum", far_over.as_str()),
+        ("within the maximum in characters, past it in bytes", multibyte.as_str()),
+    ] {
+        for (parameter, parameters) in text_bearing_requests(text) {
+            let expected = format!(
+                "Value (\"{text}\") for parameter {parameter} is invalid. Value exceeds \
+                 maximum length of {MAX_TEXT_BYTES}."
+            );
+            let (status, code, message) = refused(&router, &parameters).await;
+            assert_eq!(
+                (status, code.as_str(), message.as_str()),
+                (400, "InvalidParameterValue", expected.as_str()),
+                "case {parameter} carrying text {shape}: expected (400, InvalidParameterValue, \
+                 {expected:?}), got ({status}, {code}, {message:?})"
+            );
+        }
+    }
+
+    // Nothing above was written: the refused writes left the item as the domain had it,
+    // which is empty.
+    assert_eq!(
+        get_attributes(&router, BOUNDED_DOMAIN, "item-1").await,
+        Vec::<(String, String)>::new(),
+        "case after every refusal: a refused request must write nothing"
+    );
+}
+
+/// The other side of the same bound: text AT the published maximum is admitted by every
+/// one of those parameters — the refusal is for text past the bound, not for long text —
+/// and a name at the maximum is written, read back, and resolved by the read path's own
+/// `AttributeName.N` filter.
+#[tokio::test]
+async fn text_at_the_published_byte_maximum_is_admitted() {
+    let router = emulator();
+    create_domain(&router, BOUNDED_DOMAIN).await;
+
+    let longest = "n".repeat(MAX_TEXT_BYTES);
+    for (parameter, parameters) in text_bearing_requests(&longest) {
+        let (status, body) = query(&router, &parameters).await;
+        let code = text_of(&body, "Code").unwrap_or_default();
+        let message = text_of(&body, "Message").unwrap_or_default();
+        assert!(
+            !(code == "InvalidParameterValue" && message.contains(&format!("parameter {parameter}"))),
+            "case {parameter} at the published maximum: a value the API admits must not be \
+             refused on it, got {status} with {body}"
+        );
+        // A row whose action takes the value and asks nothing else of the store has to be
+        // SERVED outright. The write rows are not: a condition over an attribute the item
+        // does not hold is refused on the condition, which is that rule's business and not
+        // this one's, so for those rows the bound is all that is asserted.
+        let action = parameters.first().map_or("", |(_, value)| *value);
+        if action == "GetAttributes" {
+            assert_eq!(
+                status, 200,
+                "case {parameter} at the published maximum on {action}: the call must be \
+                 served, got {status} with {body}"
+            );
+        }
+    }
+
+    // And the round trip, on an item of its own so nothing the table wrote or deleted
+    // above can answer it: a name of exactly the admitted length is stored, reported, and
+    // found by a `GetAttributes` that asks for that very name.
+    put_attribute(&router, BOUNDED_DOMAIN, "boundary-item", &longest, "blue", false).await;
+    assert_eq!(
+        get_attributes(&router, BOUNDED_DOMAIN, "boundary-item").await,
+        vec![(longest.clone(), "blue".to_string())],
+        "case a name at the published maximum: it must be stored and reported"
+    );
+    let filtered = served(
+        &router,
+        "GetAttributes",
+        &[
+            ("DomainName", BOUNDED_DOMAIN),
+            ("ItemName", "boundary-item"),
+            ("AttributeName.0", longest.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(
+        attribute_pairs(&filtered),
+        vec![(longest.clone(), "blue".to_string())],
+        "case a filter naming a name at the published maximum: it must still select that \
+         attribute, got {filtered}"
+    );
+}
