@@ -173,6 +173,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The context provider derives the subject type of the trusted context it injects
+        // from EITHER a static value or a key of the assertion, never from both: "specify
+        // either `SubjectTypeValue` or `SubjectTypeSourceKey`, but not both"
+        // (`ContextProvider$SubjectTypeValue`). The same reading the create of a provider
+        // gives the configuration it is supplied
+        // (`crate::state::context_provider_subject_type_refusal`), taken before the store is
+        // consulted so a refused update leaves the held provider exactly as it was.
+        if let Some(message) = input
+            .context_provider
+            .as_ref()
+            .and_then(crate::state::context_provider_subject_type_refusal)
+        {
+            return Err(UpdateSAMLProviderErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A provider's context provider and its associated IAM Identity Center instance are
         // each taken as a value and a flag that removes it, and each is read through the one
         // rule every clearable setting of this service shares

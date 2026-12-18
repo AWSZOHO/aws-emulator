@@ -242,6 +242,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The context provider derives the subject type of the trusted context it injects
+        // from EITHER a static value or a key of the assertion, never from both: "specify
+        // either `SubjectTypeValue` or `SubjectTypeSourceKey`, but not both"
+        // (`ContextProvider$SubjectTypeValue`). A configuration naming both is an invalid
+        // input parameter, read through the one reading of that pair this crate holds
+        // (`crate::state::context_provider_subject_type_refusal`) and before anything is
+        // written, so no provider is created.
+        if let Some(message) = input
+            .context_provider
+            .as_ref()
+            .and_then(crate::state::context_provider_subject_type_refusal)
+        {
+            return Err(CreateSAMLProviderErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "If any one of the tags is invalid or if you exceed the allowed maximum number of
         // tags, then the entire request fails and the resource is not created" (`$Tags`), so
         // the whole supplied list is judged before anything is written, through the one

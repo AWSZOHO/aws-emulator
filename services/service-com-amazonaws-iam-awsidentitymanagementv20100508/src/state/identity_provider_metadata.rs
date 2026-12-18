@@ -155,6 +155,61 @@ pub fn identity_center_instance_update(
     )
 }
 
+/// The member a context provider's STATIC subject type is supplied in, as a refusal about
+/// the pair names it: the name the model gives it, which is the name the request spells on
+/// the wire.
+pub const SUBJECT_TYPE_VALUE_MEMBER: &str = "SubjectTypeValue";
+
+/// The member the KEY that supplies that subject type is named in, named the same way.
+pub const SUBJECT_TYPE_SOURCE_KEY_MEMBER: &str = "SubjectTypeSourceKey";
+
+/// How a context provider configuration's two subject-type members read together: the
+/// refusal when the request asks for the subject type BOTH ways, and nothing when it asks
+/// for it one way or not at all.
+///
+/// A context provider derives the subject type of the trusted context it injects from
+/// exactly one place: "this parameter is optional and is mutually exclusive with
+/// `SubjectTypeSourceKey`. Specify either `SubjectTypeValue` or `SubjectTypeSourceKey`, but
+/// not both" (`ContextProvider$SubjectTypeValue`, and the same sentence on
+/// `ContextProvider$SubjectTypeSourceKey`). A configuration naming both asks for a static
+/// type and for a derived one at once, which is "an invalid … or out-of-range value … for an
+/// input parameter" (`InvalidInputException`) — the same reading this service already gives
+/// every other pair of members that cannot hold together ([`super::clearable_setting`]), and
+/// taken before anything is written so a refused call leaves the account as it was.
+///
+/// An EMPTY static value is not an answer to that question: `subjectTypeValueType` admits a
+/// value "from 0 to 128 characters in length. An empty value indicates that no static subject
+/// type is set", so a configuration carrying the empty string beside a source key names one
+/// derivation, not two, and is served.
+///
+/// Args:
+///     context_provider: the configuration the request supplied, whichever operation took it.
+///
+/// Returns:
+///     The sentence refusing a configuration that names both, or `None`.
+#[must_use]
+pub fn context_provider_subject_type_refusal(context_provider: &ContextProvider) -> Option<String> {
+    let names_static_type = context_provider
+        .subject_type_value
+        .as_ref()
+        .is_some_and(|value| !value.is_empty());
+    let names_source_key = context_provider.subject_type_source_key.is_some();
+    (names_static_type && names_source_key).then(conflicting_subject_type_message)
+}
+
+/// How this service words the refusal of a context provider that names its subject type both
+/// ways.
+///
+/// The documented sentence, whose only variable parts are the two MEMBERS it names — the
+/// conflict is between those members being supplied at all rather than between the values
+/// they carry, so the sentence quotes nothing of the request.
+fn conflicting_subject_type_message() -> String {
+    format!(
+        "Specify either {SUBJECT_TYPE_VALUE_MEMBER} or {SUBJECT_TYPE_SOURCE_KEY_MEMBER}, but \
+         not both."
+    )
+}
+
 /// How this service refuses one request that would change a provider's CONTEXT PROVIDER and
 /// its provider metadata at once.
 ///
