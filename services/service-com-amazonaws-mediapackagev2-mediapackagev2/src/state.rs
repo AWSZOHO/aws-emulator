@@ -4794,3 +4794,9 @@ pub use segment_restrictions::*;
 /// these rules at `crate::state::…`.
 mod cdn_authorization;
 pub use cdn_authorization::*;
+/// The ORDER the two tag rules above are judged in, and the entry points every tag-taking
+/// handler reaches them through, so one malformed tag map earns one refusal class whatever
+/// operation it arrived at. Re-exported here so every caller keeps reaching these rules at
+/// `crate::state::…`.
+mod tag_rule_order;
+pub use tag_rule_order::*;

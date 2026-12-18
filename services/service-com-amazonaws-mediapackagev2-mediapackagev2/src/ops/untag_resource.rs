@@ -182,26 +182,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
-        // AWS owns the `aws:` tag-key namespace: a caller can neither edit nor DELETE a
-        // tag in it, so naming one here is refused rather than silently ignored — and,
-        // like the ARN above, that is decided from the request alone, before the store is
-        // consulted, so the refusal is the same whether or not the ARN it addresses
-        // resolves. `tagKeys` is the wire name of the member (`@httpQuery("tagKeys")` on
+        // Both shared tag rules, on the keys the request named, before the store is
+        // consulted: how many characters a key carries and which namespace it reaches into
+        // are properties of the request alone, so the refusal is the same whether or not
+        // the ARN it addresses resolves. AWS owns the `aws:` tag-key namespace — a caller
+        // can no more DELETE a tag in it than create one, so naming one here is refused
+        // rather than silently ignored. The two are judged in the service's one order
+        // ([`crate::state::tag_key_list_rejection`]), so a request that breaks both earns
+        // the same refusal here as it does at every other tag-taking operation. `tagKeys`
+        // is the wire name of the member (`@httpQuery("tagKeys")` on
         // `UntagResourceRequest$TagKeys`).
-        if let Some(rejection) = crate::state::reserved_tag_key_rejection(
-            "tagKeys",
-            input.tag_keys.iter().map(String::as_str),
-        ) {
-            return Err(UntagResourceErrorModeled::ValidationException(rejection).into());
-        }
-
-        // The bound on a tag KEY, in the same place and for the same reason: how many
-        // characters a key carries is a property of the request alone, so a key past the
-        // bound is refused before the store is consulted, in the same words the writing
-        // paths refuse it with. The other clauses of the shared tag bounds have nothing to
-        // judge here: no values arrive, and the per-resource tag ceiling is about the map
-        // the resource is left HOLDING, which removing keys only ever shrinks.
-        if let Some(rejection) = crate::state::tag_key_bounds_rejection(
+        //
+        // The other clauses of the shared tag bounds have nothing to judge here: no values
+        // arrive, and the per-resource tag ceiling is about the map the resource is left
+        // HOLDING, which removing keys only ever shrinks.
+        if let Some(rejection) = crate::state::tag_key_list_rejection(
             "tagKeys",
             input.tag_keys.iter().map(String::as_str),
         ) {

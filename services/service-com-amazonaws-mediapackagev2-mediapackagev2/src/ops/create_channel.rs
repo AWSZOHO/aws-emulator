@@ -381,18 +381,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tag rules judge the member this request sent, and a request that breaks one is
         // malformed whether or not the names it addresses resolve.
         let tags = input.tags.clone().unwrap_or_default();
-        // A create's tag map is the same unbounded-growth site `TagResource` is, so it is
-        // judged against the same bounds before anything is stored.
-        if let Some(rejection) = crate::state::tag_bounds_rejection("tags", &tags) {
-            return Err(CreateChannelErrorModeled::ValidationException(rejection).into());
-        }
-        // Tag-on-create writes into the same tag map `TagResource` does, so it is held to
-        // the same reserved-namespace rule: AWS owns the `aws:` tag-key namespace, and a
-        // request naming a key in it is refused before anything is stored. `tags` is the
-        // wire name of the member (`@jsonName("tags")` on `CreateChannelRequest$Tags`).
-        if let Some(rejection) =
-            crate::state::reserved_tag_key_rejection("tags", tags.keys().map(String::as_str))
-        {
+        // A create's tag map is the same unbounded-growth site `TagResource` is and writes
+        // into the same tag map, so it is held to BOTH shared tag rules — the bounds and
+        // AWS's reserved `aws:` key namespace — judged in the service's one order, so a
+        // map that breaks both earns the same refusal here as it does at every other
+        // tag-taking operation. `tags` is the wire name of the member (`@jsonName("tags")`
+        // on `CreateChannelRequest$Tags`).
+        if let Some(rejection) = crate::state::tag_map_rejection("tags", &tags) {
             return Err(CreateChannelErrorModeled::ValidationException(rejection).into());
         }
 

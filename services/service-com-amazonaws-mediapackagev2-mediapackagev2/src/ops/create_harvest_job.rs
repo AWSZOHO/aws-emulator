@@ -302,18 +302,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Refusals the request carries on its own face, before the store is read.
         let tags = input.tags.clone().unwrap_or_default();
-        // A create's tag map is the same unbounded-growth site `TagResource` is, so it is
-        // judged against the same bounds before anything is stored.
-        if let Some(rejection) = crate::state::tag_bounds_rejection("Tags", &tags) {
-            return Err(CreateHarvestJobErrorModeled::ValidationException(rejection).into());
-        }
-        // Tag-on-create writes into the same tag map `TagResource` does, so it is held to
-        // the same reserved-namespace rule: AWS owns the `aws:` tag-key namespace, and a
-        // request naming a key in it is refused before anything is stored. `Tags` is the
-        // wire name of the member (no `@jsonName` on `CreateHarvestJobRequest$Tags`).
-        if let Some(rejection) =
-            crate::state::reserved_tag_key_rejection("Tags", tags.keys().map(String::as_str))
-        {
+        // A create's tag map is the same unbounded-growth site `TagResource` is and writes
+        // into the same tag map, so it is held to BOTH shared tag rules — the bounds and
+        // AWS's reserved `aws:` key namespace — judged in the service's one order, so a
+        // map that breaks both earns the same refusal here as it does at every other
+        // tag-taking operation. `Tags` is the wire name of the member (no `@jsonName` on
+        // `CreateHarvestJobRequest$Tags`).
+        if let Some(rejection) = crate::state::tag_map_rejection("Tags", &tags) {
             return Err(CreateHarvestJobErrorModeled::ValidationException(rejection).into());
         }
         let start = input.schedule_configuration.start_time.as_secs_f64();
