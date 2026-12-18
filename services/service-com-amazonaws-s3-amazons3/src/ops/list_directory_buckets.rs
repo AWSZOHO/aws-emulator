@@ -173,9 +173,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The page bound this request asks for has to be one a page can be bounded by. The
+        // value is judged HERE rather than at the boundary because the refusal carries members
+        // of its own — the `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and
+        // the value as sent — see
+        // [`crate::service::wire::rejected_max_directory_buckets`], which is where the
+        // request's own query is read and which withholds such a value from the codec, and
+        // [`crate::state::IntegerArgumentFault::message`], which is the sentence S3 states for
+        // each of the two ways a value fails: text that is no integer at all, and an integer
+        // outside the range the member publishes.
+        if let Some((value, fault)) = crate::service::wire::rejected_max_directory_buckets(
+            ctx.parts(),
+            super::types::LIST_DIRECTORY_BUCKETS_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::MAX_DIRECTORY_BUCKETS_ARGUMENT,
+                Some(&value),
+                fault.message(
+                    crate::state::MAX_DIRECTORY_BUCKETS_ARGUMENT,
+                    &crate::state::MAX_DIRECTORY_BUCKETS_BOUNDS,
+                ),
+            ));
+        }
+
         // How many buckets this page may carry. `MaxDirectoryBuckets` is modelled
-        // `range {min 0, max 1000}`, so the boundary validator has already refused anything
-        // outside it and the clamp is what keeps this handler total rather than a second
+        // `range {min 0, max 1000}`, and a value outside it is refused above, so the clamp is
+        // what keeps this handler total rather than a second
         // statement of that bound. A page size of ZERO is a page that carries no bucket,
         // which is what the analogous listing of this service answers a `max-keys` of zero
         // with ([`super::list_objects_v2`]): the page reports what it was asked for and the

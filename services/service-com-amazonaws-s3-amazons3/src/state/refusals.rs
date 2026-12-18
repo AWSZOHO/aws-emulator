@@ -443,6 +443,37 @@ pub fn withholds_max_annotation_results(value: &str) -> bool {
     value.is_empty() || value.parse::<i32>().is_err()
 }
 
+/// The request field a refused page bound of DIRECTORY buckets is reported against — the query
+/// parameter `ListDirectoryBuckets` binds it from
+/// (`smithy_query(query="operation",operation="ListDirectoryBuckets")` reports
+/// `MaxDirectoryBuckets: {httpQuery: "max-directory-buckets", range {min 0, max 1000}}`), which
+/// is how S3's `InvalidArgument` document names the argument it rejected.
+pub const MAX_DIRECTORY_BUCKETS_ARGUMENT: &str = "max-directory-buckets";
+
+/// The bounds a page of directory buckets may be asked for within: that member's own published
+/// `@range`, the same source.
+pub const MAX_DIRECTORY_BUCKETS_BOUNDS: ::std::ops::RangeInclusive<i32> = 0..=1_000;
+
+/// How `value` fails to bound a page of directory buckets, or `None` for a value that bounds
+/// one — the reading [`max_buckets_fault`] makes of the other account-wide listing's page
+/// bound, over this one, and with that one's two faults
+/// ([`IntegerArgumentFault`] states them for every integer argument).
+///
+/// A parameter stated with NO value states no bound at all, exactly as it does there: such a
+/// request is served the page an absent parameter asks for.
+pub fn max_directory_buckets_fault(value: &str) -> Option<IntegerArgumentFault> {
+    if value.is_empty() {
+        return None;
+    }
+    integer_argument(value, &MAX_DIRECTORY_BUCKETS_BOUNDS).err()
+}
+
+/// Whether the codec must not be handed the `max-directory-buckets` value `value` — the rule
+/// [`withholds_max_buckets`] states for the other account-wide page bound, over this one.
+pub fn withholds_max_directory_buckets(value: &str) -> bool {
+    value.is_empty() || max_directory_buckets_fault(value).is_some()
+}
+
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for an integer ARGUMENT whose
 /// value is outside the range that argument publishes.
 ///
@@ -474,6 +505,35 @@ pub fn integer_argument_bounds_message(
 /// its checksum under — so the boundary and a handler cannot word that refusal two ways.
 pub fn invalid_header_value_message(header: &str) -> String {
     format!("Value for {header} header is invalid.")
+}
+
+/// The two forms a request HEADER bound to a BOOLEAN member may carry, as the HTTP bindings
+/// spell a boolean: the lexical forms the codec behind this service reads, and the only two
+/// S3's own refusal of such a value names ([`BOOLEAN_ARGUMENT_MESSAGE`]).
+pub const BOOLEAN_HEADER_VALUES: [&str; 2] = ["true", "false"];
+
+/// Whether `value` states one of [`BOOLEAN_HEADER_VALUES`] — the reading that decides both
+/// whether the codec is handed the value a request stated a boolean-valued header with and
+/// whether the operation refuses it, so the two can never disagree.
+pub fn states_a_boolean(value: &str) -> bool {
+    BOOLEAN_HEADER_VALUES.contains(&value)
+}
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a request HEADER bound to a
+/// BOOLEAN member whose value is neither of the two forms a boolean takes.
+///
+/// ONE sentence for every such header, stating the two forms the value had to be one of and
+/// nothing else: not the member it was bound to and not the value it carried, which the
+/// envelope carries beside the sentence as its `<ArgumentName>`. Recorded behaviour.
+pub const BOOLEAN_ARGUMENT_MESSAGE: &str = "Value should be either 'true' or 'false'";
+
+/// Whether `value` states a SIZE in bytes — a count of the member's own `long` type.
+///
+/// The reading that decides both whether the codec is handed the value a request stated a
+/// size-valued conditional header with and whether the operation refuses it, so the two can
+/// never disagree; the same role [`states_a_boolean`] plays for a boolean-valued one.
+pub fn states_an_object_size(value: &str) -> bool {
+    value.parse::<i64>().is_ok()
 }
 
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a write whose
@@ -591,9 +651,9 @@ pub fn not_an_integer_argument_message(argument: &str) -> String {
 /// reports `MaxKeys: {httpQuery: "max-keys"}` for each).
 pub const MAX_KEYS_ARGUMENT: &str = "max-keys";
 
-/// The spelling the V2 listing names that same field by when it refuses a page bound BELOW
-/// the range: recorded behavior, where both the `<ArgumentName>` and the sentence carry the
-/// member's own name rather than the parameter's.
+/// The spelling every object listing names that same field by when it refuses a page bound
+/// BELOW the range: recorded behavior, where both the `<ArgumentName>` and the sentence carry
+/// the MODELLED member's name rather than the query parameter's.
 pub const MAX_KEYS_V2_ARGUMENT: &str = "maxKeys";
 
 /// The bounds a page of objects may be asked for within.
@@ -619,51 +679,24 @@ pub enum MaxKeysFault {
     Negative,
 }
 
-/// WHICH object listing a refused page bound arrived on.
+/// The `<ArgumentName>` and the `<Message>` S3 refuses `fault` with — the pair a handler hands
+/// [`crate::scaffolded::Scaffolded::invalid_argument`] beside the value as the request sent it.
 ///
-/// S3 serves the legacy bucket listings and the V2 listing on routes of their own
-/// (`GET /{Bucket}`, `GET /{Bucket}?versions` and `GET /{Bucket}?list-type=2`,
-/// `smithy_query(query="operation",operation="ListObjects,ListObjectVersions,ListObjectsV2")`),
-/// and it words a NEGATIVE page bound differently on them — recorded behavior. A value that
-/// is no integer at all is worded the same way on either, because the coercion that rejects
-/// it is in front of both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObjectListing {
-    /// `ListObjects` and `ListObjectVersions`, served on the bucket's own route.
-    Legacy,
-    /// `ListObjectsV2`, served on the route its `list-type` names.
-    V2,
-}
-
-/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a negative page bound on a
-/// LEGACY object listing.
-///
-/// Fixed text, naming the parameter and the rule it broke and nothing of the value, which
-/// travels in the envelope's `<ArgumentValue>`.
-pub const NEGATIVE_MAX_KEYS_MESSAGE: &str = "max-keys cannot be negative";
-
-/// The `<ArgumentName>` and the `<Message>` S3 refuses `fault` on `listing` with — the pair a
-/// handler hands [`crate::scaffolded::Scaffolded::invalid_argument`] beside the value as the
-/// request sent it.
-///
-/// Each sentence is fixed text: the one for a value that is no integer says so, and the one
-/// for an integer outside the range states the BOUNDS rather than the value.
-pub fn max_keys_refusal(fault: MaxKeysFault, listing: ObjectListing) -> (&'static str, String) {
-    match (fault, listing) {
-        (MaxKeysFault::NotAnInteger, _) => (
+/// Each sentence is fixed text: the one for a value that is no integer says so and names the
+/// WIRE parameter the text arrived on, and the one for an integer outside the range states the
+/// BOUNDS and names the MODELLED member — recorded behaviour, and the same pair on every
+/// listing of what a bucket holds, whichever route it is served on
+/// (`smithy_query(query="operation",operation="ListObjects,ListObjectVersions,ListObjectsV2")`
+/// reports `MaxKeys: {httpQuery: "max-keys"}` for each).
+pub fn max_keys_refusal(fault: MaxKeysFault) -> (&'static str, String) {
+    match fault {
+        MaxKeysFault::NotAnInteger => (
             MAX_KEYS_ARGUMENT,
             not_an_integer_argument_message(MAX_KEYS_ARGUMENT),
         ),
-        (MaxKeysFault::Negative, ObjectListing::Legacy) => {
-            (MAX_KEYS_ARGUMENT, NEGATIVE_MAX_KEYS_MESSAGE.to_string())
-        }
-        (MaxKeysFault::Negative, ObjectListing::V2) => (
+        MaxKeysFault::Negative => (
             MAX_KEYS_V2_ARGUMENT,
-            format!(
-                "Argument {MAX_KEYS_V2_ARGUMENT} must be an integer between {} and {}",
-                MAX_KEYS_BOUNDS.start(),
-                MAX_KEYS_BOUNDS.end()
-            ),
+            integer_argument_bounds_message(MAX_KEYS_V2_ARGUMENT, &MAX_KEYS_BOUNDS),
         ),
     }
 }

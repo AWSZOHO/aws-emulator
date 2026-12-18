@@ -355,6 +355,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
+        // Every header this delete binds a BOOLEAN member from has to carry one of the two
+        // forms a boolean takes, judged before anything is taken away and through the one
+        // reading of such a value and the one envelope S3 answers it with
+        // ([`crate::service::wire::rejected_boolean_header`] and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every
+        // operation of this service judges its boolean headers by).
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::DELETE_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
+        }
         // The pair of ids that name this request: the response below carries them in its
         // `x-amz-request-id` / `x-amz-id-2` headers, and every notification this delete
         // owes names the call it came of by them.
@@ -452,8 +466,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
         // compare-and-delete half of the compare-and-write pair `PutObject`'s own
         // conditional members are the other half of.
         if input.if_match.is_some()
-            || input.if_match_last_modified_time.is_some()
-            || input.if_match_size.is_some()
+            || directory_bucket_only_condition(&ctx.parts().headers).is_some()
         {
             let Some(bucket_record) = store.bucket(&input.bucket) else {
                 return Err(DeleteObjectErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
@@ -466,14 +479,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
             // the 501 S3 answers a header it cannot honour with, naming that header in the
             // `<Header>` member its document carries. The delete is refused whole, whatever
             // the value says: an unserved condition must not be dropped and the object
-            // deleted anyway, and a value that happens to match is no more served than one
-            // that does not.
+            // deleted anyway, a value that happens to match is no more served than one
+            // that does not, and a value the member's own type cannot read is no more served
+            // than either — which is why the two are read off the request's own HEADERS
+            // (such a value is withheld from the codec, so it binds no member to be read
+            // from: `crate::service::wire::unreadable_bound_header` states that rule).
             if !bucket_record.is_directory() {
-                if let Some(header) = directory_bucket_only_condition(&input) {
+                if let Some(header) = directory_bucket_only_condition(&ctx.parts().headers) {
                     return Err(crate::scaffolded::Scaffolded::not_implemented_header(
                         header,
                     ));
                 }
+            }
+            // On a DIRECTORY bucket, which serves both, a value neither member can read
+            // states no condition this delete could be judged by — so it is refused with the
+            // one sentence S3 publishes for a header whose value it cannot use at all
+            // ([`crate::scaffolded::Scaffolded::invalid_header_value`], the envelope every
+            // read that judges a header's value itself answers), naming the header the caller
+            // has to re-spell, rather than the delete being carried out as if the condition
+            // had never been stated.
+            if let Some(header) = crate::service::wire::unreadable_bound_header(
+                ctx.parts(),
+                super::types::DELETE_OBJECT_INPUT_SCHEMA,
+            ) {
+                return Err(crate::scaffolded::Scaffolded::invalid_header_value(header));
             }
             // A delete that names a `versionId` addresses that stored version; one that
             // names none addresses the key's CURRENT object, which is nothing at all where
@@ -724,8 +753,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
     }
 }
 
-/// The HEADER of `input` that makes its delete conditional on a member S3 supports only for
-/// DIRECTORY buckets, or `None` when it carries none.
+/// The HEADER `headers` carries that makes a delete conditional on a member S3 supports only
+/// for DIRECTORY buckets, or `None` when it carries none.
 ///
 /// "The `If-Match` header is supported for both general purpose and directory buckets.
 /// `IfMatchLastModifiedTime` and `IfMatchSize` is only supported for directory buckets"
@@ -734,17 +763,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
 /// not among them. Each is named as the model binds it (`crate::state`'s `*_CONDITION`
 /// constants), in the model's own member order, which is the order a request carrying both is
 /// reported by.
-fn directory_bucket_only_condition(input: &DeleteObjectInput) -> Option<&'static str> {
+///
+/// Read off the request's own HEADERS rather than off the deserialized input: a value neither
+/// member's type can read is withheld from the codec
+/// ([`crate::service::wire::unreadable_bound_header`] states that rule), so a request that
+/// stated the header with such a value binds no member — and it is still a request that asked
+/// for the functionality this bucket's endpoint does not implement.
+fn directory_bucket_only_condition(headers: &::http::HeaderMap) -> Option<&'static str> {
     [
-        (
-            crate::state::IF_MATCH_LAST_MODIFIED_TIME_CONDITION,
-            input.if_match_last_modified_time.is_some(),
-        ),
-        (
-            crate::state::IF_MATCH_SIZE_CONDITION,
-            input.if_match_size.is_some(),
-        ),
+        crate::state::IF_MATCH_LAST_MODIFIED_TIME_CONDITION,
+        crate::state::IF_MATCH_SIZE_CONDITION,
     ]
     .into_iter()
-    .find_map(|(header, carried)| carried.then_some(header))
+    .find(|header| headers.contains_key(*header))
 }

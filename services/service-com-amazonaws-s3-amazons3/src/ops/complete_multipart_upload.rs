@@ -405,8 +405,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // by ([`crate::state::if_none_match_is_unsupported`]) and with the sentence that
         // refusal publishes, before the upload is assembled.
         if crate::state::if_none_match_is_unsupported(input.if_none_match.as_deref()) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented_header(
+            return Err(crate::scaffolded::Scaffolded::not_implemented_header_value(
                 crate::state::IF_NONE_MATCH_CONDITION,
+                crate::state::IF_NONE_MATCH_VALUE_NOT_ACCEPTED_MESSAGE,
             ));
         }
 

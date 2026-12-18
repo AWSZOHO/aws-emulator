@@ -291,6 +291,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
             ));
         }
 
+        // Every header this batch binds a BOOLEAN member from has to carry one of the two
+        // forms a boolean takes, judged before anything is taken away and through the one
+        // reading of such a value and the one envelope S3 answers it with
+        // ([`crate::service::wire::rejected_boolean_header`] and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every
+        // operation of this service judges its boolean headers by).
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::DELETE_OBJECTS_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
+        }
+
         // "The request can contain a list of up to 1,000 keys that you want to delete"
         // (this operation's own documentation), and the `Delete` container the XSD
         // publishes carries at least one `Object`. A payload outside either bound is

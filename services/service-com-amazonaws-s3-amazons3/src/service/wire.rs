@@ -1818,6 +1818,121 @@ pub(crate) fn rejected_checksum_mode<'p>(
     .then_some(value)
 }
 
+/// The request headers whose value the OPERATION judges when the member's own TYPE cannot READ
+/// it — each WITHHELD from the codec in that case, exactly as a value outside a published value
+/// set is ([`HEADERS_JUDGED_BY_THE_HANDLER`]).
+///
+/// The two conditional members S3 serves for DIRECTORY buckets alone are the ones
+/// (`DeleteObjectRequest$IfMatchSize` and `$IfMatchLastModifiedTime`, "only supported for
+/// directory buckets"): what S3 answers a request carrying one against a general purpose bucket
+/// is the 501 naming that header, whatever its value says — the header asks for functionality
+/// that endpoint does not implement, so a value the codec cannot read must not turn that answer
+/// into a report about Rust types. The operation reads which one the request carried off the
+/// request's own headers ([`unreadable_bound_header`] and `crate::ops::delete_object`), because
+/// a withheld value binds no member to tell it by.
+///
+/// A header bound to a BOOLEAN member is not listed: EVERY one of them is judged this way
+/// ([`unreadable_header_value`] reads the type, not a catalog), because the two lexical forms
+/// are all such a member can hold and S3 publishes one refusal for every header that holds
+/// neither ([`crate::scaffolded::Scaffolded::invalid_boolean_header`]).
+const HEADER_VALUES_READ_BY_THE_HANDLER: [&str; 2] = [
+    crate::state::IF_MATCH_SIZE_CONDITION,
+    crate::state::IF_MATCH_LAST_MODIFIED_TIME_CONDITION,
+];
+
+/// Whether `name` is one of [`HEADER_VALUES_READ_BY_THE_HANDLER`].
+fn read_by_the_handler(name: &str) -> bool {
+    HEADER_VALUES_READ_BY_THE_HANDLER
+        .iter()
+        .any(|judged| judged.eq_ignore_ascii_case(name))
+}
+
+/// Whether the codec must not be handed the value `value` a request stated the header `name`
+/// with, `member` being the input member that header binds: a value the member's own TYPE
+/// cannot read at all.
+///
+/// Such a value is one the boundary can only report as a parse failure, in a sentence about
+/// Rust types under a code no S3 client models, where S3 answers its own refusal of that
+/// header — so it is withheld from the codec and the operation that binds the header answers
+/// it ([`rejected_boolean_header`], [`unreadable_bound_header`]), exactly as a value the codec
+/// CAN read but a published rule rejects is ([`HEADERS_JUDGED_BY_THE_HANDLER`]).
+fn unreadable_header_value(member: &Schema, name: &str, value: &str) -> bool {
+    match member.shape_type() {
+        ShapeType::Boolean => !crate::state::states_a_boolean(value),
+        ShapeType::Long => read_by_the_handler(name) && !crate::state::states_an_object_size(value),
+        _ => false,
+    }
+}
+
+/// The header `parts` carried for a BOOLEAN member of `input_schema` whose value is neither of
+/// the two forms a boolean takes — the header as the MODEL binds it — or `None` for a request
+/// carrying a boolean in every one of them, and for an operation that binds none.
+///
+/// The judgement the boundary would have made, made where the refusal can carry S3's own
+/// envelope: the `<ArgumentName>` naming the header, which only a handler's envelope can carry,
+/// beside the sentence that states the two forms
+/// ([`crate::scaffolded::Scaffolded::invalid_boolean_header`]). The value is withheld from the
+/// codec ([`unreadable_header_value`]) through the same reading this asks
+/// ([`crate::state::states_a_boolean`]), so the boundary that withholds a value and the handler
+/// that refuses it cannot disagree about which values are readable.
+///
+/// Driven off the OPERATION's own input schema, so a header of that name on an operation that
+/// binds no boolean member for it is left exactly as it arrived, and the headers judged are the
+/// ones the model really declares as booleans. The model's own member order decides which of
+/// several the refusal names, which is the order a request carrying more than one is reported
+/// by.
+pub(crate) fn rejected_boolean_header(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+) -> Option<String> {
+    input_schema.members().iter().find_map(|member| {
+        if !matches!(member.shape_type(), ShapeType::Boolean) {
+            return None;
+        }
+        let header = member.http_header()?.value();
+        let value = parts.headers.get(header).and_then(|sent| sent.to_str().ok())?;
+        (!crate::state::states_a_boolean(value)).then(|| header.to_string())
+    })
+}
+
+/// The header of [`HEADER_VALUES_READ_BY_THE_HANDLER`] `parts` carried with a value the member
+/// `input_schema` binds it to cannot read — the header as the model binds it — or `None` for a
+/// request whose values all read, and for an operation that binds none of those headers.
+///
+/// Read off the request's own headers for the reason the catalog states: a withheld value binds
+/// no member, so this is the only place a request that stated one can be told from one that
+/// stated nothing.
+pub(crate) fn unreadable_bound_header(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+) -> Option<&'static str> {
+    HEADER_VALUES_READ_BY_THE_HANDLER
+        .into_iter()
+        .find(|header| {
+            let Some(member) = header_member(input_schema, header) else {
+                return false;
+            };
+            parts
+                .headers
+                .get(*header)
+                .and_then(|sent| sent.to_str().ok())
+                .is_some_and(|value| unreadable_bound_value(member, header, value))
+        })
+}
+
+/// Whether `value` is one the member `member` binds the header `name` to cannot read — the
+/// reading [`unreadable_header_value`] makes for the types it withholds, plus the TIMESTAMP one
+/// the header pass makes in its own branch (a value that is neither the format the codec reads
+/// nor an HTTP-date is no instant at all).
+fn unreadable_bound_value(member: &Schema, name: &str, value: &str) -> bool {
+    if matches!(member.shape_type(), ShapeType::Timestamp) {
+        let format = bound_timestamp_format(member);
+        return DateTime::from_str(value, format).is_err()
+            && as_bound_timestamp(value, format).is_none();
+    }
+    unreadable_header_value(member, name, value)
+}
+
 /// The `max-buckets` value `parts` carried that bounds no page of buckets, with the fault it
 /// carries — or `None` for a request bounding one, and for an operation that binds no such
 /// parameter.
@@ -1844,6 +1959,29 @@ fn rejected_max_buckets_in(
 ) -> Option<(String, crate::state::MaxBucketsFault)> {
     let value = bound_query_value(query, input_schema, crate::state::MAX_BUCKETS_ARGUMENT)?;
     crate::state::max_buckets_fault(&value).map(|fault| (value, fault))
+}
+
+/// The `max-directory-buckets` value `parts` carried that bounds no page of directory buckets,
+/// with the fault it carries — or `None` for a request bounding one, and for an operation that
+/// binds no such parameter.
+///
+/// The page bound of the DIRECTORY-bucket listing, read the way the page bound of the general
+/// purpose one is ([`rejected_max_buckets`]) and for the same reason: S3's refusal of it names
+/// the parameter and echoes the value in members only a handler's envelope can carry, where the
+/// boundary's own refusal of a value outside the member's published range words the constraint
+/// clause the validating walk wrote. So the value is withheld from the codec
+/// ([`without_withheld_parameters`]) and the operation answers both faults, through the one
+/// reading of them ([`crate::state::max_directory_buckets_fault`]).
+pub(crate) fn rejected_max_directory_buckets(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+) -> Option<(String, crate::state::IntegerArgumentFault)> {
+    let value = bound_query_value(
+        parts.uri.query().unwrap_or_default(),
+        input_schema,
+        crate::state::MAX_DIRECTORY_BUCKETS_ARGUMENT,
+    )?;
+    crate::state::max_directory_buckets_fault(&value).map(|fault| (value, fault))
 }
 
 /// The `max-keys` value `parts` carried that bounds no page of objects, with the fault it
@@ -2160,10 +2298,14 @@ type WithholdsValue = fn(&str) -> bool;
 /// ([`HEADERS_JUDGED_BY_THE_HANDLER`]), and the operation reads it from the request's own
 /// query ([`rejected_max_buckets`], [`rejected_max_keys`], [`response_expires_as_sent`]).
 /// Each rule is still enforced, in that one place.
-const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 7] = [
+const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 8] = [
     (
         crate::state::MAX_BUCKETS_ARGUMENT,
         crate::state::withholds_max_buckets,
+    ),
+    (
+        crate::state::MAX_DIRECTORY_BUCKETS_ARGUMENT,
+        crate::state::withholds_max_directory_buckets,
     ),
     (
         crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
@@ -2398,21 +2540,24 @@ fn normalized_headers(request: &Request, input_schema: &Schema) -> Option<Vec<(S
                 }
                 // Neither the format the codec reads nor an HTTP-date: a condition stated in
                 // a value that is no date states no condition at all, so the header is
-                // dropped.
+                // dropped — and so is one the OPERATION judges
+                // ([`HEADER_VALUES_READ_BY_THE_HANDLER`]), which answers S3's own refusal of
+                // a value it cannot read itself.
                 None if DateTime::from_str(value, format).is_err()
-                    && states_a_date_condition(name) =>
+                    && (states_a_date_condition(name) || read_by_the_handler(name)) =>
                 {
                     changed = true;
                     return false;
                 }
                 None => {}
             }
-        } else if (HEADERS_JUDGED_BY_THE_HANDLER
+        } else if ((HEADERS_JUDGED_BY_THE_HANDLER
             .iter()
             .chain(ACKNOWLEDGEMENT_HEADERS.iter())
             .chain(REQUEST_CHECKSUM_ALGORITHM_HEADERS.iter()))
         .any(|judged| judged.eq_ignore_ascii_case(name))
-            && permitted_values(member).is_some_and(|permitted| !permitted.contains(&value.as_str()))
+            && permitted_values(member).is_some_and(|permitted| !permitted.contains(&value.as_str())))
+            || unreadable_header_value(member, name, value)
         {
             changed = true;
             return false;

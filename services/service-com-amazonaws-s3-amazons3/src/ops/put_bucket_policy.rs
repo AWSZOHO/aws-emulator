@@ -287,6 +287,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(refusal);
         }
+
+        // And every header this put binds a BOOLEAN member from has to carry one of the two
+        // forms a boolean takes, judged before the store is read and through the one reading of
+        // such a value and the one envelope S3 answers it with
+        // ([`crate::service::wire::rejected_boolean_header`] and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every
+        // operation of this service judges its boolean headers by).
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::PUT_BUCKET_POLICY_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
+        }
         // The write needs nothing from the request beyond its deserialized input and the
         // credential it presented.
         let Some(state) = crate::state::service_state(&*self.engine) else {

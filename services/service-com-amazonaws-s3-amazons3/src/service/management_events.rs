@@ -357,6 +357,18 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
     /// where it is stated once: an operation the catalog does not hold is left to the
     /// generated table, so a row here and the catalog cannot disagree about which calls are
     /// management events.
+    ///
+    /// Each is served behind [`super::readable_document::ReadableDocument`] as well, which is
+    /// the ONE place the bucket plane answers a request DOCUMENT its published schema cannot
+    /// READ: a value of the wrong SHAPE for the member it was written for — an element holding
+    /// text where the schema declares an integer — fails while the codec BUILDS the input, so
+    /// it never reaches the validating walk this service words its own refusals through, and
+    /// the framework answers it with a generic code and the codec's own sentence about Rust
+    /// types. To a caller that is the one fault a document that does not validate against the
+    /// published schema is, which is what every one of these calls answers such a payload with
+    /// ([`crate::state::MALFORMED_XML_CODE`]). An operation whose request carries no document
+    /// at all — every read and every delete of the plane — reads trivially, so the wrapper
+    /// changes nothing about it.
     macro_rules! bucket_plane {
         ( $( $module:ident :: $operation:ident ),* $(,)? ) => {{
             $(
@@ -372,7 +384,13 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
                     // call is recorded exactly as a header-signed one is and one operation is
                     // still served once.
                     table.serve_behind(operation, kind, |audited, _| {
-                        super::unsigned_request::ServedUnsigned::new(name, Box::new(audited))
+                        super::unsigned_request::ServedUnsigned::new(
+                            name,
+                            Box::new(super::readable_document::ReadableDocument::<
+                                crate::ops::$module::$operation<Eng>,
+                                _,
+                            >::new(audited)),
+                        )
                     });
                 }
             )*

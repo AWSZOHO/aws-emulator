@@ -201,9 +201,6 @@ async fn a_bucket_page_bound_that_bounds_no_page_is_refused_by_naming_the_parame
 struct Listing {
     call: &'static str,
     address: &'static str,
-    /// Whether this is the V2 listing, which words a NEGATIVE page bound in the member's own
-    /// spelling where the two legacy listings word it in the parameter's. Recorded behavior.
-    v2: bool,
 }
 
 /// The three listings that bind a `max-keys`
@@ -213,17 +210,14 @@ const LISTINGS: &[Listing] = &[
     Listing {
         call: "ListObjects",
         address: "",
-        v2: false,
     },
     Listing {
         call: "ListObjectsV2",
         address: "list-type=2",
-        v2: true,
     },
     Listing {
         call: "ListObjectVersions",
         address: "versions",
-        v2: false,
     },
 ];
 
@@ -267,16 +261,14 @@ async fn an_object_page_bound_that_bounds_no_page_is_refused_by_naming_the_param
             );
         }
 
-        // An integer BELOW the bound a page of objects may be asked for. The V2 listing and
-        // the two legacy ones word it differently and name the parameter differently —
-        // recorded behavior — and each wording states the rule and no value.
-        let (argument, message) = match listing.v2 {
-            true => (
-                "maxKeys",
-                "Argument maxKeys must be an integer between 0 and 2147483647",
-            ),
-            false => ("max-keys", "max-keys cannot be negative"),
-        };
+        // An integer BELOW the bound a page of objects may be asked for. Every listing words
+        // it the same way and names the same argument — recorded behavior: the MODELLED
+        // member's name rather than the query parameter's, in a sentence that states the
+        // published bounds and no value.
+        let (argument, message) = (
+            "maxKeys",
+            "Argument maxKeys must be an integer between 0 and 2147483647",
+        );
         for (why, value) in [
             ("one below the minimum", "-1"),
             ("far below the minimum", "-1000"),

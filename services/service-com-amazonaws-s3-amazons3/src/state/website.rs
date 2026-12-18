@@ -582,6 +582,16 @@ pub fn website_document_rejection(document: &[u8]) -> Option<WebsiteConfiguratio
     if !website_document_validates(document) {
         return Some(WebsiteConfigurationRejection::MalformedDocument);
     }
+    // The EXCLUSIVITY of a redirect-all container is judged ahead of the values inside the
+    // document, because it is about the document as a whole: "if you specify this property,
+    // you can't specify any other property" (`WebsiteConfiguration$RedirectAllRequestsTo`), so
+    // a document that specifies another is refused for that whatever the values it carries
+    // say — which is the refusal `validate_website_configuration` makes of the configuration
+    // such a document parses to, in the same order, so the two cannot disagree about which
+    // fault a document carrying several is refused for.
+    if website_document_redirects_all_beside_another_member(document) {
+        return Some(WebsiteConfigurationRejection::RedirectAllNotExclusive);
+    }
     if website_document_names_empty_error_document_key(document) {
         return Some(WebsiteConfigurationRejection::MalformedErrorDocumentKey {
             key: String::new(),
@@ -589,6 +599,77 @@ pub fn website_document_rejection(document: &[u8]) -> Option<WebsiteConfiguratio
     }
     website_document_names_unsupported_protocol(document)
         .then_some(WebsiteConfigurationRejection::UnsupportedProtocol)
+}
+
+/// Whether `document` states a `RedirectAllRequestsTo` beside another member of the container
+/// it belongs to — the state [`WebsiteConfigurationRejection::RedirectAllNotExclusive`] is
+/// about.
+///
+/// Read from the DOCUMENT rather than from the configuration parsed out of it for the reason
+/// [`website_document_rejection`] gives: a document this module reports a rejection for is
+/// withheld from the codec in full, so by the time the operation runs the parsed input carries
+/// nothing — and the state is still the one S3 refuses the document for.
+///
+/// The siblings are the other members the published schema declares for that container
+/// ([`WEBSITE_DOCUMENT_SCHEMA`]'s root row), so a member added to the model is judged here
+/// without this reader being changed. Only the root's own children count: the same element
+/// name inside another container is a different member, which is what the schema walk that
+/// has already run judges.
+fn website_document_redirects_all_beside_another_member(document: &[u8]) -> bool {
+    let root = WEBSITE_DOCUMENT_SCHEMA
+        .iter()
+        .find(|(element, _)| *element == WEBSITE_CONFIGURATION_ELEMENT);
+    let Some((_, members)) = root else {
+        return false;
+    };
+    let stated = stated_root_members(document, members);
+    stated.contains(&REDIRECT_ALL_ELEMENT) && stated.len() > 1
+}
+
+/// The root element of a website document, as restXml spells the payload member's own shape
+/// ([`WEBSITE_DOCUMENT_SCHEMA`]'s first row).
+const WEBSITE_CONFIGURATION_ELEMENT: &str = "WebsiteConfiguration";
+
+/// The element a document states a redirect-all rule in — the member whose presence bars every
+/// other one ([`WEBSITE_CONFIGURATION_ELEMENT`]'s own child).
+const REDIRECT_ALL_ELEMENT: &str = "RedirectAllRequestsTo";
+
+/// Which of `members` `document` states directly inside its root element, each once however
+/// many times it is spelled.
+///
+/// Depth-counted, so an element of the same name nested deeper — a `Redirect`'s `HostName`,
+/// say — is not read as a member of the root.
+fn stated_root_members<'m>(document: &[u8], members: &[&'m str]) -> Vec<&'m str> {
+    let mut reader = ::quick_xml::Reader::from_reader(document);
+    let mut depth: usize = 0;
+    let mut stated: Vec<&str> = Vec::new();
+    let mut note = |name: &[u8], depth: usize| {
+        if depth != 1 {
+            return;
+        }
+        if let Some(member) = members
+            .iter()
+            .find(|member| member.as_bytes() == name)
+            .copied()
+        {
+            if !stated.contains(&member) {
+                stated.push(member);
+            }
+        }
+    };
+    loop {
+        match reader.read_event() {
+            Ok(::quick_xml::events::Event::Start(start)) => {
+                note(start.name().as_ref(), depth);
+                depth = depth.saturating_add(1);
+            }
+            Ok(::quick_xml::events::Event::Empty(empty)) => note(empty.name().as_ref(), depth),
+            Ok(::quick_xml::events::Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(::quick_xml::events::Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    stated
 }
 
 /// Whether `document` names a `Protocol` — on either member that carries one — outside

@@ -343,13 +343,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::service::wire::rejected_max_keys`], which is where the request's own query
         // is read and which withholds such a value from the codec, and
         // [`crate::state::max_keys_refusal`], which is the sentence S3 states for each way a
-        // value fails on THIS listing.
+        // value fails — one pair for every listing of what a bucket holds.
         if let Some((value, fault)) = crate::service::wire::rejected_max_keys(
             ctx.parts(),
             super::types::LIST_OBJECTS_V2_INPUT_SCHEMA,
         ) {
-            let (argument, message) =
-                crate::state::max_keys_refusal(fault, crate::state::ObjectListing::V2);
+            let (argument, message) = crate::state::max_keys_refusal(fault);
             return Err(crate::scaffolded::Scaffolded::invalid_argument(
                 argument,
                 Some(&value),

@@ -631,6 +631,19 @@ pub fn if_none_match_is_unsupported(if_none_match: Option<&str>) -> bool {
     if_none_match.is_some_and(|value| value.trim() != ANY_ENTITY_TAG)
 }
 
+/// The `<additionalMessage>` S3's refusal of such a value carries beside its `<Header>`: the
+/// sentence that says it is the VALUE of that header this API does not take, where the
+/// `<Message>` of the 501 states only that some header implied functionality that is not
+/// implemented ([`crate::state::NOT_IMPLEMENTED_HEADER_MESSAGE`]).
+///
+/// Fixed text naming the header, interpolating nothing of the request — the value the write
+/// carried travels nowhere in the document, because what the caller has to change is the value
+/// to the one form the member takes ([`ANY_ENTITY_TAG`]). Recorded behaviour, worded once here
+/// beside the rule it belongs to, so every write that carries the member refuses it alike
+/// ([`crate::scaffolded::Scaffolded::not_implemented_header_value`] attaches the pair).
+pub const IF_NONE_MATCH_VALUE_NOT_ACCEPTED_MESSAGE: &str =
+    "We don't accept the provided value of If-None-Match header for this API";
+
 /// The conditional DELETE member a request carries that does NOT hold against the object
 /// version it addresses, named by its header, or `None` when every one of them holds —
 /// `held` being that version, or `None` when the request addresses nothing the store holds.

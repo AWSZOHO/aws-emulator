@@ -251,8 +251,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // through the one rule every write carrying that member is judged by
         // ([`crate::state::if_none_match_is_unsupported`]) and before anything is moved.
         if crate::state::if_none_match_is_unsupported(input.destination_if_none_match.as_deref()) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented_header(
+            return Err(crate::scaffolded::Scaffolded::not_implemented_header_value(
                 crate::state::IF_NONE_MATCH_CONDITION,
+                crate::state::IF_NONE_MATCH_VALUE_NOT_ACCEPTED_MESSAGE,
             ));
         }
 

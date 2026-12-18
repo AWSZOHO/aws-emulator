@@ -433,8 +433,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // ([`crate::state::if_none_match_is_unsupported`]). Refused before anything is read
         // or written, so no destination object is created.
         if crate::state::if_none_match_is_unsupported(input.if_none_match.as_deref()) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented_header(
+            return Err(crate::scaffolded::Scaffolded::not_implemented_header_value(
                 crate::state::IF_NONE_MATCH_CONDITION,
+                crate::state::IF_NONE_MATCH_VALUE_NOT_ACCEPTED_MESSAGE,
             ));
         }
 
@@ -523,6 +524,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             super::types::COPY_OBJECT_INPUT_SCHEMA,
         ) {
             return Err(crate::scaffolded::Scaffolded::invalid_canned_acl(value));
+        }
+
+        // Every header this copy binds a BOOLEAN member from has to carry one of the two
+        // forms a boolean takes — judged HERE for the reason the canned ACL above is, through
+        // the one reading of such a value and the one envelope S3 answers it with
+        // ([`crate::service::wire::rejected_boolean_header`] and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every write
+        // of this service judges its boolean headers by). AHEAD of the class below, which is
+        // the order THIS operation answers a copy that breaks both rules in: recorded
+        // behaviour, and the one-shot write beside it answers the class first
+        // (`crate::ops::put_object`), so the order each carries is its own.
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::COPY_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
         }
 
         // The storage class it asks the destination object to be stored under has to be one

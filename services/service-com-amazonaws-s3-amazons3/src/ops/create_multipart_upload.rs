@@ -353,6 +353,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
+        // And every header this initiation binds a BOOLEAN member from has to carry one of the
+        // two forms a boolean takes — judged HERE for the reason the two above are, through the
+        // one reading of such a value and the one envelope S3 answers it with
+        // ([`crate::service::wire::rejected_boolean_header`] and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every write
+        // of this service judges its boolean headers by).
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
+        }
+
         // Every member of this initiation is served. The SSE / SSE-KMS members name the
         // encryption CONFIGURATION the upload is initiated under, which is recorded with it
         // below and reported back by this response and by `ListParts`; the SSE-C members carry

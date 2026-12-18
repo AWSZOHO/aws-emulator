@@ -373,6 +373,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And every header this create binds a BOOLEAN member from has to carry one of the two
+        // forms a boolean takes — judged HERE for the reason the values above are, through the
+        // one reading of such a value and the one envelope S3 answers it with
+        // ([`crate::service::wire::rejected_boolean_header`] and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every
+        // operation of this service judges its boolean headers by). After the published value
+        // sets above: a value outside a set the model declares is judged ahead of one no type
+        // can read.
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::CREATE_BUCKET_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // The store is unreachable only when this service is mounted on an engine
             // that is not the shared `InMemoryEngine`; the emulator then cannot create

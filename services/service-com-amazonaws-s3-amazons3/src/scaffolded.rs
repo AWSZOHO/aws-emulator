@@ -1130,6 +1130,25 @@ static OBJECT_STORAGE_CLASS: Schema = Schema::new_member(
 )
 .with_xml_name("StorageClass");
 
+/// The `<additionalMessage>` of an S3 error document: what, beside the fixed sentence of the
+/// error class, this refusal is about — the only place a 501 answered for the VALUE a header
+/// carried says that it was the value rather than the header itself.
+///
+/// The one member of S3's error document spelled in lowerCamel rather than in PascalCase
+/// (recorded response), which is why the element name is stated here rather than taken from
+/// the member name. See [`BUCKET_NAME`].
+static ADDITIONAL_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#RefusedResource$additionalMessage",
+        "smithy.framework",
+        "additionalMessage",
+    ),
+    ShapeType::String,
+    "additionalMessage",
+    30,
+)
+.with_xml_name("additionalMessage");
+
 /// The `<Message>` S3 sends with [`crate::state::NOT_IMPLEMENTED_CODE`] when it is a QUERY
 /// PARAMETER that asked for functionality the service does not implement for the resource
 /// addressed: "NotImplemented — A query parameter you provided implies functionality that is
@@ -1342,6 +1361,17 @@ pub enum ErrorDetail {
     /// sentence of that class names only the KIND of thing that implied it, so the member is
     /// the only place the refusal says which one the caller must drop.
     Unimplemented(UnimplementedBy),
+    /// The same refusal where it is the VALUE the header carried that asked for it rather than
+    /// the header itself, named by the `<Header>` and the `<additionalMessage>` beside it: the
+    /// sentence of the class says a header implied the functionality, and the additional
+    /// message is the only place the refusal says that the header is one the API does take and
+    /// this value of it is not.
+    UnimplementedHeaderValue {
+        /// The header that carried it, as the model binds the member.
+        header: String,
+        /// The sentence S3 states beside the class's own, naming that header.
+        additional_message: String,
+    },
     /// A request refused for a HEADER it had to carry and did not, named by `<Header>`: the
     /// header the caller must add, which is the machine-readable half of such a refusal.
     MissingHeader(String),
@@ -1516,6 +1546,13 @@ impl ErrorDetail {
             }
             Self::Unimplemented(UnimplementedBy::Header(header))
             | Self::MissingHeader(header) => s.write_string(&REFUSED_HEADER, header),
+            Self::UnimplementedHeaderValue {
+                header,
+                additional_message,
+            } => {
+                s.write_string(&REFUSED_HEADER, header)?;
+                s.write_string(&ADDITIONAL_MESSAGE, additional_message)
+            }
             Self::BucketNamespace(bucket) => s.write_string(&BUCKET_NAMESPACE, bucket),
             Self::Detail(detail) => s.write_string(&REFUSED_DETAIL, detail),
             Self::StorageClass(class) => s.write_string(&OBJECT_STORAGE_CLASS, class),
@@ -1545,6 +1582,7 @@ impl ErrorDetail {
             | Self::Detail(name)
             | Self::StorageClass(name) => name.clone(),
             Self::Unimplemented(by) => by.name().to_string(),
+            Self::UnimplementedHeaderValue { header, .. } => header.clone(),
             // The first of the series, which is the one such a refusal is reported by.
             Self::Arguments(arguments) => arguments
                 .first()
@@ -1778,6 +1816,42 @@ impl<E> Scaffolded<E> {
         .naming(ErrorDetail::Unimplemented(UnimplementedBy::QueryParameter(
             parameter.to_string(),
         )))
+    }
+
+    /// The same refusal for a request that asks for it through the VALUE a header carried
+    /// rather than through the header itself: the same code, status and sentence, the
+    /// `<Header>` naming it, and the `<additionalMessage>` that says the API takes the header
+    /// and not this value of it.
+    ///
+    /// `additional_message` is fixed text stated beside the rule that reads the value
+    /// (`crate::state`'s `*_NOT_ACCEPTED_MESSAGE` constants), so nothing is invented here.
+    pub fn not_implemented_header_value(header: &str, additional_message: &str) -> Self {
+        Self::unmodeled(
+            crate::state::NOT_IMPLEMENTED_CODE,
+            crate::state::NOT_IMPLEMENTED_STATUS,
+            crate::state::NOT_IMPLEMENTED_HEADER_MESSAGE,
+        )
+        .naming(ErrorDetail::UnimplementedHeaderValue {
+            header: header.to_string(),
+            additional_message: additional_message.to_string(),
+        })
+    }
+
+    /// The refusal S3 answers a request HEADER bound to a BOOLEAN member whose value is
+    /// neither of the two forms a boolean takes: `InvalidArgument` (400) with the fixed
+    /// sentence that states the two forms ([`crate::state::BOOLEAN_ARGUMENT_MESSAGE`]) and the
+    /// `<ArgumentName>` naming the header the caller has to re-spell.
+    ///
+    /// No `<ArgumentValue>` travels beside it (recorded response): the sentence states the two
+    /// values the header may carry, so what the caller has to change is named by the header
+    /// alone.
+    ///
+    /// The ONE place that envelope is built, so every operation that binds such a header
+    /// refuses an unreadable value identically — and before anything is read or written, since
+    /// the value is one the codec behind this service was never handed
+    /// (`crate::service::wire::rejected_boolean_header`).
+    pub fn invalid_boolean_header(header: &str) -> Self {
+        Self::invalid_argument(header, None, crate::state::BOOLEAN_ARGUMENT_MESSAGE)
     }
 
     /// The refusal S3 answers a write whose `WebsiteRedirectLocation` is not an addressable

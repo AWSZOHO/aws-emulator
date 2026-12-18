@@ -221,6 +221,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // Every header this call binds a BOOLEAN member from has to carry one of the two forms
+        // a boolean takes, judged before anything is recorded and through the one reading of
+        // such a value and the one envelope S3 answers it with
+        // ([`crate::service::wire::rejected_boolean_header`] and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every
+        // operation of this service judges its boolean headers by).
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::PUT_OBJECT_RETENTION_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
+        }
+
         // The EVENT HOLD this call asks for, read off the two members of the container that
         // carry it ("the event hold status for the object" and "the event hold duration for
         // the object", `ObjectLockRetention$EventHold` / `$EventHoldDuration`) through the

@@ -261,6 +261,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And every header this create binds a BOOLEAN member from has to carry one of the two
+        // forms a boolean takes, judged before anything is recorded and through the one reading
+        // of such a value and the one envelope S3 answers it with
+        // ([`crate::service::wire::rejected_boolean_header`] and
+        // [`crate::scaffolded::Scaffolded::invalid_boolean_header`], the same pair every
+        // operation of this service judges its boolean headers by).
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::CREATE_SESSION_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
+        }
+
         // The ENCRYPTION the session is created under, settled while the bucket is held:
         // "Amazon S3 will use the encryption settings values from the CreateSession request
         // to protect new objects in the directory bucket", and the CLI and the SDKs "use

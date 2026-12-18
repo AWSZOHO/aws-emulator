@@ -423,12 +423,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             return Err(refusal);
         }
 
+        // And every header this write binds a BOOLEAN member from has to carry one of the two
+        // forms a boolean takes. Judged HERE for the reason the two above are — the refusal
+        // names the header in an `<ArgumentName>` of its own, which only a handler's envelope
+        // can carry, where the codec behind this service can only report a parse failure in a
+        // sentence about Rust types — through the one reading of such a value
+        // ([`crate::service::wire::rejected_boolean_header`], which is also what withholds it
+        // from that codec) and the one envelope S3 answers it with
+        // ([`crate::scaffolded::Scaffolded::invalid_boolean_header`]). After the two values
+        // above, which S3 answers for a request carrying both: a PUBLISHED value set is judged
+        // ahead of a value no type can read.
+        if let Some(header) = crate::service::wire::rejected_boolean_header(
+            ctx.parts(),
+            super::types::PUT_OBJECT_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_boolean_header(
+                &header,
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Without the store the object cannot be recorded at all, and none of the
             // modelled errors says that, so the scaffold's 501 carries what is true:
             // this emulator cannot serve the request.
             return Err(crate::scaffolded::Scaffolded::not_implemented("PutObject"));
         };
+
+        // And the class has to be one a write may NAME and one the addressed bucket can HOST:
+        // a class only another AWS service places objects in is refused `InvalidArgument` and
+        // a class belonging to another kind of bucket `InvalidStorageClass`
+        // ([`crate::service::object_write::storage_class_refusal`] holds both rules). Judged
+        // HERE — ahead of every other value this write carries, and under a lock of its own —
+        // because that is the order S3 answers a write that breaks this rule and another in:
+        // recorded behaviour, where the class is what the caller is told about even when the
+        // same request also names an encryption method S3 does not implement. A bucket this
+        // emulator does not hold is answered about its ABSENCE by the write below, whatever
+        // class the request asked for.
+        {
+            let store = state.lock();
+            if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
+                crate::service::object_write::storage_class_refusal(
+                    bucket,
+                    input.storage_class.as_deref(),
+                )
+            }) {
+                return Err(refusal);
+            }
+        }
 
         // Members whose semantics this emulator cannot carry out faithfully. Each one
         // decides something about the write that the stored object could not then
@@ -469,9 +510,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // functionality the header implies and the operation does not implement, refused
         // through the one rule every write carrying that member is judged by
         // ([`crate::state::if_none_match_is_unsupported`]) and before anything is stored.
+        //
+        // The document carries the `<Header>` naming the member and, beside it, the
+        // `<additionalMessage>` that says it is the VALUE of that header this API does not
+        // take — the 501's own sentence states only that some header implied functionality
+        // that is not implemented, so the additional message is the only place the refusal
+        // says the header itself is one a write may carry
+        // ([`crate::state::IF_NONE_MATCH_VALUE_NOT_ACCEPTED_MESSAGE`]).
         if crate::state::if_none_match_is_unsupported(input.if_none_match.as_deref()) {
-            return Err(crate::scaffolded::Scaffolded::not_implemented_header(
+            return Err(crate::scaffolded::Scaffolded::not_implemented_header_value(
                 crate::state::IF_NONE_MATCH_CONDITION,
+                crate::state::IF_NONE_MATCH_VALUE_NOT_ACCEPTED_MESSAGE,
             ));
         }
 
@@ -998,18 +1047,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 ACCESS_DENIED_STATUS,
                 message,
             ));
-        }
-
-        // The CLASS this write asks for has to be one a write may name, and one the addressed
-        // bucket can host: a class only another AWS service places objects in is refused
-        // `InvalidArgument` and a class belonging to another kind of bucket
-        // `InvalidStorageClass`, and nothing is written either way
-        // ([`crate::service::object_write::storage_class_refusal`] holds both rules).
-        if let Some(refusal) = crate::service::object_write::storage_class_refusal(
-            bucket_record,
-            input.storage_class.as_deref(),
-        ) {
-            return Err(refusal);
         }
 
         // A retention and a legal hold are the two halves of S3 Object Lock, which a bucket
