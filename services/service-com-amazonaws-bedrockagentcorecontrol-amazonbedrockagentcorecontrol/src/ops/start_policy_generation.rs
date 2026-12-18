@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartPolicyGeneration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartPolicyGeneration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartPolicyGeneration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records a policy generation request in the policy engine the path names and
+//! persists it in [`crate::state`], reporting it `GENERATING` with the terminal status
+//! owed by the clock. An engine the path names and this account does not hold is refused
+//! the modelled `ResourceNotFoundException`: a generation is started only in an engine
+//! whose "schema and tool context are used to ensure generated policies are valid".
+//!
+//! The terminal status the clock owes is `GENERATE_FAILED`, with the reason this plane
+//! states for it ([`crate::state::POLICY_GENERATION_NOT_PERFORMED_REASON`]): translating a
+//! natural language description into Dogwood policy statements means running a generative
+//! model over that description, which this emulator does not do, so no request of it
+//! produces generated assets and none reaches the status that says assets are there to
+//! review. See `crate::state::policy_generations`.
 //!
 //! ## Shape of an operation
 //!
@@ -203,18 +207,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartPolicyGeneration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartPolicyGenerationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartPolicyGeneration"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartPolicyGenerationErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the policy store is unavailable".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A policy, or the engine holding it and its generations, whose deletion
+        // the clock has already made due is gone before this start runs, so the
+        // engine a generation is started in is one that still exists.
+        store.expire_deleted_policy_engines_and_policies(now);
+
+        // A replayed request carrying the same `clientToken` answers with the
+        // generation that token first produced: "If you retry a request with the
+        // same client token, the service returns the same response without
+        // starting a duplicate generation." A replay is a replay only on the
+        // engine the first request addressed, so a token remembered for another
+        // engine is served as a fresh request here — and the engine this one
+        // names still has to exist.
+        if let Some((policy_engine_id, policy_generation_id)) = store
+            .replayed_policy_generation_result(
+                Self::NAME,
+                input.client_token.as_deref(),
+                &input.policy_engine_id,
+            )
+        {
+            if let Some(record) = store
+                .policy_engines
+                .get(&policy_engine_id)
+                .and_then(|engine| engine.policy_generations.get(&policy_generation_id))
+            {
+                return Ok(record.start_output(now));
+            }
+        }
+
+        // The generation is started IN the engine the path names — "this engine's
+        // schema and tool context are used to ensure generated policies are valid
+        // and applicable" — so an id no engine of this account holds is the
+        // modelled 404 rather than a generation recorded against nothing.
+        let engine = store
+            .policy_engines
+            .get(&input.policy_engine_id)
+            .ok_or_else(|| {
+                StartPolicyGenerationErrorModeled::ResourceNotFoundException(
+                    crate::state::policy_engine_not_found(&input.policy_engine_id),
+                )
+            })?;
+        let policy_engine_id = engine.policy_engine_id.clone();
+
+        // The generations one engine holds are bounded, so a caller looping on
+        // start meets the modelled quota instead of this process's memory limit.
+        if engine.policy_generations.len() >= crate::state::MAX_POLICY_GENERATIONS_PER_POLICY_ENGINE
+        {
+            return Err(
+                StartPolicyGenerationErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "policy engine {policy_engine_id} already holds the maximum of {} \
+                             policy generations",
+                            crate::state::MAX_POLICY_GENERATIONS_PER_POLICY_ENGINE
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let policy_generation_id =
+            store.mint_policy_generation_id(&policy_engine_id, &input.name, now);
+        let client_token = input.client_token.clone();
+        let record = crate::state::PolicyGenerationRecord::started(
+            &region,
+            policy_engine_id.clone(),
+            policy_generation_id.clone(),
+            input,
+            now,
+        );
+        let output = record.start_output(now);
+
+        // The engine was resolved under this same guard, so it is still here;
+        // the lookup is nonetheless fallible rather than silent, because a
+        // success whose write went nowhere is worse than a server error.
+        let engine = store
+            .policy_engines
+            .get_mut(&policy_engine_id)
+            .ok_or_else(|| {
+                StartPolicyGenerationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "policy engine {policy_engine_id} went away while the policy \
+                             generation was started"
+                        )),
+                    },
+                )
+            })?;
+        engine
+            .policy_generations
+            .insert(policy_generation_id.clone(), record);
+        store.remember_policy_client_token(
+            Self::NAME,
+            client_token,
+            &policy_engine_id,
+            Some(&policy_generation_id),
+        );
+
+        Ok(output)
     }
 }

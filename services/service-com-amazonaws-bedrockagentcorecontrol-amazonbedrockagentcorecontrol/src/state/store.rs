@@ -1113,20 +1113,58 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         name: &str,
         at: SystemTime,
     ) -> String {
+        self.mint_policy_child_id(
+            policy_engine_id,
+            name,
+            &format!("{policy_engine_id}/{name}"),
+            at,
+            |engine, candidate| engine.policies.contains_key(candidate),
+        )
+    }
+
+    /// Mint a `policyGenerationId` no generation of the engine `policy_engine_id`
+    /// holds, on the same `ResourceId` pattern [`Self::mint_policy_id`] mints a
+    /// policy id under — a generation carries its own name the same way, and
+    /// `PolicyGenerationName` is exactly the stem that pattern asks for.
+    pub fn mint_policy_generation_id(
+        &mut self,
+        policy_engine_id: &str,
+        name: &str,
+        at: SystemTime,
+    ) -> String {
+        self.mint_policy_child_id(
+            policy_engine_id,
+            name,
+            &format!("{policy_engine_id}/policy-generation/{name}"),
+            at,
+            |engine, candidate| engine.policy_generations.contains_key(candidate),
+        )
+    }
+
+    /// Mint an id for a child of the policy engine `policy_engine_id` that no such
+    /// child of it already holds: `name` + `-` + 10 characters of `[a-z0-9_]`, per
+    /// `ResourceId`'s pattern — `held` says which ids the child store being
+    /// written already holds, and `seed` is what the suffix is derived from.
+    ///
+    /// The shape every policy-engine-child mint shares, in one place so the
+    /// policies and the generations of an engine cannot come to be minted by
+    /// different rules — as the gateway's own children already share
+    /// [`Self::mint_gateway_child_id`].
+    fn mint_policy_child_id(
+        &mut self,
+        policy_engine_id: &str,
+        name: &str,
+        seed: &str,
+        at: SystemTime,
+        held: impl Fn(&PolicyEngineRecord, &str) -> bool,
+    ) -> String {
         loop {
             self.mint_counter = self.mint_counter.wrapping_add(1);
-            let candidate = format!(
-                "{name}-{}",
-                suffix_for(
-                    &format!("{policy_engine_id}/{name}"),
-                    self.mint_counter,
-                    at
-                )
-            );
+            let candidate = format!("{name}-{}", suffix_for(seed, self.mint_counter, at));
             let taken = self
                 .policy_engines
                 .get(policy_engine_id)
-                .is_some_and(|engine| engine.policies.contains_key(&candidate));
+                .is_some_and(|engine| held(engine, &candidate));
             if !taken {
                 return candidate;
             }
@@ -1260,6 +1298,42 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .contains_key(policy_id)
                 .then(|| (policy_engine_id.clone(), Some(policy_id.clone()))),
         }
+    }
+
+    /// The policy generation a previous request to `operation` carrying this
+    /// `clientToken` produced, if the record is still held and the generation it
+    /// names still exists in the engine THIS request addresses.
+    ///
+    /// The same idempotency record [`Self::remember_policy_client_token`] writes,
+    /// read for a GENERATION rather than for a policy: the key carries the
+    /// operation name, so a token remembered by a policy create is never resolved
+    /// against an engine's generations, and a record whose generation is gone with
+    /// its engine is no replay at all — the next request carrying that token is
+    /// served as a fresh one.
+    ///
+    /// A replay is a replay only on the engine the first request addressed, as the
+    /// gateway plane states for its own children
+    /// ([`Self::replayed_gateway_child_result`]): answering with another engine's
+    /// generation would report a resource the addressed engine does not hold, and
+    /// would hide the refusal an unknown engine is owed.
+    pub fn replayed_policy_generation_result(
+        &self,
+        operation: &str,
+        client_token: Option<&str>,
+        policy_engine_identifier: &str,
+    ) -> Option<(String, String)> {
+        let (policy_engine_id, policy_generation_id) = self
+            .policy_idempotency
+            .get(&token_key(operation, client_token?))?;
+        if policy_engine_id != policy_engine_identifier {
+            return None;
+        }
+        let policy_generation_id = policy_generation_id.as_ref()?;
+        let engine = self.policy_engines.get(policy_engine_id)?;
+        engine
+            .policy_generations
+            .contains_key(policy_generation_id)
+            .then(|| (policy_engine_id.clone(), policy_generation_id.clone()))
     }
 
     /// Record what a `clientToken` produced for `operation` in the policy plane,

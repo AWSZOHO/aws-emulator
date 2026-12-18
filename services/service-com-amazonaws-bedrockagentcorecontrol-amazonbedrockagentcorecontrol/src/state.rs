@@ -1623,6 +1623,12 @@ pub mod payment_credential_providers;
 /// The policy plane: the policy engine, the policies created in it, their ARNs
 /// and the refusals a missing one is reported with.
 pub mod policies;
+/// The policy GENERATION plane: the generation requests a policy engine holds,
+/// the terminal status the clock owes each, and the refusals a missing
+/// generation or generated asset is reported with. Re-exported, so a handler
+/// names `crate::state::…` for it exactly as it does for the engine that holds
+/// the generations.
+pub mod policy_generations;
 /// The guardrail providers a policy engine reports: the built-in one every engine
 /// carries and the checks it offers. Re-exported, so a handler names
 /// `crate::state::…` for it exactly as it does for the engine that reports it.
@@ -1876,6 +1882,7 @@ pub use payment_credential_providers::*;
 pub use payment_manager_deletion::*;
 pub use payment_managers::*;
 pub use policies::*;
+pub use policy_generations::*;
 pub use policy_information_providers::*;
 pub use registry_entitlement::*;
 pub use resource_policies::*;

@@ -461,6 +461,12 @@ pub struct PolicyEngineRecord {
     /// Every policy created in this engine, keyed by `policyId`. The key order
     /// is the deterministic list order a policy listing pages over.
     pub policies: BTreeMap<String, PolicyRecord>,
+    /// Every policy generation started in this engine, keyed by
+    /// `policyGenerationId`. A generation is addressed only THROUGH the engine
+    /// that provides its context, exactly as a policy is, so it lives here and
+    /// goes when the engine does. The key order is the deterministic list order a
+    /// generation listing pages over.
+    pub policy_generations: BTreeMap<String, super::policy_generations::PolicyGenerationRecord>,
     /// The guardrail providers registered on this engine, keyed by provider name
     /// exactly as the request keyed them.
     pub policy_information_providers: BTreeMap<String, PolicyInformationProviderRecord>,
@@ -511,6 +517,7 @@ impl PolicyEngineRecord {
             settles_at: now + POLICY_SETTLE_DELAY,
             removal_due_at: None,
             policies: BTreeMap::new(),
+            policy_generations: BTreeMap::new(),
             policy_information_providers,
         })
     }

@@ -7,7 +7,10 @@
 //! clock ("This is an asynchronous operation. Use the GetPolicy operation to poll the
 //! status field"). An engine the path names and this account does not hold is refused
 //! the modelled `ResourceNotFoundException`: a policy is created only in an engine that
-//! exists to evaluate it.
+//! exists to evaluate it. A `definition` naming a GENERATED asset is resolved to the
+//! statement that asset carries, and is refused the same 404 when the generation or the
+//! asset it names is not one the engine holds
+//! (`crate::state::generated_asset_definition`).
 //!
 //! ## Shape of an operation
 //!
@@ -225,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -278,6 +281,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // anything is stored rather than enforced as written.
         if let Some(refusal) = crate::state::policy_definition_defect(&input.definition) {
             return Err(CreatePolicyErrorModeled::ValidationException(refusal).into());
+        }
+
+        // A definition that names a GENERATED asset carries no statement of its
+        // own, so it is RESOLVED against the generation that produced the asset
+        // before anything is stored: the policy is created from the statement
+        // that generation holds for the named asset, and a reference to a
+        // generation this engine does not hold, or to an asset it did not
+        // produce, is refused the modelled 404 instead of being stored as a
+        // policy whose definition resolves to nothing. What is stored from here
+        // on is the resolved definition.
+        if let PolicyDefinition::policyGeneration(details) = &input.definition {
+            let resolved = crate::state::generated_asset_definition(engine, details)
+                .map_err(CreatePolicyErrorModeled::ResourceNotFoundException)?;
+            input.definition = resolved;
         }
 
         // The policies one engine holds are bounded, so a caller looping on
