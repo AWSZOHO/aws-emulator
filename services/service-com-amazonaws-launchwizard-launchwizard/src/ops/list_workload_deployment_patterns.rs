@@ -161,7 +161,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved first, through `state::resolve_workload` — the one statement of that
         // step — so a name the catalogue does not hold is a 404 rather than an empty
         // list; an empty list means "this workload offers no pattern".
-        let summaries: Vec<WorkloadDeploymentPatternDataSummary> = {
+        let (summaries, page_token_key) = {
             let store = state.lock();
             let workload = store
                 .resolve_workload(&input.workload_name)
@@ -175,11 +175,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `patterns` is keyed by `deploymentPatternName`, so the patterns are
             // reported in that order and a token resumes after the one the previous
             // page ended on.
-            workload
+            let summaries: Vec<WorkloadDeploymentPatternDataSummary> = workload
                 .patterns
                 .values()
                 .map(crate::state::DeploymentPattern::to_summary)
-                .collect()
+                .collect();
+            // The store's page-token secret, off the same lock as the patterns: a token
+            // this store did not mint under it names no position here.
+            (summaries, store.page_token_key)
         };
 
         // The result set is narrowed by the workload the request names, and a pattern is
@@ -188,6 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // then names nothing in another workload's page and is refused rather than
         // resuming in the middle of it.
         let (page, next_token) = crate::state::paginate(
+            &page_token_key,
             summaries,
             input.max_results,
             input.next_token.as_deref(),

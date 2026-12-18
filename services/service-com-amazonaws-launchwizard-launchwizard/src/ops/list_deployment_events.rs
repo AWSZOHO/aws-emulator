@@ -180,6 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|(cursor, event)| (cursor, event.to_summary()))
             .collect();
         let (page, next_token) = crate::state::paginate(
+            &store.page_token_key,
             events,
             input.max_results,
             input.next_token.as_deref(),

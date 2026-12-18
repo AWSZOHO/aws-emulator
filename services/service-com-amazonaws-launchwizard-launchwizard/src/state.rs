@@ -1069,6 +1069,16 @@ pub struct ComAmazonawsLaunchwizardLaunchwizardState {
     /// authenticated under, so an address is a value only this store could have produced
     /// (see [`workload_icons`]).
     pub icon_address_key: ::service_common::page_tokens::PageTokenKey,
+    /// The secret the pagination tokens this store hands out are authenticated under, so
+    /// a `nextToken` is a value only this store could have produced ([`encode_token`]).
+    ///
+    /// A SECOND secret beside [`Self::icon_address_key`] rather than the same one, because
+    /// the two authenticate different kinds of value over overlapping text: a catalogue
+    /// entry's icon address is minted over the bare `workloadName`, and so is the cursor
+    /// `ListWorkloads` pages by. Under one key each would verify as the other, so an icon
+    /// address would name a position in the catalogue listing and a page token would select
+    /// an image; under two, a value is usable only where it was minted.
+    pub page_token_key: ::service_common::page_tokens::PageTokenKey,
 }
 
 impl Default for ComAmazonawsLaunchwizardLaunchwizardState {
@@ -1078,6 +1088,7 @@ impl Default for ComAmazonawsLaunchwizardLaunchwizardState {
             deployments: BTreeMap::new(),
             next_sequence: 1,
             icon_address_key: ::service_common::page_tokens::PageTokenKey::new(),
+            page_token_key: ::service_common::page_tokens::PageTokenKey::new(),
         }
     }
 }
@@ -2232,26 +2243,54 @@ pub fn filter_scope<'a>(filters: impl IntoIterator<Item = (&'a str, &'a [String]
     ::service_common::page_tokens::scope_digest(&rendered.join(FILTER_SCOPE_FILTER_SEPARATOR))
 }
 
-/// Encode an opaque pagination token over the cursor it resumes after.
+/// Encode an opaque pagination token over the cursor it resumes after, AUTHENTICATED
+/// under the secret of the store issuing it
+/// ([`ComAmazonawsLaunchwizardLaunchwizardState::page_token_key`]).
 ///
-/// The cursor is hex-encoded so a caller cannot read a position out of it or
-/// construct one: the token is only ever a value a previous page handed back.
-/// `PaginationToken` is len 1..2048, which hex of a deployment id or a workload name
-/// stays well inside.
-pub fn encode_token(cursor: &str) -> String {
-    ::hex::encode(format!("v1:{cursor}"))
+/// A continuation token carries the position it resumes at inside itself — there is no
+/// page kept on the side to look up — so what tells a token this service ISSUED from one
+/// a caller assembled is the authenticator over its cursor, computed under a secret drawn
+/// from the system's randomness and never revealed
+/// (`service_common::page_tokens::PageTokenKey`, the one place this workspace
+/// authenticates a value a store hands out and takes back). A token checked only for its
+/// SHAPE honours any value of that shape, so a caller can name a position this service
+/// never offered — a position in the middle of a set no page of which ended there — and
+/// the listing answers HTTP 200 with a silently short page, leaving out every item before
+/// it and saying nothing about them. With the authenticator such a value names nothing and
+/// is refused ([`INVALID_NEXT_TOKEN_MESSAGE`]), which is what this API documents for a
+/// token it did not issue.
+///
+/// The cursor itself is not hidden — a continuation token is opaque, not confidential, and
+/// this service's cursors are built out of names the caller's own request carries — so the
+/// authenticated bytes travel as the hex this crate spells an authenticated value in (the
+/// same rendering as a catalogue entry's icon address,
+/// [`ComAmazonawsLaunchwizardLaunchwizardState::icon_token`]). `NextToken` is
+/// `@length(1..2048)` (`smithy_query(query="shape",shape="NextToken")`), which the
+/// authenticator's 64 characters plus twice a cursor's length stays well inside.
+pub fn encode_token(key: &::service_common::page_tokens::PageTokenKey, cursor: &str) -> String {
+    ::hex::encode(key.mint(cursor))
 }
 
-/// The cursor an opaque token carries, or `None` when it was not issued by
-/// [`encode_token`].
-fn decode_token(token: &str) -> Option<String> {
-    let decoded = ::hex::decode(token).ok()?;
-    let text = String::from_utf8(decoded).ok()?;
-    text.strip_prefix("v1:").map(ToString::to_string)
+/// The cursor an opaque token carries, or `None` for any value `key` did not mint: one
+/// that is not hex, one too short to carry an authenticator, and one whose authenticator
+/// does not match the cursor it travels with — a token this service never issued, a token
+/// a caller tampered with, and a token another store (another process, a restarted one)
+/// minted alike.
+fn decode_token(
+    key: &::service_common::page_tokens::PageTokenKey,
+    token: &str,
+) -> Option<String> {
+    key.cursor_of(&::hex::decode(token).ok()?)
 }
 
 /// One page of `items`: the items after the one `next_token` names, capped at
 /// `max_results`, plus the token for the following page when items remain.
+///
+/// `key` is the issuing store's own secret, which the token handed back is authenticated
+/// under and a token handed in is verified against ([`encode_token`]): a value this store
+/// did not mint names no position at all, rather than resuming a listing at a position the
+/// service never offered. It is taken by value off the store (`PageTokenKey` is `Copy`), so
+/// a read can take the key and go on to borrow the records it is about to report.
 ///
 /// `cursor_of` names an item's stable cursor, so a page resumes exactly where the
 /// previous one ended rather than at a remembered offset. "Stable" is a REQUIREMENT on
@@ -2267,6 +2306,7 @@ fn decode_token(token: &str) -> Option<String> {
 /// item the result set no longer holds, is a client error rather than a silent restart
 /// from the top — or, worse, a silent jump past the items in between.
 pub fn paginate<T>(
+    key: &::service_common::page_tokens::PageTokenKey,
     items: Vec<T>,
     max_results: Option<i32>,
     next_token: Option<&str>,
@@ -2279,7 +2319,7 @@ pub fn paginate<T>(
             // A token is opaque, so a refusal says only that it is not valid: neither
             // which of the two ways it is unusable, nor the token itself.
             let cursor =
-                decode_token(token).ok_or_else(|| INVALID_NEXT_TOKEN_MESSAGE.to_string())?;
+                decode_token(key, token).ok_or_else(|| INVALID_NEXT_TOKEN_MESSAGE.to_string())?;
             let found = items.iter().position(|item| cursor_of(item) == cursor);
             found
                 .map(|index| index + 1)
@@ -2292,7 +2332,7 @@ pub fn paginate<T>(
     let limit = max_results.map_or(DEFAULT_PAGE_SIZE, |max| max.max(0) as usize);
     let page: Vec<T> = items.into_iter().skip(start).take(limit).collect();
     let next = if start + page.len() < total {
-        page.last().map(|item| encode_token(&cursor_of(item)))
+        page.last().map(|item| encode_token(key, &cursor_of(item)))
     } else {
         None
     };

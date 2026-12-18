@@ -71,9 +71,11 @@ fn message_of(case: &str, body: &Value) -> String {
         .to_string()
 }
 
-/// A forged pagination token in the shape `crate::state::encode_token` issues them in,
-/// through the same `hex` crate that function encodes with, so a test token cannot drift
-/// from the real encoding.
+/// A pagination token a CALLER assembled: the cursor rendered the way this service
+/// renders an issued token, through the same `hex` crate, but carrying no authenticator of
+/// the issuing store — so it is a value the service never handed out. The suite that
+/// drives that rule over every paginated operation is
+/// `tests/all/pagination_token_authentication.rs`.
 fn forged_token(cursor: &str) -> String {
     hex::encode(cursor)
 }

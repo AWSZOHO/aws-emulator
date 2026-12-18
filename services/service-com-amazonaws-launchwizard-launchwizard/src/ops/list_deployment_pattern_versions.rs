@@ -257,6 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 })?;
             let (examined, next_token) = crate::state::paginate(
+                &store.page_token_key,
                 store.published_version_collection(),
                 input.max_results,
                 input.next_token.as_deref(),

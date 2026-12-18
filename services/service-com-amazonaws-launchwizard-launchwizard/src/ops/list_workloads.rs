@@ -153,13 +153,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`state::ComAmazonawsLaunchwizardLaunchwizardState::workloads_in_publication_order`)
         // and the token resumes after the workload the previous page ended on. Only the
         // reported summaries are materialised, not the catalogue entries behind them.
-        let catalogue: Vec<WorkloadDataSummary> = state
-            .lock()
-            .workloads_in_publication_order()
-            .into_iter()
-            .map(crate::state::Workload::to_summary)
-            .collect();
+        //
+        // The store's page-token secret comes off the same lock as the entries: a token is
+        // handed back authenticated under it and one handed in is verified against it, so a
+        // `nextToken` resumes this listing only if this store issued it.
+        let (catalogue, page_token_key) = {
+            let store = state.lock();
+            let catalogue: Vec<WorkloadDataSummary> = store
+                .workloads_in_publication_order()
+                .into_iter()
+                .map(crate::state::Workload::to_summary)
+                .collect();
+            (catalogue, store.page_token_key)
+        };
         let (page, next_token) = crate::state::paginate(
+            &page_token_key,
             catalogue,
             input.max_results,
             input.next_token.as_deref(),
