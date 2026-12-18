@@ -270,8 +270,10 @@ pub fn idle_volume_analysis(
 ///
 /// `resource` is the findings-catalog row the database analysis holds for it
 /// ([`analysed_databases`]), which carries the database's identity, what it costs its account
-/// per month and the utilization observed on it — so the record reported here and the
-/// `RDSDBRecommendation` the same row yields are one analysis seen twice. A row the analysis
+/// per month, the utilization observed on it and the tags Amazon RDS holds on it — so the
+/// record reported here and the
+/// `RDSDBRecommendation` the same row yields are one analysis seen twice, tags included. A row
+/// the analysis
 /// recorded no database observation on states nothing about the database's utilization, so it
 /// reaches no idle finding either.
 pub fn idle_database_analysis(
@@ -294,9 +296,7 @@ pub fn idle_database_analysis(
         utilization_metrics: utilization,
         days_observed: look_back_days,
         monthly_cost: resource.current_monthly_cost,
-        // A database recommendation reports no tags (`RDSDBRecommendation` declares no such
-        // member), so the analysis recorded none for it.
-        tags: Vec::new(),
+        tags: stored_tags(&detail.tags),
     })
 }
 
@@ -334,17 +334,7 @@ pub fn idle_ecs_service_analysis(
         utilization_metrics: utilization,
         days_observed: look_back_days,
         monthly_cost: row.current_monthly_cost,
-        tags: recommendation
-            .tags
-            .iter()
-            .flatten()
-            .map(|tag| {
-                (
-                    tag.key.clone().unwrap_or_default(),
-                    tag.value.clone().unwrap_or_default(),
-                )
-            })
-            .collect(),
+        tags: stored_tags(recommendation.tags.as_deref().unwrap_or_default()),
     })
 }
 

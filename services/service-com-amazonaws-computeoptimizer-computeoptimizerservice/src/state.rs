@@ -1978,6 +1978,22 @@ pub fn modelled_tags(tags: &[(String, String)]) -> Option<Vec<Tag>> {
     })
 }
 
+/// A resource's tags read back OUT of the modelled `Tags` list into the key/value pairs a
+/// record stores them as — the inverse of [`modelled_tags`], for a record built from an
+/// analysis that already holds the resource's tags in modelled form. A tag the list states no
+/// key or no value for keeps the empty string there, so the pair reports exactly what the
+/// analysis holds.
+pub fn stored_tags(tags: &[Tag]) -> Vec<(String, String)> {
+    tags.iter()
+        .map(|tag| {
+            (
+                tag.key.clone().unwrap_or_default(),
+                tag.value.clone().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
 /// The number of days a `LookBackPeriodPreference` names
 /// (`LOOK_BACK_PERIOD_PREFERENCE_VALUES` are `DAYS_14` | `DAYS_32` | `DAYS_93`), which is
 /// what `lookBackPeriodInDays` reports: "the number of days for which utilization metrics
