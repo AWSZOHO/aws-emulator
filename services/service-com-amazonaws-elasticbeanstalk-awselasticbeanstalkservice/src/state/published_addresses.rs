@@ -1301,4 +1301,240 @@ mod tests {
             );
         }
     }
+
+    /// RULE: every address an environment PUBLISHES is one THIS STORE answers for
+    /// exactly that environment — the `CNAME` for the environment carrying the
+    /// name the address belongs to ([`environment_serving_published_cname`]), the
+    /// `EndpointURL` for what answers the environment's own traffic
+    /// ([`environment_at_load_balancer_address`],
+    /// [`environment_at_instance_address`]) — whichever of the two forms the value
+    /// takes: the `host:port` of a socket the launch opened for it, and the
+    /// address composed over what it names where this engine vends no listener to
+    /// open one on. A store that published neither answers at neither, and so does
+    /// an environment the clock has terminated.
+    #[test]
+    fn a_published_address_is_answered_for_the_environment_that_published_it() {
+        // The rows span what the rule generalises over: which half of the
+        // documented `EndpointURL` the environment's inventory puts in front of it
+        // (a load balancer, or a single instance with none), and whether the
+        // launch opened sockets of its own for the pair — the two forms either
+        // member is published in.
+        let rows: &[(&str, bool, bool)] = &[
+            ("load-balanced, sockets of its own", true, true),
+            ("load-balanced, no listener vended", true, false),
+            ("single-instance, sockets of its own", false, true),
+            ("single-instance, no listener vended", false, false),
+        ];
+        for (case, load_balanced, sockets) in rows {
+            let mut published = publishing_store(
+                "published-name",
+                "e-abcdef1234",
+                "i-0123456789abcdef0",
+                *load_balanced,
+                sockets.then_some(("127.0.0.1:34567", "127.0.0.1:34568")),
+            );
+            let cname = published.cname.clone();
+            let endpoint = published.endpoint.clone();
+            let environment_id = published.environment_id.clone();
+            let (cname, endpoint) = (cname.as_str(), endpoint.as_str());
+            let environment_id = environment_id.as_str();
+            // The two members are about two things, so they are two values: the
+            // address the NAME is answered at, and the address of what answers
+            // behind the environment itself.
+            assert_ne!(
+                cname, endpoint,
+                "case {case:?}: the address of the name and the address of what answers behind \
+                 the environment are two values"
+            );
+
+            // The CNAME is answered for the environment CARRYING that name …
+            let carrying = environment_serving_published_cname(&published.store, cname);
+            assert_eq!(
+                carrying.map(|environment| environment.environment_id.as_str()),
+                Some(environment_id),
+                "case {case:?}: the published CNAME {cname:?} must be answered for the \
+                 environment that published it, got {carrying:?}"
+            );
+            // … and it is the NAME's address and not the environment's own, which
+            // is what lets a swap move one and leave the other.
+            for (reading, resolved) in [
+                (
+                    "the load balancer in front of an environment",
+                    environment_at_load_balancer_address(&published.store, cname),
+                ),
+                (
+                    "the instance running an environment",
+                    environment_at_instance_address(&published.store, cname),
+                ),
+            ] {
+                assert!(
+                    resolved.is_none(),
+                    "case {case:?}: the published CNAME {cname:?} is the address of the name, not \
+                     of {reading}, got {resolved:?}"
+                );
+            }
+
+            // The EndpointURL is answered for the environment ITSELF, by the
+            // reading its own inventory decides.
+            let (answering, not_answering) = match *load_balanced {
+                true => (
+                    environment_at_load_balancer_address(&published.store, endpoint),
+                    environment_at_instance_address(&published.store, endpoint),
+                ),
+                false => (
+                    environment_at_instance_address(&published.store, endpoint),
+                    environment_at_load_balancer_address(&published.store, endpoint),
+                ),
+            };
+            assert_eq!(
+                answering.map(|environment| environment.environment_id.as_str()),
+                Some(environment_id),
+                "case {case:?}: the published EndpointURL {endpoint:?} must be answered for the \
+                 environment that published it, got {answering:?}"
+            );
+            // The other half of the member answers for nobody: an environment
+            // behind a load balancer is not reached as a bare instance, and one
+            // with no load balancer is not reached as a load-balanced one.
+            assert!(
+                not_answering.is_none(),
+                "case {case:?}: the published EndpointURL {endpoint:?} is answered by what this \
+                 environment is made of, got {not_answering:?}"
+            );
+            let as_a_name = environment_serving_published_cname(&published.store, endpoint);
+            assert!(
+                as_a_name.is_none(),
+                "case {case:?}: the published EndpointURL {endpoint:?} is the environment's own \
+                 address, not the address of a name, got {as_a_name:?}"
+            );
+
+            // INDEPENDENCE of the store that answers: another store, holding
+            // another launch, answers at neither of these addresses — a client is
+            // served the environment of the store that handed it the value.
+            let other = publishing_store(
+                "another-name",
+                "e-0000000002",
+                "i-0123456789abcdef1",
+                *load_balanced,
+                sockets.then_some(("127.0.0.1:45678", "127.0.0.1:45679")),
+            );
+            assert_answered_by_nobody(case, "another store", &other.store, cname, endpoint);
+
+            // And an environment the clock has terminated answers at neither: it
+            // reserves no name and has nothing provisioned left to reach.
+            if let Some(environment) = published.store.environments.get_mut(environment_id) {
+                environment.status = STATUS_TERMINATED.to_string();
+            }
+            assert_answered_by_nobody(
+                case,
+                "a terminated environment",
+                &published.store,
+                cname,
+                endpoint,
+            );
+        }
+    }
+
+    /// A store holding ONE launched environment, with the pair that environment
+    /// publishes read off it.
+    struct PublishingStore {
+        store: ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+        environment_id: String,
+        /// `EnvironmentDescription$CNAME` ([`Environment::published_cname`]).
+        cname: String,
+        /// `EnvironmentDescription$EndpointURL` ([`Environment::endpoint_url`]).
+        endpoint: String,
+    }
+
+    /// The store above: one environment of [`PUBLISHING_REGION`] that finished
+    /// launching on `cname_prefix` as `environment_id`, with `instance` running
+    /// its application and a load balancer in front of it where `load_balanced`.
+    ///
+    /// `sockets` are the `host:port` of the socket opened for the NAME it carries
+    /// and of the one opened for the environment ITSELF
+    /// ([`super::open_environment_name_address`],
+    /// [`super::open_environment_address`]), and `None` stands for an engine that
+    /// vends no listener to open either on, where both members are composed over
+    /// what they name instead.
+    fn publishing_store(
+        cname_prefix: &str,
+        environment_id: &str,
+        instance: &str,
+        load_balanced: bool,
+        sockets: Option<(&str, &str)>,
+    ) -> PublishingStore {
+        let mut environment = launched_for(PUBLISHING_REGION, cname_prefix, true);
+        environment.environment_id = environment_id.to_string();
+        // The name a launch records carries a label of the environment's own
+        // ([`published_environment_cname`]), so the record is the one this
+        // environment would hold.
+        environment.cname = published_environment_cname(PUBLISHING_REGION, cname_prefix, environment_id);
+        // Past the initial deployment, which is what provisions what the
+        // `EndpointURL` names ([`Environment::publishes_an_endpoint`]).
+        environment.status = STATUS_READY.to_string();
+        environment.resources = Some(EnvironmentResources {
+            auto_scaling_group: format!("awseb-{environment_id}-stack-AWSEBAutoScalingGroup"),
+            launch_template_id: "lt-abcdef1234567890".to_string(),
+            instances: vec![instance.to_string()],
+            triggers: Vec::new(),
+            load_balancer: load_balanced
+                .then(|| format!("awseb-{environment_id}-stack-AWSEBLoadBalancer")),
+            queues: Vec::new(),
+        });
+        if let Some((cname_authority, endpoint_authority)) = sockets {
+            environment.cname_authority = Some(cname_authority.to_string());
+            environment.endpoint_authority = Some(endpoint_authority.to_string());
+        }
+        let cname = environment
+            .published_cname()
+            .unwrap_or_else(|| panic!("a launched environment publishes a CNAME"));
+        let endpoint = environment
+            .endpoint_url()
+            .unwrap_or_else(|| panic!("a provisioned environment publishes an endpoint"));
+        let mut store = ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::default();
+        store
+            .environments
+            .insert(environment.environment_id.clone(), environment);
+        PublishingStore {
+            store,
+            environment_id: environment_id.to_string(),
+            cname,
+            endpoint,
+        }
+    }
+
+    /// The Region the launches above are made in.
+    const PUBLISHING_REGION: &str = "us-west-2";
+
+    /// Assert that `store` answers at neither `cname` nor `endpoint`, through
+    /// every reading a request stating one is resolved by. `what` names the store.
+    fn assert_answered_by_nobody(
+        case: &str,
+        what: &str,
+        store: &ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+        cname: &str,
+        endpoint: &str,
+    ) {
+        for (member, value) in [("CNAME", cname), ("EndpointURL", endpoint)] {
+            for (reading, resolved) in [
+                (
+                    "the name it names",
+                    environment_serving_published_cname(store, value),
+                ),
+                (
+                    "the load balancer in front of an environment",
+                    environment_at_load_balancer_address(store, value),
+                ),
+                (
+                    "the instance running an environment",
+                    environment_at_instance_address(store, value),
+                ),
+            ] {
+                assert!(
+                    resolved.is_none(),
+                    "case {case:?}: {what} answers for nobody at the published {member} \
+                     {value:?}, read as {reading}, got {resolved:?}"
+                );
+            }
+        }
+    }
 }
