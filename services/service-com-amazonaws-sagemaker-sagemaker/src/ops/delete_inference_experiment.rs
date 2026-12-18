@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteInferenceExperiment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteInferenceExperiment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteInferenceExperiment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +134,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteInferenceExperiment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteInferenceExperimentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteInferenceExperiment"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(experiment) = store.inference_experiments.get_mut(&input.name) else {
+            return Err(DeleteInferenceExperimentErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::could_not_find(
+                    crate::state::INFERENCE_EXPERIMENT_KIND_LABEL,
+                    &input.name,
+                )),
+            })
+            .into());
+        };
+
+        // The statuses the clock already owed are materialised BEFORE the status is judged,
+        // so an experiment whose creation or conclusion had fallen due takes this delete
+        // rather than being refused for a status it had already left. The move needs no record
+        // of its own: it is immediately followed by the removal recorded below, of the same
+        // resource at the same instant.
+        let _ = experiment.settle_status(now);
+
+        // An experiment the service is still moving cannot be released at the same time: that
+        // is the conflict this operation models. What reaches this branch is an experiment
+        // whose creation is still in flight, one the scheduled window has already begun, and
+        // one a stop is still concluding.
+        if !experiment.accepts_deletion() {
+            let status = experiment.status.clone();
+            return Err(DeleteInferenceExperimentErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::inference_experiment_not_deletable(
+                    &input.name,
+                    &status,
+                )),
+            })
+            .into());
+        }
+
+        // "This operation does not delete your endpoint, variants, or any underlying
+        // resources. This operation only deletes the metadata of your experiment": the
+        // experiment's own record is the only thing removed, so the endpoint it ran on and the
+        // models its variants named are still there for the next caller.
+        let arn = experiment.arn.clone();
+        store.inference_experiments.remove(&input.name);
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(DeleteInferenceExperimentOutput {
+            inference_experiment_arn: arn,
+        })
     }
 }

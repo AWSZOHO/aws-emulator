@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateInferenceExperiment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateInferenceExperiment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateInferenceExperiment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -189,18 +180,210 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateInferenceExperiment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateInferenceExperimentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateInferenceExperiment"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let arn = crate::state::resource_arn(
+            &region,
+            crate::state::INFERENCE_EXPERIMENT_KIND,
+            &input.name,
+        );
+
+        let now = ::std::time::SystemTime::now();
+        // The window the experiment is owed its statuses against: the `Schedule` the request
+        // named, and otherwise the one its own doc fixes — "If you don't specify this field,
+        // the experiment automatically starts immediately upon creation and concludes after 7
+        // days" (`crate::state::DEFAULT_INFERENCE_EXPERIMENT_DURATION`). A schedule naming
+        // only one end takes the default for the other, so the window is always a window.
+        let schedule = input.schedule.unwrap_or_default();
+        let out_of_range = || {
+            crate::scaffolded::Scaffolded::validation(
+                crate::state::INFERENCE_EXPERIMENT_SCHEDULE_OUT_OF_RANGE,
+            )
+        };
+        let starts_at = match schedule.start_time {
+            Some(start) => crate::state::instant_of(start).ok_or_else(out_of_range)?,
+            None => now,
+        };
+        let ends_at = match schedule.end_time {
+            Some(end) => crate::state::instant_of(end).ok_or_else(out_of_range)?,
+            None => starts_at
+                .checked_add(crate::state::DEFAULT_INFERENCE_EXPERIMENT_DURATION)
+                .ok_or_else(out_of_range)?,
+        };
+        if ends_at <= starts_at {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::inference_experiment_schedule_not_a_window(),
+            ));
+        }
+        if ends_at
+            .duration_since(starts_at)
+            .is_ok_and(|window| window > crate::state::MAX_INFERENCE_EXPERIMENT_DURATION)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::inference_experiment_schedule_too_long(),
+            ));
+        }
+
+        // `ShadowModeConfig` picks the production variant and the shadow variant out of this
+        // experiment's OWN `ModelVariants`, so a name that is not one of them selects nothing
+        // to compare. Resolved against the request alone, before any store is read.
+        let declared: ::std::collections::BTreeSet<&str> = input
+            .model_variants
+            .iter()
+            .map(|variant| variant.variant_name.as_str())
+            .collect();
+        for referenced in ::std::iter::once(input.shadow_mode_config.source_model_variant_name.as_str())
+            .chain(
+                input
+                    .shadow_mode_config
+                    .shadow_model_variants
+                    .iter()
+                    .map(|shadow| shadow.shadow_model_variant_name.as_str()),
+            )
+        {
+            if !declared.contains(referenced) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::inference_experiment_variant_not_declared(referenced),
+                ));
+            }
+        }
+
+        let mut store = state.lock();
+        // `InferenceExperimentName` is "the name for the inference experiment", and SageMaker
+        // keys one experiment by it: a name already in use is refused with the modelled
+        // `ResourceInUse`, never overwritten, so a caller never reads a 200 for an experiment
+        // it did not create. Checked before the store's bound, so the per-name rule answers
+        // the same whatever the store holds.
+        if store.inference_experiments.contains_key(&input.name) {
+            return Err(CreateInferenceExperimentErrorModeled::ResourceInUse(ResourceInUse {
+                message: Some(crate::state::RESOURCE_IN_USE_MESSAGE.to_string()),
+            })
+            .into());
+        }
+        // The experiment runs ON an endpoint and compares models deployed behind it, so a
+        // reference this account does not hold backs no experiment at all: both references
+        // are resolved before anything is stored. The model gives this operation no
+        // `ResourceNotFound`, so an unresolvable reference is a 400 `ValidationException`
+        // carrying the hosting family's own sentence.
+        if !store.endpoints.contains_key(&input.endpoint_name) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::could_not_find(
+                    crate::state::ENDPOINT_KIND_LABEL,
+                    &input.endpoint_name,
+                ),
+            ));
+        }
+        if let Some(variant) = input
+            .model_variants
+            .iter()
+            .find(|variant| !store.models.contains_key(&variant.model_name))
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::could_not_find(crate::state::MODEL_KIND_LABEL, &variant.model_name),
+            ));
+        }
+        // The store is bounded, so a caller varying `Name` cannot grow it without end.
+        // `ResourceLimitExceeded` is the limit failure this operation models.
+        if !store.inference_experiments_below_quota() {
+            return Err(CreateInferenceExperimentErrorModeled::ResourceLimitExceeded(
+                ResourceLimitExceeded {
+                    message: Some(format!(
+                        "The account-level service limit for inference experiments is {}, with \
+                         current utilization of {} and a request delta of 1.",
+                        crate::state::INFERENCE_EXPERIMENT_QUOTA,
+                        store.inference_experiments.len()
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A shadow test deploys each shadow variant BESIDE the production variant that keeps
+        // taking every request, so the experiment stands up real capacity on the endpoint: the
+        // instances those variants ask for are counted against the account's per-instance-type
+        // hosting quota exactly as an endpoint's own fleet is, and a deployment past one is
+        // refused with the limit failure this operation models, before anything is stored.
+        let shadow_deployments = crate::state::shadow_variant_deployments(
+            &input.model_variants,
+            &input.shadow_mode_config,
+        );
+        let demand = crate::state::instance_demand(shadow_deployments.iter());
+        if let Some(message) = store.hosting_quota_exceeded(&demand) {
+            return Err(CreateInferenceExperimentErrorModeled::ResourceLimitExceeded(
+                ResourceLimitExceeded {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // The images each shadow variant deploys are the containers of the model it hosts, as
+        // that model was registered — the same reading the endpoint's own fleet is summarised
+        // through.
+        let shadow_images =
+            crate::state::deployed_variant_images(&shadow_deployments, &store.models);
+        let shadow_summaries =
+            crate::state::variant_summaries(&shadow_deployments, &shadow_images);
+        // The endpoint is resolved AGAIN rather than assumed: the deployment is part of what
+        // this create promises, so an endpoint the check above admitted and that is somehow
+        // not here leaves nothing to deploy onto, and the create is refused for it rather than
+        // answering 200 for a shadow test standing on nothing.
+        let Some(endpoint) = store.endpoints.get_mut(&input.endpoint_name) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::could_not_find(
+                    crate::state::ENDPOINT_KIND_LABEL,
+                    &input.endpoint_name,
+                ),
+            ));
+        };
+        // One variant name is one variant on the endpoint: a name it already shadows is
+        // replaced rather than listed twice.
+        endpoint.shadow_production_variants.retain(|serving| {
+            !shadow_summaries
+                .iter()
+                .any(|deployed| deployed.variant_name == serving.variant_name)
+        });
+        endpoint.shadow_production_variants.extend(shadow_summaries);
+        for (instance_type, count) in &demand {
+            *endpoint
+                .instance_usage
+                .entry(instance_type.clone())
+                .or_default() += count;
+        }
+
+        store.inference_experiments.insert(
+            input.name.clone(),
+            crate::state::InferenceExperiment {
+                name: input.name.clone(),
+                arn: arn.clone(),
+                experiment_type: input.r#type,
+                role_arn: input.role_arn,
+                endpoint_name: input.endpoint_name,
+                model_variants: input.model_variants,
+                shadow_mode_config: input.shadow_mode_config,
+                data_storage_config: input.data_storage_config,
+                kms_key: input.kms_key,
+                description: input.description,
+                tags: input.tags.unwrap_or_default(),
+                // "Creating - Amazon SageMaker is creating your experiment": an accepted
+                // experiment starts in that non-terminal status, and every later status is
+                // owed by the clock against the window resolved above rather than taken on
+                // this call.
+                status: crate::state::STATUS_CREATING.to_string(),
+                status_reason: None,
+                creation_time: now,
+                last_modified_time: now,
+                completion_time: None,
+                starts_at,
+                ends_at,
+            },
+        );
+        drop(store);
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(CreateInferenceExperimentOutput {
+            inference_experiment_arn: arn,
+        })
     }
 }

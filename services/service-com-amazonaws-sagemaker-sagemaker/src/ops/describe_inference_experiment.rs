@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeInferenceExperiment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeInferenceExperiment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeInferenceExperiment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -187,18 +178,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeInferenceExperiment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeInferenceExperimentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeInferenceExperiment"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(experiment) = store.inference_experiments.get_mut(&input.name) else {
+            return Err(DescribeInferenceExperimentErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::could_not_find(
+                    crate::state::INFERENCE_EXPERIMENT_KIND_LABEL,
+                    &input.name,
+                )),
+            })
+            .into());
+        };
+
+        // The only write this reporting call makes to the experiment: the statuses the clock
+        // already owed its schedule. Each was due at a stored instant whether or not anybody
+        // read the experiment, so a waiter terminates and no caller's read changes the
+        // outcome.
+        let settled = experiment.settle_status(now);
+        let experiment = experiment.clone();
+
+        // "The metadata of the endpoint on which the inference experiment ran": the endpoint's
+        // CURRENT metadata, read from the endpoint store rather than copied at create time,
+        // since the experiment carries nothing but the reference. The endpoint's own
+        // clock-owed transition is materialised here as its own reader does it, so the two
+        // cannot report different statuses for one endpoint at one instant. An endpoint that
+        // has since been deleted answers with the name alone: `EndpointMetadata` requires
+        // nothing else, and nothing here invents a status for a fleet that is gone.
+        let mut endpoint_settled = None;
+        let endpoint_metadata = match store.endpoints.get_mut(&experiment.endpoint_name) {
+            Some(endpoint) => {
+                if endpoint.settle_status(now) {
+                    endpoint_settled = Some(endpoint.arn.clone());
+                }
+                EndpointMetadata {
+                    endpoint_name: endpoint.name.clone(),
+                    endpoint_config_name: Some(endpoint.config_name.clone()),
+                    endpoint_status: Some(endpoint.status.clone()),
+                    failure_reason: endpoint.failure_reason.clone(),
+                }
+            }
+            None => EndpointMetadata {
+                endpoint_name: experiment.endpoint_name.clone(),
+                endpoint_config_name: None,
+                endpoint_status: None,
+                failure_reason: None,
+            },
+        };
+        drop(store);
+
+        // A transition is a state change, so it leaves the same record a create does rather
+        // than happening unobservably on a read path — under the ARN of the resource that
+        // moved.
+        if settled {
+            crate::state::record_state_change(Self::NAME, &experiment.arn, ctx);
+        }
+        if let Some(endpoint_arn) = endpoint_settled {
+            crate::state::record_state_change(Self::NAME, &endpoint_arn, ctx);
+        }
+        Ok(DescribeInferenceExperimentOutput {
+            arn: experiment.arn.clone(),
+            name: experiment.name.clone(),
+            r#type: experiment.experiment_type.clone(),
+            // The window the experiment ran or will run for, which is the RESOLVED one: a
+            // create that named no schedule still has the start and end its own doc fixes.
+            schedule: Some(experiment.schedule()),
+            status: experiment.status.clone(),
+            status_reason: experiment.status_reason.clone(),
+            description: experiment.description.clone(),
+            creation_time: Some(crate::state::timestamp(experiment.creation_time)),
+            // Reported only for an experiment that HAS concluded; one still scheduled or
+            // running has no completion instant to report.
+            completion_time: experiment.completion_time.map(crate::state::timestamp),
+            last_modified_time: Some(crate::state::timestamp(experiment.last_modified_time)),
+            role_arn: Some(experiment.role_arn.clone()),
+            endpoint_metadata,
+            model_variants: experiment.model_variant_summaries(),
+            data_storage_config: experiment.data_storage_config.clone(),
+            shadow_mode_config: Some(experiment.shadow_mode_config.clone()),
+            kms_key: experiment.kms_key.clone(),
+        })
     }
 }

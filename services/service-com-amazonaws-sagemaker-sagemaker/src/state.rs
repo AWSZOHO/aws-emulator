@@ -1294,6 +1294,10 @@ pub use ai_benchmark_job::*;
 pub mod ai_workload_config;
 pub use ai_workload_config::*;
 
+/// The inference-experiment slice: see `state/inference_experiment.rs`.
+pub mod inference_experiment;
+pub use inference_experiment::*;
+
 /// The compute-allocation slice: see `state/compute_quota.rs`.
 pub mod compute_quota;
 pub use compute_quota::*;
@@ -1756,6 +1760,7 @@ tag_accessors!(
     hubs,
     images,
     inference_components,
+    inference_experiments,
     inference_recommendations_jobs,
     mlflow_apps,
     mlflow_tracking_servers,
@@ -3093,6 +3098,11 @@ pub struct ComAmazonawsSagemakerSagemakerState {
     pub endpoint_configs: BTreeMap<String, EndpointConfig>,
     /// Keyed by `EndpointName`.
     pub endpoints: BTreeMap<String, Endpoint>,
+    /// Inference experiments, keyed by `InferenceExperimentName` — the one identifier
+    /// every experiment operation addresses one by (`DescribeInferenceExperiment` and
+    /// `DeleteInferenceExperiment` each take that member alone). See
+    /// [`InferenceExperiment`], whose slice lives in [`inference_experiment`].
+    pub inference_experiments: BTreeMap<String, InferenceExperiment>,
     /// Keyed by [`entity_key`] of their `HyperParameterTuningJobName`:
     /// `HyperParameterTuningJobName`'s doc says the name "must be unique within the same
     /// Amazon Web Services account and Amazon Web Services Region" and "is not case
