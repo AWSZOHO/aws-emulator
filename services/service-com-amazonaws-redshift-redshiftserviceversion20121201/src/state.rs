@@ -209,34 +209,36 @@ pub use time_intervals::*;
 /// that minted it.
 ///
 /// The span is the emulator's own choice — AWS documents no provisioning
-/// duration — and it is the FINEST span this emulator's clock keeps: the settled
-/// status is owed from the first instant AFTER the call that announced the
-/// transient one. That call renders the record it has just written, so
-/// `CreateCluster` still answers `creating`, `CreateClusterSnapshot` still
-/// answers a snapshot being taken and `DeleteCluster` still answers `deleting`;
-/// every later call that REPORTS on the record materialises what the clock owes
-/// it by then
+/// duration, which takes minutes there — and it is long enough that the call
+/// after the announcing one still lands inside it: the transient status is what
+/// a client reads back, so a cluster is reported `creating`, a snapshot is
+/// reported being taken and a deleted cluster is reported `deleting` for a
+/// window a caller acting straight afterwards cannot miss. Every call that
+/// REPORTS on the record materialises what the clock owes it by then
 /// ([`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`]) — the
 /// one write a report may make, because it was due whether or not anybody
 /// called.
 ///
-/// Why the finest one: a client drives this lifecycle by polling a read on an
-/// interval of ITS own choosing, so whether it EVER observes the settled status
-/// has to depend on how many times it READS and not on how much wall-clock time
-/// its loop is given. Over a loopback endpoint the read that follows the
-/// announcing call lands milliseconds later, so any span a later request could
-/// still out-wait costs such a client a whole poll interval per leg — and a
-/// client that reads once, straight after the create (the wait-then-use shape),
-/// never leaves the transient status at all.
+/// Why an OBSERVABLE one rather than the finest the clock keeps: the state gates
+/// Amazon Redshift raises from the in-flight states — `PauseCluster` against a
+/// cluster that is still coming up, a second namespace call while a
+/// registration applies, `ModifyClusterDbRevision` against a cluster a resize is
+/// rebuilding, `DeleteIntegration` against an integration its warehouse has not
+/// finished taking — are reachable only while the transient status is still
+/// reported. A span the next request out-waits makes every one of them dead
+/// code, and makes an asynchronous call indistinguishable from a no-op, so a
+/// client's own wait path is never exercised.
 ///
-/// BOTH sides of every transition stay observable all the same, because the
-/// clock this span is measured against can be STOPPED
-/// (`::service_common::clock::stop`): a stopped clock stands where the
+/// BOTH sides of every transition stay observable without waiting for the span,
+/// because the clock it is measured against can be STOPPED
+/// (`::service_common::clock::stop`) and ADVANCED
+/// (`::service_common::clock::advance`): a stopped clock stands where the
 /// announcing call read it, which is before the due instant, so the transient
 /// status and the state gates that go with it stay reported for as long as the
 /// clock stands still — however long the host takes over the calls inside the
-/// window. The due instant is stored and nothing ever sleeps for it.
-pub const PROVISIONING_SPAN: Duration = Duration::from_nanos(1);
+/// window — and one advance by this span crosses it. The due instant is stored
+/// and nothing ever sleeps for it.
+pub const PROVISIONING_SPAN: Duration = Duration::from_secs(3);
 
 /// How long after the call that asks for it an IN-PLACE configuration change
 /// falls due: a cluster reported `modifying` because its IAM role set changed
@@ -244,11 +246,11 @@ pub const PROVISIONING_SPAN: Duration = Duration::from_nanos(1);
 /// this long after the `ModifyClusterIamRoles` call that asked for it.
 ///
 /// The same span as [`PROVISIONING_SPAN`], and for the same reason: Amazon
-/// Redshift documents neither duration, and every transition this service owes
-/// is owed from the first instant after the call that announced it, so a client
-/// reconciling a cluster's roles — attach one, poll until the association is
-/// `in-sync`, repeat per role — pays one READ per leg rather than a poll
-/// interval of wall-clock time for work the service has nothing left to do.
+/// Redshift documents neither duration, and both are held open long enough that
+/// a client reconciling a cluster's roles — attach one, read the association as
+/// `adding`, poll until it is `in-sync`, repeat per role — observes each leg
+/// rather than finding the work already done by the call after the one that
+/// asked for it.
 ///
 /// Named apart from [`PROVISIONING_SPAN`] because it is a different transition:
 /// the transient `modifying` status and the transient `ApplyStatus` are reported
@@ -2687,11 +2689,11 @@ pub const STORE_UNAVAILABLE: &str =
 ///
 /// The span is the emulator's own choice, for the same reason and with the same
 /// shape as [`PROVISIONING_SPAN`]: Amazon Redshift documents no duration for a
-/// registration change, and the change is owed from the first instant after the
-/// call that announced it — that call reports the cluster being modified, and a
-/// read taken after it reports the change applied, so a polling client pays one
-/// read rather than a wall-clock wait. The due instant is stored and nothing
-/// ever sleeps for it.
+/// registration change, and the window is held open long enough that the call
+/// after the one that asked for it still lands inside — the cluster is reported
+/// being modified, which is what makes a second namespace call against the same
+/// cluster refusable, and a read taken past the due instant reports the change
+/// applied. The due instant is stored and nothing ever sleeps for it.
 pub const NAMESPACE_REGISTRATION_SPAN: Duration = PROVISIONING_SPAN;
 
 /// How many namespace registrations the store holds before

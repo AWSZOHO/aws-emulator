@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Every clock-owed transition of this service is due by the time the caller's
-//! NEXT read of the resource is served.
+//! Every clock-owed transition of this service is OBSERVABLE on both sides of
+//! its due instant, and settles for a client that polls for it.
 //!
 //! The RULE under test, over every resource of this service that is announced in
 //! a transient status: the call that announces the transition reports the
-//! transient status on its own answer, and the settled status is owed from the
-//! instant after that call — so the FIRST read a client takes afterwards reports
-//! the resource settled, and whether a client ever observes the settled status
-//! depends on how many times it READS rather than on how much wall-clock time its
-//! poll loop is given. A client that creates a cluster and reads it back once —
-//! the wait-then-use shape — must find it serving, because everything scoped to
-//! the cluster (its usage limits, its endpoint, a resize) is admitted only once
-//! it is.
+//! transient status on its own answer, the resource keeps reporting that status
+//! until the transition's span has passed — so a caller acting straight after the
+//! announcing call still observes the work in flight, and the state gates Amazon
+//! Redshift raises from it are reachable — and it reports the settled status from
+//! the due instant on, which is what a client polling the resource converges to.
 //!
 //! The table spans what the rule generalises over: WHICH call announces the work
 //! (a create, a restart, a key rotation, a suspension, a resumption, a snapshot,
@@ -22,15 +19,18 @@
 //!
 //! Both halves are asserted over that same table:
 //!
-//! * with the emulator's clock RUNNING, the read after the announcing call
-//!   reports the settled status — the half the service owes a polling client;
-//! * with the clock STOPPED, the same read reports the transient status still,
-//!   and the advance across the span is what settles it — the half that keeps the
-//!   transient status, and the state gates that go with it, observable.
+//! * with the emulator's clock RUNNING, the read a client takes straight after
+//!   the announcing call still reports the transient status, and a client that
+//!   polls the resource reaches the settled status — the halves the service owes
+//!   a client of the SERVED emulator;
+//! * with the clock STOPPED, the read after the announcing call reports the
+//!   transient status still, and the advance across the span is what settles it —
+//!   the half that keeps the transient status, and the state gates that go with
+//!   it, observable however long the host takes over the calls inside the window.
 //!
-//! Nothing here sleeps or measures elapsed time: the clock the transitions are
-//! decided against is this emulator's own, and the stopped half crosses the span
-//! by moving it rather than by waiting for it.
+//! Nothing here sleeps outside a poll loop or measures elapsed time: the clock the
+//! transitions are decided against is this emulator's own, and the stopped half
+//! crosses the span by moving it rather than by waiting for it.
 //!
 //! The harness is shared with [`crate::cluster_lifecycle`], which owns it.
 
@@ -195,27 +195,51 @@ async fn read_status(emulator: &Emulator, row: &Transition) -> Option<String> {
     read.text(row.member)
 }
 
-/// On a RUNNING clock, the first read after the announcing call reports the
-/// resource settled: a client that reads once makes progress.
+/// On a RUNNING clock, the read straight after the announcing call still reports
+/// the work in flight, and a client that polls the resource reaches the settled
+/// status: every transition this service announces is observable and converges
+/// without anything but reads.
+///
+/// The loop waits for the CONDITION rather than for a fixed time (it is the
+/// harness's [`Emulator::poll_until`]), so a slow or loaded host only costs it
+/// more polls.
 #[tokio::test]
-async fn the_read_after_the_announcing_call_reports_the_settled_status() {
+async fn a_polling_client_reaches_the_settled_status_past_the_transient_one() {
     let emulator = Emulator::new();
 
     for row in transitions() {
         announce(&emulator, &row).await;
-        // The very FIRST read, with no wait of any kind between it and the call
-        // above: the settled status was owed from the instant after that call,
-        // so this read is where a client observes it.
-        let reported = read_status(&emulator, &row).await;
+        // The read a client takes STRAIGHT after the announcing call is served
+        // from inside the window that call opened, so it still reports the
+        // transient status: the work is observably in flight before it converges.
+        let inside = read_status(&emulator, &row).await;
         assert_eq!(
-            reported.as_deref(),
-            Some(row.settled),
-            "case {}: expected the read after {} to report {}={}, got {:?}",
+            inside.as_deref(),
+            Some(row.transient),
+            "case {}: expected the read after {} to still report {}={}, got {:?}",
             row.case,
             row.action,
             row.member,
+            row.transient,
+            inside
+        );
+        let settled = row.settled;
+        let member = row.member;
+        let (reported, _) = emulator
+            .poll_until(row.case, row.read_action, &row.read_params, |answer| {
+                answer.text(member).as_deref() == Some(settled)
+            })
+            .await;
+        assert_eq!(
+            reported.text(row.member).as_deref(),
+            Some(row.settled),
+            "case {}: expected polling {} after {} to report {}={}, got {:?}",
+            row.case,
+            row.read_action,
+            row.action,
+            row.member,
             row.settled,
-            reported
+            reported.text(row.member)
         );
     }
 }

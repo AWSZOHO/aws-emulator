@@ -34,9 +34,16 @@ use crate::query_wire::{element, elements, form_encode, opt_element, outputs_of}
 /// belong to.
 const REGION: &str = "us-east-1";
 
-/// Long enough for the stack's clock-owed transition (`STATUS_TRANSITION_DELAY`, 500 ms)
-/// and for the cluster's own provisioning span (`PROVISIONING_SPAN`, 500 ms) to come due.
-const PAST_THE_STACK_SPAN: Duration = Duration::from_millis(1_250);
+/// How long a poll loop is given before the suite calls the transition it waits on
+/// unobservable.
+///
+/// Generous next to the spans in play — the stack's own clock-owed transition and the
+/// cluster's provisioning span — so a loaded runner costs a loop more polls rather than
+/// failing it. Every wait below is for a CONDITION, never for a fixed time.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The gap between two polls of the same loop.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(100);
 
 /// The admin password every row declares. It must never be echoed by either service.
 const PASSWORD: &str = "Cfn-Redsh1ft-Pass";
@@ -119,7 +126,9 @@ async fn redshift(
     query(router, "redshift", "2012-12-01", action, members).await
 }
 
-/// Create a stack, wait past its transition, and answer the `DescribeStacks` body.
+/// Create a stack and answer the `DescribeStacks` body once the stack rests in a status
+/// that is not in progress — looking again until it does, or until [`SETTLE_DEADLINE`]
+/// passes.
 async fn create_and_settle(
     router: &MultiServiceRouter,
     case: &str,
@@ -136,14 +145,21 @@ async fn create_and_settle(
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_THE_STACK_SPAN).await;
-    let (status, body) =
-        cloudformation(router, "DescribeStacks", &[("StackName", stack_name)]).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body {body}"
-    );
-    body
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) =
+            cloudformation(router, "DescribeStacks", &[("StackName", stack_name)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body {body}"
+        );
+        let settled = opt_element(&body, "StackStatus")
+            .is_some_and(|stack_status| !stack_status.ends_with("_IN_PROGRESS"));
+        if settled || std::time::Instant::now() >= deadline {
+            return body;
+        }
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
 }
 
 /// The logical id every row declares its cluster under, and so the resource the stack's
@@ -353,11 +369,18 @@ async fn deleting_the_stack_deletes_the_cluster_it_created() {
         status, 200,
         "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with body {body}"
     );
-    tokio::time::sleep(PAST_THE_STACK_SPAN).await;
-
     // The cluster the stack created is gone from Amazon Redshift, which is what makes the
-    // stack's resources the stack's own rather than leftovers.
-    let (status, reported) = describe_cluster(&router, identifier).await;
+    // stack's resources the stack's own rather than leftovers. The delete is asynchronous on
+    // both sides, so the read is looked at again until the cluster has gone rather than
+    // after a fixed wait.
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    let (status, reported) = loop {
+        let answered = describe_cluster(&router, identifier).await;
+        if answered.0 == 404 || std::time::Instant::now() >= deadline {
+            break answered;
+        }
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    };
     assert_eq!(
         (status, elements(&reported, "Code")),
         (404, vec!["ClusterNotFound".to_string()]),

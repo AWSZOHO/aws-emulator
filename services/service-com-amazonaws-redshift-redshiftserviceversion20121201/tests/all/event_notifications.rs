@@ -30,7 +30,6 @@
 //! instant it happened at, to the minute, which is why every assertion below
 //! checks the fixed text exactly and the timestamp by parsing it.
 
-use std::time::Duration;
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
@@ -45,11 +44,6 @@ const TOPIC: &str = "redshift-event-relay";
 
 /// The parameter group family every group below is created in.
 const FAMILY: &str = "redshift-1.0";
-
-/// Long enough for a clock-owed `creating` -> `available` transition to fall due
-/// (`state::PROVISIONING_SPAN`), for the two cases that need a resource to be
-/// ready before the next write is admitted at all.
-const PAST_PROVISIONING: Duration = Duration::from_millis(900);
 
 /// An Amazon SNS client for [`REGION`] over the in-process callback into this
 /// emulator — the same seam the service itself publishes a notification through,
@@ -791,8 +785,17 @@ async fn a_restore_and_a_restart_raise_their_catalog_events() {
             .await,
     );
 
-    // The snapshot is only restorable once the span its creation owes has passed.
-    tokio::time::sleep(PAST_PROVISIONING).await;
+    // The snapshot is only restorable once the span its creation owes has passed,
+    // so the suite POLLS the read for that condition rather than waiting a fixed
+    // time for it.
+    emulator
+        .poll_until(
+            "the snapshot",
+            "DescribeClusterSnapshots",
+            &[("SnapshotIdentifier", snapshot)],
+            |answer| answer.text("Status").as_deref() == Some("available"),
+        )
+        .await;
     let mut seen = delivered(&emulator).len();
     let answer = emulator
         .call(
@@ -825,8 +828,16 @@ async fn a_restore_and_a_restart_raise_their_catalog_events() {
         " UTC.",
     );
 
-    // The restored cluster takes a restart only once it is available.
-    tokio::time::sleep(PAST_PROVISIONING).await;
+    // The restored cluster takes a restart only once it is available, polled for
+    // the same way.
+    emulator
+        .poll_until(
+            "the restored cluster",
+            "DescribeClusters",
+            &[("ClusterIdentifier", restored)],
+            |answer| answer.text("ClusterStatus").as_deref() == Some("available"),
+        )
+        .await;
     let answer = emulator
         .call("RebootCluster", &[("ClusterIdentifier", restored)])
         .await;

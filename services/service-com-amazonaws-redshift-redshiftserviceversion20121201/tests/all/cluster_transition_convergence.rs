@@ -5,20 +5,20 @@
 //! A mutating cluster call leaves work the service owes: the cluster reports
 //! `creating` / `modifying` / `rebooting`, and an IAM role association reports
 //! `adding` or `removing`. The RULE under test is one rule for all of them: each
-//! such transition becomes due the instant after the call that started it and is
+//! such transition becomes due a known span after the call that started it and is
 //! materialised by the next REPORTING call, so a caller that polls
 //! `DescribeClusters` — and makes no second mutating call — reaches the settled
-//! state on the very next read. A poll loop that cannot terminate is the defect
-//! this suite exists to catch: a client reconciling a cluster (Terraform's
-//! provider polls `ClusterAvailabilityStatus` and the `adding` -> `in-sync`
-//! convergence) then has no completion signal at all.
+//! state. A poll loop that cannot terminate is the defect this suite exists to
+//! catch: a client reconciling a cluster (Terraform's provider polls
+//! `ClusterAvailabilityStatus` and the `adding` -> `in-sync` convergence) then has
+//! no completion signal at all.
 //!
 //! The transient status is still reported, and the table asserts that too: the
 //! call that asked for the change answers with the work in progress, whatever the
 //! change is — bringing a cluster up, rebooting it, or applying a role set to one
-//! that is already running — and the read after it answers the settled state, so
-//! no client pays a poll interval of wall-clock time for work the service has
-//! nothing left to do.
+//! that is already running — and so does the read a client takes straight
+//! afterwards, so the asynchronous call is never indistinguishable from one that
+//! changed nothing.
 //!
 //! The table spans the mutating calls that start such a transition — the create,
 //! an association, an association of an ARN naming a role that does not exist, a
@@ -29,7 +29,7 @@
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
-use crate::cluster_lifecycle::{all_text, Answer, Emulator, POLL_INTERVAL};
+use crate::cluster_lifecycle::{all_text, Answer, Emulator};
 
 /// The example role ARN the model gives for `ClusterIamRole$IamRoleArn`
 /// ("for example, `arn:aws:iam::123456789012:role/RedshiftCopyUnload`").
@@ -98,21 +98,13 @@ async fn poll_until(
         .await
 }
 
-/// One row: the case name, the action, the parameters it carries, the
-/// association set the cluster must hold once the row has settled, and the most
-/// polls a client may need to SEE it settled.
-///
-/// That last column is the rule's other half. Every transition this service owes
-/// is due from the instant after the call that announced it, so the FIRST read a
-/// client takes afterwards reports it settled — whether the row brings a cluster
-/// up, reboots it or applies a role set to one that is already running — and no
-/// row costs that client a second poll interval.
+/// One row: the case name, the action, the parameters it carries and the
+/// association set the cluster must hold once the row has settled.
 type TransitionCase = (
     &'static str,
     &'static str,
     Vec<(String, String)>,
     &'static [&'static str],
-    usize,
 );
 
 /// `AddIamRoles` / `RemoveIamRoles` as the awsQuery form carries them: the list
@@ -174,21 +166,18 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
                 ("AutomatedSnapshotRetentionPeriod".to_string(), "1".to_string()),
             ],
             &[],
-            1,
         ),
         (
             "one role associated",
             "ModifyClusterIamRoles",
             role_params(cluster, &[ROLE_COPY_UNLOAD], &[]),
             &[ROLE_COPY_UNLOAD],
-            1,
         ),
         (
             "an ARN naming a role that does not exist associated",
             "ModifyClusterIamRoles",
             role_params(cluster, &[ROLE_NONEXISTENT], &[]),
             &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT],
-            1,
         ),
         (
             "a third role associated and a default named in one call",
@@ -199,25 +188,22 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
                 params
             },
             &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT, ROLE_SPECTRUM],
-            1,
         ),
         (
             "several roles disassociated at once",
             "ModifyClusterIamRoles",
             role_params(cluster, &[], &[ROLE_COPY_UNLOAD, ROLE_NONEXISTENT, ROLE_SPECTRUM]),
             &[],
-            1,
         ),
         (
             "a reboot",
             "RebootCluster",
             vec![("ClusterIdentifier".to_string(), cluster.to_string())],
             &[],
-            1,
         ),
     ];
 
-    for (case, action, params, settled, most_polls) in rows {
+    for (case, action, params, settled) in rows {
         let answered = emulator.call(action, &borrowed(&params)).await;
         assert_eq!(
             answered.status, 200,
@@ -234,6 +220,24 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
             "case {case:?}: expected a transient ClusterStatus while the change is applied, \
              got body {}",
             answered.body
+        );
+
+        // … and the work is STILL in flight for the read a client takes straight
+        // afterwards, so the asynchronous change is distinguishable from one that
+        // was over before the caller could look. This is the dual of the
+        // convergence below: a window the next request out-waits is the same thing
+        // as no window at all.
+        let straight_after = emulator
+            .call("DescribeClusters", &[("ClusterIdentifier", cluster)])
+            .await;
+        assert_ne!(
+            all_text(&straight_after.body, "ClusterStatus")
+                .first()
+                .map(String::as_str),
+            Some(state::STATUS_AVAILABLE),
+            "case {case:?}: expected the read after {action} to still report the work in \
+             flight, got body {}",
+            straight_after.body
         );
 
         let expected = settled_set(settled);
@@ -272,14 +276,6 @@ async fn every_clock_owed_cluster_transition_settles_for_a_polling_client() {
                 "case {case:?}: expected {arn} to be settled, got {status:?}"
             );
         }
-        // How many polls that took is the rule's other half: every transition is
-        // settled by the time a client's next call arrives, so its loop ends on
-        // the first poll rather than paying a whole poll interval.
-        assert!(
-            polls <= most_polls,
-            "case {case:?}: expected the transition to be settled within {most_polls} poll(s) \
-             at {POLL_INTERVAL:?}, took {polls}"
-        );
     }
 }
 
