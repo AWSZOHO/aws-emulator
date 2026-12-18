@@ -12,6 +12,12 @@
 //! two (`crate::state::user_based`), in `BudgetName` order — the order every account-wide
 //! read of this service serves budgets in, which the pagination token indexes into.
 //!
+//! ## What it refuses
+//!
+//! "The value depends on the principal type" (`SpendPrincipal$Id`), so a request whose ID is
+//! not of the form the `Type` beside it names is refused as the invalid input value it is
+//! (`crate::state::spend_principal_violation`), before any budget is read.
+//!
 //! Each item is the spend this service has for that budget
 //! (`crate::state::per_budget_spend_item`): a budget tracks cost or usage and this emulator
 //! holds no usage records behind one, so the figure is the spend attributed to the budget, in
@@ -189,6 +195,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 DescribeBudgetSpendForPrincipalErrorModeled::AccessDeniedException(
                     AccessDeniedException {
                         message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+        // "The value depends on the principal type" (`SpendPrincipal$Id`): the ID has to be
+        // of the form the `Type` beside it names — the Identity Center user ID, or the IAM
+        // or STS ARN — which no modelled constraint can tie to another member, so a pair
+        // that disagrees is refused here with the modelled 400 before any budget is read
+        // (`crate::state::spend_principal_violation`).
+        if let Some(message) = crate::state::spend_principal_violation(&input.principal) {
+            return Err(
+                DescribeBudgetSpendForPrincipalErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
                     },
                 )
                 .into(),

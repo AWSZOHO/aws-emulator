@@ -233,11 +233,11 @@ fn spend_rows() -> Vec<SpendRow> {
             limit_status: None,
         },
         SpendRow {
-            case: "a budget with one limit for all principals, grouped by a principal key",
+            case: "a budget with a limit for each IAM principal, grouped by that key",
             time_unit: "MONTHLY",
             amount: "500",
             metric: Some(user_based_metric()),
-            attribution: None,
+            attribution: Some("IAM_PRINCIPAL"),
             group_by: Some(json!([{"Type": "DIMENSION", "Key": "IAM_PRINCIPAL"}])),
             limit_status: None,
         },

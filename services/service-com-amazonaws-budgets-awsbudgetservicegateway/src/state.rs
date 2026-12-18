@@ -58,6 +58,12 @@ pub mod applied_definition;
 mod spend;
 pub use spend::*;
 
+/// The input rules the spend QUERIES hold a request to — the cross-member rules those two
+/// operations document, which no modelled constraint can express, kept beside the figures
+/// they guard.
+mod spend_query;
+pub use spend_query::*;
+
 /// The Region every in-process hop this service makes is addressed in.
 ///
 /// Each service that holds what a budget action's members name is PARTITION-GLOBAL: IAM holds

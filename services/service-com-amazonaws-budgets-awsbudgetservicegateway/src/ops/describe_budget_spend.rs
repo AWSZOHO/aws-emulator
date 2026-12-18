@@ -22,6 +22,12 @@
 //! metric") is served the same way: the model declares no error for a metric mismatch, so
 //! the spend this service has for the budget is what it reports.
 //!
+//! ## What it refuses
+//!
+//! A `GroupBy` is "one `DIMENSION` entry whose key is the budget's `SpendAttributions`
+//! value", so a grouping the budget does not attribute spend by is refused as the invalid
+//! input value it is (`crate::state::group_by_violation`), before any row is reported.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -248,6 +254,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The budget as its own read reports it, so the limit this answer states and the
         // spend it measures are the ones `DescribeBudget` reports for the same budget.
         let budget = crate::state::project_budget(stored, now);
+        // "The key must be the same value as the budget's `SpendAttributions`"
+        // (`GroupDefinition$Key`), on a group whose type is the only one there is: a
+        // grouping the budget does not attribute spend by names values it holds no spend
+        // under, so it is refused with the modelled 400 rather than answered under some
+        // other grouping (`crate::state::group_by_violation`).
+        if let Some(message) =
+            crate::state::group_by_violation(&budget, input.group_by.as_deref())
+        {
+            return Err(
+                DescribeBudgetSpendErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
         let grouping = crate::state::group_definitions(&budget, input.group_by.as_deref());
         // A `FilterExpression` names "the principals to return spend for", and spend is
         // reported for "every principal that has spend in the budget": this emulator has
