@@ -797,7 +797,7 @@ async fn an_absent_package_group_is_refused_in_the_services_own_sentence() {
         ("an npm scope group, deleted", "/npm/acme/*", true),
         ("a format-wide group, never created", "/maven/*", false),
         ("a deep group, never created", "/npm/acme/widgets/*", false),
-        ("a single-package group, deleted", "/pypi/tool", true),
+        ("a single-package group, deleted", "/pypi/tool$", true),
     ];
 
     for (label, pattern, created_then_deleted) in cases {

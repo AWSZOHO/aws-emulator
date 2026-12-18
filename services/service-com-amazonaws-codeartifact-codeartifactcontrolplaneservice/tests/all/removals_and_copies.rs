@@ -690,7 +690,7 @@ async fn untagging_a_resource_this_service_does_not_hold_is_refused() {
 async fn a_deleted_package_group_is_no_longer_readable() {
     // (case, pattern, the child created under it — if any)
     let cases: [(&str, &str, Option<&str>); 5] = [
-        ("one component", "/npm", None),
+        ("one component", "/npm$", None),
         ("a prefix pattern", "/npm/*", None),
         ("a scoped prefix pattern", "/npm/scope/*", None),
         ("an exact pattern", "/maven/com.example/lib$", None),

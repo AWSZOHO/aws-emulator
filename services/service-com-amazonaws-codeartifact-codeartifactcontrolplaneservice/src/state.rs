@@ -3075,11 +3075,18 @@ pub const VALIDATION_REASON_FIELD_FAILED: &str = "FIELD_VALIDATION_FAILED";
 /// requirement is composed here instead — in the one place every handler reaches for it,
 /// so the two cannot word the same refusal differently.
 pub fn constraint_violation_message(member: &str, value: &str, requirement: &str) -> String {
-    let clause = constraint_clause(member, value, requirement);
-    // The envelope is the tree's own (`service_common::validation_message::envelope_over`) —
-    // the same one the boundary's refusal is counted and joined by — so a requirement this
-    // service enforces is never carried in an envelope of its own. It answers `None` only for
-    // no clause at all, and there is always one here.
+    enveloped(constraint_clause(member, value, requirement))
+}
+
+/// One clause in the counted envelope every validation refusal of this service rides.
+///
+/// The envelope is the tree's own (`service_common::validation_message::envelope_over`) — the
+/// same one the boundary's refusal is counted and joined by — so a requirement this service
+/// enforces is never carried in an envelope of its own. It answers `None` only for no clause
+/// at all, and there is always one here. Shared by the two messages this service composes
+/// itself ([`constraint_violation_message`] and [`request_shape_violation_message`]) so the
+/// wrapping cannot drift between them.
+fn enveloped(clause: String) -> String {
     ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
         .unwrap_or(clause)
 }
@@ -3093,6 +3100,18 @@ pub fn constraint_violation_message(member: &str, value: &str, requirement: &str
 /// (`crate::service::request_validation`).
 pub fn constraint_clause(member: &str, value: &str, requirement: &str) -> String {
     format!("Value '{value}' at '{member}' failed to satisfy constraint: {requirement}")
+}
+
+/// The `ValidationException` message for a requirement about the request as a WHOLE rather
+/// than about one member's value — a requirement over a COMBINATION of members, which no
+/// member's constraints can express and which therefore quotes no value and names no member.
+///
+/// The envelope is the same counted one every other refusal of this class is stated in
+/// ([`constraint_violation_message`]): AWS does not change envelope because the requirement
+/// spans two members instead of sitting on one, and clients and operators parse that form to
+/// tell a request refused for its SHAPE from a call that reached the service's state.
+pub fn request_shape_violation_message(requirement: &str) -> String {
+    enveloped(requirement.to_string())
 }
 
 /// The requirement a `PackageGroupPattern` that is not a path from the domain root failed.
@@ -3111,25 +3130,56 @@ const PACKAGE_GROUP_PATTERN_REQUIREMENT: &str = "Pattern must start with '/'.";
 const PACKAGE_GROUP_FORMAT_REQUIREMENT: &str =
     "Pattern must specify a package format or * to match all package formats.";
 
+/// The characters a `PackageGroupPattern` may end in, each of which says HOW the pattern
+/// matches the packages below the path it spells: every package at or below the path, every
+/// package whose name carries the last segment as a prefix, and the one package the path names
+/// exactly.
+///
+/// A pattern's final character is therefore part of its meaning rather than decoration: a path
+/// ending in anything else states no matching behaviour at all, so it names no group this
+/// service could ever hold. `PackageGroupPattern` is modelled with length bounds and a
+/// no-control-character pattern only, so this is a requirement this service enforces itself.
+const PACKAGE_GROUP_MATCH_CHARACTERS: [char; 3] = ['*', '~', '$'];
+
+/// The requirement a `PackageGroupPattern` whose final character is not one of
+/// [`PACKAGE_GROUP_MATCH_CHARACTERS`] failed: the character it does end in, and the set it
+/// had to end in — rendered FROM that set, so the sentence and the check cannot drift apart.
+fn package_group_terminator_requirement(last: char) -> String {
+    let characters: String = PACKAGE_GROUP_MATCH_CHARACTERS.iter().collect();
+    format!(
+        "Pattern cannot end with '{last}'. Pattern must end with one of the following match \
+         characters: {characters}"
+    )
+}
+
 /// What a caller-supplied `packageGroup` failed, or `None` when it satisfies every requirement
 /// this service enforces on one.
 ///
 /// The requirements are about the SHAPE of the identifier — that it is a path from the domain
-/// root, and that the path names something — so they are checked in that order and the first
-/// one broken is the one stated: a value that is not a path cannot be read as naming a format.
+/// root, that the path names something, and that it says how it matches
+/// ([`PACKAGE_GROUP_MATCH_CHARACTERS`]) — so they are checked in that order and the first one
+/// broken is the one stated: a value that is not a path cannot be read as naming a format, and
+/// a path that names no format has no matching behaviour to judge.
 ///
 /// Decided here rather than per handler: every operation that takes a `packageGroup` accepts
 /// the same identifier, so a value no package group can ever have is the same bad REQUEST at
 /// each of them — never a lookup that happens to miss.
-pub fn package_group_pattern_requirement(pattern: &str) -> Option<&'static str> {
+pub fn package_group_pattern_requirement(pattern: &str) -> Option<std::borrow::Cow<'static, str>> {
     let Some(under_root) = pattern.strip_prefix('/') else {
-        return Some(PACKAGE_GROUP_PATTERN_REQUIREMENT);
+        return Some(std::borrow::Cow::Borrowed(PACKAGE_GROUP_PATTERN_REQUIREMENT));
     };
     let format = under_root.split('/').next().unwrap_or_default();
     if format.is_empty() {
-        return Some(PACKAGE_GROUP_FORMAT_REQUIREMENT);
+        return Some(std::borrow::Cow::Borrowed(PACKAGE_GROUP_FORMAT_REQUIREMENT));
     }
-    None
+    match pattern.chars().next_back() {
+        Some(last) if !PACKAGE_GROUP_MATCH_CHARACTERS.contains(&last) => Some(
+            std::borrow::Cow::Owned(package_group_terminator_requirement(last)),
+        ),
+        // A pattern that reached here spells at least a root separator and a format, so the
+        // characterless case is unreachable; it breaks none of the requirements above either.
+        _ => None,
+    }
 }
 
 /// The refusal a caller-supplied `packageGroup` owes when it breaks one of those requirements,
@@ -3138,7 +3188,7 @@ pub fn package_group_pattern_requirement(pattern: &str) -> Option<&'static str> 
 pub fn package_group_pattern_refusal(pattern: &str) -> Option<ValidationException> {
     let requirement = package_group_pattern_requirement(pattern)?;
     Some(ValidationException {
-        message: constraint_violation_message("packageGroup", pattern, requirement),
+        message: constraint_violation_message("packageGroup", pattern, &requirement),
         reason: Some(VALIDATION_REASON_FIELD_FAILED.to_string()),
     })
 }

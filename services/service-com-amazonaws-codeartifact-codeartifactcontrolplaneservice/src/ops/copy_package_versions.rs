@@ -266,21 +266,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyPackageVersio
         // Request-only rule, refused before the store is touched: "You must specify
         // versions or versionRevisions. You cannot specify both" (this operation's own
         // documentation). The two members cannot be checked by the boundary validator,
-        // which sees each one on its own.
+        // which sees each one on its own, so the refusal is stated as the request-shape
+        // requirement it is — in the same counted envelope every other validation refusal
+        // of this service rides (`crate::state::request_shape_violation_message`).
         let requested: Vec<String> = match (&input.versions, &input.version_revisions) {
             (Some(_), Some(_)) => {
-                return Err(bad_request(
-                    "versions and versionRevisions cannot both be specified; a copy names \
-                     its package versions by one or the other."
-                        .to_string(),
-                ));
+                return Err(bad_request(crate::state::request_shape_violation_message(
+                    BOTH_VERSION_SELECTORS,
+                )));
             }
             (None, None) => {
-                return Err(bad_request(
-                    "either versions or versionRevisions must be specified to name the \
-                     package versions to copy."
-                        .to_string(),
-                ));
+                return Err(bad_request(crate::state::request_shape_violation_message(
+                    NO_VERSION_SELECTOR,
+                )));
             }
             // The map's keys ARE the versions it pins a revision for, so a revision-keyed
             // request names the same set the list form does — and is bounded by the same
@@ -715,6 +713,21 @@ const PACKAGE_VERSION_ERROR_NOT_ALLOWED: &str = "NOT_ALLOWED";
 /// The `ValidationExceptionReason` a refused member carries: the request reached the
 /// service and one of its fields failed a rule the model cannot express.
 const VALIDATION_REASON_FIELD_FAILED: &str = "FIELD_VALIDATION_FAILED";
+
+/// The requirement a copy that names its package versions by NEITHER member failed: one of
+/// the two has to name them, and which one is the caller's choice.
+///
+/// The two members are the `versions` LIST and the `versionRevisions` MAP, and the
+/// requirement is stated in those terms — the request has to carry one of the two
+/// collections — because it is about the request's shape rather than about either member's
+/// value.
+const NO_VERSION_SELECTOR: &str = "Must provide either version list or version revision map.";
+
+/// The requirement a copy that names its package versions by BOTH members failed: the
+/// counterpart of [`NO_VERSION_SELECTOR`], for the other way a request fails to name one set
+/// of versions ("You must specify versions or versionRevisions. You cannot specify both").
+const BOTH_VERSION_SELECTORS: &str =
+    "Cannot provide both version list and version revision map.";
 
 /// One entry of the `failedVersions` map: the modelled error code and why.
 fn version_error(error_code: &str, error_message: String) -> PackageVersionError {

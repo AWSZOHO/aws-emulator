@@ -740,8 +740,10 @@ async fn a_package_group_pattern_that_is_not_a_path_is_a_constraint_violation() 
     }
 
     // The same patterns WITH the leading `/` are accepted and readable back, so the
-    // refusals above are about that one constraint.
-    for pattern in ["/npm/*", "/npm/pkg$", "/sim2real-probe-not-a-pattern"] {
+    // refusals above are about that one constraint. Each ends in a match character, which is
+    // the OTHER requirement a pattern has to satisfy
+    // (`tests/all/package_group_pattern_match_characters.rs`).
+    for pattern in ["/npm/*", "/npm/pkg$", "/sim2real-probe-not-a-pattern~"] {
         let created = create_package_group(&router, domain, pattern, None, None).await;
         assert_eq!(
             (created.status, created.code()),

@@ -7,7 +7,10 @@
 //! mounted — against a repository that EXISTS and holds the package but no version of the
 //! name asked for, so the only thing under test is the refusal a version-absent lookup
 //! gets. (A refusal for an absent PACKAGE is a different sentence, pinned by
-//! `tests/all/package_coordinate_refusals.rs`.)
+//! `tests/all/package_coordinate_refusals.rs`. `ListPackageVersionDependencies` is not one
+//! of the operations below: it resolves the coordinate as one subject and states the
+//! package sentence for a version it holds none of, pinned by
+//! `tests/all/dependency_view_absent_coordinate.rs`.)
 //!
 //! The rules under test, each asserted over a TABLE rather than one example:
 //!
@@ -199,9 +202,9 @@ fn empty_object(_version: &str) -> Value {
     json!({})
 }
 
-/// Every operation that addresses one named version: the three that refuse the lookup
+/// Every operation that addresses one named version: the two that refuse the lookup
 /// outright and the four that report it per version.
-const VERSION_OPERATIONS: [VersionOperation; 7] = [
+const VERSION_OPERATIONS: [VersionOperation; 6] = [
     VersionOperation {
         name: "GetPackageVersionAsset",
         method: "GET",
@@ -215,15 +218,6 @@ const VERSION_OPERATIONS: [VersionOperation; 7] = [
         name: "ListPackageVersionAssets",
         method: "POST",
         path: "/v1/package/version/assets",
-        extra_query: "&version={version}",
-        body: Some(empty_object),
-        per_version: false,
-        names_source: false,
-    },
-    VersionOperation {
-        name: "ListPackageVersionDependencies",
-        method: "POST",
-        path: "/v1/package/version/dependencies",
         extra_query: "&version={version}",
         body: Some(empty_object),
         per_version: false,
@@ -504,7 +498,7 @@ async fn a_copy_names_the_source_repository_it_looked_in() {
     let other = stated_message(&other, read, coordinate.version, "the destination");
     let destination_id = repo_id_of(&other, "the destination");
 
-    let copy = &VERSION_OPERATIONS[6];
+    let copy = &VERSION_OPERATIONS[5];
     assert_eq!(
         copy.name, "CopyPackageVersions",
         "the copy row must be the one asserted here"

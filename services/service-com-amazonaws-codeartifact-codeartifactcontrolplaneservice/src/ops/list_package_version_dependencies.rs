@@ -10,7 +10,11 @@
 //! rather than a refusal.
 //!
 //! A pure READ: it resolves the coordinate the request addresses and reports what the
-//! stored version holds, writing nothing.
+//! stored version holds, writing nothing. The coordinate is resolved as ONE subject — a
+//! package exists in a repository only through its versions, so a request the repository
+//! holds no version for is refused `ResourceNotFoundException` (404) naming the addressed
+//! PACKAGE in the terms the request used, exactly as the version's own description
+//! ([`crate::ops::describe_package_version`]) refuses it.
 //!
 //! ## Shape of an operation
 //!
@@ -271,12 +275,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
         // A package is identified by its whole `(format, namespace, name)` triple: the same
-        // name in another format, or under another namespace, is another package. Refused in
-        // the sentence the VERSION-addressing operations state for a package absent from the
-        // addressed repository (`crate::state::package_coordinate_not_found_message`).
-        let Some(package) =
-            repository.package(&input.format, input.namespace.as_deref(), &input.package)
-        else {
+        // name in another format, or under another namespace, is another package. A package
+        // version is addressed by the whole `(format, namespace, package, version)`
+        // coordinate, and a package exists in a repository only through its versions — the
+        // same rule that makes a package whose last version was deleted unreadable. So a
+        // coordinate this repository holds no version for has no package at it either, and
+        // that is the resource the refusal names: `resourceType` `package`, `resourceId` the
+        // package name, and the message naming the format, the package, its namespace and the
+        // repository the version was looked for in
+        // (`crate::state::package_coordinate_not_found_message`) — the same refusal the
+        // version's own description states (`crate::ops::describe_package_version`), because
+        // both report a VIEW of the version rather than a resource stored under it.
+        let stored = repository
+            .package(&input.format, input.namespace.as_deref(), &input.package)
+            .and_then(|package| {
+                package
+                    .versions
+                    .get(&input.package_version)
+                    .map(|version| (package, version))
+            });
+        let Some((package, version)) = stored else {
             return Err(not_found(
                 crate::state::package_coordinate_not_found_message(
                     &input.format,
@@ -286,23 +304,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
                 &input.package,
                 crate::state::PACKAGE_RESOURCE_TYPE,
-            ));
-        };
-        let Some(version) = package.versions.get(&input.package_version) else {
-            return Err(not_found(
-                crate::state::package_version_not_found_message(
-                    &repository.id(),
-                    &input.format,
-                    input.namespace.as_deref(),
-                    &input.package,
-                    &input.package_version,
-                ),
-                &crate::state::package_version_resource_id(
-                    input.namespace.as_deref(),
-                    &input.package,
-                    &input.package_version,
-                ),
-                crate::state::PACKAGE_VERSION_RESOURCE_TYPE,
             ));
         };
 

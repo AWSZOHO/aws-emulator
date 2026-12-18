@@ -95,7 +95,7 @@ fn own_requirement_clause(violation: &Violation) -> Option<String> {
     Some(crate::state::constraint_clause(
         &violation.path,
         value,
-        requirement,
+        &requirement,
     ))
 }
 

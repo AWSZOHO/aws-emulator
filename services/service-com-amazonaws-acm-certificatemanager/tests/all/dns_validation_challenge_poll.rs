@@ -248,11 +248,20 @@ async fn polling_the_summaries_reaches_the_cname_to_publish() {
                 json!({ "DnsValidationChallenge": { "ResourceRecord": published } }),
                 "case {row}: the DNS arm carries the record the detail publishes, got {summary}"
             );
+            // The same record, reached the way a client that does not enumerate the union's
+            // arms itself has to reach it.
+            let listed = find_resource_record(&summary["RequestedValidationConfiguration"])
+                .unwrap_or_else(|| {
+                    panic!("case {row}: the polled challenge carries no record: {summary}")
+                });
+            // A name still waiting on its evidence stands under no ACTIVE configuration, so
+            // nothing is published under one.
             assert!(
-                find_resource_record(&summary["RequestedValidationConfiguration"]).is_some(),
-                "case {row}: the record is reachable from the summary a client polls, got \
+                find_resource_record(&summary["ActiveValidationConfiguration"]).is_none(),
+                "case {row}: no record is published under the active configuration, got \
                  {summary}"
             );
+            assert_resource_record(&row, listed, &json!(name));
             assert_eq!(
                 summary["RequestedValidationConfiguration"]["ValidationMethod"].as_str(),
                 Some("DNS"),

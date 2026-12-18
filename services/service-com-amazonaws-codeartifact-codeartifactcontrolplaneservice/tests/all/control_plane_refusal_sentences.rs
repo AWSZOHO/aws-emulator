@@ -79,7 +79,8 @@ async fn a_duplicate_package_group_names_the_pattern_its_domain_and_the_owning_a
 
     // The rows differ along the domain (including the modelled extremes of `DomainName`,
     // 2 and 50 characters), along the pattern (a `PackageGroupPattern` is modelled
-    // `@length(2..520)`, so `/a` is the shortest one a request can carry), along how deep
+    // `@length(2..520)` and has to end in one of the match characters, so `/a*` is the
+    // shortest one a request can carry that names a group of its own), along how deep
     // the pattern's path runs, and along whether the colliding group was created by this
     // suite or is the root group every domain holds from creation.
     let deep = format!("/npm/{}/*", "scope".repeat(8));
@@ -88,7 +89,7 @@ async fn a_duplicate_package_group_names_the_pattern_its_domain_and_the_owning_a
         (
             "a two-character domain, shortest pattern",
             "ab".to_string(),
-            "/a".to_string(),
+            "/a*".to_string(),
             true,
         ),
         (
@@ -100,7 +101,7 @@ async fn a_duplicate_package_group_names_the_pattern_its_domain_and_the_owning_a
         (
             "a pattern naming one package",
             "dup-groups".to_string(),
-            "/maven/com.acme/widget-core".to_string(),
+            "/maven/com.acme/widget-core$".to_string(),
             true,
         ),
         (

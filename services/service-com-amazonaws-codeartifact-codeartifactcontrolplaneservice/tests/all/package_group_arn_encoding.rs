@@ -153,9 +153,9 @@ const ENCODING_CASES: &[EncodingCase] = &[
         encoded_path: "npm/caff%c3%a8%24",
     },
     EncodingCase {
-        label: "no terminator at all: nothing to encode",
-        pattern: "/pypi/requests",
-        encoded_path: "pypi/requests",
+        label: "a name of unreserved characters only: nothing to encode",
+        pattern: "/pypi/requests~",
+        encoded_path: "pypi/requests~",
     },
 ];
 
