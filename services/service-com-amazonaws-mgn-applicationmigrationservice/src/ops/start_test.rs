@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTest
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTest`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTest::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records a LAUNCH job over the source servers the request named, `initiatedBy`
+//! `START_TEST`, and puts each of those servers into the `TESTING` life cycle state —
+//! the two things the operation documents itself as doing. The job it answers is the
+//! record `DescribeJobs` reports from then on, and a `sourceServerID` the account holds
+//! no server under is refused with nothing recorded for it.
 //!
 //! ## Shape of an operation
 //!
@@ -85,12 +81,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `StartTestError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#StartTest")]
+// `extra_errors` widens the accepted set with shapes the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest answer
+// when the engine carries no store for this service, and
+// `ServiceQuotaExceededException` (HTTP 402) the only honest answer when the emulator's
+// own bound on stored jobs (`crate::state::MIGRATION_JOB_QUOTA`) is reached.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#StartTest",
+    extra_errors = ["InternalServerException", "ServiceQuotaExceededException"]
+)]
 #[derive(Debug)]
 pub enum StartTestErrorModeled {
     ConflictException(ConflictException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -144,18 +150,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTest` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTestErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTest"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartTestErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        let account = crate::state::account_key(input.account_id.as_deref());
+        let region = crate::state::request_region(ctx.parts());
+        let started_at = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The account gate is evaluated ahead of every per-resource check, exactly as it
+        // is on every other operation that declares the refusal.
+        if !store.is_initialized(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                "",
+                "refused: UninitializedAccountException",
+            );
+            return Err(StartTestErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+
+        // The server lookups, the bound, the minting and the life cycle writes all happen
+        // in the store's own method, under this one lock, so a job is answered only for a
+        // record the store holds and nothing is left half written when a server the
+        // request named resolves to nothing.
+        match store.start_migration_job(
+            &account,
+            &region,
+            crate::state::MigrationJobKind::Test,
+            &input.source_server_i_ds,
+            input.tags.as_ref(),
+            started_at,
+        ) {
+            Ok(job) => {
+                let answered = job.to_shape(started_at);
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &job.job_id,
+                    "recorded test launch job",
+                );
+                Ok(StartTestOutput {
+                    job: Some(answered),
+                })
+            }
+            Err(refusal) => Err(refused(ctx, Self::NAME, &account, refusal)),
+        }
     }
+}
+
+/// The modelled error a refused start answers with, audited as it is answered.
+fn refused(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    account: &str,
+    refusal: crate::state::MigrationJobRefusal,
+) -> StartTestError {
+    let (outcome, error) = match refusal {
+        crate::state::MigrationJobRefusal::UnknownSourceServer(validation) => (
+            "refused: ValidationException",
+            StartTestErrorModeled::ValidationException(validation),
+        ),
+        crate::state::MigrationJobRefusal::LifeCycleStateConflict(conflict) => (
+            "refused: ConflictException",
+            StartTestErrorModeled::ConflictException(conflict),
+        ),
+        crate::state::MigrationJobRefusal::QuotaExceeded(quota) => (
+            "refused: ServiceQuotaExceededException",
+            StartTestErrorModeled::ServiceQuotaExceededException(*quota),
+        ),
+        crate::state::MigrationJobRefusal::NotStored(fault) => (
+            "refused: InternalServerException",
+            StartTestErrorModeled::InternalServerException(fault),
+        ),
+    };
+    crate::state::audit(ctx.parts(), operation, account, "", outcome);
+    error.into()
 }

@@ -20,6 +20,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod network_migration_jobs;
 pub use network_migration_jobs::*;
 
+/// The MIGRATION JOB concern: the jobs `StartTest`, `StartCutover` and
+/// `TerminateTargetInstances` record against an account's source servers, which
+/// `DescribeJobs` reports. Re-exported like every other part of this state.
+mod migration_jobs;
+pub use migration_jobs::*;
+
 /// The network-migration CODE-GENERATION job concern: the run
 /// `StartNetworkMigrationCodeGeneration` records against an execution. Re-exported like
 /// every other part of this state.
@@ -137,7 +143,8 @@ use crate::ops::types::{
     ApplicationAggregatedStatus, CidrMapping, ConflictException, ConnectorSsmCommandConfig,
     CreateApplicationOutput, CreateConnectorOutput, CreateNetworkMigrationDefinitionOutput,
     CreateReplicationConfigurationTemplateOutput, CreateWaveOutput, DataReplicationInfo,
-    ErrorDetails, InsightMessage, InternalServerException, LaunchedInstance, LifeCycle,
+    ErrorDetails, InsightMessage, InternalServerException, Job as JobShape, LaunchedInstance,
+    LifeCycle, LifeCycleLastCutoverInitiated, LifeCycleLastTestInitiated, ParticipatingServer,
     NetworkMigrationExecution as NetworkMigrationExecutionShape,
     NetworkMigrationInsight as NetworkMigrationInsightShape, NetworkMigrationMappingJobDetails,
     NetworkMigrationMappingJobProgress, NetworkMigrationMappingJobProgressStep,
@@ -441,6 +448,12 @@ pub struct ComAmazonawsMgnApplicationmigrationserviceState {
     /// The `sourceServerID`s in registration order, so `DescribeSourceServers` pages
     /// in a stable order and a `nextToken` resumes where the previous page stopped.
     pub source_server_order: Vec<String>,
+    /// Every migration job, by `jobID`.
+    pub migration_jobs: HashMap<String, MigrationJob>,
+    /// The `jobID`s in creation order, so `DescribeJobs` reports them in a stable order
+    /// within one creation instant and a `nextToken` resumes where the previous page
+    /// stopped.
+    pub migration_job_order: Vec<String>,
     /// Every network migration definition, by `networkMigrationDefinitionID`.
     pub network_migration_definitions: HashMap<String, NetworkMigrationDefinition>,
     /// The `networkMigrationDefinitionID`s in creation order, so a listing pages in a
@@ -1926,6 +1939,27 @@ pub fn now_iso8601() -> String {
     ))
 }
 
+/// A stored instant as the model's `ISO8601DatetimeString`, the way [`now_iso8601`]
+/// renders the current one — so an instant a record stores renders the same string on
+/// every read of it.
+pub fn iso8601_at(at: ::std::time::SystemTime) -> String {
+    iso8601(::aws_smithy_types::DateTime::from(at))
+}
+
+/// The instant an `ISO8601DatetimeString` names, or `None` when the string is not one.
+///
+/// A date FILTER is compared as the instant it names rather than as text: the strings
+/// this service renders carry a nine-digit fraction and a client's need not carry one at
+/// all, so two spellings of the same instant must select alike.
+pub fn instant_from_iso8601(value: &str) -> Option<::std::time::SystemTime> {
+    let parsed = ::aws_smithy_types::DateTime::from_str(
+        value,
+        ::aws_smithy_types::date_time::Format::DateTime,
+    )
+    .ok()?;
+    ::std::time::SystemTime::try_from(parsed).ok()
+}
+
 fn iso8601(at: ::aws_smithy_types::DateTime) -> String {
     let rendered = at
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
@@ -2031,13 +2065,18 @@ fn resource_not_found_named(
     resource_id: &str,
 ) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some(format!(
-            "{resource_name} with Id: '{resource_id}' was not found"
-        )),
+        message: Some(resource_not_found_message(resource_name, resource_id)),
         code: None,
         resource_id: Some(resource_id.to_string()),
         resource_type: Some(resource_type.to_string()),
     }
+}
+
+/// The SENTENCE this service words a missing resource of kind `resource_name` with: the
+/// ONE wording of that condition, so an operation whose own model binds no 404 and refuses
+/// such an id in the shape it does bind still words it the same way.
+fn resource_not_found_message(resource_name: &str, resource_id: &str) -> String {
+    format!("{resource_name} with Id: '{resource_id}' was not found")
 }
 
 /// [`resource_not_found`] for a kind whose refusal also states the ACCOUNT the lookup was
@@ -2055,7 +2094,8 @@ fn resource_not_found_in_account(
 ) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(format!(
-            "{resource_type} with Id: '{resource_id}' was not found in account {account_id}"
+            "{} in account {account_id}",
+            resource_not_found_message(resource_type, resource_id)
         )),
         code: None,
         resource_id: Some(resource_id.to_string()),

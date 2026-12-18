@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the account's stored jobs, latest `creationDateTime` first, narrowed by the
+//! request's `filters`, one `maxResults`-sized page at a time; `nextToken` is a
+//! resume-after key naming the `jobID` the previous page ended on. `@readonly`: it
+//! writes nothing, so what a caller sees is exactly what the writes left — a job is
+//! reported only once `StartTest`, `StartCutover` or `TerminateTargetInstances` recorded
+//! it, and the statuses it reports follow from the instant it was recorded at.
 //!
 //! ## Shape of an operation
 //!
@@ -90,11 +87,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `DescribeJobsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#DescribeJobs")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#DescribeJobs",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum DescribeJobsErrorModeled {
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -148,18 +152,180 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeJobs"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeJobsErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        let account = crate::state::account_key(input.account_id.as_deref());
+        let now = ::std::time::SystemTime::now();
+
+        // `nextToken` is this service's own cursor, and only a string this service issued
+        // is a token: the marker below plus the `jobID` the previous page ended on. A
+        // resume-after key rather than a positional offset, so the cursor keeps its
+        // meaning when the selection changes between pages.
+        let resume_after = match input.next_token.as_deref() {
+            None | Some("") => None,
+            Some(token) => Some(
+                token
+                    .strip_prefix(PAGE_TOKEN_PREFIX)
+                    .ok_or_else(unresumable_token)?,
+            ),
+        };
+        let page_size = usize::try_from(input.max_results.unwrap_or(MAX_PAGE_SIZE))
+            .unwrap_or(MAX_PAGE_SIZE as usize)
+            // Defensive only: the modelled `MaxResultsType` range 1..1000 is already
+            // refused at the boundary, so no out-of-range value reaches this handler.
+            .clamp(1, MAX_PAGE_SIZE as usize);
+        let selection = DateSelection::of(input.filters.as_ref())?;
+
+        let store = state.lock();
+        if !store.is_initialized(&account) {
+            return Err(DescribeJobsErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+
+        // "The response is sorted by creationDateTime - latest date first"
+        // (`smithy_query(query="doc",shape="DescribeJobs")`). The sort is stable and the
+        // store answers creation order, so jobs recorded in the same instant keep that
+        // order behind the newer ones.
+        let mut matching: Vec<&crate::state::MigrationJob> = store
+            .migration_jobs_of(&account)
+            .into_iter()
+            .filter(|job| matches_filters(job, input.filters.as_ref(), &selection))
+            .collect();
+        matching.sort_by_key(|job| ::std::cmp::Reverse(job.created_at));
+
+        // The page starts after the job the token names. A token naming a job this
+        // selection does not hold cannot be resumed — it is a token for a selection that
+        // no longer exists — so it is refused rather than served as some other page.
+        let start = match resume_after {
+            None => 0usize,
+            Some(last_returned) => matching
+                .iter()
+                .position(|job| job.job_id == last_returned)
+                .map(|index| index.saturating_add(1))
+                .ok_or_else(unresumable_token)?,
+        };
+        let page: Vec<&crate::state::MigrationJob> = matching
+            .iter()
+            .copied()
+            .skip(start)
+            .take(page_size)
+            .collect();
+        // A token only when jobs remain after this page, so a caller that follows tokens
+        // sees every job exactly once.
+        let next_token = if start.saturating_add(page.len()) < matching.len() {
+            page.last()
+                .map(|job| format!("{PAGE_TOKEN_PREFIX}{}", job.job_id))
+        } else {
+            None
+        };
+        let items: Vec<Job> = page.iter().map(|job| job.to_shape(now)).collect();
+
+        Ok(DescribeJobsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// The largest page `maxResults` can ask for, and the page size used when the request
+/// names none: the model's `MaxResultsType` range is 1..1000.
+const MAX_PAGE_SIZE: i32 = 1000;
+
+/// The marker every `nextToken` this operation issues carries, ahead of the `jobID` the
+/// page ended on, so a string the service never issued cannot be mistaken for a cursor.
+const PAGE_TOKEN_PREFIX: &str = "mgn-jobs-";
+
+/// The refusal for a `nextToken` this operation cannot resume from: a string it never
+/// issued, or one whose anchor job the current selection no longer holds. Worded in the
+/// one sentence this service refuses such a token with
+/// (`crate::state::unresumable_pagination_token`), which quotes no part of the request.
+fn unresumable_token() -> DescribeJobsError {
+    DescribeJobsErrorModeled::ValidationException(crate::state::unresumable_pagination_token())
+        .into()
+}
+
+/// The instants the request's `fromDate` and `toDate` filters name, resolved ONCE for the
+/// whole selection.
+///
+/// A date filter selects on the instant it names rather than on its text: the
+/// `creationDateTime` this service renders carries a nine-digit fraction and a client's
+/// filter need carry none, so comparing the two as strings would drop a job created in
+/// the very second a filter names.
+struct DateSelection {
+    from: Option<::std::time::SystemTime>,
+    to: Option<::std::time::SystemTime>,
+}
+
+impl DateSelection {
+    /// The selection `filters` asks for, or the refusal for a date member that names no
+    /// instant at all — defensive only, since the modelled `ISO8601DatetimeString`
+    /// pattern is refused at the boundary before this handler runs.
+    fn of(filters: Option<&DescribeJobsRequestFilters>) -> Result<Self, DescribeJobsError> {
+        let Some(filters) = filters else {
+            return Ok(Self {
+                from: None,
+                to: None,
+            });
+        };
+        Ok(Self {
+            from: instant_of(filters.from_date.as_deref(), FROM_DATE_MEMBER)?,
+            to: instant_of(filters.to_date.as_deref(), TO_DATE_MEMBER)?,
+        })
+    }
+}
+
+/// The `DescribeJobsRequestFilters` member a refusal about the window's start names, as
+/// the model spells it.
+const FROM_DATE_MEMBER: &str = "fromDate";
+
+/// The member a refusal about the window's end names, likewise.
+const TO_DATE_MEMBER: &str = "toDate";
+
+/// The instant `value` names, `None` when the filter named no date, or the refusal for a
+/// value that is no date and time.
+fn instant_of(
+    value: Option<&str>,
+    member: &str,
+) -> Result<Option<::std::time::SystemTime>, DescribeJobsError> {
+    match value {
+        None => Ok(None),
+        Some(value) => match crate::state::instant_from_iso8601(value) {
+            Some(instant) => Ok(Some(instant)),
+            None => Err(DescribeJobsErrorModeled::ValidationException(
+                crate::state::not_a_date_time(member),
+            )
+            .into()),
+        },
+    }
+}
+
+/// Whether `job` satisfies every filter the request set. An absent filter, and a
+/// present-but-empty `jobIDs` list, select everything; a job whose `jobID` the list does
+/// not hold, or whose creation instant falls outside the window, is deselected.
+fn matches_filters(
+    job: &crate::state::MigrationJob,
+    filters: Option<&DescribeJobsRequestFilters>,
+    selection: &DateSelection,
+) -> bool {
+    let Some(filters) = filters else {
+        return true;
+    };
+    if let Some(ids) = filters.job_i_ds.as_ref() {
+        if !ids.is_empty() && !ids.contains(&job.job_id) {
+            return false;
+        }
+    }
+    // Both bounds are INCLUSIVE: a job created at the instant a filter names is within
+    // the window that names it.
+    if selection.from.is_some_and(|from| job.created_at < from) {
+        return false;
+    }
+    if selection.to.is_some_and(|to| job.created_at > to) {
+        return false;
+    }
+    true
 }

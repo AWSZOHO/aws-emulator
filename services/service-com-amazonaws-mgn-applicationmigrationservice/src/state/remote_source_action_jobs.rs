@@ -544,4 +544,4 @@ pub fn source_server_not_found(source_server_id: &str) -> ResourceNotFoundExcept
 /// the recorded unowned-source-server refusal of `PutSourceServerAction` carries this
 /// spelling in `resourceType` AND in the sentence built from it, which is where the kind
 /// spelling here comes from.
-const SOURCE_SERVER_RESOURCE_TYPE: &str = "Source server";
+pub(super) const SOURCE_SERVER_RESOURCE_TYPE: &str = "Source server";
