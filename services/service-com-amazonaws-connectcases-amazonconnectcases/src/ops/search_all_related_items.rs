@@ -284,9 +284,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The same reference rule the other searches apply: an id the domain
         // holds no field RECORD for cannot be filtered on, so it is refused in
-        // the service's own words for an unresolvable field reference. A DELETED
-        // field still has a record and the values written against it stay
-        // searchable, so its id resolves here.
+        // the service's own words for an unresolvable field reference. A clause
+        // names its field by `id` or by `name`, and every reference is resolved
+        // to the field's id ONCE here, before anything is matched, so a search
+        // narrows on ids whichever form arrived. A DELETED field still has a
+        // record and the values written against it stay searchable, so its id
+        // resolves here.
+        let filters: Vec<RelatedItemTypeFilter> = filters
+            .iter()
+            .map(|filter| {
+                crate::state::resolved_related_item_type_filter(domain, "filters", filter)
+            })
+            .collect::<Result<Vec<RelatedItemTypeFilter>, ValidationException>>()
+            .map_err(SearchAllRelatedItemsErrorModeled::ValidationException)?;
         let filtered_ids: Vec<String> = custom_fields_filters(&filters)
             .flat_map(crate::state::custom_fields_filter_field_ids)
             .collect();

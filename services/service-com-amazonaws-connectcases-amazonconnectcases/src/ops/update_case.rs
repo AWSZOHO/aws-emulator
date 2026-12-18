@@ -54,8 +54,19 @@
 //! * `caseId` (CaseId, len 1..500) **required** — A unique identifier of the case.
 //! * `domainId` (DomainId, len 1..500) **required** — The unique identifier of the Cases
 //!   domain.
-//! * `fields` (FieldValueList) **required** — An array of objects with fieldId (matching
-//!   ListFields/DescribeField) and value union data, structured identical to CreateCase.
+//! * `fields` (FieldValueList, len 0..220) — An array of objects with fieldId (matching
+//!   ListFields/DescribeField) and value union data, structured identical to CreateCase. You
+//!   can omit this list when you update only the top-level `title`, `status`, or
+//!   `customerId` parameters.
+//! * `customerId` (CustomerProfileArn, len 1..500) — The ARN of the customer profile to
+//!   associate with the case. You can set it here or as the `customer_id` field in `fields`,
+//!   but not both.
+//! * `identifierType` (IdentifierType, @httpQuery) — Specifies how to read `caseId`. To
+//!   identify the case by its reference ID, set this to `NAME`. The default is `ID`.
+//! * `status` (CaseStatus, len 1..100) — The new status of the case. You can set the status
+//!   here or as the `status` field in `fields`, but not both.
+//! * `title` (CaseTitle, len 1..500) — The new title of the case. You can set the title here
+//!   or as the `title` field in `fields`, but not both.
 //! * `performedBy` (UserUnion) — Represents the entity that performed the action.
 //!
 //! ## Errors
@@ -180,28 +191,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
         let principal = crate::state::caller_principal_arn(ctx);
         let now = ::std::time::SystemTime::now();
 
+        // `fields` carries a default of the EMPTY list
+        // (`smithy_query(query="shape",shape="UpdateCaseRequest")`): "You can
+        // omit this list when you update only the top-level title, status, or
+        // customerId parameters."
+        let written_fields = input.fields.unwrap_or_default();
+        // Whether the `caseId` in the path is read as an id or as the case's
+        // reference id, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(UpdateCaseErrorModeled::ValidationException)?;
+
         // Pure input validation, done BEFORE the store lock is taken so no
         // caller-sized work happens while every other request is blocked. The
         // list is held to `MAX_CASE_FIELD_IDS` here as well as at the boundary,
         // so the scans below are bounded by this code, and they are linear.
         if let Some(message) = crate::state::list_too_long(
             "fields",
-            input.fields.len(),
+            written_fields.len(),
             crate::state::MAX_CASE_FIELD_IDS,
         ) {
             return Err(
                 UpdateCaseErrorModeled::ValidationException(ValidationException { message }).into(),
             );
-        }
-        let duplicates = crate::state::duplicate_ids(input.fields.iter().map(|f| f.id.as_str()));
-        if !duplicates.is_empty() {
-            return Err(UpdateCaseErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "fields carries more than one value for field ids: {}",
-                    crate::state::name_ids(&duplicates)
-                ),
-            })
-            .into());
         }
 
         let mut store = state.lock();
@@ -214,10 +225,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
             .domain_mut(&input.domain_id)
             .map_err(UpdateCaseErrorModeled::ResourceNotFoundException)?;
 
+        // Each field value names its field by `id` or by `name`, and a name is
+        // resolved to that field's id here; the case's own top-level parameters
+        // are then folded in as values for the system fields they write, so the
+        // rules below are applied to the whole set whichever way each value was
+        // written.
+        let fields = domain
+            .referenced_field_values("fields", &written_fields)
+            .and_then(|values| {
+                crate::state::with_case_parameters(
+                    "fields",
+                    values,
+                    [input.title, input.status, input.customer_id],
+                )
+            })
+            .map_err(UpdateCaseErrorModeled::ValidationException)?;
+        // One field carrying two values says two things about it at once, which
+        // is ambiguous rather than resolvable by an arbitrary choice.
+        let duplicates = crate::state::duplicate_ids(fields.iter().map(|f| f.id.as_str()));
+        if !duplicates.is_empty() {
+            return Err(UpdateCaseErrorModeled::ValidationException(ValidationException {
+                message: format!(
+                    "fields carries more than one value for field ids: {}",
+                    crate::state::name_ids(&duplicates)
+                ),
+            })
+            .into());
+        }
+        // The case the path addresses, by its id or by its reference id.
+        let case_id = domain
+            .addressed_case_id(
+                &input.case_id,
+                by_name,
+                crate::state::NotFoundWording::AddressedResource,
+            )
+            .map_err(UpdateCaseErrorModeled::ResourceNotFoundException)?;
+
         // Resolve every reference the body carries, and check every value
         // against its field's own declared type, before writing any of it, so a
         // rejected update leaves the case exactly as it was.
-        let unknown = domain.unrecorded_field_ids(input.fields.iter().map(|f| f.id.as_str()));
+        let unknown = domain.unrecorded_field_ids(fields.iter().map(|f| f.id.as_str()));
         // A DELETED field is a tombstone, not an absence: "Calling UpdateCase
         // with a deleted field ID throws a ValidationException if the case does
         // not already contain a value for the deleted field. Otherwise it
@@ -225,16 +272,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
         // field's value from the case"
         // (`smithy_query(query="doc",shape="DeleteField")`) — so the refusal
         // depends on the CASE, and is made once the case is resolved below.
-        let deleted = domain.deleted_field_ids(input.fields.iter().map(|f| f.id.as_str()));
+        let deleted = domain.deleted_field_ids(fields.iter().map(|f| f.id.as_str()));
         let mismatched =
-            domain.mismatched_field_value(input.fields.iter().map(|f| (f.id.as_str(), &f.value)));
+            domain.mismatched_field_value(fields.iter().map(|f| (f.id.as_str(), &f.value)));
         // "While the merge runs, you can't modify the secondary case or its
         // related items ... These requests return a ConflictException"
         // (`smithy_query(query="doc",shape="StartMergeCases")`): a case the
         // service is about to write a merge's result onto is held against a
         // caller's own write until the merge finishes.
-        let merge_conflict = domain.merge_modification_conflict(&input.case_id);
-        let Some(case) = domain.cases.get_mut(&input.case_id) else {
+        let merge_conflict = domain.merge_modification_conflict(&case_id);
+        let Some(case) = domain.cases.get_mut(&case_id) else {
             return Err(UpdateCaseErrorModeled::ResourceNotFoundException(
                 crate::state::not_found_worded(
                     crate::state::ResourceKind::Case,
@@ -273,7 +320,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
         // what makes the previous value readable at all.
         let edited_fields = crate::state::audit_event_fields(
             Some(&case.field_values),
-            input.fields.iter().map(|field| (field.id.as_str(), &field.value)),
+            fields.iter().map(|field| (field.id.as_str(), &field.value)),
         );
         // The field ids this call WROTE, in the order the request named them:
         // what the case event announces as the change it is about, as against
@@ -286,7 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
 
         // A MERGE, not a replace: a supplied id overwrites the value stored for it
         // and every other stored value is left alone.
-        for field in input.fields {
+        for field in fields {
             case.field_values.insert(field.id, field.value);
         }
         let performed_by = input.performed_by;
@@ -313,7 +360,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
             // nothing changed nothing to announce.
             store.record_case_event(
                 &input.domain_id,
-                &input.case_id,
+                &case_id,
                 crate::state::CASE_UPDATED_EVENT_TYPE,
                 &edited_field_ids,
                 now,

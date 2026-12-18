@@ -182,11 +182,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
             );
         }
+        // Whether the `layoutId` in the path is read as an id or as the
+        // layout's name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(UpdateLayoutErrorModeled::ValidationException)?;
 
         let mut store = state.lock();
 
         let domain = store
             .domain_mut(&input.domain_id)
+            .map_err(UpdateLayoutErrorModeled::ResourceNotFoundException)?;
+
+        // The layout the path addresses, by its id or by its name.
+        let layout_id = domain
+            .addressed_layout_id(&input.layout_id, by_name)
             .map_err(UpdateLayoutErrorModeled::ResourceNotFoundException)?;
 
         // The layout has to exist before anything is written, and a DELETED one
@@ -202,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `UpdateLayout` of a deleted layout answers code
         // `ResourceNotFoundException`; `tests/all/layout_deletion.rs` pins it.
         let deleted = domain
-            .layout(&input.layout_id)
+            .layout(&layout_id)
             .map_err(UpdateLayoutErrorModeled::ResourceNotFoundException)?
             .deleted;
         if deleted {
@@ -218,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already has is not a conflict with itself.
         if let Some(name) = input.name.as_deref() {
             if domain.layouts.values().any(|layout| {
-                !layout.deleted && layout.name == name && layout.layout_id != input.layout_id
+                !layout.deleted && layout.name == name && layout.layout_id != layout_id
             }) {
                 return Err(UpdateLayoutErrorModeled::ConflictException(
                     crate::state::name_conflict(crate::state::ResourceKind::Layout, name),
@@ -230,9 +239,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every field id the new content references is resolved against the
         // domain BEFORE anything is written, as on the create path: "A
         // ValidationException is returned when you add non-existent fieldIds to
-        // a layout." The reserved fields a layout may not place are refused
-        // here too, for the same reason the create path refuses them.
-        if let Some(content) = input.content.as_ref() {
+        // a layout." Each field item addresses its field by `id` or by `name`,
+        // and a name is resolved to that field's id first. The reserved fields a
+        // layout may not place are refused here too, for the same reason the
+        // create path refuses them.
+        let content = input
+            .content
+            .map(|content| domain.resolved_layout_content("content", content))
+            .transpose()
+            .map_err(UpdateLayoutErrorModeled::ValidationException)?;
+        if let Some(content) = content.as_ref() {
             let referenced = crate::state::layout_field_ids(content);
             let not_configurable =
                 crate::state::not_configurable_in_a_layout(referenced.iter().map(String::as_str));
@@ -261,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Only the members the request carries are written: an absent `name` or
         // `content` leaves the stored one as it was.
-        let Some(layout) = domain.layouts.get_mut(&input.layout_id) else {
+        let Some(layout) = domain.layouts.get_mut(&layout_id) else {
             return Err(UpdateLayoutErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::ResourceKind::Layout, &input.layout_id),
             )
@@ -272,7 +288,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed |= layout.name != name;
             layout.name = name;
         }
-        if let Some(content) = input.content {
+        if let Some(content) = content {
             changed = true;
             // The replacement is stored in the same complete form a create
             // stores, so an update cannot leave a layout spelled differently

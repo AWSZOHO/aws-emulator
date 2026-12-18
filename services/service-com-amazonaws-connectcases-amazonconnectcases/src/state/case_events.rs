@@ -481,9 +481,15 @@ fn included_field_ids(domain: &Domain, configuration: &EventBridgeConfiguration)
     };
     let mut resolved: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    for identifier in &case_data.fields {
-        if seen.insert(identifier.id.clone()) {
-            resolved.push(identifier.id.clone());
+    // The configuration is STORED with each field addressed by its id, so an
+    // identifier that carries none names no field of the domain to include.
+    for field_id in case_data
+        .fields
+        .iter()
+        .filter_map(|identifier| identifier.id.clone())
+    {
+        if seen.insert(field_id.clone()) {
+            resolved.push(field_id);
         }
     }
     if let Some(category) = case_data.auto_include_fields.as_deref() {
@@ -844,7 +850,8 @@ mod tests {
                     fields: fields
                         .iter()
                         .map(|id| FieldIdentifier {
-                            id: (*id).to_string(),
+                            id: Some((*id).to_string()),
+                            name: None,
                         })
                         .collect(),
                     auto_include_fields: auto.map(str::to_string),
@@ -1084,8 +1091,9 @@ mod tests {
                 "a custom item",
                 RelatedItemInputContent::Custom(CustomInputContent {
                     fields: vec![FieldValue {
-                        id: "note".to_string(),
+                        id: Some("note".to_string()),
                         value: FieldValueUnion::stringValue("a custom value".to_string()),
+                        name: None,
                     }],
                 }),
                 "custom",
@@ -1097,6 +1105,7 @@ mod tests {
                         name: "first response".to_string(),
                         r#type: "CaseField".to_string(),
                         field_id: Some("title".to_string()),
+                        field_name: None,
                         target_field_values: Some(vec![FieldValueUnion::stringValue(
                             "done".to_string(),
                         )]),

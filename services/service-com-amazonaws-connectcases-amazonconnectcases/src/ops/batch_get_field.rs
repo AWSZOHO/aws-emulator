@@ -176,18 +176,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .domain(&input.domain_id)
             .map_err(BatchGetFieldErrorModeled::ResourceNotFoundException)?;
 
+        // Each identifier names its field by `id` or by `name`, and a name is
+        // resolved to the id of the field the domain holds under it before
+        // anything is reported: the records are keyed by id, so the batch below
+        // reports one entry per requested identifier whichever form it arrived
+        // in.
+        let requested_ids = domain
+            .referenced_field_ids("fields", &input.fields)
+            .map_err(BatchGetFieldErrorModeled::ValidationException)?;
+
         // A batch read reports per-id failure in its own `errors` list rather than
         // failing the whole call, so one unknown id does not hide the rest.
-        let mut fields: Vec<GetFieldResponse> = Vec::with_capacity(input.fields.len());
+        let mut fields: Vec<GetFieldResponse> = Vec::with_capacity(requested_ids.len());
         let mut errors: Vec<FieldError> = Vec::new();
-        for requested in &input.fields {
+        for requested in &requested_ids {
             // A DELETED field is reported here like any other, with `deleted`
             // saying so: a field's delete is a soft delete, and "After a field
             // is deleted: You can still retrieve the field by calling
             // BatchGetField" (`smithy_query(query="doc",shape="DeleteField")`).
             // Only an id the domain holds no record for at all is a per-item
             // failure.
-            match domain.field_record(&requested.id) {
+            match domain.field_record(requested) {
                 Some(field) => fields.push(GetFieldResponse {
                     field_id: field.field_id.clone(),
                     name: field.name.clone(),
@@ -202,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     attributes: field.attributes.clone(),
                 }),
                 None => errors.push(FieldError {
-                    id: requested.id.clone(),
+                    id: requested.clone(),
                     // The per-item code is the service's own per-item
                     // vocabulary, not the name of the modelled exception shape
                     // a whole call would fail with: see

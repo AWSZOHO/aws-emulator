@@ -51,7 +51,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /domains/{domainId}/cases`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `templateId` (string, len 1..500, required), `fields` (list<FieldValue>, required), `clientToken` (string, @idempotencyToken), `performedBy` (UserUnion), `tags` (map<string,string>, len 0..50)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `templateId` (string, len 1..500, default "NULL"), `fields` (list<FieldValue>, default []), `clientToken` (string, @idempotencyToken), `performedBy` (UserUnion), `tags` (map<string,string>, len 0..50), `customerId` (string, len 1..500, pattern ^[a-zA-Z0-9/_\-:.]+$), `title` (string, len 1..500, pattern ^[\s\S]*$), `status` (string, len 1..100, pattern ^[a-zA-Z0-9_\-\s]+$), `templateName` (string, len 1..100, pattern ^.*[\S]$)
 - **Output:** `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, required), `caseArn` (string, len 1..500, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -59,14 +59,14 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /domains/{domainId}/cases/{caseId}`
 - **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=?), @readonly
-- **Input:** `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `domainId` (string, len 1..500, @httpLabel, required), `fields` (list<FieldIdentifier>, required), `nextToken` (string, len 0..9000)
+- **Input:** `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `domainId` (string, len 1..500, @httpLabel, required), `fields` (list<FieldIdentifier>, default []), `nextToken` (string, len 0..9000), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** `fields` (list<FieldValue>, required), `templateId` (string, len 1..500, required), `nextToken` (string, len 0..9000), `tags` (map<string,string>)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## UpdateCase
 
 - **Route:** `PUT /domains/{domainId}/cases/{caseId}`
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `fields` (list<FieldValue>, required), `performedBy` (UserUnion)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `fields` (list<FieldValue>, default []), `performedBy` (UserUnion), `customerId` (string, len 1..500, pattern ^[a-zA-Z0-9/_\-:.]+$), `title` (string, len 1..500, pattern ^[\s\S]*$), `status` (string, len 1..100, pattern ^[a-zA-Z0-9_\-\s]+$), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -74,7 +74,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `DELETE /domains/{domainId}/cases/{caseId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -137,7 +137,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /domains/{domainId}/cases/{caseId}/related-items/`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `type` (string, one of: Comment | ConnectCase | Contact | Custom | File | Sla, required), `content` (RelatedItemInputContent, required), `performedBy` (UserUnion)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `type` (string, one of: Comment | ConnectCase | Contact | Custom | File | Sla, required), `content` (RelatedItemInputContent, required), `performedBy` (UserUnion), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** `relatedItemId` (string, len 1..500, required), `relatedItemArn` (string, len 1..500, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -145,7 +145,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /domains/{domainId}/cases/{caseId}/related-items/{relatedItemId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `relatedItemId` (string, len 1..500, @httpLabel, required), `content` (RelatedItemUpdateContent, required), `performedBy` (UserUnion)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `relatedItemId` (string, len 1..500, @httpLabel, required), `content` (RelatedItemUpdateContent, required), `performedBy` (UserUnion), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** `relatedItemId` (string, len 1..500, required), `relatedItemArn` (string, len 1..500, required), `type` (string, one of: Comment | ConnectCase | Contact | Custom | File | Sla, required), `content` (RelatedItemContent, required), `associationTime` (timestamp, required), `tags` (map<string,string>), `lastUpdatedUser` (UserUnion), `createdBy` (UserUnion)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -153,7 +153,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `DELETE /domains/{domainId}/cases/{caseId}/related-items/{relatedItemId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `relatedItemId` (string, len 1..500, @httpLabel, required)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `relatedItemId` (string, len 1..500, @httpLabel, required), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -161,7 +161,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /domains/{domainId}/cases/{caseId}/related-items-search`
 - **Traits:** @paginated(inputToken=nextToken, outputToken=nextToken, items=relatedItems), @readonly
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `maxResults` (integer), `nextToken` (string, len 0..9000), `filters` (list<RelatedItemTypeFilter>)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseId` (string, len 1..500, pattern ^[A-Za-z0-9\-._/:#=+-]*$, @httpLabel, required), `maxResults` (integer), `nextToken` (string, len 0..9000), `filters` (list<RelatedItemTypeFilter>), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** `nextToken` (string, len 0..9000), `relatedItems` (list<SearchRelatedItemsResponseItem>, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -177,7 +177,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /domains/{domainId}/case-rules/{caseRuleId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseRuleId` (string, len 1..500, @httpLabel, required), `name` (string, len 1..100, pattern ^.*[\S]$), `description` (string, len ..255), `rule` (CaseRuleDetails)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseRuleId` (string, len 1..500, @httpLabel, required), `name` (string, len 1..100, pattern ^.*[\S]$), `description` (string, len ..255), `rule` (CaseRuleDetails), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -185,7 +185,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `DELETE /domains/{domainId}/case-rules/{caseRuleId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseRuleId` (string, len 1..500, @httpLabel, required)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `caseRuleId` (string, len 1..500, @httpLabel, required), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`
 
@@ -272,7 +272,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /domains/{domainId}/fields/{fieldId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `fieldId` (string, len 1..500, @httpLabel, required), `name` (string, len 1..100, pattern ^.*[\S]$), `description` (string, len ..255), `attributes` (FieldAttributes)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `fieldId` (string, len 1..500, @httpLabel, required), `name` (string, len 1..100, pattern ^.*[\S]$), `description` (string, len ..255), `attributes` (FieldAttributes), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -280,7 +280,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `DELETE /domains/{domainId}/fields/{fieldId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `fieldId` (string, len 1..500, @httpLabel, required)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `fieldId` (string, len 1..500, @httpLabel, required), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -327,7 +327,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /domains/{domainId}/layouts/{layoutId}`
 - **Traits:** @readonly
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `layoutId` (string, len 1..500, @httpLabel, required)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `layoutId` (string, len 1..500, @httpLabel, required), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** `layoutId` (string, len 1..500, required), `layoutArn` (string, len 1..500, required), `name` (string, len 1..100, pattern ^.*[\S]$, required), `content` (LayoutContent, required), `tags` (map<string,string>), `deleted` (boolean, default false, required), `createdTime` (timestamp), `lastModifiedTime` (timestamp)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -335,7 +335,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /domains/{domainId}/layouts/{layoutId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `layoutId` (string, len 1..500, @httpLabel, required), `name` (string, len 1..100, pattern ^.*[\S]$), `content` (LayoutContent)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `layoutId` (string, len 1..500, @httpLabel, required), `name` (string, len 1..100, pattern ^.*[\S]$), `content` (LayoutContent), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -343,7 +343,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `DELETE /domains/{domainId}/layouts/{layoutId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `layoutId` (string, len 1..500, @httpLabel, required)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `layoutId` (string, len 1..500, @httpLabel, required), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -367,7 +367,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `POST /domains/{domainId}/templates/{templateId}`
 - **Traits:** @readonly
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `templateId` (string, len 1..500, @httpLabel, required)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `templateId` (string, len 1..500, @httpLabel, required), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** `templateId` (string, len 1..500, required), `templateArn` (string, len 1..500, required), `name` (string, len 1..100, pattern ^.*[\S]$, required), `description` (string, len ..255), `layoutConfiguration` (LayoutConfiguration), `requiredFields` (list<RequiredField>, len ..100), `tags` (map<string,string>), `status` (string, one of: Active | Inactive, required), `deleted` (boolean, default false, required), `createdTime` (timestamp), `lastModifiedTime` (timestamp), `rules` (list<TemplateRule>, len ..50), `tagPropagationConfigurations` (list<TagPropagationConfiguration>, len ..1)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -375,7 +375,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /domains/{domainId}/templates/{templateId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `templateId` (string, len 1..500, @httpLabel, required), `name` (string, len 1..100, pattern ^.*[\S]$), `description` (string, len ..255), `layoutConfiguration` (LayoutConfiguration), `requiredFields` (list<RequiredField>, len ..100), `status` (string, one of: Active | Inactive), `rules` (list<TemplateRule>, len ..50), `tagPropagationConfigurations` (list<TagPropagationConfiguration>, len ..1)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `templateId` (string, len 1..500, @httpLabel, required), `name` (string, len 1..100, pattern ^.*[\S]$), `description` (string, len ..255), `layoutConfiguration` (LayoutConfiguration), `requiredFields` (list<RequiredField>, len ..100), `status` (string, one of: Active | Inactive), `rules` (list<TemplateRule>, len ..50), `tagPropagationConfigurations` (list<TagPropagationConfiguration>, len ..1), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -383,7 +383,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `DELETE /domains/{domainId}/templates/{templateId}`
 - **Traits:** @idempotent
-- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `templateId` (string, len 1..500, @httpLabel, required)
+- **Input:** `domainId` (string, len 1..500, @httpLabel, required), `templateId` (string, len 1..500, @httpLabel, required), `identifierType` (string, one of: ID | NAME, @httpQuery(identifierType))
 - **Output:** (no members)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 

@@ -19,6 +19,7 @@ pub struct UpdateCaseRuleInput {
     pub name: Option<String>,
     pub description: Option<String>,
     pub rule: Option<CaseRuleDetails>,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#UpdateCaseRuleResponse")]

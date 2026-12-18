@@ -209,9 +209,9 @@ async fn update_template_writes_only_the_members_its_request_carries() {
         status: "Active".to_string(),
         required_fields: Some(required(&[&first])),
         // A read reports the layout configuration whatever the template holds,
-        // so a template that names no default layout carries it with both of
-        // its members explicitly null.
-        layout_configuration: Some(json!({ "defaultLayout": null, "defaultLayoutName": null })),
+        // so a template that names no default layout carries it as an empty
+        // configuration.
+        layout_configuration: Some(json!({})),
         // A read reports the tag-propagation list whatever it holds, so a
         // template that propagates no tags carries it as an empty list.
         tag_propagation_configurations: Some(json!([])),
@@ -308,22 +308,19 @@ async fn update_template_writes_only_the_members_its_request_carries() {
 
     // `layoutConfiguration`: a layout of the domain, another one, and the
     // configuration with no `defaultLayout` member at all.
-    expected.layout_configuration =
-        Some(json!({ "defaultLayout": layout_a, "defaultLayoutName": null }));
+    expected.layout_configuration = Some(json!({ "defaultLayout": layout_a }));
     rows.push((
         "layoutConfiguration naming a layout of the domain".to_string(),
         json!({ "layoutConfiguration": { "defaultLayout": layout_a } }),
         expected.clone(),
     ));
-    expected.layout_configuration =
-        Some(json!({ "defaultLayout": layout_b, "defaultLayoutName": null }));
+    expected.layout_configuration = Some(json!({ "defaultLayout": layout_b }));
     rows.push((
         "layoutConfiguration naming another layout of the domain".to_string(),
         json!({ "layoutConfiguration": { "defaultLayout": layout_b } }),
         expected.clone(),
     ));
-    expected.layout_configuration =
-        Some(json!({ "defaultLayout": null, "defaultLayoutName": null }));
+    expected.layout_configuration = Some(json!({}));
     rows.push((
         "layoutConfiguration with no defaultLayout".to_string(),
         json!({ "layoutConfiguration": {} }),
@@ -355,8 +352,7 @@ async fn update_template_writes_only_the_members_its_request_carries() {
     expected.description = Some(json!("all members in one call"));
     expected.status = "Inactive".to_string();
     expected.required_fields = Some(required(&[&first, &third]));
-    expected.layout_configuration =
-        Some(json!({ "defaultLayout": layout_a, "defaultLayoutName": null }));
+    expected.layout_configuration = Some(json!({ "defaultLayout": layout_a }));
     rows.push((
         "every modifiable member at once".to_string(),
         json!({

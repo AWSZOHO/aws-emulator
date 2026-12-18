@@ -23,6 +23,7 @@ pub struct UpdateTemplateInput {
     pub status: Option<String>,
     pub rules: Option<Vec<TemplateRule>>,
     pub tag_propagation_configurations: Option<Vec<TagPropagationConfiguration>>,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#UpdateTemplateResponse")]

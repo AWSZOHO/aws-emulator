@@ -161,6 +161,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
+        // Whether the `templateId` in the path is read as an id or as the
+        // template's name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(DeleteTemplateErrorModeled::ValidationException)?;
+
         let mut store = state.lock();
 
         // Both ids are resolved against the store before anything is written: a
@@ -169,9 +174,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domain_mut(&input.domain_id)
             .map_err(DeleteTemplateErrorModeled::ResourceNotFoundException)?;
+        let template_id = domain
+            .addressed_template_id(&input.template_id, by_name)
+            .map_err(DeleteTemplateErrorModeled::ResourceNotFoundException)?;
         // The RECORD, not the live template: an already deleted template still
         // has one, and the repeat delete below has to succeed on it.
-        let Some(template) = domain.templates.get_mut(&input.template_id) else {
+        let Some(template) = domain.templates.get_mut(&template_id) else {
             return Err(DeleteTemplateErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::ResourceKind::Template, &input.template_id),
             )

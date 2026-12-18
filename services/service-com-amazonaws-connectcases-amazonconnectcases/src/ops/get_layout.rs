@@ -170,15 +170,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // A read: it resolves the layout and reports it, and writes nothing.
+        //
+        // Whether the `layoutId` in the path is read as an id or as the
+        // layout's name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(GetLayoutErrorModeled::ValidationException)?;
         let store = state.lock();
         let domain = store
             .domain(&input.domain_id)
+            .map_err(GetLayoutErrorModeled::ResourceNotFoundException)?;
+        let layout_id = domain
+            .addressed_layout_id(&input.layout_id, by_name)
             .map_err(GetLayoutErrorModeled::ResourceNotFoundException)?;
         // A deleted layout is still reported here, per `DeleteLayout`'s own
         // documentation ("You can still retrieve the layout by calling
         // GetLayout"), with `deleted` saying so.
         let layout = domain
-            .layout(&input.layout_id)
+            .layout(&layout_id)
             .map_err(GetLayoutErrorModeled::ResourceNotFoundException)?;
 
         Ok(GetLayoutOutput {

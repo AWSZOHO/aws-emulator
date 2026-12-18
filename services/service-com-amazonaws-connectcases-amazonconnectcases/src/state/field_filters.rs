@@ -28,6 +28,47 @@ pub fn field_filter_operand(filter: &FieldFilter) -> &FieldValue {
     }
 }
 
+/// The field a `FieldFilter` compares on, resolved against `domain`: the
+/// operand's `id`, or the id of the field the domain holds under its `name` —
+/// "in a request, identify the field by `id` or `name`"
+/// (`smithy_query(query="shape", shape="FieldValue")`). `member` is the request
+/// member the filter arrived in, so a refusal names what a client has to fix.
+pub fn filter_field_id(
+    domain: &Domain,
+    member: &str,
+    filter: &FieldFilter,
+) -> Result<String, ValidationException> {
+    let operand = field_filter_operand(filter);
+    domain.referenced_field_id(member, operand.id.as_deref(), operand.name.as_deref())
+}
+
+/// `filter` with the field it compares on resolved to that field's ID.
+///
+/// Resolved ONCE per request, before anything is matched: a name is resolved by
+/// a scan of the domain's fields, and a search evaluates every clause against
+/// every candidate record, so resolving per candidate would multiply one
+/// request's work by the size of the store.
+pub fn resolved_field_filter(
+    domain: &Domain,
+    member: &str,
+    filter: &FieldFilter,
+) -> Result<FieldFilter, ValidationException> {
+    let operand = field_filter_operand(filter);
+    let resolved = FieldValue {
+        id: Some(filter_field_id(domain, member, filter)?),
+        value: operand.value.clone(),
+        name: None,
+    };
+    Ok(match filter {
+        FieldFilter::equalTo(_) => FieldFilter::equalTo(resolved),
+        FieldFilter::Contains(_) => FieldFilter::Contains(resolved),
+        FieldFilter::greaterThan(_) => FieldFilter::greaterThan(resolved),
+        FieldFilter::greaterThanOrEqualTo(_) => FieldFilter::greaterThanOrEqualTo(resolved),
+        FieldFilter::lessThan(_) => FieldFilter::lessThan(resolved),
+        FieldFilter::lessThanOrEqualTo(_) => FieldFilter::lessThanOrEqualTo(resolved),
+    })
+}
+
 /// The order one of AWS's comparisons relates two field values by, or `None`
 /// when none of them does: values of two different union variants are values of
 /// two different types, and nothing orders them, so no ordered `FieldFilter`
@@ -133,10 +174,23 @@ pub fn field_filter_fingerprint(filter: &FieldFilter) -> String {
     let operand = field_filter_operand(filter);
     format!(
         "field({} {} {})",
-        operand.id,
+        field_reference_fingerprint(operand),
         comparison_name(filter),
         field_value_fingerprint(&operand.value)
     )
+}
+
+/// The field a filter's operand addresses, rendered as the request WROTE it:
+/// the form it used and the text it carried, so two clauses that address a
+/// field differently fingerprint differently and a page token belongs to the
+/// criteria it was issued for.
+fn field_reference_fingerprint(operand: &FieldValue) -> String {
+    match (operand.id.as_deref(), operand.name.as_deref()) {
+        (Some(id), None) => format!("id:{id}"),
+        (None, Some(name)) => format!("name:{name}"),
+        (Some(id), Some(name)) => format!("id:{id}|name:{name}"),
+        (None, None) => String::new(),
+    }
 }
 
 /// Which comparison a `FieldFilter` names.

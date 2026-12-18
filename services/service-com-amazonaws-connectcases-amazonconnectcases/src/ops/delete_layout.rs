@@ -166,6 +166,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
+        // Whether the `layoutId` in the path is read as an id or as the
+        // layout's name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(DeleteLayoutErrorModeled::ValidationException)?;
+
         let mut store = state.lock();
 
         // Both ids are resolved against the store before anything is written: a
@@ -174,7 +179,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domain_mut(&input.domain_id)
             .map_err(DeleteLayoutErrorModeled::ResourceNotFoundException)?;
-        let Some(layout) = domain.layouts.get_mut(&input.layout_id) else {
+        let layout_id = domain
+            .addressed_layout_id(&input.layout_id, by_name)
+            .map_err(DeleteLayoutErrorModeled::ResourceNotFoundException)?;
+        let Some(layout) = domain.layouts.get_mut(&layout_id) else {
             return Err(DeleteLayoutErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::ResourceKind::Layout, &input.layout_id),
             )

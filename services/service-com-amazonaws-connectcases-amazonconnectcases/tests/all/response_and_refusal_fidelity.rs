@@ -71,9 +71,18 @@ const CONTACT_ARN: &str = "arn:aws:connect:us-east-1:000000000000:instance/i-1/c
 /// An Amazon Connect user ARN, as the entity that performed an edit names one.
 const AGENT_ARN: &str = "arn:aws:connect:us-east-1:000000000000:instance/i-1/agent/a-1";
 
-/// One `GetCase` entry, as the wire spells it.
+/// One `fields` entry a REQUEST writes, as the wire spells it: the field is
+/// addressed by its id, which is one of the two forms a request may use.
 fn entry(field_id: &str, value: &Value) -> Value {
     json!({ "id": field_id, "value": value })
+}
+
+/// One `GetCase` or `SearchCases` entry, as the wire spells it: the field's id,
+/// the value held for it, and the field's own name — "in `GetCase` and
+/// `SearchCases` responses, this is the name of the field"
+/// (`smithy_query(query="shape", shape="FieldValue")`, member `name`).
+fn reported_entry(field_id: &str, value: &Value, field_name: &str) -> Value {
+    json!({ "id": field_id, "value": value, "name": field_name })
 }
 
 /// The `fields` list a `SearchCases` answer carries for `case_id`.
@@ -154,25 +163,29 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
         (
             "one held field alone",
             vec![text.clone()],
-            vec![entry(&text, &text_value)],
+            vec![reported_entry(&text, &text_value, "field-Text")],
         ),
         (
             "a field written with the union's emptyValue is held",
             vec![single_select.clone()],
-            vec![entry(&single_select, &empty_value)],
+            vec![reported_entry(
+                &single_select,
+                &empty_value,
+                "field-SingleSelect",
+            )],
         ),
         (
             "an unset field between two held ones",
             vec![text.clone(), number.clone(), single_select.clone()],
             vec![
-                entry(&text, &text_value),
-                entry(&single_select, &empty_value),
+                reported_entry(&text, &text_value, "field-Text"),
+                reported_entry(&single_select, &empty_value, "field-SingleSelect"),
             ],
         ),
         (
             "an unset field before a held one",
             vec![boolean.clone(), text.clone()],
-            vec![entry(&text, &text_value)],
+            vec![reported_entry(&text, &text_value, "field-Text")],
         ),
         (
             "several unset fields and nothing else",
@@ -187,7 +200,7 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
         (
             "a held reserved System field",
             vec!["title".to_string()],
-            vec![entry("title", &title_value)],
+            vec![reported_entry("title", &title_value, "Title")],
         ),
         (
             "the same unset id twice",
@@ -197,7 +210,10 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
         (
             "the same held id twice",
             vec![text.clone(), text.clone()],
-            vec![entry(&text, &text_value), entry(&text, &text_value)],
+            vec![
+                reported_entry(&text, &text_value, "field-Text"),
+                reported_entry(&text, &text_value, "field-Text"),
+            ],
         ),
         (
             "every field the domain defines a value could be written against",
@@ -208,9 +224,9 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
                 every
             },
             vec![
-                entry(&single_select, &empty_value),
-                entry(&text, &text_value),
-                entry("title", &title_value),
+                reported_entry(&single_select, &empty_value, "field-SingleSelect"),
+                reported_entry(&text, &text_value, "field-Text"),
+                reported_entry("title", &title_value, "Title"),
             ],
         ),
     ];
@@ -268,8 +284,8 @@ async fn a_case_read_reports_only_the_fields_the_case_holds() {
     assert_eq!(
         read,
         vec![
-            entry(&text, &text_value),
-            entry(&single_select, &empty_value),
+            reported_entry(&text, &text_value, "field-Text"),
+            reported_entry(&single_select, &empty_value, "field-SingleSelect"),
         ],
         "case \"the case after the reads\": a read must leave the stored values alone, got {read:?}"
     );
@@ -1030,16 +1046,16 @@ async fn a_required_field_with_no_value_is_refused_with_the_services_sentence() 
 
 #[tokio::test]
 async fn a_malformed_create_case_member_is_refused_at_the_path_the_input_shape_gives_it() {
-    // `CreateCase` reads its own request so that a body carrying no `fields` can
-    // reach the rules above, which means that reader must refuse every other
-    // malformed member exactly as the schema-driven one does: an absent required
-    // member of the input names its own member path, one absent from a shape
-    // NESTED under a member names the trail from the input inwards (the member,
-    // the element's 1-based position, the collection step, the member), and a
-    // value of the wrong type is refused rather than stored. `CreateCase` is the
-    // one operation whose body the layer ahead of the handlers does not validate
-    // (see `tests/all/request_body_rejection.rs`), so these sentences are the
-    // per-member ones its wire shows rather than that layer's fixed sentence.
+    // `CreateCase` is the one operation whose body the layer ahead of the
+    // handlers does not validate (see `tests/all/request_body_rejection.rs`), so
+    // these sentences are the per-member ones its wire shows rather than that
+    // layer's fixed sentence: an absent required member of a shape NESTED under
+    // a member names the trail from the input inwards (the member, the element's
+    // 1-based position, the collection step, the member), and a value of the
+    // wrong type is refused rather than stored. A member the model leaves
+    // OPTIONAL is not absent as far as the reader is concerned, so a body that
+    // names neither form of an identifier is refused by the service's own rule
+    // for that identifier instead.
     let emulator = Emulator::new();
     let domain_id = domain(&emulator, "malformed-member-domain").await;
     let fields = fields_of_every_type(&emulator, &domain_id).await;
@@ -1057,23 +1073,32 @@ async fn a_malformed_create_case_member_is_refused_at_the_path_the_input_shape_g
         )
     }
 
+    /// The sentence the service states for an identifier structure in `member`
+    /// that names NEITHER of the two forms it may address its resource by.
+    fn neither_form(member: &str, id_form: &str, name_form: &str) -> String {
+        format!(
+            "{member} carries neither {id_form} nor {name_form}; provide {id_form} or \
+             {name_form}."
+        )
+    }
+
     // The rows differ in WHICH member is malformed, how deep under the input it
     // sits, where the offending element falls in the list, and whether it is
     // absent or of the wrong type. `None` asks only for the refusal class, for a
     // row whose sentence is the codec's own rather than a member path.
     let rows: Vec<(&str, Value, Option<String>)> = vec![
         (
-            "templateId absent",
+            "neither templateId nor templateName",
             json!({ "fields": [title.clone()] }),
-            Some(absent("templateId")),
+            Some(neither_form("the request", "templateId", "templateName")),
         ),
         (
-            "the only field value carries no id",
+            "the only field value carries neither id nor name",
             json!({
                 "templateId": template_id,
                 "fields": [{ "value": { "stringValue": "a note" } }],
             }),
-            Some(absent("fields.1.member.id")),
+            Some(neither_form("fields", "id", "name")),
         ),
         (
             "the only field value carries no value",
@@ -1081,12 +1106,12 @@ async fn a_malformed_create_case_member_is_refused_at_the_path_the_input_shape_g
             Some(absent("fields.1.member.value")),
         ),
         (
-            "the second field value carries no id",
+            "the second field value carries neither id nor name",
             json!({
                 "templateId": template_id,
                 "fields": [title.clone(), { "value": { "stringValue": "a note" } }],
             }),
-            Some(absent("fields.2.member.id")),
+            Some(neither_form("fields", "id", "name")),
         ),
         (
             "a fields member that is not a list at all",
@@ -1394,7 +1419,7 @@ async fn a_reserved_system_field_is_reported_under_its_display_name() {
     .await;
     assert_eq!(
         read,
-        vec![entry(&title_id, &title_value)],
+        vec![reported_entry(&title_id, &title_value, "Title")],
         "case {case:?}: the case must read back the title it was written with, got {read:?}"
     );
 }
@@ -1967,7 +1992,7 @@ async fn every_instant_a_read_reports_is_a_date_time_string() {
 /// carrying the empty value when the record holds nothing in it.
 ///
 /// The rows span what the rule generalises over: every read path that reports
-/// one, each of the member KINDS (a map, a list, a structure of nulls), and both
+/// one, each of the member KINDS (a map, a list, a structure), and both
 /// forms of record — one whose aggregates are empty and one whose aggregates
 /// hold the values a create and a tag write put there.
 #[tokio::test]
@@ -2006,16 +2031,10 @@ async fn a_read_reports_every_aggregate_member_whatever_the_record_holds() {
             json!([]),
         ),
         (
-            "GetTemplate with no default values",
-            &empty.template,
-            "defaultValues",
-            json!([]),
-        ),
-        (
             "GetTemplate naming no default layout",
             &empty.template,
             "layoutConfiguration",
-            json!({ "defaultLayout": null, "defaultLayoutName": null }),
+            json!({}),
         ),
         // The same members on records that DO hold something: the one value the
         // record carries, reported under the same key.
@@ -2039,18 +2058,12 @@ async fn a_read_reports_every_aggregate_member_whatever_the_record_holds() {
             "GetTemplate naming a default layout",
             &held.template,
             "layoutConfiguration",
-            json!({ "defaultLayout": held_layout, "defaultLayoutName": null }),
+            json!({ "defaultLayout": held_layout }),
         ),
         (
             "GetTemplate with no case rule, tagged",
             &held.template,
             "rules",
-            json!([]),
-        ),
-        (
-            "GetTemplate with no default values, tagged",
-            &held.template,
-            "defaultValues",
             json!([]),
         ),
     ];
@@ -2061,6 +2074,23 @@ async fn a_read_reports_every_aggregate_member_whatever_the_record_holds() {
             reported,
             Some(&expected),
             "case {case:?}: expected {member} to be {expected:?}, got {reported:?} in \
+             {document:?}"
+        );
+    }
+
+    // The flip side of the rule: a member the upstream model does NOT declare on
+    // the output shape is reported by no read, whatever the record holds.
+    // `GetTemplateResponse` declares no `defaultValues`
+    // (`smithy_query(query="shape", shape="GetTemplateResponse")`), so neither
+    // template carries one.
+    for (case, document) in [
+        ("GetTemplate, untagged", &empty.template),
+        ("GetTemplate, tagged", &held.template),
+    ] {
+        assert_eq!(
+            document.get("defaultValues"),
+            None,
+            "case {case:?}: a member the model does not declare must not be reported, got \
              {document:?}"
         );
     }

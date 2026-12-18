@@ -162,13 +162,19 @@ async fn the_domain_field_template_case_lifecycle_round_trips_through_state() {
     //    create a case", so this template requires exactly the fields step 4
     //    writes.
     let variants = field_value_variants();
-    let written: Vec<(String, Value)> = variants
+    let written: Vec<(String, Value, String)> = variants
         .iter()
         .map(|(_, field_type, value)| {
-            (field_of_type(&created_fields, field_type), value.clone())
+            (
+                field_of_type(&created_fields, field_type),
+                value.clone(),
+                // The name `fields_of_every_type` created the field under,
+                // which is what a read reports beside the value.
+                format!("field-{field_type}"),
+            )
         })
         .collect();
-    let required_ids: Vec<String> = written.iter().map(|(id, _)| id.clone()).collect();
+    let required_ids: Vec<String> = written.iter().map(|(id, _, _)| id.clone()).collect();
     let template_id = template(&emulator, &domain_id, "lifecycle-template", &required_ids).await;
     let template_read = emulator
         .ok(
@@ -217,7 +223,7 @@ async fn the_domain_field_template_case_lifecycle_round_trips_through_state() {
     case_fields.extend(
         written
             .iter()
-            .map(|(id, value)| json!({ "id": id, "value": value })),
+            .map(|(id, value, _)| json!({ "id": id, "value": value })),
     );
     let case_created = emulator
         .ok(
@@ -240,16 +246,19 @@ async fn the_domain_field_template_case_lifecycle_round_trips_through_state() {
 
     /// The entries a read must answer for `requested`: one per requested id the
     /// case holds a value for, in the requested order and carrying the value
-    /// that was written. A field the case was never written against is reported
-    /// by its ABSENCE, so it contributes no entry.
-    fn expected_entries(written: &[(String, Value)], requested: &[String]) -> Vec<Value> {
+    /// that was written and the field's own name — "in `GetCase` and
+    /// `SearchCases` responses, this is the name of the field"
+    /// (`smithy_query(query="shape", shape="FieldValue")`, member `name`). A
+    /// field the case was never written against is reported by its ABSENCE, so
+    /// it contributes no entry.
+    fn expected_entries(written: &[(String, Value, String)], requested: &[String]) -> Vec<Value> {
         requested
             .iter()
             .filter_map(|field_id| {
                 written
                     .iter()
-                    .find(|(id, _)| id == field_id)
-                    .map(|(_, value)| json!({ "id": field_id, "value": value }))
+                    .find(|(id, _, _)| id == field_id)
+                    .map(|(_, value, name)| json!({ "id": field_id, "value": value, "name": name }))
             })
             .collect()
     }
@@ -302,13 +311,13 @@ async fn the_domain_field_template_case_lifecycle_round_trips_through_state() {
         update.0, 200,
         "case \"UpdateCase\": expected HTTP 200, got {update:?}"
     );
-    let merged: Vec<(String, Value)> = written
+    let merged: Vec<(String, Value, String)> = written
         .iter()
-        .map(|(id, value)| {
+        .map(|(id, value, name)| {
             if *id == text_field {
-                (id.clone(), updated_value.clone())
+                (id.clone(), updated_value.clone(), name.clone())
             } else {
-                (id.clone(), value.clone())
+                (id.clone(), value.clone(), name.clone())
             }
         })
         .collect();

@@ -11,8 +11,8 @@
 //! SERVICE requires a value for the case's own mandatory fields on every create
 //! ([`crate::state::MANDATORY_CASE_FIELD_IDS`]), whatever template the request
 //! names; the chosen TEMPLATE requires a value for each of its own
-//! `requiredFields`. The request is read through [`CreateCaseWireInput`], so a
-//! body carrying no `fields` at all is refused by those rules rather than as an
+//! `requiredFields`. `fields` carries a default of the empty list, so a body
+//! carrying no `fields` at all is refused by those rules rather than as an
 //! absent input member.
 //!
 //! ## Shape of an operation
@@ -70,12 +70,23 @@
 //!   retries safe with idempotent APIs.
 //! * `domainId` (DomainId, len 1..500) **required** — The unique identifier of the Cases
 //!   domain.
-//! * `fields` (FieldValueList) **required** — An array of objects with field ID (matching
-//!   ListFields/DescribeField) and value union data.
+//! * `fields` (FieldValueList, len 0..220) — An array of objects with field ID (matching
+//!   ListFields/DescribeField) and value union data. You can identify a field by its name
+//!   instead of its ID.
+//! * `customerId` (CustomerProfileArn, len 1..500) — The ARN of the customer profile to
+//!   associate with the case. You can set it here or as the `customer_id` field in `fields`,
+//!   but not both.
+//! * `status` (CaseStatus, len 1..100) — The status of the case. You can set the status here
+//!   or as the `status` field in `fields`, but not both.
+//! * `title` (CaseTitle, len 1..500) — The title of the case. You can set the title here or
+//!   as the `title` field in `fields`, but not both.
 //! * `performedBy` (UserUnion) — Represents the entity that performed the action.
 //! * `tags` (MutableTags, len 0..50) — A map of of key-value pairs that represent tags on a
 //!   resource. Tags are used to organize, track, or control access for this resource.
-//! * `templateId` (TemplateId, len 1..500) **required** — A unique identifier of a template.
+//! * `templateId` (TemplateId, len 1..500) — A unique identifier of a template. Provide
+//!   `templateId` or `templateName`, not both.
+//! * `templateName` (TemplateName, len 1..100) — The name of the template. You can provide
+//!   `templateName` instead of `templateId`.
 //!
 //! ## Output
 //!
@@ -149,167 +160,6 @@ impl From<CreateCaseErrorModeled> for CreateCaseError {
     }
 }
 
-/// The Smithy member names of `CreateCaseRequest`, as
-/// `smithy_query(query="operation", operation="CreateCase")` lists them:
-/// `domainId` (`@httpLabel`, `@required`), `templateId` (`@required`), `fields`
-/// (`@required`, `FieldValueList` with `@length(max: 220)`), `clientToken`
-/// (`@idempotencyToken`), `performedBy` and `tags`.
-const DOMAIN_ID_MEMBER: &str = "domainId";
-const TEMPLATE_ID_MEMBER: &str = "templateId";
-const FIELDS_MEMBER: &str = "fields";
-const CLIENT_TOKEN_MEMBER: &str = "clientToken";
-const PERFORMED_BY_MEMBER: &str = "performedBy";
-const TAGS_MEMBER: &str = "tags";
-
-/// This operation's input, read with an ABSENT `fields` taken as the EMPTY list
-/// of field values rather than as a missing member.
-///
-/// Which fields a case MUST carry a value for is the service's rule and the
-/// chosen template's, not the input shape's: the service requires a value for
-/// the case's own mandatory fields on every create
-/// ([`crate::state::MANDATORY_CASE_FIELD_IDS`]), and a template's
-/// `requiredFields` is the "List of fields that must have a value provided to
-/// create a case" (`smithy_query(query="doc",shape="RequiredField")`). A body
-/// that names no field value supplies a value for none of either set, so it is
-/// those rules the create is refused by — and their sentences name the
-/// unprovided fields ([`crate::state::mandatory_case_fields_required`],
-/// [`crate::state::required_field_not_provided`]), which a complaint about the
-/// presence of the input member cannot say. `FieldValueList` carries no
-/// `@length(min:)` either (`@length(max: 220)` only), so the empty list is a
-/// value the model admits and "no field values at all" is what it looks like on
-/// the wire.
-///
-/// Only the ABSENT case is defaulted; every other member is read exactly as the
-/// generated deserializer reads it, `domainId` and `templateId` included — both
-/// are still refused when absent, since neither names a resource the service can
-/// resolve the template's rule against, and the constraints the centralized walk
-/// applies after this step run against the SAME input schema.
-#[derive(Debug, Clone)]
-pub struct CreateCaseWireInput(pub CreateCaseInput);
-
-impl ::aws_smithy_schema_server::DeserializableStruct for CreateCaseWireInput {
-    fn deserialize(
-        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
-    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
-        let mut domain_id: Option<String> = None;
-        let mut template_id: Option<String> = None;
-        // The empty list the model admits: left as it is when the request carries
-        // no `fields`, which is how a body spells "no field values".
-        let mut fields: Vec<FieldValue> = Vec::new();
-        let mut client_token: Option<String> = None;
-        let mut performed_by: Option<UserUnion> = None;
-        let mut tags: Option<::std::collections::HashMap<String, String>> = None;
-        deserializer.read_struct(
-            super::types::CREATE_CASE_INPUT_SCHEMA,
-            &mut |member, member_deserializer| {
-                match member.member_name() {
-                    Some(DOMAIN_ID_MEMBER) => {
-                        domain_id = Some(
-                            member_deserializer.read_string(member).map_err(|error| {
-                                ::aws_smithy_schema_server::within_member(error, DOMAIN_ID_MEMBER)
-                            })?,
-                        );
-                    }
-                    Some(TEMPLATE_ID_MEMBER) => {
-                        template_id = Some(
-                            member_deserializer.read_string(member).map_err(|error| {
-                                ::aws_smithy_schema_server::within_member(error, TEMPLATE_ID_MEMBER)
-                            })?,
-                        );
-                    }
-                    Some(FIELDS_MEMBER) => {
-                        let mut read: Vec<FieldValue> = Vec::new();
-                        // The element being read, so a required member absent
-                        // from one field value reports its position, as the
-                        // generated reader does. The position is attached INSIDE
-                        // the element, so a `fields` that is not a list at all —
-                        // where no element is ever visited — is reported as the
-                        // member it is rather than as a position within it.
-                        let mut position = 0usize;
-                        member_deserializer
-                            .read_list(member, &mut |element| {
-                                position += 1;
-                                read.push(
-                                    <FieldValue as
-                                        ::aws_smithy_schema_server::DeserializableStruct>::deserialize(
-                                        element,
-                                    )
-                                    .map_err(|error| {
-                                        ::aws_smithy_schema_server::within_list_element(
-                                            error, position,
-                                        )
-                                    })?,
-                                );
-                                Ok(())
-                            })
-                            .map_err(|error| {
-                                ::aws_smithy_schema_server::within_member(error, FIELDS_MEMBER)
-                            })?;
-                        fields = read;
-                    }
-                    Some(CLIENT_TOKEN_MEMBER) => {
-                        client_token = Some(
-                            member_deserializer.read_string(member).map_err(|error| {
-                                ::aws_smithy_schema_server::within_member(error, CLIENT_TOKEN_MEMBER)
-                            })?,
-                        );
-                    }
-                    Some(PERFORMED_BY_MEMBER) => {
-                        performed_by = Some(
-                            <UserUnion as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(
-                                member_deserializer,
-                            )
-                            .map_err(|error| {
-                                ::aws_smithy_schema_server::within_member(error, PERFORMED_BY_MEMBER)
-                            })?,
-                        );
-                    }
-                    Some(TAGS_MEMBER) => {
-                        let mut read: ::std::collections::HashMap<String, String> =
-                            ::std::collections::HashMap::new();
-                        member_deserializer
-                            .read_map(member, &mut |key, value_deserializer| {
-                                read.insert(key, value_deserializer.read_string(member)?);
-                                Ok(())
-                            })
-                            .map_err(|error| {
-                                ::aws_smithy_schema_server::within_member(error, TAGS_MEMBER)
-                            })?;
-                        tags = Some(read);
-                    }
-                    _ => {}
-                }
-                Ok(())
-            },
-        )?;
-        Ok(Self(CreateCaseInput {
-            // A path label and the template reference: absent from a request
-            // that named no domain or no template at all, which stays the
-            // framework's own missing-member refusal.
-            domain_id: domain_id
-                .ok_or_else(|| ::aws_smithy_schema_server::missing_member(DOMAIN_ID_MEMBER))?,
-            template_id: template_id
-                .ok_or_else(|| ::aws_smithy_schema_server::missing_member(TEMPLATE_ID_MEMBER))?,
-            fields,
-            client_token,
-            performed_by,
-            tags,
-        }))
-    }
-}
-
-/// The modelled input's own member writing, so the centralized walk's constraint
-/// validation — which drives the input as a serializer over
-/// `CREATE_CASE_INPUT_SCHEMA` — sees exactly the members the model declares.
-impl ::aws_smithy_schema::serde::SerializableStruct for CreateCaseWireInput {
-    fn serialize_members(
-        &self,
-        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-        ::aws_smithy_schema::serde::SerializableStruct::serialize_members(&self.0, serializer)
-    }
-}
-
 /// The `CreateCase` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -332,7 +182,7 @@ impl<Eng> CreateCase<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateCase<Eng>
 {
-    type Input = CreateCaseWireInput;
+    type Input = CreateCaseInput;
     type Output = CreateCaseOutput;
     type Error = CreateCaseError;
 
@@ -366,12 +216,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
     /// where the store's guard is released.
     fn create_case(
         &self,
-        input: CreateCaseWireInput,
+        input: CreateCaseInput,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<CreateCaseOutput, CreateCaseError> {
-        // The modelled request, with an absent `fields` already read as the
-        // empty list of field values (see [`CreateCaseWireInput`]).
-        let input = input.0;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateCaseErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -382,41 +229,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
         let principal = crate::state::caller_principal_arn(ctx);
         let now = ::std::time::SystemTime::now();
 
+        // `fields` carries a default of the EMPTY list
+        // (`smithy_query(query="shape",shape="CreateCaseRequest")`), so a body
+        // that names no field value at all supplies a value for none of the
+        // mandatory fields and is refused by the rules below rather than as an
+        // absent member.
+        let written_fields = input.fields.unwrap_or_default();
+
         // Pure input validation, done BEFORE the store lock is taken so no
         // caller-sized work happens while every other request is blocked. The
         // list is held to `MAX_CASE_FIELD_IDS` here as well as at the boundary,
         // so the scans below are bounded by this code, and they are linear.
         if let Some(message) = crate::state::list_too_long(
             "fields",
-            input.fields.len(),
+            written_fields.len(),
             crate::state::MAX_CASE_FIELD_IDS,
         ) {
             return Err(
                 CreateCaseErrorModeled::ValidationException(ValidationException { message }).into(),
             );
         }
-        let duplicates = crate::state::duplicate_ids(input.fields.iter().map(|f| f.id.as_str()));
-        if !duplicates.is_empty() {
-            return Err(CreateCaseErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "fields carries more than one value for field ids: {}",
-                    crate::state::name_ids(&duplicates)
-                ),
-            })
-            .into());
-        }
 
-        // The creation of a case is an edit of it, so it is the first entry of
-        // the case's audit history: every field value the request wrote, none of
-        // which can have a previous value. Built here, with the rest of the work
-        // whose size the caller chooses, rather than under the store lock.
-        let created_fields = crate::state::audit_event_fields(
-            None,
-            input
-                .fields
-                .iter()
-                .map(|field| (field.id.as_str(), &field.value)),
-        );
         let performed_by = input.performed_by.clone();
 
         let mut store = state.lock();
@@ -441,17 +274,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
         let domain = store
             .domain_mut_worded(&input.domain_id, crate::state::NotFoundWording::NamedDomain)
             .map_err(CreateCaseErrorModeled::ResourceNotFoundException)?;
+        // A template is named by `templateId` or by `templateName`, not both,
+        // and a name is resolved to the id of the template the domain holds
+        // under it: the records are keyed by id, so everything below works in
+        // ids whichever form the request used.
+        let template_id = match crate::state::addressed_by(
+            "the request",
+            crate::state::TEMPLATE_IDENTIFIER_FORMS,
+            input.template_id.as_deref(),
+            input.template_name.as_deref(),
+        )
+        .map_err(CreateCaseErrorModeled::ValidationException)?
+        {
+            crate::state::AddressedBy::Id(id) => id.to_string(),
+            crate::state::AddressedBy::Name(name) => domain
+                .addressed_template_id(name, true)
+                .map_err(CreateCaseErrorModeled::ResourceNotFoundException)?,
+        };
         let required_field_ids: Vec<String> = domain
-            .template(&input.template_id)
+            .template(&template_id)
             .map_err(CreateCaseErrorModeled::ResourceNotFoundException)?
             .required_fields
             .iter()
-            .map(|required| required.field_id.clone())
+            .filter_map(|required| required.field_id.clone())
             .collect();
         // Bound request-driven growth: a caller cannot fill the domain without end.
         domain
             .case_capacity()
             .map_err(CreateCaseErrorModeled::ServiceQuotaExceededException)?;
+
+        // Each field value names its field by `id` or by `name`, and a name is
+        // resolved to that field's id here; the case's own top-level parameters
+        // are then folded in as values for the system fields they write, so the
+        // rules below are applied to the whole set whichever way each value was
+        // written.
+        let fields = domain
+            .referenced_field_values("fields", &written_fields)
+            .and_then(|values| {
+                crate::state::with_case_parameters(
+                    "fields",
+                    values,
+                    [input.title, input.status, input.customer_id],
+                )
+            })
+            .map_err(CreateCaseErrorModeled::ValidationException)?;
+        // One field carrying two values says two things about it at once, which
+        // is ambiguous rather than resolvable by an arbitrary choice.
+        let duplicates = crate::state::duplicate_ids(fields.iter().map(|f| f.id.as_str()));
+        if !duplicates.is_empty() {
+            return Err(CreateCaseErrorModeled::ValidationException(ValidationException {
+                message: format!(
+                    "fields carries more than one value for field ids: {}",
+                    crate::state::name_ids(&duplicates)
+                ),
+            })
+            .into());
+        }
 
         // Every field id the body writes against is resolved before anything is
         // stored, so a case never holds a value for a field the domain lacks,
@@ -463,14 +341,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
         // have been deleted" (`smithy_query(query="doc",shape="DeleteField")`),
         // so the ids whose field was deleted are named as deleted rather than
         // as unresolvable.
-        let deleted = domain.deleted_field_ids(input.fields.iter().map(|f| f.id.as_str()));
+        let deleted = domain.deleted_field_ids(fields.iter().map(|f| f.id.as_str()));
         if !deleted.is_empty() {
             return Err(CreateCaseErrorModeled::ValidationException(
                 crate::state::deleted_fields(&deleted),
             )
             .into());
         }
-        let unknown = domain.unknown_field_ids(input.fields.iter().map(|f| f.id.as_str()));
+        let unknown = domain.unknown_field_ids(fields.iter().map(|f| f.id.as_str()));
         if !unknown.is_empty() {
             return Err(CreateCaseErrorModeled::ValidationException(
                 crate::state::unknown_fields(&unknown),
@@ -478,7 +356,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
             .into());
         }
         let mismatched =
-            domain.mismatched_field_value(input.fields.iter().map(|f| (f.id.as_str(), &f.value)));
+            domain.mismatched_field_value(fields.iter().map(|f| (f.id.as_str(), &f.value)));
         if let Some(refusal) = mismatched {
             return Err(CreateCaseErrorModeled::ValidationException(refusal).into());
         }
@@ -491,7 +369,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
         // mandatory fields the body left unprovided, and it is answered before
         // the template's `requiredFields` are looked at.
         let missing_mandatory =
-            crate::state::missing_mandatory_case_fields(input.fields.iter().map(|f| f.id.as_str()));
+            crate::state::missing_mandatory_case_fields(fields.iter().map(|f| f.id.as_str()));
         if !missing_mandatory.is_empty() {
             return Err(CreateCaseErrorModeled::ValidationException(
                 crate::state::mandatory_case_fields_required(&missing_mandatory),
@@ -506,7 +384,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
         // naming the first such field in the order the template declares them.
         let missing = crate::state::ids_not_provided(
             &required_field_ids,
-            input.fields.iter().map(|f| f.id.as_str()),
+            fields.iter().map(|f| f.id.as_str()),
         );
         if let Some(field_id) = missing.first() {
             return Err(CreateCaseErrorModeled::ValidationException(
@@ -517,10 +395,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
 
         let case_id = crate::state::new_id();
         let case_arn = crate::state::case_arn(&region, &input.domain_id, &case_id);
+        // The creation of a case is an edit of it, so it is the first entry of
+        // the case's audit history: every field value the request wrote, none of
+        // which can have a previous value.
+        let created_fields = crate::state::audit_event_fields(
+            None,
+            fields.iter().map(|field| (field.id.as_str(), &field.value)),
+        );
         // The union variant each value arrived in is kept as given, so a later read
         // hands back what was written rather than a re-encoding of it.
-        let field_values = input
-            .fields
+        let field_values = fields
             .into_iter()
             .map(|field| (field.id, field.value))
             .collect();
@@ -532,7 +416,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
                 case_id: case_id.clone(),
                 case_arn,
                 domain_id: domain_id.clone(),
-                template_id: input.template_id,
+                template_id,
                 field_values,
                 tags: input.tags.unwrap_or_default(),
                 created_time: now,

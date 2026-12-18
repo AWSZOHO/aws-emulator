@@ -150,6 +150,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // Whether the `caseId` in the path is read as an id or as the case's
+        // reference id, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(DeleteCaseErrorModeled::ValidationException)?;
         let mut store = state.lock();
         // A merge already due is completed before this delete is judged, so
         // the conflict a running merge holds a case under is the one that still
@@ -159,6 +163,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domain_mut(&input.domain_id)
             .map_err(DeleteCaseErrorModeled::ResourceNotFoundException)?;
+        // The case the path addresses, by its id or by its reference id.
+        let case_id = domain
+            .addressed_case_id(
+                &input.case_id,
+                by_name,
+                crate::state::NotFoundWording::AddressedResource,
+            )
+            .map_err(DeleteCaseErrorModeled::ResourceNotFoundException)?;
         // "While the merge runs, ... you can't delete the primary case. These
         // requests return a ConflictException"
         // (`smithy_query(query="doc",shape="StartMergeCases")`), and deleting
@@ -166,12 +178,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // both of its cases against a delete until it finishes. Judged before
         // the case is removed, so a refused delete leaves the domain exactly as
         // it was.
-        if domain.cases.contains_key(&input.case_id) {
-            if let Some(conflict) = domain.merge_deletion_conflict(&input.case_id) {
+        if domain.cases.contains_key(&case_id) {
+            if let Some(conflict) = domain.merge_deletion_conflict(&case_id) {
                 return Err(DeleteCaseErrorModeled::ConflictException(conflict).into());
             }
         }
-        if domain.cases.remove(&input.case_id).is_none() {
+        if domain.cases.remove(&case_id).is_none() {
             return Err(DeleteCaseErrorModeled::ResourceNotFoundException(
                 crate::state::not_found_worded(
                     crate::state::ResourceKind::Case,
@@ -185,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An idempotency token that resolved to the deleted case must stop
         // resolving to it, or a later CreateCase replay would answer with the id of
         // a case that no longer exists.
-        store.forget_idempotent_case(&input.domain_id, &input.case_id);
+        store.forget_idempotent_case(&input.domain_id, &case_id);
 
         Ok(DeleteCaseOutput {})
     }

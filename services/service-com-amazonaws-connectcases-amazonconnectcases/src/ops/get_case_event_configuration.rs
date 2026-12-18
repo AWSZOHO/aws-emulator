@@ -179,9 +179,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_mut()
                     .and_then(|included| included.case_data.as_mut())
                 {
-                    case_data
-                        .fields
-                        .retain(|field| !domain.is_deleted_field(&field.id));
+                    case_data.fields.retain(|field| {
+                        field
+                            .id
+                            .as_deref()
+                            .is_none_or(|field_id| !domain.is_deleted_field(field_id))
+                    });
                 }
                 event_bridge
             },

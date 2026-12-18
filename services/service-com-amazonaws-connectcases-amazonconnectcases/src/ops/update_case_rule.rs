@@ -191,6 +191,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(crate::state::case_rule_field_ids)
             .unwrap_or_default();
 
+        // Whether the `caseRuleId` in the path is read as an id or as the
+        // rule's name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(UpdateCaseRuleErrorModeled::ValidationException)?;
+
         let mut store = state.lock();
 
         // Both ids are resolved against the store before anything is written: a
@@ -199,8 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domain_mut(&input.domain_id)
             .map_err(UpdateCaseRuleErrorModeled::ResourceNotFoundException)?;
+        let case_rule_id = domain
+            .addressed_case_rule_id(&input.case_rule_id, by_name)
+            .map_err(UpdateCaseRuleErrorModeled::ResourceNotFoundException)?;
         domain
-            .case_rule_mut(&input.case_rule_id)
+            .case_rule_mut(&case_rule_id)
             .map_err(UpdateCaseRuleErrorModeled::ResourceNotFoundException)?;
 
         // A case rule's name identifies the rule to a human within its domain,
@@ -210,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // conflict with itself.
         if let Some(name) = input.name.as_deref() {
             if domain.case_rules.values().any(|rule| {
-                !rule.deleted && rule.name == name && rule.case_rule_id != input.case_rule_id
+                !rule.deleted && rule.name == name && rule.case_rule_id != case_rule_id
             }) {
                 return Err(UpdateCaseRuleErrorModeled::ConflictException(
                     crate::state::name_conflict(crate::state::ResourceKind::CaseRule, name),
@@ -236,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only the members the request carries are written: a member the request
         // left out asks for no change to it, so the stored value is preserved.
         let stored = domain
-            .case_rule_mut(&input.case_rule_id)
+            .case_rule_mut(&case_rule_id)
             .map_err(UpdateCaseRuleErrorModeled::ResourceNotFoundException)?;
         let mut changed = false;
         if let Some(name) = input.name {

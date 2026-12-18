@@ -210,13 +210,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Each field item of the content addresses its field by `id` or by
+        // `name`, and a name is resolved to that field's id before anything
+        // else is judged: the stored record addresses each field by its id, so
+        // the reference rules below and every later read work in ids whichever
+        // form the request used.
+        let content = domain
+            .resolved_layout_content("content", input.content)
+            .map_err(CreateLayoutErrorModeled::ValidationException)?;
+
         // Every field id the content references is resolved against the domain
         // BEFORE anything is stored, so a layout never records a reference that
         // cannot be followed: a layout naming a non-existent fieldId is a
         // `ValidationException`. The documented refusal of the Title and Status
         // fields ("they are not configurable") is its own check, since the
         // domain's schema DOES hold those reserved System fields.
-        let referenced = crate::state::layout_field_ids(&input.content);
+        let referenced = crate::state::layout_field_ids(&content);
         let not_configurable =
             crate::state::not_configurable_in_a_layout(referenced.iter().map(String::as_str));
         if !not_configurable.is_empty() {
@@ -254,7 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 name: input.name,
                 // Stored in the complete form the service keeps a layout in,
                 // so a read reports the record rather than normalising it.
-                content: crate::state::normalized_layout_content(input.content),
+                content: crate::state::normalized_layout_content(content),
                 deleted: false,
                 tags: ::std::collections::HashMap::new(),
                 created_time: now,

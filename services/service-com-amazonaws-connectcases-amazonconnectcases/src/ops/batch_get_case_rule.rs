@@ -174,16 +174,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Every identifier is checked for the FORM a case-rule identifier takes
-        // before any of them is looked up: one that is not a case-rule
-        // identifier at all names no rule the service could have minted, so the
-        // whole call is a bad request rather than a batch reporting that
-        // identifier as one this domain holds no rule for. A well-formed
-        // identifier nothing resolves is still reported per item below.
-        if !input
-            .case_rules
+        let store = state.lock();
+        let domain = store
+            .domain(&input.domain_id)
+            .map_err(BatchGetCaseRuleErrorModeled::ResourceNotFoundException)?;
+
+        // Each identifier names its rule by `id` or by `name`, and a name is
+        // resolved to the id of the rule the domain holds under it before
+        // anything is reported: the records are keyed by id, so the batch below
+        // reports one entry per requested identifier whichever form it arrived
+        // in.
+        let requested_ids = domain
+            .referenced_case_rule_ids("caseRules", &input.case_rules)
+            .map_err(BatchGetCaseRuleErrorModeled::ValidationException)?;
+
+        // Every identifier given as an ID is checked for the FORM a case-rule
+        // identifier takes before any of them is looked up: one that is not a
+        // case-rule identifier at all names no rule the service could have
+        // minted, so the whole call is a bad request rather than a batch
+        // reporting that identifier as one this domain holds no rule for. A
+        // well-formed identifier nothing resolves is still reported per item
+        // below.
+        if !requested_ids
             .iter()
-            .all(|requested| crate::state::case_rule_id_is_well_formed(&requested.id))
+            .all(|requested| crate::state::case_rule_id_is_well_formed(requested))
         {
             return Err(BatchGetCaseRuleErrorModeled::ValidationException(
                 crate::state::invalid_case_rule_ids(),
@@ -191,24 +205,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let store = state.lock();
-        let domain = store
-            .domain(&input.domain_id)
-            .map_err(BatchGetCaseRuleErrorModeled::ResourceNotFoundException)?;
-
         // A batch read reports per-id failure in its own `errors` list rather than
         // failing the whole call, so one unknown id does not hide the rest.
-        let mut case_rules: Vec<GetCaseRuleResponse> = Vec::with_capacity(input.case_rules.len());
+        let mut case_rules: Vec<GetCaseRuleResponse> = Vec::with_capacity(requested_ids.len());
         let mut errors: Vec<CaseRuleError> = Vec::new();
-        for requested in &input.case_rules {
+        for requested in &requested_ids {
             // The RECORD, live or deleted: `GetCaseRuleResponse` carries a
             // `deleted` member, so a rule that has been deleted is reported
             // here with that flag set rather than as a per-item failure. Only an
             // id the domain holds no record for at all fails.
-            match domain.case_rule_record(&requested.id) {
+            match domain.case_rule_record(requested) {
                 Some(rule) => case_rules.push(crate::state::case_rule_output(rule)),
                 None => errors.push(CaseRuleError {
-                    id: requested.id.clone(),
+                    id: requested.clone(),
                     // The per-item code is the service's own per-item
                     // vocabulary, not the name of the modelled exception shape
                     // a whole call would fail with: see

@@ -243,8 +243,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem
                 )
                 .into());
             }
+        }
+        // Whether the `caseId` in the path is read as an id or as the case's
+        // reference id, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(CreateRelatedItemErrorModeled::ValidationException)?;
+
+        let mut store = state.lock();
+        // A merge already due is completed before this association is judged,
+        // so the conflict a running merge holds a case under is the one that
+        // still holds at this instant.
+        store.settle_due_merges(now);
+        let domain = store
+            .domain_mut(&input.domain_id)
+            .map_err(CreateRelatedItemErrorModeled::ResourceNotFoundException)?;
+
+        // The case the path addresses, by its id or by its reference id.
+        let case_id = domain
+            .addressed_case_id(
+                &input.case_id,
+                by_name,
+                crate::state::NotFoundWording::RelatedItemCase,
+            )
+            .map_err(CreateRelatedItemErrorModeled::ResourceNotFoundException)?;
+
+        // A custom item's values name their fields by `id` or by `name`, and a
+        // name is resolved to that field's id before anything else is judged:
+        // the domain's schema, the audit entry below and every later read of the
+        // item are all keyed by field id, so the rules that follow are about the
+        // FIELD whichever form the request used. One field carrying two values
+        // says two things about it at once, which is refused on the resolved
+        // ids, exactly as a case's own field list is.
+        let mut content = input.content;
+        if let RelatedItemInputContent::Custom(custom) = &mut content {
+            let resolved = domain
+                .referenced_field_values("content.custom.fields", &custom.fields)
+                .map_err(CreateRelatedItemErrorModeled::ValidationException)?;
             let duplicates =
-                crate::state::duplicate_ids(custom.fields.iter().map(|field| field.id.as_str()));
+                crate::state::duplicate_ids(resolved.iter().map(|field| field.id.as_str()));
             if !duplicates.is_empty() {
                 return Err(CreateRelatedItemErrorModeled::ValidationException(
                     ValidationException {
@@ -256,29 +292,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem
                 )
                 .into());
             }
+            custom.fields = crate::state::field_values_of(resolved);
         }
-
-        let mut store = state.lock();
-        // A merge already due is completed before this association is judged,
-        // so the conflict a running merge holds a case under is the one that
-        // still holds at this instant.
-        store.settle_due_merges(now);
-        let domain = store
-            .domain_mut(&input.domain_id)
-            .map_err(CreateRelatedItemErrorModeled::ResourceNotFoundException)?;
+        // An SLA's input configuration names the field it tracks by `fieldId`
+        // or by `fieldName`, and the record a read reports carries `fieldId`
+        // alone (`smithy_query(query="shape",shape="SlaConfiguration")`), so the
+        // name is resolved to that id before the configuration is stored.
+        if let RelatedItemInputContent::Sla(SlaInputContent::slaInputConfiguration(sla)) =
+            &mut content
+        {
+            sla.field_id = domain
+                .optional_referenced_field_id(
+                    "content.sla.slaInputConfiguration",
+                    crate::state::SLA_FIELD_FORMS,
+                    sla.field_id.as_deref(),
+                    sla.field_name.as_deref(),
+                )
+                .map_err(CreateRelatedItemErrorModeled::ValidationException)?;
+            sla.field_name = None;
+        }
 
         // Every reference the content makes is resolved against the domain
         // before anything is stored, so a refused association leaves the case
         // exactly as it was. Taken here but reported after the case itself is
         // resolved, so a request naming a case the domain does not hold is told
         // about the case rather than about the content it carried for it.
-        let content_check = content_refusal(domain, &input.content);
+        let content_check = content_refusal(domain, &content);
         // "While the merge runs, you can't modify the secondary case or its
         // related items" (`smithy_query(query="doc",shape="StartMergeCases")`):
         // a case whose related items the service is about to move is held
         // against a caller's own association until the merge finishes.
-        let merge_conflict = domain.merge_modification_conflict(&input.case_id);
-        let Some(case) = domain.cases.get_mut(&input.case_id) else {
+        let merge_conflict = domain.merge_modification_conflict(&case_id);
+        let Some(case) = domain.cases.get_mut(&case_id) else {
             return Err(CreateRelatedItemErrorModeled::ResourceNotFoundException(
                 case_not_found(&input.case_id),
             )
@@ -299,7 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem
         let related_item_arn = crate::state::related_item_arn(
             &region,
             &input.domain_id,
-            &input.case_id,
+            &case_id,
             &related_item_id,
         );
 
@@ -308,13 +353,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem
         // before it — none, since the values belong to the new item rather than
         // to the case. An item of any other type writes no field value and so
         // records none.
-        let recorded_fields = match &input.content {
+        let recorded_fields = match &content {
             RelatedItemInputContent::Custom(custom) => crate::state::audit_event_fields(
                 None,
-                custom
-                    .fields
-                    .iter()
-                    .map(|field| (field.id.as_str(), &field.value)),
+                custom.fields.iter().filter_map(|field| {
+                    Some((field.id.as_deref()?, &field.value))
+                }),
             ),
             _ => Vec::new(),
         };
@@ -327,9 +371,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem
             crate::state::RelatedItem {
                 related_item_id: related_item_id.clone(),
                 related_item_arn: related_item_arn.clone(),
-                case_id: input.case_id.clone(),
+                case_id: case_id.clone(),
                 item_type: input.r#type,
-                content: input.content,
+                content,
                 association_time: now,
                 performed_by: performed_by.clone(),
                 tags: ::std::collections::HashMap::new(),
@@ -352,7 +396,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem
         // stream records nothing.
         store.record_related_item_event(
             &input.domain_id,
-            &input.case_id,
+            &case_id,
             &related_item_id,
             crate::state::RELATED_ITEM_CREATED_EVENT_TYPE,
             now,
@@ -413,8 +457,8 @@ fn content_refusal(
         // field's declared type, is refused rather than stored under the wrong
         // type.
         RelatedItemInputContent::Custom(custom) => {
-            let unknown =
-                domain.unknown_field_ids(custom.fields.iter().map(|field| field.id.as_str()));
+            let unknown = domain
+                .unknown_field_ids(custom.fields.iter().filter_map(|field| field.id.as_deref()));
             if !unknown.is_empty() {
                 return Err(CreateRelatedItemErrorModeled::ValidationException(
                     crate::state::unknown_fields(&unknown),
@@ -424,7 +468,7 @@ fn content_refusal(
                 custom
                     .fields
                     .iter()
-                    .map(|field| (field.id.as_str(), &field.value)),
+                    .filter_map(|field| Some((field.id.as_deref()?, &field.value))),
             );
             if let Some(refusal) = mismatched {
                 return Err(CreateRelatedItemErrorModeled::ValidationException(refusal));

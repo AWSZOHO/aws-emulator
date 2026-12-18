@@ -182,16 +182,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // A read: it resolves the template and reports it, and writes nothing.
+        //
+        // Whether the `templateId` in the path is read as an id or as the
+        // template's name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(GetTemplateErrorModeled::ValidationException)?;
         let store = state.lock();
         let domain = store
             .domain(&input.domain_id)
+            .map_err(GetTemplateErrorModeled::ResourceNotFoundException)?;
+        let template_id = domain
+            .addressed_template_id(&input.template_id, by_name)
             .map_err(GetTemplateErrorModeled::ResourceNotFoundException)?;
         // The RECORD, live or deleted: a template's delete is a soft delete, and
         // this is the read that survives it — "After a cases template is
         // deleted: You can still retrieve the template by calling GetTemplate"
         // (`smithy_query(query="doc",shape="DeleteTemplate")`). The `deleted`
         // member below is what tells the two apart.
-        let Some(template) = domain.template_record(&input.template_id) else {
+        let Some(template) = domain.template_record(&template_id) else {
             return Err(GetTemplateErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::ResourceKind::Template, &input.template_id),
             )
@@ -205,7 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let required_fields: Vec<RequiredField> = template
             .required_fields
             .iter()
-            .filter(|required| !domain.is_deleted_field(&required.field_id))
+            .filter(|required| {
+                required
+                    .field_id
+                    .as_deref()
+                    .is_none_or(|field_id| !domain.is_deleted_field(field_id))
+            })
             .cloned()
             .collect();
 
@@ -216,9 +229,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: template.description.clone(),
             // The stored configuration, reported whether or not the template
             // names a default layout: the member is on every template, as a
-            // configuration of explicit nulls for one that names none (see the
-            // wire form of `GetTemplateResponse` in `super::types`).
-            layout_configuration: template.layout_configuration.clone(),
+            // configuration naming no layout for one that names none.
+            layout_configuration: Some(template.layout_configuration.clone().unwrap_or_default()),
             required_fields: if required_fields.is_empty() {
                 None
             } else {
@@ -234,12 +246,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // that iterates it never has to tell an empty list from an absent
             // one. Each entry is an association a write of the template stored
             // after resolving the case rule it names against the domain.
-            rules: template.rules.clone(),
+            rules: Some(template.rules.clone()),
             // The stored list whatever it holds: the service reports the member
             // on every read of a template, as `[]` for one that propagates no
             // tags, so a caller that iterates it never has to tell an empty
             // list from an absent one.
-            tag_propagation_configurations: template.tag_propagation_configurations.clone(),
+            tag_propagation_configurations: Some(template.tag_propagation_configurations.clone()),
         })
     }
 }

@@ -196,19 +196,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
             );
         }
-        let duplicates =
-            crate::state::duplicate_ids(required_fields.iter().map(|f| f.field_id.as_str()));
-        if !duplicates.is_empty() {
-            return Err(
-                CreateTemplateErrorModeled::ValidationException(ValidationException {
-                    message: format!(
-                        "requiredFields names these field ids more than once: {}",
-                        crate::state::name_ids(&duplicates)
-                    ),
-                })
-                .into(),
-            );
-        }
 
         let mut store = state.lock();
 
@@ -234,8 +221,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every id the body references is resolved against the domain BEFORE
         // anything is stored, so a template never records a reference that cannot
-        // be followed.
-        let unknown = domain.unknown_field_ids(required_fields.iter().map(|f| f.field_id.as_str()));
+        // be followed. Each `requiredFields` entry names its field by `fieldId`
+        // or by `name`, and a name is resolved to that field's id first, so the
+        // reference rule below is about the FIELD whichever form arrived.
+        let required_field_ids = domain
+            .referenced_required_field_ids("requiredFields", &required_fields)
+            .map_err(CreateTemplateErrorModeled::ValidationException)?;
+        // A list that names the same field twice says one thing twice, which is
+        // refused as on the case paths; it is checked on the RESOLVED ids, so
+        // one entry naming a field by its id and another naming the same field
+        // by its name is the duplicate it is.
+        let duplicates = crate::state::duplicate_ids(
+            required_field_ids.iter().map(::std::string::String::as_str),
+        );
+        if !duplicates.is_empty() {
+            return Err(
+                CreateTemplateErrorModeled::ValidationException(ValidationException {
+                    message: format!(
+                        "requiredFields names these field ids more than once: {}",
+                        crate::state::name_ids(&duplicates)
+                    ),
+                })
+                .into(),
+            );
+        }
+        let unknown =
+            domain.unknown_field_ids(required_field_ids.iter().map(::std::string::String::as_str));
         if !unknown.is_empty() {
             return Err(CreateTemplateErrorModeled::ValidationException(
                 // `requiredFields` is the input member the references rode in,
@@ -278,11 +289,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // `layoutConfiguration.defaultLayout` names a layout of this domain, so
-        // it is resolved against the domain's stored layouts before anything is
-        // written: a template never records a reference that cannot be followed.
-        if let Some(layout_id) = input
+        // `layoutConfiguration` names a layout of this domain by
+        // `defaultLayout` or by `defaultLayoutName`, so it is resolved against
+        // the domain's stored layouts before anything is written: a template
+        // never records a reference that cannot be followed.
+        let layout_configuration = input
             .layout_configuration
+            .map(|configuration| {
+                domain.resolved_layout_configuration("layoutConfiguration", configuration)
+            })
+            .transpose()
+            .map_err(CreateTemplateErrorModeled::ValidationException)?;
+        if let Some(layout_id) = layout_configuration
             .as_ref()
             .and_then(|configuration| configuration.default_layout.as_deref())
         {
@@ -310,8 +328,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 template_arn,
                 name: input.name,
                 description: input.description,
-                layout_configuration: input.layout_configuration,
-                required_fields,
+                layout_configuration,
+                required_fields: crate::state::required_fields_of(&required_field_ids),
                 // The associations the request carried, each naming a case rule
                 // of this domain that the lookup above resolved.
                 rules,

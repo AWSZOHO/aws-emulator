@@ -149,6 +149,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
+        // Whether the `caseRuleId` in the path is read as an id or as the
+        // rule's name, settled before anything is looked up. This operation
+        // models no `ValidationException`, so a value that is not an
+        // `IdentifierType` is refused through the service's own 400 channel.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(|refusal| crate::scaffolded::Scaffolded::validation(refusal.message))?;
+
         let mut store = state.lock();
 
         // Both ids are resolved against the store before anything is written: a
@@ -163,8 +170,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domain_mut(&input.domain_id)
             .map_err(DeleteCaseRuleErrorModeled::ResourceNotFoundException)?;
+        let case_rule_id = domain
+            .addressed_case_rule_id(&input.case_rule_id, by_name)
+            .map_err(DeleteCaseRuleErrorModeled::ResourceNotFoundException)?;
         let rule = domain
-            .case_rule_mut(&input.case_rule_id)
+            .case_rule_mut(&case_rule_id)
             .map_err(DeleteCaseRuleErrorModeled::ResourceNotFoundException)?;
 
         // A soft delete: the record is kept and flagged, because
@@ -186,7 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operation = Self::NAME,
             akid = %::emulator_server::extract_akid(&ctx.parts().headers),
             domain_id = %input.domain_id,
-            case_rule_id = %input.case_rule_id,
+            case_rule_id = %case_rule_id,
             outcome = "deleted",
             "case rule deleted"
         );

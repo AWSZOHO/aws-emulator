@@ -200,8 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Pure input validation, done BEFORE the store lock is taken, as on the
         // create path: the model's `requiredFields` cap is re-checked here so the
-        // scans below are bounded by this code, and a list that names the same
-        // field twice is refused because two entries for one id is ambiguous.
+        // scans below are bounded by this code.
         if let Some(required_fields) = input.required_fields.as_ref() {
             if let Some(message) = crate::state::list_too_long(
                 "requiredFields",
@@ -213,8 +212,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .into(),
                 );
             }
-            let duplicates =
-                crate::state::duplicate_ids(required_fields.iter().map(|f| f.field_id.as_str()));
+        }
+        // Whether the `templateId` in the path is read as an id or as the
+        // template's name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(UpdateTemplateErrorModeled::ValidationException)?;
+
+        let mut store = state.lock();
+
+        let domain = store
+            .domain_mut(&input.domain_id)
+            .map_err(UpdateTemplateErrorModeled::ResourceNotFoundException)?;
+
+        // The template the path addresses, by its id or by its name.
+        let template_id = domain
+            .addressed_template_id(&input.template_id, by_name)
+            .map_err(UpdateTemplateErrorModeled::ResourceNotFoundException)?;
+
+        // The template has to exist before anything is written, and a deleted one
+        // is gone as far as a caller is concerned — exactly as `GetTemplate` reads
+        // it, through `Domain::template`.
+        domain
+            .template(&template_id)
+            .map_err(UpdateTemplateErrorModeled::ResourceNotFoundException)?;
+
+        // A template name identifies the template within its domain ("It must be
+        // unique per domain"), so a rename onto a name another live template
+        // already holds is refused — the same rule the create path applies.
+        // Renaming a template to the name it already has is not a conflict with
+        // itself.
+        if let Some(name) = input.name.as_deref() {
+            if domain.templates.values().any(|template| {
+                !template.deleted && template.name == name && template.template_id != template_id
+            }) {
+                return Err(UpdateTemplateErrorModeled::ConflictException(
+                    crate::state::name_conflict(crate::state::ResourceKind::Template, name),
+                )
+                .into());
+            }
+        }
+
+        // Every id the body references is resolved against the domain BEFORE
+        // anything is stored, as on the create path, so a template never records a
+        // reference that cannot be followed. Each `requiredFields` entry names
+        // its field by `fieldId` or by `name`, and the duplicate rule is applied
+        // to the RESOLVED ids, so two entries naming one field in two forms are
+        // the duplicate they are.
+        let required_field_ids = input
+            .required_fields
+            .as_ref()
+            .map(|required_fields| {
+                domain.referenced_required_field_ids("requiredFields", required_fields)
+            })
+            .transpose()
+            .map_err(UpdateTemplateErrorModeled::ValidationException)?;
+        if let Some(required_field_ids) = required_field_ids.as_ref() {
+            let duplicates = crate::state::duplicate_ids(
+                required_field_ids.iter().map(::std::string::String::as_str),
+            );
             if !duplicates.is_empty() {
                 return Err(
                     UpdateTemplateErrorModeled::ValidationException(ValidationException {
@@ -226,45 +281,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
-        }
-
-        let mut store = state.lock();
-
-        let domain = store
-            .domain_mut(&input.domain_id)
-            .map_err(UpdateTemplateErrorModeled::ResourceNotFoundException)?;
-
-        // The template has to exist before anything is written, and a deleted one
-        // is gone as far as a caller is concerned — exactly as `GetTemplate` reads
-        // it, through `Domain::template`.
-        domain
-            .template(&input.template_id)
-            .map_err(UpdateTemplateErrorModeled::ResourceNotFoundException)?;
-
-        // A template name identifies the template within its domain ("It must be
-        // unique per domain"), so a rename onto a name another live template
-        // already holds is refused — the same rule the create path applies.
-        // Renaming a template to the name it already has is not a conflict with
-        // itself.
-        if let Some(name) = input.name.as_deref() {
-            if domain.templates.values().any(|template| {
-                !template.deleted
-                    && template.name == name
-                    && template.template_id != input.template_id
-            }) {
-                return Err(UpdateTemplateErrorModeled::ConflictException(
-                    crate::state::name_conflict(crate::state::ResourceKind::Template, name),
-                )
-                .into());
-            }
-        }
-
-        // Every id the body references is resolved against the domain BEFORE
-        // anything is stored, as on the create path, so a template never records a
-        // reference that cannot be followed.
-        if let Some(required_fields) = input.required_fields.as_ref() {
-            let unknown =
-                domain.unknown_field_ids(required_fields.iter().map(|f| f.field_id.as_str()));
+            let unknown = domain
+                .unknown_field_ids(required_field_ids.iter().map(::std::string::String::as_str));
             if !unknown.is_empty() {
                 return Err(UpdateTemplateErrorModeled::ValidationException(
                     // `requiredFields` is the input member the references rode
@@ -309,11 +327,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // `layoutConfiguration.defaultLayout` names a layout of this domain, so it
-        // is resolved against the domain's stored layouts before anything is
-        // written.
-        if let Some(layout_id) = input
+        // `layoutConfiguration` names a layout of this domain by
+        // `defaultLayout` or by `defaultLayoutName`, so it is resolved against
+        // the domain's stored layouts before anything is written.
+        let layout_configuration = input
             .layout_configuration
+            .map(|configuration| {
+                domain.resolved_layout_configuration("layoutConfiguration", configuration)
+            })
+            .transpose()
+            .map_err(UpdateTemplateErrorModeled::ValidationException)?;
+        if let Some(layout_id) = layout_configuration
             .as_ref()
             .and_then(|configuration| configuration.default_layout.as_deref())
         {
@@ -336,7 +360,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // current value is preserved."
         let Some(template) = domain
             .templates
-            .get_mut(&input.template_id)
+            .get_mut(&template_id)
             .filter(|template| !template.deleted)
         else {
             return Err(UpdateTemplateErrorModeled::ResourceNotFoundException(
@@ -357,13 +381,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             changed |= template.status != status;
             template.status = status;
         }
-        if let Some(layout_configuration) = input.layout_configuration {
+        if let Some(layout_configuration) = layout_configuration {
             changed = true;
             template.layout_configuration = Some(layout_configuration);
         }
-        if let Some(required_fields) = input.required_fields {
+        if let Some(required_field_ids) = required_field_ids {
             changed = true;
-            template.required_fields = required_fields;
+            template.required_fields = crate::state::required_fields_of(&required_field_ids);
         }
         if let Some(configurations) = input.tag_propagation_configurations {
             changed = true;

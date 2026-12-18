@@ -19,6 +19,7 @@ pub struct SearchRelatedItemsInput {
     pub max_results: Option<i32>,
     pub next_token: Option<String>,
     pub filters: Option<Vec<RelatedItemTypeFilter>>,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#SearchRelatedItemsResponse")]

@@ -182,6 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
 
+        // Whether the `fieldId` in the path is read as an id or as the field's
+        // name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(DeleteFieldErrorModeled::ValidationException)?;
+
         let mut store = state.lock();
 
         // Both ids are resolved against the store before anything is written: a
@@ -190,9 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domain_mut(&input.domain_id)
             .map_err(DeleteFieldErrorModeled::ResourceNotFoundException)?;
+        let field_id = domain
+            .addressed_field_id(&input.field_id, by_name)
+            .map_err(DeleteFieldErrorModeled::ResourceNotFoundException)?;
         // The RECORD, not the live field: an already deleted field still has
         // one, and the repeat delete below has to succeed on it.
-        let Some(field) = domain.fields.get_mut(&input.field_id) else {
+        let Some(field) = domain.fields.get_mut(&field_id) else {
             return Err(DeleteFieldErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::ResourceKind::Field, &input.field_id),
             )

@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-connectcases-amazonconn
 pub struct DeleteCaseRuleInput {
     pub domain_id: String,
     pub case_rule_id: String,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#DeleteCaseRuleResponse")]

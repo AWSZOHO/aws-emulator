@@ -21,7 +21,8 @@ pub struct BatchGetCaseRuleInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#CaseRuleIdentifier")]
 #[derive(Debug, Clone, Default)]
 pub struct CaseRuleIdentifier {
-    pub id: String,
+    pub id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#BatchGetCaseRuleResponse")]

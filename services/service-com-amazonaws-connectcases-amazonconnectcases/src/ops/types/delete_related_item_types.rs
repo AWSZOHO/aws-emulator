@@ -17,6 +17,7 @@ pub struct DeleteRelatedItemInput {
     pub domain_id: String,
     pub case_id: String,
     pub related_item_id: String,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#DeleteRelatedItemResponse")]

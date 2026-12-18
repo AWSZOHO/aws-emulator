@@ -15,11 +15,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-connectcases-amazonconn
 #[derive(Debug, Clone, Default)]
 pub struct CreateCaseInput {
     pub domain_id: String,
-    pub template_id: String,
-    pub fields: Vec<FieldValue>,
+    pub template_id: Option<String>,
+    pub fields: Option<Vec<FieldValue>>,
     pub client_token: Option<String>,
     pub performed_by: Option<UserUnion>,
     pub tags: Option<std::collections::HashMap<String, String>>,
+    pub customer_id: Option<String>,
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub template_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#CreateCaseResponse")]

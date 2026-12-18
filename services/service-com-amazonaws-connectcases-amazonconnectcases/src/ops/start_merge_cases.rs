@@ -206,14 +206,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // selection is held to `MAX_CASE_FIELD_IDS` — the cap on a case's own
         // field list — here as well as at the boundary, so the scans below are
         // bounded by this code, and one field selected twice is refused rather
-        // than merged twice.
+        // than merged twice. A selection addresses each field by its ID: this
+        // operation "doesn't support `name`"
+        // (`smithy_query(query="shape",shape="FieldIdentifier")`, member
+        // `name`).
         let selected: Vec<&FieldsConfiguration> =
             input.fields_configuration.as_deref().unwrap_or_default().iter().collect();
-        let selected_ids: Vec<&str> = selected
-            .iter()
-            .flat_map(|configuration| configuration.field_ids.iter())
-            .map(|field| field.id.as_str())
-            .collect();
+        let selected_ids: Vec<String> = crate::state::field_ids_addressed(
+            "fieldsConfiguration.fieldIds",
+            Self::NAME,
+            selected
+                .iter()
+                .flat_map(|configuration| configuration.field_ids.iter()),
+        )
+        .map_err(StartMergeCasesErrorModeled::ValidationException)?;
         if let Some(message) = crate::state::list_too_long(
             "fieldsConfiguration.fieldIds",
             selected_ids.len(),
@@ -224,7 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
             );
         }
-        let duplicates = crate::state::duplicate_ids(selected_ids.iter().copied());
+        let duplicates =
+            crate::state::duplicate_ids(selected_ids.iter().map(::std::string::String::as_str));
         if !duplicates.is_empty() {
             return Err(StartMergeCasesErrorModeled::ValidationException(
                 ValidationException {
@@ -326,25 +333,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            for field in &configuration.field_ids {
-                let known = domain.field(&field.id).map_err(|_| {
+            for field_id in crate::state::field_ids_addressed(
+                "fieldsConfiguration.fieldIds",
+                Self::NAME,
+                &configuration.field_ids,
+            )
+            .map_err(StartMergeCasesErrorModeled::ValidationException)?
+            {
+                let known = domain.field(&field_id).map_err(|_| {
                     StartMergeCasesErrorModeled::ValidationException(crate::state::unknown_fields(
-                        ::std::slice::from_ref(&field.id),
+                        ::std::slice::from_ref(&field_id),
                     ))
                 })?;
                 if !crate::state::field_is_mergeable(known) {
                     return Err(StartMergeCasesErrorModeled::ValidationException(
-                        crate::state::field_cannot_be_merged(&field.id),
+                        crate::state::field_cannot_be_merged(&field_id),
                     )
                     .into());
                 }
-                if !secondary.field_values.contains_key(&field.id) {
+                if !secondary.field_values.contains_key(&field_id) {
                     return Err(StartMergeCasesErrorModeled::ValidationException(
-                        crate::state::field_not_held_by_case(&field.id, &secondary.case_id),
+                        crate::state::field_not_held_by_case(&field_id, &secondary.case_id),
                     )
                     .into());
                 }
-                merged_field_ids.push(field.id.clone());
+                merged_field_ids.push(field_id);
             }
         }
 

@@ -49,7 +49,10 @@
 //! * `caseId` (CaseId, len 1..500) **required** — A unique identifier of the case.
 //! * `domainId` (DomainId, len 1..500) **required** — The unique identifier of the Cases
 //!   domain.
-//! * `fields` (FieldIdentifierList) **required** — A list of unique field identifiers.
+//! * `fields` (FieldIdentifierList, len 0..220) — A list of unique field identifiers. To
+//!   return all fields on the case, omit this list or provide an empty list.
+//! * `identifierType` (IdentifierType, @httpQuery) — Specifies how to read `caseId`. To
+//!   identify the case by its reference ID, set this to `NAME`. The default is `ID`.
 //! * `nextToken` (NextToken, len 0..9000) — The token for the next set of results. Use the
 //!   value returned in the previous response in the next request to retrieve the next set of
 //!   results.
@@ -161,6 +164,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // @readonly: it resolves the case and reports it, and writes nothing.
         //
+        // "To return all fields on the case, omit this list or provide an empty
+        // list" (`smithy_query(query="shape",shape="GetCaseRequest")`, member
+        // `fields`), so an absent member is the empty list and both are read as
+        // "every field this case holds a value for" below.
+        let requested_fields = input.fields.unwrap_or_default();
+        // Whether the `caseId` in the path is read as an id or as the case's
+        // reference id, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(GetCaseErrorModeled::ValidationException)?;
         // Bound the caller-chosen work BEFORE the store lock is taken: the
         // response carries one entry per requested id, each cloning a stored
         // value, so the id list is held to `MAX_CASE_FIELD_IDS`. A list that
@@ -170,7 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // genuinely ambiguous.
         if let Some(message) = crate::state::list_too_long(
             "fields",
-            input.fields.len(),
+            requested_fields.len(),
             crate::state::MAX_CASE_FIELD_IDS,
         ) {
             return Err(
@@ -199,9 +211,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let domain = store
             .domain(&input.domain_id)
             .map_err(GetCaseErrorModeled::ResourceNotFoundException)?;
-        let case = domain
-            .case(&input.case_id)
+        let case_id = domain
+            .addressed_case_id(
+                &input.case_id,
+                by_name,
+                crate::state::NotFoundWording::AddressedResource,
+            )
             .map_err(GetCaseErrorModeled::ResourceNotFoundException)?;
+        let case = domain
+            .case(&case_id)
+            .map_err(GetCaseErrorModeled::ResourceNotFoundException)?;
+
+        // Each identifier names its field by `id` or by `name`, and a name is
+        // resolved to that field's id here: the case's values are keyed by field
+        // id, so everything below works in ids whichever form the request used.
+        // A request that named no field at all asks for every field the case
+        // holds a value for, in the order the domain's field records were
+        // created.
+        let requested: Vec<String> = if requested_fields.is_empty() {
+            domain.case_field_ids_in_order(case)
+        } else {
+            domain
+                .referenced_field_ids("fields", &requested_fields)
+                .map_err(GetCaseErrorModeled::ValidationException)?
+        };
 
         // The same reference rule the write paths apply, in the same order they
         // apply it (the addressed resource first, then the body): an id the
@@ -212,7 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the deleted field's value if one exists"
         // (`smithy_query(query="doc",shape="DeleteField")`), so its id resolves
         // here and is answered below from the case's stored values.
-        let unknown = domain.unrecorded_field_ids(input.fields.iter().map(|f| f.id.as_str()));
+        let unknown = domain.unrecorded_field_ids(requested.iter().map(String::as_str));
         if !unknown.is_empty() {
             return Err(
                 GetCaseErrorModeled::ValidationException(crate::state::unknown_fields(&unknown))
@@ -228,16 +261,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `smithy_query(query="shape",shape="FieldValueUnion")`), so a field
         // explicitly written with it IS reported — which is what keeps "cleared"
         // distinguishable from "never set".
-        let fields = input
-            .fields
+        let fields = requested
             .iter()
             .filter_map(|requested| {
-                case.field_values
-                    .get(&requested.id)
-                    .map(|value| FieldValue {
-                        id: requested.id.clone(),
-                        value: value.clone(),
-                    })
+                case.field_values.get(requested).map(|value| FieldValue {
+                    id: Some(requested.clone()),
+                    value: value.clone(),
+                    // "In `GetCase` and `SearchCases` responses, this is the
+                    // name of the field"
+                    // (`smithy_query(query="shape",shape="FieldValue")`, member
+                    // `name`), read off the domain's own record.
+                    name: domain.field_name(requested),
+                })
             })
             .collect();
 

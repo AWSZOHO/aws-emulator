@@ -175,6 +175,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Each included field identifier addresses its field by its ID: this
+        // operation "doesn't support `name`"
+        // (`smithy_query(query="shape",shape="FieldIdentifier")`, member
+        // `name`), so an identifier that carries one, or neither form, is
+        // refused rather than stored as a filter that matches nothing.
+        let mut event_bridge = input.event_bridge;
+        if let Some(case_data) = event_bridge
+            .included_data
+            .as_mut()
+            .and_then(|included| included.case_data.as_mut())
+        {
+            let field_ids = crate::state::field_ids_addressed(
+                "eventBridge.includedData.caseData.fields",
+                Self::NAME,
+                case_data.fields.iter(),
+            )
+            .map_err(PutCaseEventConfigurationErrorModeled::ValidationException)?;
+            case_data.fields = crate::state::field_identifiers_of(field_ids);
+        }
+
         let mut store = state.lock();
         let domain = store
             .domain_mut(&input.domain_id)
@@ -186,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation declares no per-field error, so each id is stored as given
         // rather than resolved against `domain.fields` the way a case's field
         // values are.
-        domain.event_bridge = Some(input.event_bridge);
+        domain.event_bridge = Some(event_bridge);
         // The domain's own configuration just changed, so the instant a reader
         // detects that change by moves with it.
         domain.last_modified_time = ::std::time::SystemTime::now();

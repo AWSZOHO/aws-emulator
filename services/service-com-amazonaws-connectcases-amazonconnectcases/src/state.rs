@@ -44,6 +44,10 @@
 //! an opaque `nextToken` for the rest, so no single response grows with the
 //! store.
 
+// Addressing a resource of a domain by its NAME rather than by its id: what an
+// `identifierType` on a request path and the `name` member of an identifier
+// structure both resolve through.
+mod addressing;
 // What the batch operations share: resolving one entry's case identifier, the
 // per-entry outcome vocabulary, and the answer a replay hands back.
 mod batches;
@@ -51,6 +55,9 @@ mod batches;
 // domain's case event configuration, and how it reaches the account's default
 // event bus.
 mod case_events;
+// The case parameters a request may set beside its `fields` list: the system
+// field each of them writes a value for.
+mod case_parameters;
 // The case rules a domain holds: the record a create mints, the bounded walk
 // over the conditions it carries, and what a read of one reports.
 mod case_rules;
@@ -68,8 +75,10 @@ mod related_items;
 // carries: what every tagging operation reads and writes.
 mod tags;
 
+pub use addressing::*;
 pub use batches::*;
 pub use case_events::*;
+pub use case_parameters::*;
 pub use case_rules::*;
 pub use field_filters::*;
 pub use merges::*;
@@ -1805,7 +1814,9 @@ pub fn layout_field_ids(content: &LayoutContent) -> Vec<String> {
         .flat_map(|panel| panel.sections.iter().flatten())
         .flat_map(|section| {
             let Section::fieldGroup(group) = section;
-            group.fields.iter().map(|item| item.id.clone())
+            // The record is STORED with each item addressing its field by id,
+            // so an item that carries none references no field of the domain.
+            group.fields.iter().filter_map(|item| item.id.clone())
         })
         .collect()
 }
@@ -1854,7 +1865,9 @@ fn layout_panel_without_deleted_fields(
                         fields: group
                             .fields
                             .iter()
-                            .filter(|item| !is_deleted(&item.id))
+                            .filter(|item| {
+                                item.id.as_deref().is_none_or(|id| !is_deleted(id))
+                            })
                             .cloned()
                             .collect(),
                     })

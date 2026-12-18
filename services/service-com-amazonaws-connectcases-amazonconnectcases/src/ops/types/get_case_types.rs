@@ -16,8 +16,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-connectcases-amazonconn
 pub struct GetCaseInput {
     pub case_id: String,
     pub domain_id: String,
-    pub fields: Vec<FieldIdentifier>,
+    pub fields: Option<Vec<FieldIdentifier>>,
     pub next_token: Option<String>,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#GetCaseResponse")]

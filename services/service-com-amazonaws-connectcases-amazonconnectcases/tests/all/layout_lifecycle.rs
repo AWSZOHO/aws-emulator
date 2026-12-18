@@ -662,7 +662,7 @@ async fn a_template_s_default_layout_is_resolved_against_the_domain_s_layouts() 
         .await;
     assert_eq!(
         fetched.get("layoutConfiguration"),
-        Some(&json!({ "defaultLayout": layout_id, "defaultLayoutName": null })),
+        Some(&json!({ "defaultLayout": layout_id })),
         "case {case:?}: the stored defaultLayout must be reported, got {fetched:?}"
     );
 

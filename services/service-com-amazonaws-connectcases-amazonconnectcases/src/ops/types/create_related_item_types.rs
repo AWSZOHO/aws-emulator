@@ -19,6 +19,7 @@ pub struct CreateRelatedItemInput {
     pub r#type: String,
     pub content: RelatedItemInputContent,
     pub performed_by: Option<UserUnion>,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#CreateRelatedItemResponse")]

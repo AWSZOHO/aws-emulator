@@ -13,7 +13,7 @@
 use super::*;
 
 use crate::ops::types::{
-    ConnectCaseContent, ContactContent, CustomContent, CustomFieldsFilter, FieldValue,
+    ConnectCaseContent, ContactContent, CustomContent, CustomFieldsFilter, CustomFilter, FieldValue,
     RelatedItemContent, RelatedItemTypeFilter, SlaConfiguration, SlaContent, SlaInputConfiguration,
     SlaInputContent,
 };
@@ -248,6 +248,58 @@ pub fn related_item_matches(content: &RelatedItemContent, filter: &RelatedItemTy
     }
 }
 
+/// `filter` with every field reference under it resolved to the field's id, so
+/// a search matches on ids alone: only the `Custom` clause carries a field
+/// reference, and every other clause is handed back as it arrived.
+///
+/// Resolved ONCE per request, for the reason [`resolved_field_filter`] gives.
+pub fn resolved_related_item_type_filter(
+    domain: &Domain,
+    member: &str,
+    filter: &RelatedItemTypeFilter,
+) -> Result<RelatedItemTypeFilter, ValidationException> {
+    let RelatedItemTypeFilter::Custom(wanted) = filter else {
+        return Ok(filter.clone());
+    };
+    Ok(RelatedItemTypeFilter::Custom(CustomFilter {
+        fields: wanted
+            .fields
+            .as_ref()
+            .map(|fields| resolved_custom_fields_filter(domain, member, fields))
+            .transpose()?,
+    }))
+}
+
+/// `filter` with the field every clause compares on resolved to that field's
+/// id. The recursion is bounded by [`MAX_CASE_FILTER_DEPTH`], which
+/// [`custom_fields_filter_too_complex`] enforces before this runs.
+pub fn resolved_custom_fields_filter(
+    domain: &Domain,
+    member: &str,
+    filter: &CustomFieldsFilter,
+) -> Result<CustomFieldsFilter, ValidationException> {
+    Ok(match filter {
+        CustomFieldsFilter::Field(field) => {
+            CustomFieldsFilter::Field(resolved_field_filter(domain, member, field)?)
+        }
+        CustomFieldsFilter::Not(inner) => CustomFieldsFilter::Not(Box::new(
+            resolved_custom_fields_filter(domain, member, inner)?,
+        )),
+        CustomFieldsFilter::andAll(clauses) => CustomFieldsFilter::andAll(
+            clauses
+                .iter()
+                .map(|clause| resolved_custom_fields_filter(domain, member, clause))
+                .collect::<Result<Vec<CustomFieldsFilter>, ValidationException>>()?,
+        ),
+        CustomFieldsFilter::orAll(clauses) => CustomFieldsFilter::orAll(
+            clauses
+                .iter()
+                .map(|clause| resolved_custom_fields_filter(domain, member, clause))
+                .collect::<Result<Vec<CustomFieldsFilter>, ValidationException>>()?,
+        ),
+    })
+}
+
 /// Do the field values of a custom related item satisfy `filter`?
 ///
 /// `andAll` over no clauses narrows nothing and `orAll` over no clauses admits
@@ -257,8 +309,11 @@ pub fn related_item_matches(content: &RelatedItemContent, filter: &RelatedItemTy
 /// matched.
 pub fn custom_fields_filter_matches(fields: &[FieldValue], filter: &CustomFieldsFilter) -> bool {
     match filter {
+        // `filter` is already resolved
+        // ([`resolved_custom_fields_filter`]), so the clause names its field by
+        // the id the stored values are keyed by.
         CustomFieldsFilter::Field(field) => field_filter_matches(
-            held_field_value(fields, &field_filter_operand(field).id),
+            held_field_value(fields, field_filter_operand(field).id.as_deref()),
             field,
         ),
         CustomFieldsFilter::Not(inner) => !custom_fields_filter_matches(fields, inner),
@@ -273,11 +328,16 @@ pub fn custom_fields_filter_matches(fields: &[FieldValue], filter: &CustomFields
 
 /// The value a custom item carries for `field_id`, or `None` when it carries
 /// none. A stored `emptyValue` is "no value": it is the union's own empty
-/// member, and exactly what a field that was never written reads back as.
-fn held_field_value<'a>(fields: &'a [FieldValue], field_id: &str) -> Option<&'a FieldValueUnion> {
+/// member, and exactly what a field that was never written reads back as. An
+/// operand that addresses no field at all (`None`) matches nothing.
+fn held_field_value<'a>(
+    fields: &'a [FieldValue],
+    field_id: Option<&str>,
+) -> Option<&'a FieldValueUnion> {
+    let field_id = field_id?;
     fields
         .iter()
-        .find(|field| field.id == field_id)
+        .find(|field| field.id.as_deref() == Some(field_id))
         .map(|field| &field.value)
         .filter(|value| !matches!(value, FieldValueUnion::emptyValue(_)))
 }
@@ -329,16 +389,17 @@ pub fn custom_fields_filter_too_complex(
     None
 }
 
-/// Every field id a custom-item filter compares on, so they can be resolved
-/// against the domain's own schema before anything is matched. Iterative, and
-/// run only after [`custom_fields_filter_too_complex`] has bounded the tree.
+/// Every field id a RESOLVED custom-item filter compares on, so they can be
+/// checked against the domain's own schema before anything is matched.
+/// Iterative, and run only after [`custom_fields_filter_too_complex`] has
+/// bounded the tree.
 pub fn custom_fields_filter_field_ids(filter: &CustomFieldsFilter) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     let mut pending: Vec<&CustomFieldsFilter> = vec![filter];
     while let Some(clause) = pending.pop() {
         match clause {
             CustomFieldsFilter::Field(field) => {
-                ids.push(field_filter_operand(field).id.clone());
+                ids.extend(field_filter_operand(field).id.clone());
             }
             CustomFieldsFilter::Not(inner) => pending.push(inner),
             CustomFieldsFilter::andAll(list) | CustomFieldsFilter::orAll(list) => {

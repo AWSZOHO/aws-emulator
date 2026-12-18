@@ -19,6 +19,7 @@ pub struct UpdateRelatedItemInput {
     pub related_item_id: String,
     pub content: RelatedItemUpdateContent,
     pub performed_by: Option<UserUnion>,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcases#RelatedItemUpdateContent")]

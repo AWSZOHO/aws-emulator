@@ -47,8 +47,9 @@ pub struct ValidationException {
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#FieldValue")]
 #[derive(Debug, Clone)]
 pub struct FieldValue {
-    pub id: String,
+    pub id: Option<String>,
     pub value: FieldValueUnion,
+    pub name: Option<String>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcases#FieldValueUnion")]
@@ -84,7 +85,8 @@ pub struct ConflictException {
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#FieldIdentifier")]
 #[derive(Debug, Clone, Default)]
 pub struct FieldIdentifier {
-    pub id: String,
+    pub id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#ServiceQuotaExceededException")]
@@ -137,6 +139,7 @@ pub struct SlaInputConfiguration {
     pub name: String,
     pub r#type: String,
     pub field_id: Option<String>,
+    pub field_name: Option<String>,
     pub target_field_values: Option<Vec<FieldValueUnion>>,
     pub target_sla_minutes: i64,
 }
@@ -459,19 +462,22 @@ pub struct FieldGroup {
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#FieldItem")]
 #[derive(Debug, Clone, Default)]
 pub struct FieldItem {
-    pub id: String,
+    pub id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#LayoutConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct LayoutConfiguration {
     pub default_layout: Option<String>,
+    pub default_layout_name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#RequiredField")]
 #[derive(Debug, Clone, Default)]
 pub struct RequiredField {
-    pub field_id: String,
+    pub field_id: Option<String>,
+    pub name: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#TemplateRule")]
@@ -510,6 +516,10 @@ pub const FIELD_NAMESPACE_VALUES: &[&str] = &["Custom", "System"];
 
 /// The values `FieldType` accepts on the wire.
 pub const FIELD_TYPE_VALUES: &[&str] = &["Boolean", "DateTime", "Number", "SingleSelect", "Text", "Url", "User"];
+
+
+/// The values `IdentifierType` accepts on the wire.
+pub const IDENTIFIER_TYPE_VALUES: &[&str] = &["ID", "NAME"];
 
 
 /// The values `MergeStatus` accepts on the wire.

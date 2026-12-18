@@ -176,6 +176,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteRelatedItem
         };
         let principal = crate::state::caller_principal_arn(ctx);
         let now = ::std::time::SystemTime::now();
+        // Whether the `caseId` in the path is read as an id or as the case's
+        // reference id; "the domain ID and the related item ID are always read
+        // as IDs" (`smithy_query(query="shape",shape="IdentifierType")`).
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(DeleteRelatedItemErrorModeled::ValidationException)?;
         let mut store = state.lock();
         // A merge already due is completed before this removal is judged, so the
         // conflict a running merge holds a case under is the one that still holds
@@ -185,13 +190,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteRelatedItem
         let domain = store
             .domain_mut(&input.domain_id)
             .map_err(DeleteRelatedItemErrorModeled::ResourceNotFoundException)?;
+        let case_id = domain
+            .addressed_case_id(
+                &input.case_id,
+                by_name,
+                crate::state::NotFoundWording::AddressedResource,
+            )
+            .map_err(DeleteRelatedItemErrorModeled::ResourceNotFoundException)?;
         // "While the merge runs, you can't modify the secondary case or its related
         // items" (`smithy_query(query="doc",shape="StartMergeCases")`): removing an
         // item is such a modification, so a running merge holds it off until the
         // merge finishes. Judged before anything is removed, so a refused delete
         // leaves the case exactly as it was.
-        let merge_conflict = domain.merge_modification_conflict(&input.case_id);
-        let Some(case) = domain.cases.get_mut(&input.case_id) else {
+        let merge_conflict = domain.merge_modification_conflict(&case_id);
+        let Some(case) = domain.cases.get_mut(&case_id) else {
             return Err(DeleteRelatedItemErrorModeled::ResourceNotFoundException(
                 crate::state::not_found_worded(
                     crate::state::ResourceKind::Case,
@@ -238,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteRelatedItem
         // published by the handler once the lock is released.
         store.record_related_item_change(
             &input.domain_id,
-            &input.case_id,
+            &case_id,
             &removed,
             crate::state::RELATED_ITEM_DELETED_EVENT_TYPE,
             now,

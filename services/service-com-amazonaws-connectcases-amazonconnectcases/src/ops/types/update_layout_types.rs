@@ -18,6 +18,7 @@ pub struct UpdateLayoutInput {
     pub layout_id: String,
     pub name: Option<String>,
     pub content: Option<LayoutContent>,
+    pub identifier_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcases#UpdateLayoutResponse")]

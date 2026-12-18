@@ -248,6 +248,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .domain(&input.domain_id)
             .map_err(SearchCasesErrorModeled::ResourceNotFoundException)?;
 
+        // Each `fields` entry names its field by `id` or by `name`, and a name
+        // is resolved to that field's id here: a case's values are keyed by
+        // field id, so everything below works in ids whichever form arrived. The
+        // filter's own field references are resolved the same way, ONCE, before
+        // anything is matched.
+        let requested: Vec<String> = domain
+            .referenced_field_ids("fields", &requested_fields)
+            .map_err(SearchCasesErrorModeled::ValidationException)?;
+        let filter = input
+            .filter
+            .as_ref()
+            .map(|filter| resolved_case_filter(domain, filter))
+            .transpose()
+            .map_err(SearchCasesErrorModeled::ValidationException)?;
+        let filter_fields = filter.as_ref().map(filter_field_ids).unwrap_or_default();
+
         // The same reference rule the other case operations apply, in the same
         // order they apply it (the addressed resource first, then the body): an
         // id the domain holds no field RECORD for cannot be projected, filtered
@@ -260,16 +276,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // criteria" (`smithy_query(query="doc",shape="DeleteField")`) — so its
         // id resolves here.
         for ids in [
-            requested_fields
-                .iter()
-                .map(|field| field.id.clone())
-                .collect::<Vec<String>>(),
+            requested.clone(),
             sorts.iter().map(|sort| sort.field_id.clone()).collect(),
-            input
-                .filter
-                .as_ref()
-                .map(filter_field_ids)
-                .unwrap_or_default(),
+            filter_fields,
         ] {
             let unknown = domain.unrecorded_field_ids(ids.iter().map(String::as_str));
             if !unknown.is_empty() {
@@ -287,8 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cases
             .values()
             .filter(|case| {
-                input
-                    .filter
+                filter
                     .as_ref()
                     .is_none_or(|filter| case_matches(case, filter))
                     && (search_term.is_empty() || matches_search_term(case, &search_term))
@@ -317,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::page_scope(
                 "SearchCases",
                 &input.domain_id,
-                &criteria_scope(&search_term, input.filter.as_ref(), &sorts),
+                &criteria_scope(&search_term, filter.as_ref(), &sorts),
             ),
             ranked,
             Some(page_size),
@@ -333,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cases: page
                 .items
                 .iter()
-                .map(|case| response_item(case, &requested_fields))
+                .map(|case| response_item(domain, case, &requested))
                 .collect(),
             next_token: page.next_token,
             total_count,
@@ -355,8 +363,9 @@ fn rank_key(rank: usize, case_id: &str) -> String {
 /// One abridged case document: the case's identity, the values of exactly the
 /// requested fields, and its tags.
 fn response_item(
+    domain: &crate::state::Domain,
     case: &crate::state::Case,
-    requested: &[FieldIdentifier],
+    requested: &[String],
 ) -> SearchCasesResponseItem {
     SearchCasesResponseItem {
         case_id: case.case_id.clone(),
@@ -368,12 +377,15 @@ fn response_item(
         fields: requested
             .iter()
             .filter_map(|requested| {
-                case.field_values
-                    .get(&requested.id)
-                    .map(|value| FieldValue {
-                        id: requested.id.clone(),
-                        value: value.clone(),
-                    })
+                case.field_values.get(requested).map(|value| FieldValue {
+                    id: Some(requested.clone()),
+                    value: value.clone(),
+                    // "In `GetCase` and `SearchCases` responses, this is the
+                    // name of the field"
+                    // (`smithy_query(query="shape",shape="FieldValue")`, member
+                    // `name`), read off the domain's own record.
+                    name: domain.field_name(requested),
+                })
             })
             .collect(),
         tags: crate::state::tags_output(&case.tags),
@@ -485,8 +497,13 @@ fn variant_rank(value: &FieldValueUnion) -> u8 {
 /// already enforced.
 fn case_matches(case: &crate::state::Case, filter: &CaseFilter) -> bool {
     match filter {
+        // `filter` is already resolved ([`resolved_case_filter`]), so the clause
+        // names its field by the id the case's values are keyed by.
         CaseFilter::Field(field) => crate::state::field_filter_matches(
-            present_value(case, &crate::state::field_filter_operand(field).id),
+            crate::state::field_filter_operand(field)
+                .id
+                .as_deref()
+                .and_then(|field_id| present_value(case, field_id)),
             field,
         ),
         CaseFilter::Tag(TagFilter::equalTo(tag)) => tag_matches(case, tag),
@@ -494,6 +511,42 @@ fn case_matches(case: &crate::state::Case, filter: &CaseFilter) -> bool {
         CaseFilter::andAll(clauses) => clauses.iter().all(|clause| case_matches(case, clause)),
         CaseFilter::orAll(clauses) => clauses.iter().any(|clause| case_matches(case, clause)),
     }
+}
+
+/// `filter` with the field every clause compares on resolved to that field's
+/// ID, whichever of the two forms the clause addressed it by.
+///
+/// Resolved ONCE per request: a name is resolved by a scan of the domain's
+/// fields and the search evaluates every clause against every candidate case,
+/// so resolving per candidate would multiply one request's work by the size of
+/// the store. The recursion is bounded by
+/// [`crate::state::MAX_CASE_FILTER_DEPTH`], which [`filter_too_complex`] has
+/// already enforced.
+fn resolved_case_filter(
+    domain: &crate::state::Domain,
+    filter: &CaseFilter,
+) -> Result<CaseFilter, ValidationException> {
+    Ok(match filter {
+        CaseFilter::Field(field) => CaseFilter::Field(crate::state::resolved_field_filter(
+            domain, "filter", field,
+        )?),
+        CaseFilter::Tag(tag) => CaseFilter::Tag(tag.clone()),
+        CaseFilter::Not(inner) => {
+            CaseFilter::Not(Box::new(resolved_case_filter(domain, inner)?))
+        }
+        CaseFilter::andAll(clauses) => CaseFilter::andAll(
+            clauses
+                .iter()
+                .map(|clause| resolved_case_filter(domain, clause))
+                .collect::<Result<Vec<CaseFilter>, ValidationException>>()?,
+        ),
+        CaseFilter::orAll(clauses) => CaseFilter::orAll(
+            clauses
+                .iter()
+                .map(|clause| resolved_case_filter(domain, clause))
+                .collect::<Result<Vec<CaseFilter>, ValidationException>>()?,
+        ),
+    })
 }
 
 /// Does the case hold a tag the filter describes? Each part the filter names has
@@ -564,8 +617,8 @@ fn filter_too_complex(filter: &CaseFilter) -> Option<String> {
     None
 }
 
-/// Every field id the filter compares on, so they can be resolved against the
-/// domain's schema before anything is matched. Iterative, and run only after
+/// Every field id a RESOLVED filter compares on, so they can be checked against
+/// the domain's schema before anything is matched. Iterative, and run only after
 /// [`filter_too_complex`] has bounded the tree.
 fn filter_field_ids(filter: &CaseFilter) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
@@ -573,7 +626,7 @@ fn filter_field_ids(filter: &CaseFilter) -> Vec<String> {
     while let Some(clause) = pending.pop() {
         match clause {
             CaseFilter::Field(field) => {
-                ids.push(crate::state::field_filter_operand(field).id.clone())
+                ids.extend(crate::state::field_filter_operand(field).id.clone());
             }
             CaseFilter::Tag(_) => {}
             CaseFilter::Not(inner) => pending.push(inner),

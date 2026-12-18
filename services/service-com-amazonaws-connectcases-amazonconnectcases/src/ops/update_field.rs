@@ -154,10 +154,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
+        // Whether the `fieldId` in the path is read as an id or as the field's
+        // name, settled before anything is looked up.
+        let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())
+            .map_err(UpdateFieldErrorModeled::ValidationException)?;
         let mut store = state.lock();
 
         let domain = store
             .domain_mut(&input.domain_id)
+            .map_err(UpdateFieldErrorModeled::ResourceNotFoundException)?;
+        let field_id = domain
+            .addressed_field_id(&input.field_id, by_name)
             .map_err(UpdateFieldErrorModeled::ResourceNotFoundException)?;
 
         // The field the request ADDRESSES has to resolve before anything else is
@@ -179,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // field in its payload while addressing another resource
         // (`CreateCase`, `UpdateCase`, `BatchPutFieldOptions`).
         if domain
-            .field_record(&input.field_id)
+            .field_record(&field_id)
             .is_none_or(|record| record.deleted)
         {
             return Err(UpdateFieldErrorModeled::ResourceNotFoundException(
@@ -195,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // conflict with itself.
         if let Some(name) = input.name.as_deref() {
             if domain.fields.values().any(|field| {
-                !field.deleted && field.name == name && field.field_id != input.field_id
+                !field.deleted && field.name == name && field.field_id != field_id
             }) {
                 return Err(UpdateFieldErrorModeled::ConflictException(
                     crate::state::name_conflict(crate::state::ResourceKind::Field, name),
@@ -205,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let field = domain
-            .field_mut(&input.field_id)
+            .field_mut(&field_id)
             .map_err(UpdateFieldErrorModeled::ResourceNotFoundException)?;
 
         // Only the members the request carries are written: an absent member
