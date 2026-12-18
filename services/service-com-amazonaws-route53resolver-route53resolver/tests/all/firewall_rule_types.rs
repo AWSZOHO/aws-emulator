@@ -23,9 +23,11 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53resolver_route53resolver::state::{
-    unpublished_rule_type_value, FIREWALL_RULE_TYPE_CONTENT_CATEGORY,
-    FIREWALL_RULE_TYPE_DNS_THREAT_PROTECTION, FIREWALL_RULE_TYPE_NAMES,
+    unpublished_rule_type_value, FIREWALL_RULE_TYPE_CATALOG_ORDER,
+    FIREWALL_RULE_TYPE_CONTENT_CATEGORY, FIREWALL_RULE_TYPE_DNS_THREAT_PROTECTION,
     FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION, FIREWALL_RULE_TYPE_THREAT_CATEGORY,
+    PARTNER_THREAT_PROTECTION_PRODUCT_ID, PARTNER_THREAT_PROTECTION_VENDOR_NAME,
+    PUBLISHED_PARTNER_PRODUCTS,
 };
 
 use super::harness::{call, emulator, error_type, ok, string_member, without_status};
@@ -120,9 +122,13 @@ async fn listed_rules(router: &MultiServiceRouter, group_id: &str) -> Vec<Value>
 
 /// Every definition the catalog publishes is reported with the variant it
 /// belongs to, the value a rule names it by, and the two descriptive members —
-/// and, being managed by Amazon Web Services, with no `SubscriptionInfo`:
-/// "absence of `SubscriptionInfo` means the variant is fully managed by Amazon
-/// Web Services and requires no separate subscription".
+/// and with a `SubscriptionInfo` exactly when its variant requires an external
+/// subscription: "when a returned definition's variant requires an external
+/// subscription (currently only `PartnerThreatProtection`), the response also
+/// includes a `SubscriptionInfo` identifying the Amazon Web Services
+/// Marketplace product that backs it; absence of `SubscriptionInfo` means the
+/// variant is fully managed by Amazon Web Services and requires no separate
+/// subscription".
 #[tokio::test]
 async fn every_published_rule_type_is_reported_with_its_variant_and_value() {
     let router = emulator();
@@ -140,8 +146,9 @@ async fn every_published_rule_type_is_reported_with_its_variant_and_value() {
         );
         let rule_type = string_member(definition, "RuleType");
         assert!(
-            FIREWALL_RULE_TYPE_NAMES.contains(&rule_type.as_str()),
-            "case {case:?}: RuleType must be one of {FIREWALL_RULE_TYPE_NAMES:?}, got {definition}"
+            FIREWALL_RULE_TYPE_CATALOG_ORDER.contains(&rule_type.as_str()),
+            "case {case:?}: RuleType must be one of {FIREWALL_RULE_TYPE_CATALOG_ORDER:?}, got \
+             {definition}"
         );
         for member in ["Value", "DisplayName", "Description"] {
             let reported = string_member(definition, member);
@@ -150,12 +157,38 @@ async fn every_published_rule_type_is_reported_with_its_variant_and_value() {
                 "case {case:?}: {member} must be reported, got {definition}"
             );
         }
-        assert_eq!(
-            definition.get("SubscriptionInfo"),
-            None,
-            "case {case:?}: a variant Amazon Web Services manages carries no SubscriptionInfo, \
-             got {definition}"
-        );
+        if rule_type == FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION {
+            let subscription = definition.get("SubscriptionInfo").unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: a variant an external subscription backs must report \
+                     SubscriptionInfo, got {definition}"
+                )
+            });
+            assert_eq!(
+                (
+                    string_member(subscription, "VendorName"),
+                    string_member(subscription, "ProductId")
+                ),
+                (
+                    PARTNER_THREAT_PROTECTION_VENDOR_NAME.to_string(),
+                    PARTNER_THREAT_PROTECTION_PRODUCT_ID.to_string()
+                ),
+                "case {case:?}: SubscriptionInfo must name the Marketplace seller and product, \
+                 got {definition}"
+            );
+            assert!(
+                string_member(definition, "DisplayName")
+                    .starts_with(PARTNER_THREAT_PROTECTION_VENDOR_NAME),
+                "case {case:?}: a partner definition names its seller, got {definition}"
+            );
+        } else {
+            assert_eq!(
+                definition.get("SubscriptionInfo"),
+                None,
+                "case {case:?}: a variant Amazon Web Services manages carries no \
+                 SubscriptionInfo, got {definition}"
+            );
+        }
     }
 
     // The variant + value combinations the model itself names, each from the
@@ -187,6 +220,14 @@ async fn every_published_rule_type_is_reported_with_its_variant_and_value() {
             "the dictionary-based domain-generation detector",
             FIREWALL_RULE_TYPE_DNS_THREAT_PROTECTION,
             "DICTIONARY_DGA",
+        ),
+        // The variant whose value is "a partner-managed feed": the catalog is
+        // the only place the service publishes which feeds exist, and the
+        // family it publishes is asserted whole below.
+        (
+            "a partner-managed feed",
+            FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION,
+            PUBLISHED_PARTNER_PRODUCTS[0].0,
         ),
     ] {
         assert!(
@@ -222,7 +263,7 @@ async fn a_rule_type_filter_selects_one_variant() {
     let whole = variant_values(&whole_catalog(&router).await);
 
     let mut selected_in_all: Vec<(String, String)> = Vec::new();
-    for rule_type in FIREWALL_RULE_TYPE_NAMES {
+    for rule_type in FIREWALL_RULE_TYPE_CATALOG_ORDER {
         let (definitions, _) =
             list_rule_types(&router, json!({ "RuleType": rule_type, "MaxResults": 100 })).await;
         let selected = variant_values(&definitions);
@@ -250,19 +291,38 @@ async fn a_rule_type_filter_selects_one_variant() {
         "the supported filters together must report the whole catalog, got {selected_in_all:?}"
     );
 
-    // A partner product is one "available in your account", which requires "an
-    // active Amazon Web Services Marketplace subscription to this product":
-    // this account holds none, so that variant publishes nothing — reported as
-    // an empty list rather than as a missing member.
-    let (partner, next_token) = list_rule_types(
+    // The partner family is published whether or not this account holds the
+    // Marketplace subscription: "to enumerate the partners available in your
+    // account, call `ListFirewallRuleTypes` with `RuleType` set to
+    // `PartnerThreatProtection` — each returned `FirewallRuleTypeDefinition`
+    // includes a `SubscriptionInfo` identifying the Amazon Web Services
+    // Marketplace product that backs it", which is what tells a caller which
+    // product to subscribe to. It leads the catalog.
+    let (partner, _) = list_rule_types(
         &router,
-        json!({ "RuleType": FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION }),
+        json!({ "RuleType": FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION, "MaxResults": 100 }),
     )
     .await;
-    assert!(
-        partner.is_empty() && next_token.is_none(),
-        "case {FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION:?}: no partner product is subscribed, \
-         got {partner:?} with {next_token:?}"
+    assert_eq!(
+        variant_values(&partner),
+        PUBLISHED_PARTNER_PRODUCTS
+            .iter()
+            .map(|(value, _)| (
+                FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION.to_string(),
+                value.to_string()
+            ))
+            .collect::<Vec<_>>(),
+        "case {FIREWALL_RULE_TYPE_PARTNER_THREAT_PROTECTION:?}: the published partner feeds must \
+         be reported, got {partner:?}"
+    );
+    assert_eq!(
+        whole
+            .iter()
+            .take(partner.len())
+            .cloned()
+            .collect::<Vec<_>>(),
+        variant_values(&partner),
+        "the catalog must lead with the partner family, got {whole:?}"
     );
 
     // The variant names are a closed vocabulary, so a filter outside it selects
