@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetMemory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetMemory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetMemory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reads one stored memory of a space and renders it. A memory the space no longer
+//! serves — one it never held, one still being indexed, one the clock has expired, or one
+//! outside the actor or strategy the request scopes the read to — reads as not found.
 //!
 //! ## Shape of an operation
 //!
@@ -97,6 +92,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::memories;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -169,18 +166,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetMemory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetMemoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetMemory"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetMemoryErrorModeled::InternalServerException(
+                crate::state::store_unreachable("GetMemory"),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle_due(now);
+
+        // A space that has not finished provisioning holds no memories, and one being
+        // deleted no longer serves the ones it holds — either way the space itself is
+        // reported as not there, which is the only refusal this operation models for a
+        // space it cannot read.
+        let Some(space) = store
+            .spaces
+            .get(&input.space_id)
+            .filter(|space| space.serves_memories())
+        else {
+            return Err(GetMemoryErrorModeled::ResourceNotFoundException(
+                crate::state::space_not_found(&input.space_id),
+            )
+            .into());
+        };
+
+        // "The ID of the actor / the name of the strategy the memory must belong to. Omit
+        // it to skip this check. If it doesn't match the stored memory, the call fails
+        // with ResourceNotFoundException, as if the memory did not exist."
+        let found = space.readable_memory(&input.memory_id).filter(|memory| {
+            input
+                .actor_id
+                .as_deref()
+                .is_none_or(|actor| actor == memory.actor_id)
+                && input
+                    .strategy_name
+                    .as_deref()
+                    .is_none_or(|strategy| strategy == memory.strategy_name)
+        });
+
+        let Some(memory) = found else {
+            return Err(GetMemoryErrorModeled::ResourceNotFoundException(
+                memories::memory_not_found(&input.space_id, &input.memory_id),
+            )
+            .into());
+        };
+
+        Ok(GetMemoryOutput {
+            memory: space.memory_view(memory),
+        })
     }
 }

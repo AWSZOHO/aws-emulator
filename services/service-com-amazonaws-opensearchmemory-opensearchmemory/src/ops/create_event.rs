@@ -252,7 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(record) = store.create_event_tokens.get(token) {
                 if !record.named_session || record.fingerprint != fingerprint {
                     return Err(CreateEventErrorModeled::ConflictException(
-                        crate::state::token_reused(token, &record.event_id),
+                        crate::state::token_reused(
+                            &record.event_id,
+                            crate::state::EVENT_RESOURCE_TYPE,
+                        ),
                     )
                     .into());
                 }

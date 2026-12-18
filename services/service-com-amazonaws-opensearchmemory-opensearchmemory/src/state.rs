@@ -28,6 +28,9 @@ use crate::ops::types::{
     Tag, UnifiedConversationalSource, ValidationException, ValidationExceptionField,
 };
 
+/// The memories a space holds, and what `CreateMemory` and `GetMemory` do with them.
+pub mod memories;
+
 /// The query language a search of this service runs, and the chunks it ranks.
 pub mod search;
 
@@ -268,6 +271,8 @@ pub struct Space {
     pub tags: Vec<Tag>,
     /// Events by `eventId`.
     pub events: BTreeMap<String, StoredEvent>,
+    /// Memories by `memoryId`.
+    pub memories: BTreeMap<String, memories::StoredMemory>,
     /// Every distinct metadata key this space has ever used, which is what
     /// [`MAX_METADATA_KEYS_PER_SPACE`] bounds.
     pub metadata_keys: BTreeSet<String>,
@@ -276,6 +281,9 @@ pub struct Space {
     /// Source of this space's `eventId`s and of [`StoredEvent::seq`]. Advanced only
     /// through [`Space::mint_event_id`], so it never goes backwards.
     pub next_event_seq: u64,
+    /// Source of this space's `memoryId`s and of `StoredMemory::seq`. Advanced only
+    /// through [`Space::mint_memory_id`], so it never goes backwards.
+    pub next_memory_seq: u64,
 }
 
 impl Space {
@@ -285,6 +293,7 @@ impl Space {
     /// `DeleteSpace` starts, after which `GetSpace` answers
     /// `ResourceNotFoundException`.
     pub fn settle(&mut self, now: SystemTime) -> bool {
+        self.settle_memories(now);
         let Some(pending) = self.pending else {
             return false;
         };
@@ -405,6 +414,8 @@ pub struct ComAmazonawsOpensearchmemoryOpensearchmemoryState {
     pub create_space_tokens: BTreeMap<String, CreateSpaceToken>,
     /// `CreateEvent` idempotency ledger, by `clientToken`.
     pub create_event_tokens: BTreeMap<String, CreateEventToken>,
+    /// `CreateMemory` idempotency ledger, by `clientToken`.
+    pub create_memory_tokens: BTreeMap<String, memories::CreateMemoryToken>,
     /// Source of the `spaceId`s this store mints.
     next_space_seq: u64,
     /// Source of the `sessionId`s this store generates for a `CreateEvent` that names
@@ -425,6 +436,8 @@ impl ComAmazonawsOpensearchmemoryOpensearchmemoryState {
         self.create_space_tokens
             .retain(|_, token| !window(token.recorded_at));
         self.create_event_tokens
+            .retain(|_, token| !window(token.recorded_at));
+        self.create_memory_tokens
             .retain(|_, token| !window(token.recorded_at));
     }
 
@@ -454,6 +467,17 @@ impl ComAmazonawsOpensearchmemoryOpensearchmemoryState {
     pub fn remember_create_event_token(&mut self, token: String, record: CreateEventToken) {
         evict_oldest(&mut self.create_event_tokens, |entry| entry.recorded_at);
         self.create_event_tokens.insert(token, record);
+    }
+
+    /// Record what a `CreateMemory` `clientToken` now names, dropping the oldest entry
+    /// when the ledger is full.
+    pub fn remember_create_memory_token(
+        &mut self,
+        token: String,
+        record: memories::CreateMemoryToken,
+    ) {
+        evict_oldest(&mut self.create_memory_tokens, |entry| entry.recorded_at);
+        self.create_memory_tokens.insert(token, record);
     }
 }
 
@@ -552,15 +576,17 @@ pub fn duplicate_space_name(name: &str, space_id: &str) -> ConflictException {
     }
 }
 
-/// The refusal for a client token reused with different parameters.
-pub fn token_reused(token: &str, resource_id: &str) -> ConflictException {
+/// The refusal a client token reused with different parameters earns, named for the
+/// resource the token already names.
+///
+/// The message is FIXED text for this error class and carries nothing from the request:
+/// every create of this service that takes an `@idempotencyToken` answers the same
+/// sentence, and the token itself is never echoed back in it.
+pub fn token_reused(resource_id: &str, resource_type: &str) -> ConflictException {
     ConflictException {
-        message: format!(
-            "The client token {token} was already used with different parameters. \
-             Use a different client token, and then retry."
-        ),
+        message: "clientToken reused with different request content".to_string(),
         resource_id: Some(resource_id.to_string()),
-        resource_type: Some(SPACE_RESOURCE_TYPE.to_string()),
+        resource_type: Some(resource_type.to_string()),
     }
 }
 

@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: CC0-1.0
+
+//! The memories a space holds: the records `CreateMemory` writes and `GetMemory` reads.
+//!
+//! A memory belongs to one strategy the space declares, to one actor and to one session,
+//! and the service owns four things about it: its id, the session id when the request
+//! names none, its type (which comes from the strategy, not from the request) and when it
+//! becomes readable. The clock owes two moves on every record here, both materialised by
+//! [`Space::settle_memories`] rather than waited for: a freshly written memory becomes
+//! readable once indexing is due, and a memory past its expiry is purged.
+
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use ::aws_smithy_types::DateTime;
+
+use crate::ops::types::{
+    CreateMemoryDetail, Memory, MemoryStrategy, ResourceNotFoundException, SystemMetadata,
+    ValidationException,
+};
+
+use super::{epoch_millis_of, invalid_field, push_field, Space, SpaceStatus};
+
+/// The `resourceType` a refusal about a memory carries: the service's own capitalised
+/// type name, as the type token of every refusal of this service is spelled.
+pub const MEMORY_RESOURCE_TYPE: &str = "Memory";
+
+/// Milliseconds in one day, the unit `memoryExpiryDays` counts in.
+pub const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// The most memories ONE space holds at once. The emulator's own ceiling, so a caller
+/// looping `CreateMemory` cannot grow the shared store without bound.
+pub const MAX_MEMORIES_PER_SPACE: usize = 1_000;
+
+/// The longest a strategy name may be where an operation NAMES the strategy a memory
+/// belongs to: `CreateMemory`'s `name` doc, "The name must be 1 to 64 characters: letters,
+/// digits, periods, hyphens, and underscores, starting with a letter or digit."
+///
+/// The shape itself allows 1 to 255, so a longer name reaches a handler and is refused
+/// here rather than at the boundary.
+pub const MAX_STRATEGY_NAME_LEN: usize = 64;
+
+/// One stored memory of a space.
+#[derive(Debug, Clone)]
+pub struct StoredMemory {
+    pub memory_id: String,
+    pub space_id: String,
+    pub actor_id: String,
+    /// The session the memory belongs to: the one the request named, or the one the
+    /// service generated for it.
+    pub session_id: String,
+    /// The name of the strategy the memory was written to, exactly as the space declares
+    /// it.
+    pub strategy_name: String,
+    /// The memory's type, taken from that strategy: `CreateMemory`'s `name` doc, "the
+    /// memory's type comes from that strategy".
+    pub memory_type: String,
+    /// The memory text, "stored and embedded as provided".
+    pub content: String,
+    pub metadata: BTreeMap<String, String>,
+    pub created_at_millis: i64,
+    /// When the memory was last written. "`updatedAt` equals `createdAt` for a memory
+    /// that has never been updated."
+    pub updated_at_millis: i64,
+    /// When indexing is due, while it has not been materialised yet.
+    ///
+    /// `CreateMemory`'s doc: "The operation returns before the memory is searchable. The
+    /// returned memoryId is final, but until the memory is indexed, GetMemory,
+    /// UpdateMemory, and DeleteMemory return ResourceNotFoundException for it." Nothing
+    /// sleeps for it: the due instant lives here and [`Space::settle_memories`]
+    /// materialises the move once the clock has passed it.
+    pub pending_index: Option<SystemTime>,
+    /// When this memory expires, from the space's `memoryExpiryDays` as it stood when the
+    /// memory was written. `None` for a space that keeps its memories forever.
+    pub expires_at_millis: Option<i64>,
+    /// Where this memory falls in its space's creation order, which breaks the tie when
+    /// two memories carry the same timestamp.
+    pub seq: u64,
+}
+
+impl StoredMemory {
+    /// Whether the memory has finished indexing, which is what makes it readable.
+    pub fn is_indexed(&self) -> bool {
+        self.pending_index.is_none()
+    }
+
+    /// The metadata as the wire map. Present but empty for a memory that carries none:
+    /// the member's own doc says it "May be empty".
+    pub fn metadata_map(&self) -> Option<std::collections::HashMap<String, String>> {
+        Some(
+            self.metadata
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    }
+
+    /// The provenance block every memory projection carries: "the owning actor and
+    /// session, and when it was created and last updated".
+    pub fn system_metadata(&self) -> SystemMetadata {
+        SystemMetadata {
+            actor_id: Some(self.actor_id.clone()),
+            session_id: Some(self.session_id.clone()),
+            created_at: Some(DateTime::from_millis(self.created_at_millis)),
+            updated_at: Some(DateTime::from_millis(self.updated_at_millis)),
+        }
+    }
+
+    /// The `CreateMemoryDetail` `CreateMemory` answers: the stored record's identifiers.
+    pub fn detail(&self) -> CreateMemoryDetail {
+        CreateMemoryDetail {
+            memory_id: self.memory_id.clone(),
+            space_id: self.space_id.clone(),
+            name: self.strategy_name.clone(),
+            actor_id: self.actor_id.clone(),
+            session_id: self.session_id.clone(),
+        }
+    }
+}
+
+impl Space {
+    /// Whether this space accepts new memories: only a space that finished provisioning
+    /// does, the same rule its events follow.
+    pub fn accepts_memories(&self) -> bool {
+        self.status == SpaceStatus::Active
+    }
+
+    /// Whether this space still serves reads of its memories. A space that has not
+    /// finished provisioning holds none, and one being deleted no longer serves what it
+    /// holds.
+    pub fn serves_memories(&self) -> bool {
+        matches!(self.status, SpaceStatus::Active | SpaceStatus::Updating)
+    }
+
+    /// The strategy this space declares under `name`, if it declares one: `CreateMemory`'s
+    /// `name` doc, "The space must already declare the strategy".
+    pub fn declared_strategy(&self, name: &str) -> Option<&MemoryStrategy> {
+        self.memory_strategies
+            .iter()
+            .find(|strategy| strategy.name.as_deref() == Some(name))
+    }
+
+    /// Mint the next `memoryId` of this space, with the sequence number that orders it.
+    ///
+    /// Stays inside `MemoryId`'s modelled `length {min: 1, max: 128}`, in the `mem-` form
+    /// the shape's own doc gives as the example.
+    pub fn mint_memory_id(&mut self) -> (String, u64) {
+        self.next_memory_seq += 1;
+        (
+            format!("mem-{:012x}", self.next_memory_seq),
+            self.next_memory_seq,
+        )
+    }
+
+    /// Materialise everything the clock has ALREADY made due for this space's memories:
+    /// a memory whose expiry has passed is purged, and a memory whose indexing is due
+    /// becomes readable. Each was owed at this instant whether or not anybody called.
+    pub fn settle_memories(&mut self, now: SystemTime) {
+        let now_millis = epoch_millis_of(now);
+        // "Searches and lists leave out a memory past its expiry, and reading, updating,
+        // or deleting it returns ResourceNotFoundException."
+        self.memories
+            .retain(|_, memory| memory.expires_at_millis.is_none_or(|at| now_millis < at));
+        for memory in self.memories.values_mut() {
+            if memory.pending_index.is_some_and(|due| now >= due) {
+                memory.pending_index = None;
+            }
+        }
+    }
+
+    /// The memory this space serves under `memory_id`: one it holds that has finished
+    /// indexing. Everything else reads as not found.
+    pub fn readable_memory(&self, memory_id: &str) -> Option<&StoredMemory> {
+        self.memories
+            .get(memory_id)
+            .filter(|memory| memory.is_indexed())
+    }
+
+    /// The `Memory` a read of this record answers.
+    ///
+    /// `strategyName` is present only while this space still declares the strategy the
+    /// memory was written to: the member's own doc says it is "Absent when the memory's
+    /// strategy is no longer declared on the space".
+    pub fn memory_view(&self, memory: &StoredMemory) -> Memory {
+        Memory {
+            memory_id: memory.memory_id.clone(),
+            memory_type: memory.memory_type.clone(),
+            strategy_name: self
+                .declared_strategy(&memory.strategy_name)
+                .map(|_| memory.strategy_name.clone()),
+            content: memory.content.clone(),
+            system_metadata: memory.system_metadata(),
+            metadata: memory.metadata_map(),
+        }
+    }
+}
+
+/// What a `CreateMemory` `clientToken` names: the memory the first request created, and
+/// the parameters it was used with.
+#[derive(Debug, Clone)]
+pub struct CreateMemoryToken {
+    pub space_id: String,
+    pub memory_id: String,
+    /// The canonical form of the request's parameters
+    /// ([`create_memory_fingerprint`]). A retry carrying a different one is a conflict,
+    /// not a replay.
+    pub fingerprint: String,
+    pub recorded_at: SystemTime,
+}
+
+/// The canonical text of a `CreateMemory` request's parameters: what an
+/// `@idempotencyToken` replay is compared against.
+///
+/// The members the `clientToken` doc names are exactly the ones that go in: "Reusing the
+/// token with a different `name`, `content`, `metadata`, `actorId`, or `sessionId` fails
+/// with `ConflictException`", plus the space that owns the memory, because a token
+/// presented against another space names no memory of that space. An ABSENT `sessionId`
+/// is part of the fingerprint rather than a conflict, because "If you omit `sessionId`, a
+/// retry with the same token gets the same session".
+pub fn create_memory_fingerprint(
+    space_id: &str,
+    name: &str,
+    content: &str,
+    actor_id: &str,
+    session_id: Option<&str>,
+    metadata: &BTreeMap<String, String>,
+) -> String {
+    let mut out = String::new();
+    push_field(&mut out, "spaceId", space_id);
+    push_field(&mut out, "name", name);
+    push_field(&mut out, "content", content);
+    push_field(&mut out, "actorId", actor_id);
+    push_field(&mut out, "sessionId", session_id.unwrap_or("-"));
+    for (key, value) in metadata {
+        push_field(&mut out, "metadata", &format!("{key}={value}"));
+    }
+    out
+}
+
+/// The refusal for a `memoryId` a space serves no record for — also the answer when a
+/// supplied `actorId` or `strategyName` does not match the stored memory, which the
+/// members' own docs word as "as if the memory did not exist", and the answer while a
+/// memory is still being indexed. `GetMemory`'s own doc says an expired memory "reads as
+/// not found ... the same answer as for an ID that does not exist", so every reason a
+/// memory cannot be read answers this one refusal.
+///
+/// The message names the resource that failed to resolve and the ids the request supplied
+/// for it, the form this service's refusals take.
+pub fn memory_not_found(space_id: &str, memory_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!("Memory not found: spaceId={space_id}, memoryId={memory_id}"),
+        resource_id: Some(memory_id.to_string()),
+        resource_type: Some(MEMORY_RESOURCE_TYPE.to_string()),
+    }
+}
+
+/// Refuse a strategy name outside the form the member's own doc states, naming the member
+/// it was read from.
+///
+/// The form is `CreateMemory`'s `name` doc: "The name must be 1 to 64 characters: letters,
+/// digits, periods, hyphens, and underscores, starting with a letter or digit."
+pub fn check_strategy_name(field: &str, name: &str) -> Result<(), ValidationException> {
+    let well_formed = name.len() <= MAX_STRATEGY_NAME_LEN
+        && name
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'));
+    if well_formed {
+        return Ok(());
+    }
+    Err(invalid_field(
+        field,
+        format!(
+            "Strategy name {name} isn't valid. A name is 1 to {MAX_STRATEGY_NAME_LEN} \
+             characters: letters, digits, periods, hyphens, and underscores, starting with \
+             a letter or digit."
+        ),
+        "fieldValidationFailed",
+    ))
+}
+
+/// The refusal a strategy name the space does not declare earns.
+///
+/// One wording wherever an operation names a strategy of a space, because the request is
+/// wrong in exactly one way: the space declares no strategy under that name. The
+/// `memoryStrategies` doc states the answer — "A name that is not a declared strategy of
+/// that type fails with `ValidationException`" — and `CreateMemory`'s `name` doc states
+/// the requirement, "The space must already declare the strategy".
+pub fn undeclared_strategy(field: &str, space_id: &str, name: &str) -> ValidationException {
+    invalid_field(
+        field,
+        format!("Space {space_id} doesn't declare a memory strategy named {name}."),
+        "fieldValidationFailed",
+    )
+}
+
+/// When a memory written at `created_at_millis` expires in a space that keeps each memory
+/// for `memory_expiry_days`.
+///
+/// The member's own doc: "How many days the space keeps each memory, from 0 to 3650,
+/// counted from when the service writes the memory. 0 means memories never expire. If you
+/// omit it, memories never expire."
+pub fn memory_expiry_millis(memory_expiry_days: Option<i32>, created_at_millis: i64) -> Option<i64> {
+    memory_expiry_days
+        .filter(|&days| days > 0)
+        .map(|days| created_at_millis.saturating_add(i64::from(days).saturating_mul(MILLIS_PER_DAY)))
+}

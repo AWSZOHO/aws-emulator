@@ -239,7 +239,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(record) = store.create_space_tokens.get(token) {
                 if record.fingerprint != fingerprint {
                     return Err(CreateSpaceErrorModeled::ConflictException(
-                        crate::state::token_reused(token, &record.space_id),
+                        crate::state::token_reused(
+                            &record.space_id,
+                            crate::state::SPACE_RESOURCE_TYPE,
+                        ),
                     )
                     .into());
                 }
@@ -281,12 +284,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             encryption_configuration: input.encryption_configuration,
             tags,
             events: ::std::collections::BTreeMap::new(),
+            memories: ::std::collections::BTreeMap::new(),
             metadata_keys: ::std::collections::BTreeSet::new(),
             pending: Some(crate::state::PendingSpaceChange {
                 due: now + crate::state::TRANSITION_SPAN,
                 target: crate::state::SpaceStatus::Active,
             }),
             next_event_seq: 0,
+            next_memory_seq: 0,
         };
 
         // The response is read back OUT of the record that was stored, never assembled

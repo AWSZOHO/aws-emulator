@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateMemory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateMemory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateMemory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes a memory a caller has already formed to a strategy the space declares, and
+//! answers the stored record's identifiers. The service owns four of them: the
+//! `memoryId`, the `sessionId` when the request names none, the memory's type (which
+//! comes from the named strategy) and the instant indexing makes the memory readable.
 //!
 //! ## Shape of an operation
 //!
@@ -117,6 +113,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::memories;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -190,18 +188,207 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateMemory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateMemoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateMemory"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateMemoryErrorModeled::InternalServerException(
+                crate::state::store_unreachable("CreateMemory"),
+            )
+            .into());
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let now_millis = crate::state::epoch_millis_of(now);
+
+        // "The name must be 1 to 64 characters: letters, digits, periods, hyphens, and
+        // underscores, starting with a letter or digit" — the shape itself allows up to
+        // 255, so the form is checked here.
+        memories::check_strategy_name("name", &input.name)
+            .map_err(CreateMemoryErrorModeled::ValidationException)?;
+
+        // "The memory text, stored and embedded as provided": "1 to 16,000 characters ...
+        // not blank". The length is modelled; blankness is not.
+        if input.content.trim().is_empty() {
+            return Err(CreateMemoryErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "content",
+                    "The memory content can't be blank.",
+                    "fieldValidationFailed",
+                ),
+            )
+            .into());
+        }
+
+        let metadata: ::std::collections::BTreeMap<String, String> =
+            input.metadata.unwrap_or_default().into_iter().collect();
+        crate::state::check_metadata_keys(metadata.keys())
+            .map_err(CreateMemoryErrorModeled::ValidationException)?;
+
+        let fingerprint = memories::create_memory_fingerprint(
+            &input.space_id,
+            &input.name,
+            &input.content,
+            &input.actor_id,
+            input.session_id.as_deref(),
+            &metadata,
+        );
+
+        let mut store = state.lock();
+        store.settle_due(now);
+
+        // The space must exist and must have finished provisioning before it takes a
+        // memory, the same rule its events follow.
+        match store.spaces.get(&input.space_id) {
+            None => {
+                return Err(CreateMemoryErrorModeled::ResourceNotFoundException(
+                    crate::state::space_not_found(&input.space_id),
+                )
+                .into())
+            }
+            Some(space) if !space.accepts_memories() => {
+                return Err(CreateMemoryErrorModeled::ConflictException(
+                    crate::state::space_busy(space),
+                )
+                .into())
+            }
+            Some(_) => {}
+        }
+
+        // An `@idempotencyToken` replay. "Within 2 hours of the first request, a retry
+        // with the same token returns the same memoryId instead of creating a second
+        // memory. Reusing the token with a different name, content, metadata, actorId, or
+        // sessionId fails with ConflictException." A memory the clock has since purged
+        // leaves the token naming nothing, so the retry writes a new memory.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(record) = store.create_memory_tokens.get(token) {
+                if record.fingerprint != fingerprint {
+                    return Err(CreateMemoryErrorModeled::ConflictException(
+                        crate::state::token_reused(
+                            &record.memory_id,
+                            memories::MEMORY_RESOURCE_TYPE,
+                        ),
+                    )
+                    .into());
+                }
+                if let Some(stored) = store
+                    .spaces
+                    .get(&record.space_id)
+                    .and_then(|space| space.memories.get(&record.memory_id))
+                {
+                    return Ok(CreateMemoryOutput {
+                        memory: stored.detail(),
+                    });
+                }
+            }
+        }
+
+        // "If you omit it, the service generates a session ID and returns it."
+        let session_id = match input.session_id.clone() {
+            Some(named) => named,
+            None => store.mint_session_id(),
+        };
+
+        let Some(space) = store.spaces.get_mut(&input.space_id) else {
+            return Err(CreateMemoryErrorModeled::ResourceNotFoundException(
+                crate::state::space_not_found(&input.space_id),
+            )
+            .into());
+        };
+
+        // "The space must already declare the strategy, and the memory's type comes from
+        // that strategy."
+        let Some(memory_type) = space
+            .declared_strategy(&input.name)
+            .map(|strategy| strategy.r#type.clone())
+        else {
+            return Err(CreateMemoryErrorModeled::ValidationException(
+                memories::undeclared_strategy("name", &space.space_id, &input.name),
+            )
+            .into());
+        };
+
+        // "A space can use at most 50 distinct metadata keys across all of its events and
+        // memories. A request that would add a key beyond that fails with
+        // ValidationException."
+        let mut metadata_keys = space.metadata_keys.clone();
+        metadata_keys.extend(metadata.keys().cloned());
+        if metadata_keys.len() > crate::state::MAX_METADATA_KEYS_PER_SPACE {
+            return Err(CreateMemoryErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "metadata",
+                    format!(
+                        "Space {} would use more than {} distinct metadata keys. Reuse an \
+                         existing key instead.",
+                        space.space_id,
+                        crate::state::MAX_METADATA_KEYS_PER_SPACE
+                    ),
+                    "fieldValidationFailed",
+                ),
+            )
+            .into());
+        }
+        if space.memories.len() >= memories::MAX_MEMORIES_PER_SPACE {
+            return Err(CreateMemoryErrorModeled::ValidationException(
+                crate::state::invalid_field(
+                    "spaceId",
+                    format!(
+                        "Space {} already holds the maximum of {} memories.",
+                        space.space_id,
+                        memories::MAX_MEMORIES_PER_SPACE
+                    ),
+                    "other",
+                ),
+            )
+            .into());
+        }
+
+        let (memory_id, seq) = space.mint_memory_id();
+        space.metadata_keys = metadata_keys;
+        space.memories.insert(
+            memory_id.clone(),
+            memories::StoredMemory {
+                memory_id: memory_id.clone(),
+                space_id: space.space_id.clone(),
+                actor_id: input.actor_id,
+                session_id,
+                strategy_name: input.name,
+                memory_type,
+                content: input.content,
+                metadata,
+                created_at_millis: now_millis,
+                // "updatedAt equals createdAt for a memory that has never been updated."
+                updated_at_millis: now_millis,
+                // "The operation returns before the memory is searchable": the move that
+                // makes it readable is owed at this instant.
+                pending_index: Some(now + crate::state::TRANSITION_SPAN),
+                expires_at_millis: memories::memory_expiry_millis(
+                    space.memory_expiry_days,
+                    now_millis,
+                ),
+                seq,
+            },
+        );
+
+        // The answer is read back OUT of the record just written.
+        let Some(memory) = space.memories.get(&memory_id).map(|stored| stored.detail()) else {
+            return Err(CreateMemoryErrorModeled::InternalServerException(
+                crate::state::store_unreachable("CreateMemory"),
+            )
+            .into());
+        };
+        let space_id = space.space_id.clone();
+
+        if let Some(token) = input.client_token {
+            store.remember_create_memory_token(
+                token,
+                memories::CreateMemoryToken {
+                    space_id,
+                    memory_id,
+                    fingerprint,
+                    recorded_at: now,
+                },
+            );
+        }
+
+        Ok(CreateMemoryOutput { memory })
     }
 }
